@@ -687,11 +687,11 @@ var package_default = {
   name: "lumi-rp-engine",
   version: "3.2.1",
   devDependencies: {
-    "@earendil-works/pi-ai": "1.5.2",
+    "@earendil-works/pi-ai": "1.7.0",
     "bun-types": "^1.4.2",
     "lumiverse-spindle-types": "0.6.81",
     preact: "11.0.1",
-    "rp-harness": "git+https://github.com/TheLiquorPriest/RPHarness.git#762b94400ee7c5fe8101dffded92a918a3a60447",
+    "rp-harness": "git+https://github.com/TheLiquorPriest/RPHarness.git#ec0ffafb6f5bba422a9f16a1dd6a4e738161cb18",
     typescript: "7.0.2"
   },
   exports: {
@@ -735,7 +735,7 @@ var DEFAULT_PLACE_CAPS = Object.freeze({ turn: 2, chat: 64 });
 // src/cli/version.ts
 var CLI_NAME = "lumirpengine";
 var CLI_VERSION = package_default.version;
-var BUILD = "953cb11b";
+var BUILD = "79f741ee";
 function runtimeCannotFollow(bun) {
   if (bun === undefined)
     return null;

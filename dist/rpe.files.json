@@ -1,5 +1,5 @@
 {
-  "build": "953cb11b",
+  "build": "79f741ee",
   "files": {
     "guidance-harness/.hooks/examples/check-source.sh": "01d3b0b7afd186aaa7e50ae8d919df0b934253c7629fb16004de8638aded683f",
     "guidance-harness/.hooks/examples/hooks.yml": "1b1e09469e866c2e93498cb1262b4108bbd845c1a89492611cb66efef5e6791d",
@@ -127,7 +127,7 @@
     "guidance/.prompts/history-money.md": "4bc3e9e570b4e4407a0dc87195ddaf15284e6a25ec0c66a77dd28ad6386b2761",
     "guidance/.prompts/history-narrator.md": "83a1062b0a59ba4642bdd353ca7c553403669bb0601d6859001e5a0c89e5101c",
     "guidance/.prompts/history-orgs.md": "484ad3f9765b93fdda2540f3beab3710994be4a5e8028bfb67f7fc085a7a5aea",
-    "guidance/.prompts/history-records.md": "b493610930c415a2e90881bcefe7034d332e48697d32986461510de59d9d2781",
+    "guidance/.prompts/history-records.md": "2f71371c6e2bd11cf7bb5e779c07d71e29ec873a8a97e80282dd947aa2fe4d33",
     "guidance/.prompts/history-refusals.md": "007faf2e4ea301a39a824edd34d185eb4a2c0f154c7596d85a4b98bac6f2d837",
     "guidance/.prompts/history-routines.md": "dc1bee07daa5ad0282fbb2d5d12dd01e713c9ea3b27beb48d0b4ef2f4f8bca2e",
     "guidance/.prompts/history-vehicles.md": "5281eb579024e9dc30063d7339960ebb13d6f0cafd63fa9c4db0adadb3106869",
@@ -139,7 +139,7 @@
     "guidance/.prompts/map-answers.md": "8a6cae91bdca79b0d886daeb19e467a29346765609fcb8967a5d8b4ef2f2172f",
     "guidance/.prompts/map-layout.md": "c3f1695dd5c6657f3fbad88d0399f828147aace060a383e2090e29619fdf0dcb",
     "guidance/.prompts/migrated.md": "515195c181426927128711619065cd8ebc34a17ea0aa7e666c1b471eed3ec1d8",
-    "guidance/.prompts/notices.md": "fc4debd3dc8037d24347db7ab64eb8d0f059509f1546337d85cbe2d8548dd563",
+    "guidance/.prompts/notices.md": "070a8f811dba8346895f7357a32dbd9bb500ff199fedf2f93408d89a3da4a084",
     "guidance/.prompts/play-answers.md": "43b0198ea2758ccf14538246a5f27a447b2d7bc767fe48e9921322f8bb4f2681",
     "guidance/.prompts/progress.md": "43deee62b8c10dd996f7b9366153d420f5f102a1c227620e91ac1a6329dd54d9",
     "guidance/.prompts/prompt-frame.md": "5616dd05024c6ebca08193c7b9d91dd49ae9e1fb35039ee5ec8513fabbb6fbd1",
@@ -335,7 +335,7 @@
     "guidance/.tools/world_shape.md": "36ea46dda9e8e25d0f141b2a077bad9906454242ba0498a0ac0d4a8b2ad3f171",
     "guidance/.tools/world_status.md": "4640d644c3222ebae55697067832524c046e02df2deeedb53f72fc69cac96986",
     "guidance/.tools/world_upgrade.md": "f4a46681fe42478e4d6bcc4123060799e62ea946ac946d7ec554bc8ba116906f",
-    "guidance/ALL-AGENTS.md": "34813a9f4afc4b408c0ffb5955b3beb11ca28b8dff24ac4bdc2c7ea50334298a",
+    "guidance/ALL-AGENTS.md": "c0fdae6000fbb1ea9b700e82e492c56ca9caf2b16dd876e00eb0f248e6b60818",
     "guidance/RPE-global.yml": "d9ea9de935aaf9821dec77a8c2baaa24f002b1e02e0f83544dea079ba3f16442",
     "guidance/chat-defaults/DELETE.md": "08c53bd0e82db4ae34e99dbeac99338d4c77df55e548a9437422984e502f0a7b",
     "guidance/chat-defaults/PRESET.md": "168e44f197313eea3d601000d722964aa0670b1057a870e96611ffc7f7974c99",
@@ -344,9 +344,9 @@
     "guidance/chat-defaults/TURN.md": "953bb2fbff2f372a8fc50f6aa79ca04b7e8c453a1e782d02837e0ae37e37db42",
     "guidance/chat-defaults/WORLD.md": "77aff17066410f92bfb51e9cdb35238aa0c06a9ec6a6a05bd730174870fa342a",
     "guidance/chat-defaults/WRITING.md": "182f7c1cd7d0145edb629fe0ee478d697be12e2847428d061b55958139d0f450",
-    "rpe.js": "9daeedbecf95387b6b39034be86aae645b428542fbac05c2a705acafb893537c",
-    "ui/chunk-kxy20j2v.js": "9f89b6f7f010ac692e4141139b4322f24e944bc8b57d6e0c6d77a6e99fe7a908",
-    "ui/chunk-tw05t29q.js": "a44cc4b126cbc60616cd8fdb241644174c44870e485ed886c820b25fa9cf8ed1",
-    "ui/index.html": "0379a64146ad1c47973d84deeeb55d6f19c270bcd68c29125dba8c6862f601af"
+    "rpe.js": "261f8ee0056a235d2db1a129d1209c074550c45f0bf01c8176dbfa52b4f2fafe",
+    "ui/chunk-c79jet25.js": "77c4debeeaec1dc22026099a64f8a183b982cfba2f56b8730e8bb2a1b6e5b5c2",
+    "ui/chunk-qpr8k2f5.js": "da86fa5c777e074cc8ba8e83fbc2aded83e67e45b3d60792fa96f6d355ad65a8",
+    "ui/index.html": "b2747d40da452137150ac2735ad87ecdbd7f66606f1348670626c0435d3af2a6"
   }
 }
