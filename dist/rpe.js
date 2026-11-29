@@ -121055,7 +121055,7 @@ function gatherHooks(areas) {
       }
       return null;
     },
-    jobTools: async (scope) => (await Promise.all(tools.map((t) => t(scope)))).flat(),
+    jobTools: { give: async (scope) => (await Promise.all(tools.map((t) => t.give(scope)))).flat(), names: tools.flatMap((t) => t.names) },
     listFiles: async () => {
       const found = await Promise.all(listers.map((look) => look()));
       const first = found[0];
@@ -275619,51 +275619,83 @@ var init_judge = __esm(() => {
   init_settings();
 });
 
-// node_modules/rp-harness/src/sessions/work.ts
-function argumentsOf2(entry) {
-  return typeof entry.args === "object" && entry.args !== null && !Array.isArray(entry.args) ? { ...entry.args } : {};
-}
-function resultOf3(entry) {
-  return { role: "toolResult", toolCallId: entry.callId, toolName: entry.tool, content: [entry.text, ...entry.reports ?? []].map((text) => ({ type: "text", text })), isError: entry.error === true, timestamp: entry.at };
-}
-function keptWork(log, turn, model, unfinished) {
-  const tip = log.tip(turn);
-  if (tip === undefined)
-    return [];
-  const entries = log.path(tip).filter((entry) => ("turn" in entry) && entry.turn === turn);
-  const summary = entries.findLast((entry) => entry.type === "compacted" && entry.of === "run");
-  const messages = summary?.type === "compacted" ? [userMessage(summary.summary, summary.at)] : [];
-  let open;
-  const close = () => {
-    if (open === undefined)
-      return;
-    messages.push(open.message);
-    for (const part of open.message.content) {
-      if (part.type !== "toolCall")
-        continue;
-      const line = unfinished(part.name);
-      messages.push(open.results.get(part.id) ?? { role: "toolResult", toolCallId: part.id, toolName: part.name, content: line === undefined ? [] : [{ type: "text", text: line }], isError: true, timestamp: open.message.timestamp });
+// node_modules/rp-harness/src/jobs/tool.ts
+function jobStart(work, own, max, team) {
+  const run = { started: 0, ...max !== undefined ? { max } : {} };
+  return {
+    name: JOB_START,
+    family: "jobs",
+    tier: "read",
+    description: own?.description ?? "",
+    parameters: argumentsOf({
+      agent: { type: "string" },
+      brief: { type: "string" },
+      attach: { type: "array", items: { type: "string" } },
+      plays: { type: "string" },
+      returns: { type: "string" },
+      repeats: { type: "string" },
+      for: { type: "string" },
+      leave: { type: "array", items: { type: "string" } },
+      preview: { type: "boolean" }
+    }, [], own),
+    run: (args, ctx) => {
+      const given = fieldsOf7(args);
+      const purpose = filled2(given, "for");
+      const leave = namesOf8(given, "leave");
+      const plays = text15(given, "plays");
+      const returns = text15(given, "returns");
+      const repeats = text15(given, "repeats");
+      const call = {
+        agent: text15(given, "agent") ?? "",
+        brief: text15(given, "brief") ?? "",
+        attach: namesOf8(given, "attach"),
+        ...purpose !== undefined ? { for: purpose.trim() } : {},
+        ...leave.length > 0 ? { leave } : {},
+        ...plays !== undefined && plays.trim() !== "" ? { plays } : {},
+        ...returns !== undefined && returns.trim() !== "" ? { returns } : {},
+        ...repeats !== undefined && repeats.trim() !== "" ? { repeats: repeats.trim() } : {}
+      };
+      return yesNo(given, "preview") === true ? work.previewFor(call, ctx, (asked) => team.preview(asked, ctx, "job")) : work.startFor(call, ctx, run);
     }
-    open = undefined;
   };
-  for (const entry of entries.slice(summary === undefined ? 0 : entries.indexOf(summary) + 1)) {
-    if (entry.type === "message") {
-      close();
-      if (entry.stop === "error" || entry.stop === "aborted" || entry.stop === "cut")
-        continue;
-      const message = assistantMessage(entry.text, model, entry.at);
-      open = { message: { ...message, content: entry.text === "" ? [] : message.content }, results: new Map };
-    } else if (entry.type === "call" && open !== undefined) {
-      open.message.content.push({ type: "toolCall", id: entry.callId, name: entry.tool, arguments: argumentsOf2(entry) });
-      open.message.stopReason = "toolUse";
-    } else if (entry.type === "result" && open !== undefined)
-      open.results.set(entry.callId, resultOf3(entry));
-  }
-  close();
-  return messages;
 }
-var init_work4 = __esm(() => {
-  init_prompt2();
+var JOB_START = "job_start";
+var init_tool = __esm(() => {
+  init_tools9();
+});
+
+// node_modules/rp-harness/src/jobs/tools.ts
+function jobTools(work, texts, most) {
+  return [
+    {
+      name: JOB_LIST,
+      family: "jobs",
+      tier: "read",
+      description: texts.get(JOB_LIST)?.description ?? "",
+      parameters: argumentsOf({}, [], texts.get(JOB_LIST)),
+      run: (_args, ctx) => work.listFor(ctx, most)
+    },
+    {
+      name: JOB_READ,
+      family: "jobs",
+      tier: "read",
+      description: texts.get(JOB_READ)?.description ?? "",
+      parameters: argumentsOf({ job: { type: "string" } }, ["job"], texts.get(JOB_READ)),
+      run: (args, ctx) => work.readFor(ctx, text15(fieldsOf7(args), "job") ?? "")
+    },
+    {
+      name: JOB_CANCEL,
+      family: "jobs",
+      tier: "read",
+      description: texts.get(JOB_CANCEL)?.description ?? "",
+      parameters: argumentsOf({ job: { type: "string" } }, ["job"], texts.get(JOB_CANCEL)),
+      run: (args, ctx) => work.cancelFor(ctx, text15(fieldsOf7(args), "job") ?? "")
+    }
+  ];
+}
+var JOB_LIST = "job_list", JOB_READ = "job_read", JOB_CANCEL = "job_cancel", JOB_SEARCHED;
+var init_tools10 = __esm(() => {
+  JOB_SEARCHED = [JOB_LIST, JOB_READ, JOB_CANCEL];
 });
 
 // node_modules/rp-harness/src/tools/base/chat.ts
@@ -276281,83 +276313,156 @@ function windowTool(deps) {
 var WINDOW2 = "window";
 var init_window4 = () => {};
 
-// node_modules/rp-harness/src/jobs/tool.ts
-function jobStart(work, own, max, team) {
-  const run = { started: 0, ...max !== undefined ? { max } : {} };
-  return {
-    name: JOB_START,
-    family: "jobs",
-    tier: "read",
-    description: own?.description ?? "",
-    parameters: argumentsOf({
-      agent: { type: "string" },
-      brief: { type: "string" },
-      attach: { type: "array", items: { type: "string" } },
-      plays: { type: "string" },
-      returns: { type: "string" },
-      repeats: { type: "string" },
-      for: { type: "string" },
-      leave: { type: "array", items: { type: "string" } },
-      preview: { type: "boolean" }
-    }, [], own),
-    run: (args, ctx) => {
-      const given = fieldsOf7(args);
-      const purpose = filled2(given, "for");
-      const leave = namesOf8(given, "leave");
-      const plays = text15(given, "plays");
-      const returns = text15(given, "returns");
-      const repeats = text15(given, "repeats");
-      const call = {
-        agent: text15(given, "agent") ?? "",
-        brief: text15(given, "brief") ?? "",
-        attach: namesOf8(given, "attach"),
-        ...purpose !== undefined ? { for: purpose.trim() } : {},
-        ...leave.length > 0 ? { leave } : {},
-        ...plays !== undefined && plays.trim() !== "" ? { plays } : {},
-        ...returns !== undefined && returns.trim() !== "" ? { returns } : {},
-        ...repeats !== undefined && repeats.trim() !== "" ? { repeats: repeats.trim() } : {}
-      };
-      return yesNo(given, "preview") === true ? work.previewFor(call, ctx, (asked) => team.preview(asked, ctx, "job")) : work.startFor(call, ctx, run);
-    }
-  };
+// node_modules/rp-harness/src/harness/own.ts
+async function unheldTools(tools, log, missing) {
+  if (missing.length === 0)
+    return { unknown: [], absent: [] };
+  const host = await (tools.known?.() ?? Promise.resolve([])).catch((error) => {
+    log.error("The host could not name every tool it gives; the tools a definition lists that this run is not given are warned as registered by nobody.", { error: error instanceof Error ? error.message : String(error) });
+    return [];
+  });
+  const known = new Set([...OWN_TOOLS, ...host]);
+  return { unknown: missing.filter((name) => !known.has(name)), absent: missing.filter((name) => known.has(name)) };
 }
-var JOB_START = "job_start";
-var init_tool = __esm(() => {
-  init_tools9();
-});
-
-// node_modules/rp-harness/src/jobs/tools.ts
-function jobTools(work, texts, most) {
+async function ownTexts(guidance) {
+  const texts = new Map;
+  for (const [name, part] of await Promise.all(OWN_TOOLS.map(async (name) => [name, await guidance.tool(name)]))) {
+    const text = toolTextOf(part);
+    if (text !== undefined)
+      texts.set(name, text);
+  }
+  return texts;
+}
+function ownTools(d) {
+  const { env, guidance, texts, settings } = d;
+  const sizes = { partTokens: settings.partTokens, charsPerToken: settings.tokens.charsPerToken };
+  const reading = { sizes, ...d.loreKept !== undefined ? { kept: d.loreKept } : {} };
+  const fileDeps = { files: env.files, words: d.words, texts, most: settings.perCall, sizes, written: d.written };
   return [
-    {
-      name: JOB_LIST,
-      family: "jobs",
-      tier: "read",
-      description: texts.get(JOB_LIST)?.description ?? "",
-      parameters: argumentsOf({}, [], texts.get(JOB_LIST)),
-      run: (_args, ctx) => work.listFor(ctx, most)
-    },
-    {
-      name: JOB_READ,
-      family: "jobs",
-      tier: "read",
-      description: texts.get(JOB_READ)?.description ?? "",
-      parameters: argumentsOf({ job: { type: "string" } }, ["job"], texts.get(JOB_READ)),
-      run: (args, ctx) => work.readFor(ctx, text15(fieldsOf7(args), "job") ?? "")
-    },
-    {
-      name: JOB_CANCEL,
-      family: "jobs",
-      tier: "read",
-      description: texts.get(JOB_CANCEL)?.description ?? "",
-      parameters: argumentsOf({ job: { type: "string" } }, ["job"], texts.get(JOB_CANCEL)),
-      run: (args, ctx) => work.cancelFor(ctx, text15(fieldsOf7(args), "job") ?? "")
-    }
+    fileRead(fileDeps),
+    fileFind(fileDeps),
+    fileWrite(fileDeps),
+    todo({ lists: d.todos, words: d.words, text: texts.get("todo"), changed: d.todoChanged }),
+    writeReply(d.reply, texts.get("write_reply")),
+    replyRelease(d.reply, texts.get("reply_release")),
+    delegate(d.team, texts.get("delegate")),
+    task(d.team, texts.get("task")),
+    askAuthor(d.team, texts.get("ask_author")),
+    agentMessage(d.team, texts.get("agent_message")),
+    agentDrop(d.team, texts.get("agent_drop")),
+    jobStart(d.jobs, texts.get(JOB_START), settings.jobs.perRun, d.team),
+    ...jobTools(d.jobs, texts, settings.perCall),
+    ...baseTools({ env, guidance, texts, skills: (definition) => settings.agents[definition]?.skills, ids: () => d.ids(), gapHits: settings.gapHits, perCall: settings.perCall, sizes, ...env.web !== undefined ? { web: env.web } : {}, ...d.keepLore !== undefined ? { keepLore: d.keepLore } : {}, ...d.keptSessions !== undefined ? { keptSessions: d.keptSessions } : {} }),
+    promptTool({ prompt: () => d.prompt(), guidance, texts, env, reading }),
+    promptMapWrite({ prompt: () => d.prompt(), guidance, texts, env, reading, signatureHead: settings.signatureHead, ...d.sceneMap !== undefined ? { sceneMap: d.sceneMap } : {} }),
+    ...searchTools({
+      reach: d.reach,
+      ...env.switches !== undefined ? { switches: env.switches } : {},
+      guidance,
+      schemaShown: settings.schemaShown,
+      notices: d.words,
+      texts,
+      hits: settings.searchHits,
+      perCall: settings.perCall,
+      ...d.guidesGiven !== undefined ? { guidesGiven: d.guidesGiven } : {}
+    }),
+    windowTool({
+      of: (agent) => d.windows?.of(agent),
+      words: async () => d.windows === undefined ? () => {
+        return;
+      } : (await d.windows.words()).lines,
+      text: texts.get(WINDOW2),
+      weights: () => ({ cached: settings.cachedWeight, write: settings.cacheWriteWeight })
+    })
   ];
 }
-var JOB_LIST = "job_list", JOB_READ = "job_read", JOB_CANCEL = "job_cancel", JOB_SEARCHED;
-var init_tools10 = __esm(() => {
-  JOB_SEARCHED = [JOB_LIST, JOB_READ, JOB_CANCEL];
+function listedTools(env, guidance, texts, settings, jobs) {
+  const never = () => {
+    throw new Error("A tool made for a page's list was run.");
+  };
+  return ownTools({
+    env,
+    guidance,
+    texts,
+    settings,
+    words: () => {
+      return;
+    },
+    todos: new TodoLists,
+    todoChanged: () => {
+      return;
+    },
+    written: async () => {
+      return;
+    },
+    reply: { write: never, release: never },
+    team: { delegate: never, task: never, preview: never, ask: never, message: never, drop: never },
+    jobs,
+    ids: never,
+    prompt: async () => {
+      return;
+    },
+    reach: { of: never, run: never }
+  });
+}
+var OWN_TOOLS, ABSENT_TOOLS = "Tools an agent's definition lists are not given to this kind of run; it holds the rest.";
+var init_own2 = __esm(() => {
+  init_agents4();
+  init_tool();
+  init_tools10();
+  init_prompt4();
+  init_tools7();
+  init_base2();
+  init_search4();
+  init_window4();
+  OWN_TOOLS = ["file_read", "file_find", "file_write", "todo", "write_reply", "reply_release", ...AGENT_TOOLS, ...BASE_TOOLS, ...SEARCH_TOOLS, JOB_START, ...JOB_SEARCHED, ...PROMPT_TOOLS, WINDOW2];
+});
+
+// node_modules/rp-harness/src/sessions/work.ts
+function argumentsOf2(entry) {
+  return typeof entry.args === "object" && entry.args !== null && !Array.isArray(entry.args) ? { ...entry.args } : {};
+}
+function resultOf3(entry) {
+  return { role: "toolResult", toolCallId: entry.callId, toolName: entry.tool, content: [entry.text, ...entry.reports ?? []].map((text) => ({ type: "text", text })), isError: entry.error === true, timestamp: entry.at };
+}
+function keptWork(log, turn, model, unfinished) {
+  const tip = log.tip(turn);
+  if (tip === undefined)
+    return [];
+  const entries = log.path(tip).filter((entry) => ("turn" in entry) && entry.turn === turn);
+  const summary = entries.findLast((entry) => entry.type === "compacted" && entry.of === "run");
+  const messages = summary?.type === "compacted" ? [userMessage(summary.summary, summary.at)] : [];
+  let open;
+  const close = () => {
+    if (open === undefined)
+      return;
+    messages.push(open.message);
+    for (const part of open.message.content) {
+      if (part.type !== "toolCall")
+        continue;
+      const line = unfinished(part.name);
+      messages.push(open.results.get(part.id) ?? { role: "toolResult", toolCallId: part.id, toolName: part.name, content: line === undefined ? [] : [{ type: "text", text: line }], isError: true, timestamp: open.message.timestamp });
+    }
+    open = undefined;
+  };
+  for (const entry of entries.slice(summary === undefined ? 0 : entries.indexOf(summary) + 1)) {
+    if (entry.type === "message") {
+      close();
+      if (entry.stop === "error" || entry.stop === "aborted" || entry.stop === "cut")
+        continue;
+      const message = assistantMessage(entry.text, model, entry.at);
+      open = { message: { ...message, content: entry.text === "" ? [] : message.content }, results: new Map };
+    } else if (entry.type === "call" && open !== undefined) {
+      open.message.content.push({ type: "toolCall", id: entry.callId, name: entry.tool, arguments: argumentsOf2(entry) });
+      open.message.stopReason = "toolUse";
+    } else if (entry.type === "result" && open !== undefined)
+      open.results.set(entry.callId, resultOf3(entry));
+  }
+  close();
+  return messages;
+}
+var init_work4 = __esm(() => {
+  init_prompt2();
 });
 
 // node_modules/@earendil-works/chord/dist/context/index.js
@@ -290700,7 +290805,12 @@ async function prepareJob(core, ask) {
     models: core.models,
     connection: (definition) => connectionOf2(core.connections, scope, definition, env.log, settings),
     hold: (names) => registry?.hold(names) ?? { tools: [], missing: [...names] },
-    unregistered: (name, tools) => env.log.warn("Tools an agent's definition lists are registered by nobody; it holds the rest.", { agent: name, tools: [...tools] }),
+    unregistered: (name, tools) => void unheldTools(env.tools, env.log, tools).then(({ unknown, absent }) => {
+      if (unknown.length > 0)
+        env.log.warn("Tools an agent's definition lists are registered by nobody; it holds the rest.", { agent: name, tools: unknown });
+      if (absent.length > 0)
+        env.log.debug(ABSENT_TOOLS, { agent: name, tools: absent });
+    }),
     gate: (agent, parent) => runs.gate(agent, parent),
     texts: (definition) => {
       if (definition === undefined)
@@ -290976,6 +291086,7 @@ var init_run5 = __esm(() => {
   init_agent_run();
   init_judge();
   init_means();
+  init_own2();
   init_settings();
   init_window3();
   init_hooks2();
@@ -295631,101 +295742,6 @@ var init_live5 = __esm(() => {
   init_trace();
 });
 
-// node_modules/rp-harness/src/harness/own.ts
-async function ownTexts(guidance) {
-  const texts = new Map;
-  for (const [name, part] of await Promise.all(OWN_TOOLS.map(async (name) => [name, await guidance.tool(name)]))) {
-    const text = toolTextOf(part);
-    if (text !== undefined)
-      texts.set(name, text);
-  }
-  return texts;
-}
-function ownTools(d) {
-  const { env, guidance, texts, settings } = d;
-  const sizes = { partTokens: settings.partTokens, charsPerToken: settings.tokens.charsPerToken };
-  const reading = { sizes, ...d.loreKept !== undefined ? { kept: d.loreKept } : {} };
-  const fileDeps = { files: env.files, words: d.words, texts, most: settings.perCall, sizes, written: d.written };
-  return [
-    fileRead(fileDeps),
-    fileFind(fileDeps),
-    fileWrite(fileDeps),
-    todo({ lists: d.todos, words: d.words, text: texts.get("todo"), changed: d.todoChanged }),
-    writeReply(d.reply, texts.get("write_reply")),
-    replyRelease(d.reply, texts.get("reply_release")),
-    delegate(d.team, texts.get("delegate")),
-    task(d.team, texts.get("task")),
-    askAuthor(d.team, texts.get("ask_author")),
-    agentMessage(d.team, texts.get("agent_message")),
-    agentDrop(d.team, texts.get("agent_drop")),
-    jobStart(d.jobs, texts.get(JOB_START), settings.jobs.perRun, d.team),
-    ...jobTools(d.jobs, texts, settings.perCall),
-    ...baseTools({ env, guidance, texts, skills: (definition) => settings.agents[definition]?.skills, ids: () => d.ids(), gapHits: settings.gapHits, perCall: settings.perCall, sizes, ...env.web !== undefined ? { web: env.web } : {}, ...d.keepLore !== undefined ? { keepLore: d.keepLore } : {}, ...d.keptSessions !== undefined ? { keptSessions: d.keptSessions } : {} }),
-    promptTool({ prompt: () => d.prompt(), guidance, texts, env, reading }),
-    promptMapWrite({ prompt: () => d.prompt(), guidance, texts, env, reading, signatureHead: settings.signatureHead, ...d.sceneMap !== undefined ? { sceneMap: d.sceneMap } : {} }),
-    ...searchTools({
-      reach: d.reach,
-      ...env.switches !== undefined ? { switches: env.switches } : {},
-      guidance,
-      schemaShown: settings.schemaShown,
-      notices: d.words,
-      texts,
-      hits: settings.searchHits,
-      perCall: settings.perCall,
-      ...d.guidesGiven !== undefined ? { guidesGiven: d.guidesGiven } : {}
-    }),
-    windowTool({
-      of: (agent) => d.windows?.of(agent),
-      words: async () => d.windows === undefined ? () => {
-        return;
-      } : (await d.windows.words()).lines,
-      text: texts.get(WINDOW2),
-      weights: () => ({ cached: settings.cachedWeight, write: settings.cacheWriteWeight })
-    })
-  ];
-}
-function listedTools(env, guidance, texts, settings, jobs) {
-  const never = () => {
-    throw new Error("A tool made for a page's list was run.");
-  };
-  return ownTools({
-    env,
-    guidance,
-    texts,
-    settings,
-    words: () => {
-      return;
-    },
-    todos: new TodoLists,
-    todoChanged: () => {
-      return;
-    },
-    written: async () => {
-      return;
-    },
-    reply: { write: never, release: never },
-    team: { delegate: never, task: never, preview: never, ask: never, message: never, drop: never },
-    jobs,
-    ids: never,
-    prompt: async () => {
-      return;
-    },
-    reach: { of: never, run: never }
-  });
-}
-var OWN_TOOLS;
-var init_own2 = __esm(() => {
-  init_agents4();
-  init_tool();
-  init_tools10();
-  init_prompt4();
-  init_tools7();
-  init_base2();
-  init_search4();
-  init_window4();
-  OWN_TOOLS = ["file_read", "file_find", "file_write", "todo", "write_reply", "reply_release", ...AGENT_TOOLS, ...BASE_TOOLS, ...SEARCH_TOOLS, JOB_START, ...JOB_SEARCHED, ...PROMPT_TOOLS, WINDOW2];
-});
-
 // node_modules/rp-harness/src/harness/sessions.ts
 function unsaid2(state, definition, missing) {
   let said = state.unregistered.get(definition);
@@ -296779,7 +296795,7 @@ class Turn {
       models: this.#c.models,
       connection: (definition) => this.#connection(definition),
       hold: (names) => this.#registry?.hold(names) ?? { tools: [], missing: [...names] },
-      unregistered: (name, tools) => this.#unheld("unregistered", name, tools, "Tools a sub-agent's definition lists are registered by nobody; it holds the rest."),
+      unregistered: (name, tools) => void this.#unregistered(name, tools, "Tools a sub-agent's definition lists are registered by nobody; it holds the rest."),
       gate: (agent, parent) => this.#agentRuns().gate(agent, parent),
       texts: (definition) => definition === undefined ? this.#texts : this.#textsOf(definition),
       rules: () => this.#rulesRun(),
@@ -296856,7 +296872,7 @@ class Turn {
     }
     this.#c.usage.gauge(scope, this.run, this.#lead.id, model.limits.contextWindow?.tokens ?? 0, model.limits.maxTokens?.tokens ?? 0);
     this.#inPlay = turnBefore !== undefined && model.cacheLong !== undefined && turnAt - turnBefore <= model.cacheLong;
-    this.#unheld("unregistered", req.lead, opening.tools.filter((name) => !Object.hasOwn(opening.declared, name)), "Tools the lead's definition lists are registered by nobody; it holds the rest.");
+    await this.#unregistered(req.lead, opening.tools.filter((name) => !Object.hasOwn(opening.declared, name)), "Tools the lead's definition lists are registered by nobody; it holds the rest.");
     const held = registry.opened(opening.tools, opening.declared, async (tool) => answer2(this.#words("withdrawn", { tool }), true));
     this.#unheld("withdrawn", req.lead, held.withdrawn, "Tools the lead's session declared as it opened are no longer offered by the host; each answers that it is gone.");
     const declared = held.tools;
@@ -297241,6 +297257,12 @@ class Turn {
       throw new Error("The turn's rules were asked for before they were loaded.");
     return this.#rules;
   }
+  async#unregistered(definition, names, message) {
+    const { unknown, absent } = await unheldTools(this.#c.env.tools, this.#c.env.log, names);
+    this.#unheld("unregistered", definition, unknown, message);
+    if (absent.length > 0)
+      this.#c.env.log.debug(ABSENT_TOOLS, { agent: definition, tools: absent });
+  }
   #unheld(reason, definition, names, message) {
     if (names.length === 0)
       return;
@@ -297583,7 +297605,7 @@ ${text}` } : { op: "write", text };
     const channel = shown ?? new SilentReply;
     if (!live)
       this.#say("writing");
-    this.#unheld("unregistered", writer, held.missing, "Tools the writer's definition lists are registered by nobody; it holds the rest.");
+    await this.#unregistered(writer, held.missing, "Tools the writer's definition lists are registered by nobody; it holds the rest.");
     const window2 = await this.#windows?.open(ref, { session, placed: { homes: [], things: [] }, ratio });
     const runner = new AgentRunner({
       agent: ref,
@@ -299373,7 +299395,7 @@ var init_kit4 = __esm(() => {
 });
 
 // src/assistant/settings.ts
-var ASSISTANT_DEFAULTS, ASSISTANT_AGENT, SERVICE_SETTING_DEFS, DOCS_LUMIVERSE_FOLDER, DOCS_SETTING_DEFS, ASSISTANT_SETTINGS;
+var ASSISTANT_DEFAULTS, ASSISTANT_AGENT, SERVICE_SETTING_DEFS, DOCS_LUMIVERSE_FOLDER, DOCS_SETTING_DEFS, ASSISTANT_ENTER, ASSISTANT_SETTINGS;
 var init_settings14 = __esm(() => {
   init_kit();
   ASSISTANT_DEFAULTS = Object.freeze({
@@ -299421,7 +299443,17 @@ var init_settings14 = __esm(() => {
       effect: "use"
     }
   };
-  ASSISTANT_SETTINGS = [ASSISTANT_AGENT, ...Object.values(SERVICE_SETTING_DEFS), DOCS_LUMIVERSE_FOLDER, ...Object.values(DOCS_SETTING_DEFS)];
+  ASSISTANT_ENTER = {
+    key: "assistant.enter",
+    default: "device",
+    takes: { type: "oneOf", values: ["device", "send", "newline"] },
+    levels: ["shipped", "global"],
+    perConnection: false,
+    name: "What Enter does in the Assistant's message box",
+    about: "device: as the device suits, so on a phone or a tablet typed on by touch Enter makes a new line and only Send sends, and with a keyboard Enter sends. send: Enter sends wherever you type. newline: Enter makes a new line wherever you type. Shift-Enter always makes a new line, Ctrl-Enter or Cmd-Enter always sends, and Enter while an input method composes a word only ends the word. The message box has a control beside it that sets this.",
+    effect: "use"
+  };
+  ASSISTANT_SETTINGS = [ASSISTANT_AGENT, ASSISTANT_ENTER, ...Object.values(SERVICE_SETTING_DEFS), DOCS_LUMIVERSE_FOLDER, ...Object.values(DOCS_SETTING_DEFS)];
 });
 
 // src/assistant/outline.ts
@@ -309100,6 +309132,9 @@ async function assistantTools(deps, scope, files) {
   const settings = { agent: String(read.value(ASSISTANT_AGENT)), lumiverseFolder: String(read.value(DOCS_LUMIVERSE_FOLDER)), ...read.numbers(SERVICE_SETTING_DEFS), ...read.numbers(DOCS_SETTING_DEFS), ...read.numbers(WORLD_DEFS) };
   return await familyTools(FAMILIES3, deps, guidanceTexts(files, at, deps.app.log), settings);
 }
+function assistantToolNames() {
+  return FAMILIES3.flatMap((family) => family.tools.map((spec) => spec.name));
+}
 var WORLD_DEFS;
 var init_assistant = __esm(() => {
   init_config_read();
@@ -309980,6 +310015,11 @@ class Talks2 {
   }
   madeBy(user, talk) {
     return new Map(this.#d.db.query("SELECT change, tool FROM talk_change WHERE user = ? AND talk = ?").all(user, talk).map((r) => [r.change, r.tool]));
+  }
+  ops(user, ids) {
+    if (ids.length === 0)
+      return new Map;
+    return new Map(this.#d.db.query("SELECT id, op FROM change WHERE user = ? AND id IN (SELECT value FROM json_each(?))").all(user, JSON.stringify(ids)).map((r) => [r.id, r.op]));
   }
   madeIn(user, talk, change) {
     return this.#d.db.query("SELECT count(*) AS n FROM talk_change WHERE user = ? AND talk = ? AND change = ?").get(user, talk, change)?.n === 1;
@@ -310995,19 +311035,26 @@ ${e.text}` })))
     services: app.hooks.assistant,
     chatName: async (chat) => (await options.lumiverse()?.reads.chat(chat))?.name ?? null
   };
+  const chatAreas = [
+    {
+      specs: ENGINE_TOOLS,
+      make: ({ scope, texts, wording, settings, tokens, receipts, asked }) => engineTools({ store: store.user(scope.user), env: store.envOf(scope.user), writes: app.writes, files: texts, search: indexedSearch(stateIndex, { user: scope.user, chat: scope.chat }), grid: gridMoves(wording.lines, settings.map), map: mapView(wording, settings.map), mapSettings: settings.map, due, dueAhead: settings.worldState.dueAhead, settings: settings.engine, places: settings.places, quests: settings.quests, placeSources, questHolders, lastUse, tokens, ...receipts, ...options.carried !== undefined ? { carried: options.carried } : {}, ...options.worlds !== undefined ? { worlds: options.worlds } : {}, ...asked })
+    },
+    {
+      specs: CAST_TOOLS,
+      make: ({ texts, settings, tokens, receipts, asked }) => castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), search: memorySearch, now: () => clock.now(), settings: settings.cast, near: settings.engine, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, ...receipts, ...asked })
+    },
+    { specs: STORY_TOOLS, make: ({ texts, settings, tokens, receipts }) => storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, ...receipts }) },
+    { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) }
+  ];
   const hostTools = async (scope) => {
     const texts = guidanceTexts(files, scope, app.log);
     const asked = env.approvals === undefined ? {} : { approvals: env.approvals };
     const [wording, settings] = await Promise.all([mapWording(texts), turnSettings(files, scope, app.log)]);
     const receipts = settings.receiptTokens === null ? {} : { receipts: receiptKeeper(files, settings.receiptTokens * settings.charsPerToken, app.log) };
     const tokens = tokenCount2(settings.charsPerToken);
-    const [engine, cast, story, indexing] = await Promise.all([
-      engineTools({ store: store.user(scope.user), env: store.envOf(scope.user), writes: app.writes, files: texts, search: indexedSearch(stateIndex, { user: scope.user, chat: scope.chat }), grid: gridMoves(wording.lines, settings.map), map: mapView(wording, settings.map), mapSettings: settings.map, due, dueAhead: settings.worldState.dueAhead, settings: settings.engine, places: settings.places, quests: settings.quests, placeSources, questHolders, lastUse, tokens, ...receipts, ...options.carried !== undefined ? { carried: options.carried } : {}, ...options.worlds !== undefined ? { worlds: options.worlds } : {}, ...asked }),
-      castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), search: memorySearch, now: () => clock.now(), settings: settings.cast, near: settings.engine, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, ...receipts, ...asked }),
-      storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, ...receipts }),
-      loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log })
-    ]);
-    return [...engine, ...cast, ...story, ...indexing];
+    const at = { scope, texts, wording, settings, tokens, receipts, asked };
+    return (await Promise.all(chatAreas.map((area) => area.make(at)))).flat();
   };
   const joined = (scope) => {
     if (scope.turn === undefined)
@@ -311043,7 +311090,7 @@ ${e.text}` })))
       all: async (scope) => {
         const reach = await reaches(scope);
         const families = reach ? await assistantTools(assistant, scope, files) : [];
-        const tools = scope.chat === undefined ? [...await options.jobTools?.(scope) ?? [], ...families] : [
+        const tools = scope.chat === undefined ? [...await options.jobTools?.give(scope) ?? [], ...families] : [
           ...(await hostTools(joined(scope))).map((tool) => ({
             ...tool,
             run: (args, ctx) => {
@@ -311056,7 +311103,8 @@ ${e.text}` })))
         if (!reach)
           return tools;
         return tools.map((tool) => ({ ...tool, run: async (args, ctx) => await talks.made(ctx.scope, tool.name, ctx.callId, await tool.run(args, ctx)) }));
-      }
+      },
+      known: async () => [...new Set([...chatAreas.flatMap((area) => area.specs.map((spec) => spec.name)), ...assistantToolNames(), ...options.jobTools?.names ?? []])]
     },
     searchers: [stateSearcher, storySearcher].map((make) => {
       const searcher = make({ store, meaning, personPlayed: (at, plays) => lore.personPlayed(at, plays), snippet: async (scope) => (await turnSettings(files, scope, app.log)).gapSnippet });
@@ -311453,12 +311501,592 @@ var init_replies = __esm(() => {
   keptBy2 = new WeakMap;
 });
 
+// src/engine/gm-view.ts
+function fieldOf3(reg, ctx, entity, kind, id, def, stored) {
+  const numeric = def.type === "number" || def.type === "money" || def.type === "duration";
+  const derived = def.derived !== undefined;
+  const read = derived ? scopeEnv({ reg, ctx, bindings: { self: entity } }).lookup(["self", id]) : undefined;
+  const prog = levelProgression(reg, ctx.world, kind, id);
+  return {
+    id,
+    label: def.label ?? id.replace(/_/g, " "),
+    type: def.type,
+    value: derived ? read ?? null : stored ?? def.default ?? null,
+    ...def.values ? { values: def.values } : {},
+    ...numeric ? fieldBounds(reg, ctx, entity, def) : {},
+    ...def.ref ? { ref: def.ref } : {},
+    ...derived ? { derived: true } : {},
+    ...def.locked ? { locked: true } : {},
+    ...prog ? { follows: fieldDef(reg, ctx.world, kind, prog.xpField)?.label ?? prog.xpField.replace(/_/g, " ") } : {}
+  };
+}
+function entityOf(reg, ctx, id) {
+  const { world, state } = ctx;
+  const e = own2(state.entities, id);
+  if (!e)
+    return null;
+  const defs = kindFields(reg, world, e.kind);
+  const fields = Object.entries(defs).map(([field, def]) => fieldOf3(reg, ctx, id, e.kind, field, def, own2(e.fields, field)));
+  for (const [field, value] of Object.entries(e.fields)) {
+    if (field === GONE_FIELD || hasOwn(ENGINE_FIELDS, field) || own2(defs, field))
+      continue;
+    fields.push({ id: field, label: field.replace(/_/g, " "), type: typeof value === "number" ? "number" : typeof value === "boolean" ? "bool" : Array.isArray(value) ? "list" : "text", value, extra: true });
+  }
+  const regard = optionalQuery(ctx, "regard");
+  const life = lifeStateOf(world, lifeOf(state, id));
+  const awareness = lifeAwareness(reg, world, state, id);
+  const named = (ids) => ids.map((p) => ({ id: p, name: own2(state.entities, p)?.name ?? p }));
+  const containment = optionalQuery(ctx, "gear.containment")?.(ctx, id);
+  return {
+    id,
+    name: e.name,
+    kind: e.kind,
+    tier: e.tier,
+    agent: e.agent,
+    pov: id === world.pov,
+    person: kindIs(reg, world, e.kind, "person"),
+    gone: isGone(state, id),
+    spawned: !own2(world.entities, id),
+    ...isDiscoverable(world, state, id) ? { visibility: "discoverable", found: knows(state, world.pov, id) } : { visibility: entityVisibility(world, state, id) },
+    place: placeOfEntity(state, id),
+    holder: e.relations.find((r) => r.type === "in")?.to ?? null,
+    ...containment?.holds ? { holds: containment.holds } : {},
+    ...containment && containment.goes !== "any" ? { goes: containment.goes } : {},
+    claimed: e.fields.claimed === true,
+    ...own2(state.accounts, id) !== undefined ? { balance: own2(state.accounts, id) } : {},
+    fields,
+    relations: e.relations.map((r) => ({
+      type: r.type,
+      to: r.to,
+      toName: own2(state.entities, r.to)?.name ?? r.to,
+      ...r.fields ? { fields: r.fields } : {},
+      ...r.until !== undefined ? { until: r.until } : {},
+      ...r.type === "regard" && regard && own2(state.entities, r.to) ? { value: Math.round(regard(ctx, id, r.to) * 10) / 10 } : {}
+    })),
+    levels: DOMAINS.map((domain) => ({ domain, level: ctx.levelOf(id, domain), override: e.levels[domain] ?? null })),
+    class: Object.fromEntries(Object.keys(world.classifications).flatMap((facet) => {
+      const values = classValues(world, state, id, facet);
+      return values.length > 0 ? [[facet, [...values]]] : [];
+    })),
+    tags: [...tagsOf(world, state, id)],
+    sheet: buildEntitySheet(ctx, id),
+    life: { state: lifeOf(state, id), label: life.label, acts: life.acts, everyone: awareness.everyone, aware: named(awareness.aware), unaware: named(awareness.unaware) }
+  };
+}
+function rosterOf(reg, ctx, id) {
+  const { world, state } = ctx;
+  const e = own2(state.entities, id);
+  if (!e)
+    return null;
+  const now = lifeOf(state, id);
+  const life = lifeStateOf(world, now);
+  const containment = optionalQuery(ctx, "gear.containment")?.(ctx, id);
+  const discoverable = isDiscoverable(world, state, id);
+  const visibility = discoverable ? "discoverable" : entityVisibility(world, state, id);
+  const holder = e.relations.find((r) => r.type === "in")?.to ?? null;
+  const tags = [...tagsOf(world, state, id)];
+  return {
+    id,
+    name: e.name,
+    kind: e.kind,
+    tier: e.tier,
+    place: placeOfEntity(state, id),
+    ...holder !== null ? { holder } : {},
+    ...visibility !== "public" ? { visibility } : {},
+    ...discoverable ? { found: knows(state, world.pov, id) } : {},
+    ...now !== "alive" ? { life: { state: now, label: life.label, acts: life.acts } } : {},
+    ...containment?.holds ? { holds: containment.holds } : {},
+    ...containment && containment.goes !== "any" ? { goes: containment.goes } : {},
+    ...tags.length > 0 ? { tags } : {},
+    ...id === world.pov ? { pov: true } : {},
+    ...kindIs(reg, world, e.kind, "person") ? { person: true } : {},
+    ...e.agent ? { agent: true } : {},
+    ...isGone(state, id) ? { gone: true } : {},
+    ...!own2(world.entities, id) ? { spawned: true } : {},
+    ...e.fields.claimed === true ? { claimed: true } : {}
+  };
+}
+function picked(reg, ctx, pick) {
+  const ids = pick.ids ? [...new Set(pick.ids)].filter((id) => own2(ctx.state.entities, id)) : Object.keys(ctx.state.entities).sort();
+  const kind = pick.kind;
+  return kind === undefined ? ids : ids.filter((id) => kindIs(reg, ctx.world, own2(ctx.state.entities, id)?.kind ?? "", kind));
+}
+function buildGmWorldPart(reg, world, state, part, pick = {}) {
+  return WORLD_PARTS2[part](reg, reg.context(world, state), pick);
+}
+function buildGmRoster(reg, world, state, pick = {}) {
+  const ctx = reg.context(world, state);
+  return picked(reg, ctx, pick).flatMap((id) => rosterOf(reg, ctx, id) ?? []);
+}
+function gmWorldPartCount(reg, world, state, part) {
+  const ctx = reg.context(world, state);
+  switch (part) {
+    case "entities":
+      return Object.keys(ctx.state.entities).length;
+    case "kinds":
+      return new Set([...[...reg.kinds.values()].map((k) => k.id), ...Object.values(world.kinds).map((k) => k.id)]).size;
+    case "tiers":
+      return tiersInOrder(world).length;
+    case "lifeStates":
+      return lifeStatesOf(world).length;
+    case "domains":
+      return DOMAINS.length;
+    case "places":
+      return Object.keys(ctx.world.places).length;
+    case "tracks":
+      return Object.keys(ctx.world.tracks).length;
+    case "classifications":
+      return Object.keys(ctx.world.classifications).length;
+    case "relationTypes":
+      return new Set([...[...reg.relations.values()].map((d) => d.id), ...Object.values(world.relations).map((d) => d.id), ...BUILTIN_RELATIONS]).size;
+    default: {
+      const value = WORLD_PARTS2[part](reg, ctx, {});
+      return Array.isArray(value) ? value.length : value === null ? 0 : 1;
+    }
+  }
+}
+var WORLD_PARTS2;
+var init_gm_view = __esm(() => {
+  init_json();
+  init_lore();
+  init_ids();
+  init_tiers();
+  init_world();
+  init_finance();
+  init_effects();
+  init_pack_kit();
+  init_life();
+  init_ruleset();
+  init_scope();
+  init_selector();
+  init_visibility();
+  WORLD_PARTS2 = {
+    entities: (reg, ctx, pick) => picked(reg, ctx, pick).flatMap((e) => entityOf(reg, ctx, e) ?? []),
+    kinds: (reg, { world }) => {
+      const kinds = new Map;
+      for (const k of reg.kinds.values())
+        kinds.set(k.id, { label: k.label, extends: k.extends ?? null });
+      for (const k of Object.values(world.kinds))
+        kinds.set(k.id, { label: k.label, extends: kindParent(reg, world, k.id) ?? null });
+      return [...kinds].map(([id, k]) => ({ id, label: k.label, extends: k.extends })).sort((a, b) => a.label.localeCompare(b.label));
+    },
+    tiers: (_reg, { world }) => tiersInOrder(world).map(([id, t]) => ({ id, label: t.label })),
+    lifeStates: (_reg, { world }) => lifeStatesOf(world).map(([id, def]) => ({ id, label: def.label, acts: def.acts })),
+    domains: (reg) => DOMAINS.map((id) => ({ id, label: reg.packs.find((p) => p.domain === id)?.label ?? id })),
+    classifications: (_reg, { world }) => world.classifications,
+    places: (_reg, ctx) => {
+      const entry = optionalQuery(ctx, "orgs.place_entry");
+      return Object.values(ctx.world.places).map((p) => ({ id: p.id, name: p.name, visibility: p.visibility ?? "public", parent: p.parent ?? null, pins: own2(lorePinsOf(ctx.world).places, p.id)?.length ?? 0, ...entry ? { entry: entry(ctx, p.id) } : {} }));
+    },
+    tracks: (_reg, { world, state }) => Object.values(world.tracks).map((t) => ({
+      id: t.id,
+      label: t.label,
+      kind: t.kind,
+      visibility: t.visibility,
+      owner: t.owner === GM_OWNER ? GM_OWNER_NAME : t.owner ? own2(state.entities, t.owner)?.name ?? t.owner : null,
+      stage: own2(state.tracks, t.id)?.stage ?? t.start,
+      stages: Object.entries(t.stages).map(([id, s]) => ({ id, label: s.label, ...s.truth ? { truth: s.truth } : {} }))
+    })),
+    relationTypes: (reg, { world }) => {
+      const relationTypes = new Map;
+      for (const def of [...reg.relations.values(), ...Object.values(world.relations)]) {
+        relationTypes.set(def.id, { id: def.id, label: def.label, from: def.from, to: def.to, fields: Object.entries(isRecord(def.fields) ? def.fields : {}).map(([id, f]) => ({ id, label: f.label ?? id.replace(/_/g, " "), type: f.type, ...f.min !== undefined ? { min: f.min } : {}, ...f.max !== undefined ? { max: f.max } : {}, ...f.values ? { values: f.values } : {} })) });
+      }
+      for (const id of BUILTIN_RELATIONS)
+        if (!relationTypes.has(id))
+          relationTypes.set(id, { id, label: id.replace(/_/g, " "), from: "*", to: "*", fields: [] });
+      return [...relationTypes.values()].sort((a, b) => a.label.localeCompare(b.label));
+    },
+    money: (reg, ctx, pick) => {
+      if (pick.ids === undefined) {
+        const all = optionalQuery(ctx, "economy.people_money")?.(ctx) ?? [];
+        const kind = pick.kind;
+        return kind === undefined ? all : all.filter((m) => kindIs(reg, ctx.world, own2(ctx.state.entities, m.party)?.kind ?? "", kind));
+      }
+      const finance = optionalQuery(ctx, "economy.finance");
+      if (!finance)
+        return [];
+      return picked(reg, ctx, pick).flatMap((id) => {
+        const e = own2(ctx.state.entities, id);
+        return e && PARTY_KINDS.some((k) => kindIs(reg, ctx.world, e.kind, k)) ? [finance(ctx, id, false)] : [];
+      });
+    },
+    orgs: (_reg, ctx, pick) => optionalQuery(ctx, "orgs.gm")?.(ctx, pick.ids) ?? [],
+    encounter: (_reg, ctx) => optionalQuery(ctx, "combat.gm")?.(ctx) ?? null,
+    routineRoles: (_reg, ctx) => optionalQuery(ctx, "castlife.chat_roles")?.(ctx) ?? []
+  };
+});
+
+// src/play/gm-read.ts
+function pathEventsAtHead(s, chat) {
+  const head = headTurn(s, chat);
+  const out = head === null ? [] : pathEventsBefore(s, head);
+  const seen = new Set(out.map((e) => e.unit));
+  const turn = out.reduce((n, e) => Math.max(n, e.turn), 0) + 1;
+  const missed = new Set(s.headState(chat).notApplied.map((n) => n.change));
+  const put = (origin, id, op, value, applied) => {
+    const event = applied && !missed.has(id) && !seen.has(`change:${id}`) ? eventOf(op, value) : null;
+    if (event !== null)
+      out.push({ turn, origin, unit: `change:${id}`, event });
+  };
+  const row = head === null ? null : s.turn(head);
+  if (head !== null)
+    for (const c of s.changes(head))
+      put(c.job !== null ? "agent" : "turn", c.id, c.op, c.value, c.applied);
+  for (const c of s.ownerChanges(chat))
+    if (row === null || c.created >= row.created)
+      put("fix", c.id, c.op, c.value, c.applied);
+  return out;
+}
+function editsOf(s, chat, ctx) {
+  const undone = new Set;
+  const edits = new Map;
+  const path = s.path(chat);
+  const last = path.at(-1)?.message ?? "";
+  for (const c of s.ownerChanges(chat)) {
+    if (isRecord(c.cite) && typeof c.cite.undoes === "number")
+      undone.add(c.cite.undoes);
+    const tap = isRecord(c.cite) && typeof c.cite.tap === "string" ? c.cite.tap : null;
+    if (tap === null)
+      continue;
+    const edit = edits.get(tap) ?? { message: last, events: [], markers: [], ids: [] };
+    if (c.op === STORE_OPS.marker && isRecord(c.value))
+      edit.markers.push(c.value);
+    const event = eventOf(c.op, c.value);
+    if (event !== null)
+      edit.events.push(event);
+    edit.ids.push(c.id);
+    edits.set(tap, edit);
+  }
+  return [...edits.entries()].filter(([, e]) => !e.ids.some((id) => undone.has(id)) && (e.events.length > 0 || e.markers.length > 0)).reverse().slice(0, GM_EDITS).map(([tap, e], i) => ({ messageId: e.message, seq: i, lines: [...markerLines(ctx.state, e.markers), ...authorLines(ctx.registry, ctx.world, ctx.state, e.events, 12)], undo: tap }));
+}
+function changeWords2(store, user, ids) {
+  const out = new Map;
+  const s = store.user(user);
+  const contexts = new Map;
+  const contextOf = (chat) => {
+    if (!contexts.has(chat)) {
+      let ctx = null;
+      try {
+        ctx = chatContext(store, user, chat);
+      } catch {}
+      contexts.set(chat, ctx);
+    }
+    return contexts.get(chat) ?? null;
+  };
+  readPass(() => {
+    for (const id of ids) {
+      const c = s.change(id);
+      const ctx = c === null || c.chat === null ? null : contextOf(c.chat);
+      if (c === null || ctx === null)
+        continue;
+      if (c.op === STORE_OPS.marker && isRecord(c.value)) {
+        const marker = c.value;
+        const words = markerLines(ctx.state, [marker])[0];
+        if (words !== undefined)
+          out.set(id, { words, secret: marker.kind === "resolve" && !("all" in marker.scope) && !("tier" in marker.scope) });
+        continue;
+      }
+      const event = eventOf(c.op, c.value);
+      const words = event === null ? undefined : authorLines(ctx.registry, ctx.world, ctx.state, [event], 1)[0];
+      if (words !== undefined)
+        out.set(id, { words, secret: true });
+    }
+  });
+  return out;
+}
+function problemOf(ask, part) {
+  if (part === undefined)
+    return `A part is one of ${[...GM_PARTS, GM_ROSTER].join(", ")} or ${GM_OUTLINE}, not ${JSON.stringify(ask.part)}.`;
+  if (part === GM_OUTLINE)
+    return ask.id !== undefined || ask.ids !== undefined || ask.kind !== undefined ? "The outline is read whole." : null;
+  if (NOT_HERE.includes(part))
+    return "RPE keeps the characters' minds in the cast record: the Cast page shows them.";
+  if (ask.bytes !== undefined)
+    return "Only the outline tells each part's bytes.";
+  if (ask.id !== undefined && !GM_KEYED_PARTS.some((p) => p === part))
+    return `Only ${GM_KEYED_PARTS.join(", ")} take an id; ${part} is read whole.`;
+  if (ask.id !== undefined && (ask.ids !== undefined || ask.kind !== undefined))
+    return "Name one by its id, or several by ids, not both.";
+  if (ask.ids !== undefined && !GM_IDS_PARTS.includes(part))
+    return `Only ${GM_IDS_PARTS.join(", ")} take ids; ${part} is read whole.`;
+  if (ask.ids !== undefined && ask.ids.length > GM_IDS_MAX)
+    return `At most ${GM_IDS_MAX} ids at once.`;
+  if (ask.kind !== undefined && !GM_KIND_PARTS.includes(part))
+    return `Only ${GM_KIND_PARTS.join(", ")} take a kind; ${part} is read whole.`;
+  return null;
+}
+function keyOf11(s, chat) {
+  const row = s.chat(chat);
+  return `${row?.head ?? "~"}\x00${row?.revision ?? ""}\x00${s.ownerChanges(chat).at(-1)?.id ?? 0}`;
+}
+function gmPart(store, user, chat, ask, since) {
+  const s = store.user(user);
+  const part = ask.part === GM_OUTLINE ? GM_OUTLINE : ask.part === GM_ROSTER ? GM_ROSTER : GM_PARTS.find((p) => p === ask.part);
+  const problem = problemOf(ask, part);
+  if (problem !== null || part === undefined)
+    throw new RouteError(400, problem ?? "");
+  const key = keyOf11(s, chat);
+  if (since === key)
+    return { part: ask.part, id: ask.id ?? null, key, same: true };
+  const ctx = chatContext(store, user, chat);
+  const { registry, world, state } = ctx;
+  const chatParts = { edits: () => editsOf(s, chat, ctx), refused: () => [], held: () => [] };
+  const whole = (p) => chatParts[p]?.() ?? (p === GM_ROSTER ? buildGmRoster(registry, world, state) : buildGmWorldPart(registry, world, state, p));
+  const answer = readPass(() => {
+    if (part === GM_OUTLINE) {
+      const outline = [GM_PARTS[0], GM_ROSTER, ...GM_PARTS.slice(1)].filter((p) => !NOT_HERE.includes(p)).map((p) => {
+        const value = p === GM_ROSTER || p === "entities" || chatParts[p] !== undefined ? null : gmWorldPartCount(registry, world, state, p);
+        const count = value ?? (p === GM_ROSTER || p === "entities" ? Object.keys(state.entities).length : whole(p).length);
+        return { part: p, count, ...ask.bytes === true ? { bytes: Buffer.byteLength(JSON.stringify(whole(p)), "utf8") } : {} };
+      });
+      return { part: GM_OUTLINE, id: null, value: outline };
+    }
+    const pick = { ...ask.ids !== undefined ? { ids: ask.ids } : {}, ...ask.kind !== undefined ? { kind: ask.kind } : {} };
+    if (ask.id === undefined) {
+      if (pick.ids === undefined && pick.kind === undefined)
+        return { part, id: null, value: whole(part) };
+      return { part, id: null, value: part === GM_ROSTER ? buildGmRoster(registry, world, state, pick) : buildGmWorldPart(registry, world, state, part, pick) };
+    }
+    const keyed = GM_KEYED_PARTS.find((p) => p === part);
+    if (keyed === undefined)
+      throw new RouteError(400, `Only ${GM_KEYED_PARTS.join(", ")} take an id.`);
+    const id = ask.id;
+    if (keyed === "orgs") {
+      const all = buildGmWorldPart(registry, world, state, "orgs");
+      const named = keyedItem(all, id, (o) => o.page.id, (o) => o.page.name);
+      if (named !== null && "ambiguous" in named)
+        throw new RouteError(400, `${named.ambiguous.length} have the name ${JSON.stringify(id)}: ${named.ambiguous.join(", ")}; name one by its id.`);
+      return named === null ? { part: keyed, id, value: [] } : { part: keyed, id: named.item.page.id, value: [named.item] };
+    }
+    const named = keyedItem(Object.entries(state.entities).map(([e, def]) => ({ id: e, name: def.name })), id, (e) => e.id, (e) => e.name);
+    if (named !== null && "ambiguous" in named)
+      throw new RouteError(400, `${named.ambiguous.length} have the name ${JSON.stringify(id)}: ${named.ambiguous.join(", ")}; name one by its id.`);
+    if (named === null)
+      return { part: keyed, id, value: [] };
+    return { part: keyed, id: named.item.id, value: buildGmWorldPart(registry, world, state, keyed, { ids: [named.item.id] }) };
+  });
+  return { ...answer, key };
+}
+function draftOf2(raw) {
+  if (!isRecord(raw) || !isRecord(raw.entities) || !isRecord(raw.places))
+    throw new RouteError(400, "Send the world's draft with its entities and places.");
+  return raw;
+}
+function gmReads(deps) {
+  const { store } = deps;
+  const read = (user, chat, run) => readPass(() => run(chatContext(store, user, chat)));
+  return {
+    read,
+    async part(user, chat, ask, since) {
+      return await withHistoryLines(deps.texts(user, chat), () => gmPart(store, user, chat, ask, since));
+    },
+    day(user, chat, entity, view, day) {
+      return read(user, chat, (ctx) => {
+        if (view === "gm") {
+          if (!Object.hasOwn(ctx.state.entities, entity))
+            throw new RouteError(404, `Chat ${chat} has no one ${entity}.`);
+          return { gm: routineGmView(ctx, entity, day) };
+        }
+        const player = routinePlayerView(ctx, entity);
+        if (player === null)
+          throw new RouteError(404, `Chat ${chat} has no one ${entity} your character knows.`);
+        return { player };
+      });
+    },
+    changed(user, chat) {
+      return read(user, chat, (ctx) => ({ changed: routineChanges(ctx) }));
+    }
+  };
+}
+function gmRoutes(deps, desk = gmReads(deps)) {
+  const { read } = desk;
+  const things = gmThingsOps(deps);
+  return [
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/gm/parts/:part",
+      access: "page",
+      group: "state",
+      does: "One part of the GM view of the chat at its head (everything, secrets included): one of the view's parts, the roster, or the outline of them all; with `id`, of the entities, money or organizations that one (by id or name), with `ids` those, with `kind` those of the kind. With `since` the key of an answer held: `same` while the head is still there.",
+      query: {
+        id: shape.optional(T31, "One entity, party or organization, by its id or name."),
+        ids: shape.optional(T31, "Several, by their ids, joined by commas."),
+        kind: shape.optional(T31, "Only those of this kind or one extending it."),
+        since: shape.optional(T31, "The key of the answer held."),
+        bytes: shape.optional(T31, "`true`: the outline tells each part's bytes.")
+      },
+      reply: answer5,
+      handle: async ({ user, params, query }) => {
+        const ask = { part: params.part, ...query.id ? { id: query.id } : {}, ...query.ids ? { ids: query.ids.split(",") } : {}, ...query.kind ? { kind: query.kind } : {}, ...query.bytes === "true" ? { bytes: true } : {} };
+        return await desk.part(user, params.chat, ask, query.since || null);
+      }
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/gm/things",
+      access: "page",
+      group: "state",
+      does: "GM \u2192 Things' list of the chat at its head: each thing with who has it and where, where the player character is, and why each thing someone has is theirs.",
+      reply: answer5,
+      handle: ({ user, params }) => things.list(user, params.chat)
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/gm/things/:entity",
+      access: "page",
+      group: "state",
+      does: "A thing's page as the GM reads it: the page, the pickers, and what the GM's adds (its rest, why it is had, its history in this chat over the path's events, its findings).",
+      reply: answer5,
+      handle: ({ user, params }) => things.thing(user, params.chat, params.entity)
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/gm/people/:entity/things",
+      access: "page",
+      group: "state",
+      does: "A person's things as the GM reads them, with the pickers.",
+      reply: answer5,
+      handle: ({ user, params }) => read(user, params.chat, (ctx) => {
+        const person = personThings(ctx, params.entity);
+        if (person === null)
+          throw new RouteError(404, `Chat ${params.chat} has no person ${params.entity}.`);
+        return { person, pick: thingPicks(ctx) };
+      })
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/tidy",
+      access: "page",
+      group: "state",
+      does: "Tidy up: what does not add up among the chat's things at its head, every kind, each with its fix or fixes, less those he left as they are, at most `things.maxTidyFindings`; with the switch on or off. Nothing is changed.",
+      reply: answer5,
+      handle: ({ user, params }) => things.tidy(user, params.chat)
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/tidy/left",
+      access: "page",
+      group: "state",
+      does: "Leave it, or bring it back: the finding's key put in the chat's `things.tidyLeft` (newest last, the oldest gone past `things.maxTidyLeft`), or taken out; then Tidy up's run as it stands.",
+      body: shape.object({ key: shape.text({ blank: false }), left: shape.yesNo() }),
+      reply: answer5,
+      handle: ({ user, params, body }) => things.leave(user, params.chat, body)
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/made",
+      access: "page",
+      group: "state",
+      does: "What the chat made in play (things, places, the grids laid or changed) that the world's draft sent does not have, or has already.",
+      body: shape.object({ draft: draftParts }),
+      reply: answer5,
+      takesChat: false,
+      handle: ({ user, params, body }) => {
+        const draft = draftOf2(body.draft);
+        return read(user, params.chat, (ctx) => ({ made: { things: madeThings(ctx, draft), places: madePlaceViews(ctx, draft) } }));
+      }
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/made/keep",
+      access: "page",
+      group: "state",
+      does: "Keep in the world: the draft patch that copies the picked places, then things, into the world's draft sent, each under its own id, with what would be kept, what skipped and why. The page sends the patch to Build's draft route.",
+      body: shape.object({ draft: draftParts, things: shape.list(T31), places: shape.list(T31) }),
+      reply: answer5,
+      takesChat: false,
+      handle: ({ user, params, body }) => {
+        const draft = draftOf2(body.draft);
+        return read(user, params.chat, (ctx) => {
+          const placed = keepPlaces(ctx, body.places, draft);
+          const kept = keepThings(ctx, body.things, draft, new Set(placed.result.places));
+          return { ops: [...placed.ops, ...kept.ops], kept: { things: kept.result.things, places: placed.result.places, skipped: [...placed.result.skipped, ...kept.result.skipped], notes: kept.result.notes } };
+        });
+      }
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/people/:entity/day",
+      access: "page",
+      group: "state",
+      does: "A person's usual day at the chat's head: as far as the player character may know them (`view=player`; one he does not know reads as no one), or the GM's, with why each block is there (`view=gm`, at `day` where given).",
+      query: { view: shape.oneOf("player", "gm"), day: shape.optional(T31, "The day's index, for the GM's view; today's where left out.") },
+      reply: answer5,
+      handle: ({ user, params, query }) => desk.day(user, params.chat, params.entity, query.view, query.day ? Number(query.day) : undefined)
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/routines/changed",
+      access: "page",
+      group: "state",
+      does: "Whose routines or schedules this chat changed, by him or by the story.",
+      reply: answer5,
+      handle: ({ user, params }) => desk.changed(user, params.chat)
+    })
+  ];
+}
+function gmThingsOps(deps) {
+  const { store } = deps;
+  const read = (user, chat, run) => readPass(() => run(chatContext(store, user, chat)));
+  const tidy = async (user, chat) => {
+    const { taps } = await deps.settings(user, chat);
+    const path = pathEventsAtHead(store.user(user), chat);
+    return read(user, chat, (ctx) => ({ tidy: tidyRun2(tidyFindings(ctx, path), new Set(taps.tidy.left), taps.tidyRunMost) }));
+  };
+  return {
+    tidy,
+    list: (user, chat) => read(user, chat, (ctx) => ({ list: thingsList(ctx), here: gmThingsList(ctx) })),
+    thing: (user, chat, entity) => {
+      const path = pathEventsAtHead(store.user(user), chat);
+      return read(user, chat, (ctx) => {
+        const thing = thingPage(ctx, entity);
+        if (thing === null)
+          throw new RouteError(404, `Chat ${chat} has no thing ${entity}.`);
+        return { thing, pick: thingPicks(ctx), gm: gmThingExtras(ctx.registry, ctx, path, entity, tidyFindings(ctx, path), HISTORY4) };
+      });
+    },
+    leave: async (user, chat, ask) => {
+      const { taps } = await deps.settings(user, chat);
+      const rest = taps.tidy.left.filter((k) => k !== ask.key);
+      await deps.writeChatSetting(chat, TIDY_LEFT, (ask.left ? [...rest, ask.key] : rest).slice(-taps.tidy.leftMost));
+      return await tidy(user, chat);
+    }
+  };
+}
+var GM_EDITS = 40, HISTORY4 = 12, NOT_HERE, TIDY_LEFT = "things.tidyLeft", T31, answer5, draftParts;
+var init_gm_read = __esm(() => {
+  init_app2();
+  init_gm_view();
+  init_player_events();
+  init_iface();
+  init_thing_gm();
+  init_thing_tidy();
+  init_thing_view2();
+  init_view9();
+  init_gm_parts();
+  init_json();
+  init_fold();
+  init_types();
+  init_path_events();
+  init_things4();
+  init_view11();
+  NOT_HERE = ["minds"];
+  T31 = shape.text();
+  answer5 = shape.json();
+  draftParts = shape.field(shape.json(), "The world's draft as Build holds it now: its `entities` and `places`.");
+});
+
 // src/turn/talk-routes.ts
-function entryShown2(entry, changes, undone) {
+function entryShown2(entry, changes, known) {
   if (entry.kind !== "tool")
     return { ...entry };
   const made = [...changes.get(entry.call) ?? []];
-  return { ...entry, changes: made, undone: made.filter((id) => undone.has(id)) };
+  const worded = made.map((id) => {
+    const words = known.words.get(id);
+    return { change: id, op: known.ops.get(id) ?? "", words: words?.words ?? null, secret: words?.secret ?? false, with: [id, ...(known.together.get(id) ?? []).filter((m) => m !== id && made.includes(m))] };
+  });
+  return { ...entry, changes: made, undone: made.filter((id) => known.undone.has(id)), worded };
 }
 function talkRoutes(turns) {
   const api = () => {
@@ -311481,7 +312109,7 @@ function talkRoutes(turns) {
       access: "page",
       group: "talks",
       does: "His Assistant's threads of one chat, or of no chat, the newest opened first, a page at a time: each with its agent, when it opened and was last at work, whether it is closed, its first line, and the run going on in it now.",
-      query: { chat: shape.field(T31, "A chat's id, or `none` for the threads of no chat.") },
+      query: { chat: shape.field(T32, "A chat's id, or `none` for the threads of no chat.") },
       reply: shape.page(talkShape),
       paged: {},
       handle: async ({ user, query }) => {
@@ -311506,7 +312134,7 @@ function talkRoutes(turns) {
       group: "talks",
       does: "One of his threads and a page of its entries, oldest first: the newest `talk.entriesPage` of them, or `limit`, ending before the entry `before` names. Each tool call comes with the ids of the store's changes it made.",
       query: {
-        before: opt15(T31, "An entry's id: the page ends before it; the newest entries when left out."),
+        before: opt15(T32, "An entry's id: the page ends before it; the newest entries when left out."),
         limit: opt15(shape.whole({ least: 1 }), "How many entries; `talk.entriesPage` when left out.")
       },
       reply: talkRead,
@@ -311514,8 +312142,9 @@ function talkRoutes(turns) {
         const { scope, view } = await thread(user, params.talk);
         const page = await api().read(scope, { ...query.before !== undefined ? { before: query.before } : {}, ...query.limit !== undefined ? { limit: query.limit } : {} });
         const changes = turns.talks.changes(user, params.talk);
-        const undone = turns.talks.undone(user, [...changes.values()].flat());
-        return { talk: talkShown(view), entries: page.entries.map((e) => entryShown2(e, changes, undone)), before: page.before ?? null };
+        const ids = [...changes.values()].flat();
+        const known = { undone: turns.talks.undone(user, ids), ops: turns.talks.ops(user, ids), words: changeWords2(turns.store, user, ids), together: turns.talks.together(user, ids) };
+        return { talk: talkShown(view), entries: page.entries.map((e) => entryShown2(e, changes, known)), before: page.before ?? null };
       }
     }),
     route({
@@ -311577,21 +312206,23 @@ function talkRoutes(turns) {
     })
   ];
 }
-var T31, N17, opt15, nullable14, talkShape, entryShape, talkReply, talkRead, opening, message, stopped;
+var T32, N17, opt15, nullable14, talkShape, wordedShape, entryShape, talkReply, talkRead, opening, message, stopped;
 var init_talk_routes = __esm(() => {
   init_app2();
   init_live();
   init_review();
+  init_gm_read();
   init_talk3();
-  T31 = shape.text();
+  T32 = shape.text();
   N17 = shape.number();
   opt15 = shape.optional;
   nullable14 = shape.nullable;
-  talkShape = shape.named("TalkShown", "One of his Assistant's threads: its id, the chat it is of (null: of no chat), the agent it talks with, when it opened and was last at work, whether it is closed (a message opens it again), the run going on in it now (null while it is idle; the page follows it on the live socket), and the first line of its first message.", shape.object({ id: T31, chat: nullable14(T31), agent: T31, opened: N17, last: N17, state: shape.oneOf("open", "closed"), run: nullable14(T31), first: T31 }));
-  entryShape = shape.named("TalkEntryShown", "One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, and those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it).", shape.union(shape.object({ kind: shape.literal("user"), id: T31, at: N17, text: T31, steer: opt15(shape.literal(true)), followUp: opt15(shape.literal(true)), unanswered: opt15(shape.literal(true)) }), shape.object({ kind: shape.literal("agent"), id: T31, at: N17, agent: agentRef, text: T31, thinking: opt15(T31), error: opt15(shape.literal(true)) }), shape.object({ kind: shape.literal("tool"), id: T31, at: N17, agent: agentRef, call: T31, tool: T31, arguments: shape.json(), answer: T31, error: opt15(shape.literal(true)), changes: shape.list(N17), undone: shape.list(N17) })));
+  talkShape = shape.named("TalkShown", "One of his Assistant's threads: its id, the chat it is of (null: of no chat), the agent it talks with, when it opened and was last at work, whether it is closed (a message opens it again), the run going on in it now (null while it is idle; the page follows it on the live socket), and the first line of its first message.", shape.object({ id: T32, chat: nullable14(T32), agent: T32, opened: N17, last: N17, state: shape.oneOf("open", "closed"), run: nullable14(T32), first: T32 }));
+  wordedShape = shape.named("TalkChangeWords", "One change a tool call made, as its Undo names it: its id, its kind (the store's op), its own words as GM \u2192 Edits words it (null where no line words it: a change of no chat, or of a kind no line tells), whether those words may hold what the player's character does not know (an event's author line; a marker's line is his own, save a realism level set for one person), and the changes of this call that one Undo takes with it (the edit or the unit it was made in), itself first.", shape.object({ change: N17, op: T32, words: nullable14(T32), secret: shape.yesNo(), with: shape.list(N17) }));
+  entryShape = shape.named("TalkEntryShown", "One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words.", shape.union(shape.object({ kind: shape.literal("user"), id: T32, at: N17, text: T32, steer: opt15(shape.literal(true)), followUp: opt15(shape.literal(true)), unanswered: opt15(shape.literal(true)) }), shape.object({ kind: shape.literal("agent"), id: T32, at: N17, agent: agentRef, text: T32, thinking: opt15(T32), error: opt15(shape.literal(true)) }), shape.object({ kind: shape.literal("tool"), id: T32, at: N17, agent: agentRef, call: T32, tool: T32, arguments: shape.json(), answer: T32, error: opt15(shape.literal(true)), changes: shape.list(N17), undone: shape.list(N17), worded: shape.list(wordedShape) })));
   talkReply = shape.named("TalkReply", "A thread as it stands.", shape.object({ talk: talkShape }));
-  talkRead = shape.named("TalkRead", "A thread and a page of its entries, oldest first, ending before the entry `before` asked for; `before`, where the page before this one ends, while earlier entries are left.", shape.object({ talk: talkShape, entries: shape.list(entryShape), before: nullable14(T31) }));
-  opening = shape.named("TalkOpen", "A new thread: the chat it is of (null: of no chat), his first message, and whether spoilers are open in the chat as the page has its gate.", shape.object({ chat: nullable14(T31), message: shape.text({ blank: false }), gate: shape.yesNo() }));
+  talkRead = shape.named("TalkRead", "A thread and a page of its entries, oldest first, ending before the entry `before` asked for; `before`, where the page before this one ends, while earlier entries are left.", shape.object({ talk: talkShape, entries: shape.list(entryShape), before: nullable14(T32) }));
+  opening = shape.named("TalkOpen", "A new thread: the chat it is of (null: of no chat), his first message, and whether spoilers are open in the chat as the page has its gate.", shape.object({ chat: nullable14(T32), message: shape.text({ blank: false }), gate: shape.yesNo() }));
   message = shape.named("TalkMessage", "A message to a thread, and whether spoilers are open in the chat as the page has its gate.", shape.object({ message: shape.text({ blank: false }), gate: shape.yesNo() }));
   stopped = shape.named("TalkStopped", "Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands.", shape.object({ stopped: shape.yesNo(), talk: talkShape }));
 });
@@ -312823,7 +313454,7 @@ function pointOf(generation, path) {
   const replaced = generation?.type === "swipe" || generation?.type === "regenerate" ? generation.target.message : null;
   return replaced !== null ? { replaces: replaced } : { follows: path.at(-1)?.id ?? null };
 }
-async function answer5(deps, q, signal, secretsFailed) {
+async function answer6(deps, q, signal, secretsFailed) {
   const at = { user: q.user, chat: q.chat, generation: q.generation };
   const point = pointOf(q.generation, q.path);
   const start = deps.start({ user: q.user, chat: q.chat, path: q.path, point }, signal);
@@ -312892,7 +313523,7 @@ function questionRoute(deps) {
       deps.log?.(`chat ${q.chat}: RPE could not work out its lore's secrets (${words15(error)}). The extension keeps every marked secret out of its prompts, and the history window is cut as ever. This is said once for each chat until RPE restarts.`);
     };
     try {
-      return json8(200, await answer5(deps, q, request.signal, secretsFailed));
+      return json8(200, await answer6(deps, q, request.signal, secretsFailed));
     } catch (error) {
       deps.log?.(`RPE could not answer the extension's question for chat ${q.chat}, so the extension answers by itself: ${words15(error)}`);
       return json8(500, { error: words15(error) });
@@ -313670,7 +314301,7 @@ class IndexFeed {
         return null;
       }
       const had = await this.#had(this.#chats, "messages", chat);
-      const now = new Map(path.map((s) => [s.id, keyOf11(s)]));
+      const now = new Map(path.map((s) => [s.id, keyOf12(s)]));
       const changed = path.filter((s) => had.get(s.id) !== now.get(s.id)).map((s) => s.id);
       const gone = [...had.keys()].filter((id) => !now.has(id));
       for (let at = 0;at < changed.length; at += STRETCH) {
@@ -313750,7 +314381,7 @@ class IndexFeed {
     return this.#bookOf.get(entry) ?? null;
   }
 }
-var STRETCH = 500, keyOf11 = (s) => `${s.revision}.${s.swipe}.${s.shown.hash}`, entryText = (e) => [e.comment, ...e.keys, ...e.secondaryKeys, e.content].join(`
+var STRETCH = 500, keyOf12 = (s) => `${s.revision}.${s.swipe}.${s.shown.hash}`, entryText = (e) => [e.comment, ...e.keys, ...e.secondaryKeys, e.content].join(`
 `), namesText = (e) => [e.comment, ...e.keys, ...e.secondaryKeys, ...bookLoreFieldsOf(e.extensions)?.aliases ?? []].join(`
 `), namesId = (entry) => `${entry}\x00n`, namesScope = (book) => `${book}\x00n`;
 var init_index_feed = __esm(() => {
@@ -315580,7 +316211,7 @@ function interleaved(lists, limit) {
   }
   return out;
 }
-function entityOf(row) {
+function entityOf2(row) {
   const id = str33(row.id);
   if (id === "")
     return null;
@@ -315601,11 +316232,11 @@ function createStores(deps) {
       return [];
     return [...new Set([...row.character === null ? [] : [row.character], ...strings6(row.metadata.character_ids)])];
   }
-  const entities = async (chat) => listOf11(await get(`/api/v1/memory-cortex/chats/${enc(chat)}/entities`), "the chat's memory entities").flatMap((r) => entityOf(r) ?? []);
+  const entities = async (chat) => listOf11(await get(`/api/v1/memory-cortex/chats/${enc(chat)}/entities`), "the chat's memory entities").flatMap((r) => entityOf2(r) ?? []);
   const consolidations = async (chat, tier) => listOf11(await get(`/api/v1/memory-cortex/chats/${enc(chat)}/consolidations?tier=${tier}`), `the chat's tier ${tier} consolidations`);
   const entityRead = async (chat, entity) => {
     const body = await get(`/api/v1/memory-cortex/chats/${enc(chat)}/entities/${enc(entity)}`);
-    return isRecord(body) ? entityOf(body) : null;
+    return isRecord(body) ? entityOf2(body) : null;
   };
   async function searchDatabank(scope, text, limit, chars) {
     const characters = await charactersOf(scope.chat);
@@ -315805,32 +316436,32 @@ var init_settings16 = __esm(() => {
 });
 
 // src/adapter/lumiverse/shapes.ts
-var T32, missingPermission, checkStopped, extensionStatusReply, messageShown, chatMessagesReply, chatWindowReply, EXTENSION_KIND;
+var T33, missingPermission, checkStopped, extensionStatusReply, messageShown, chatMessagesReply, chatWindowReply, EXTENSION_KIND;
 var init_shapes6 = __esm(() => {
   init_app2();
-  T32 = shape.text();
-  missingPermission = shape.named("MissingPermissionShown", "A permission RPE's extension in Lumiverse lacks, and why it needs it.", shape.object({ permission: T32, why: T32 }));
+  T33 = shape.text();
+  missingPermission = shape.named("MissingPermissionShown", "A permission RPE's extension in Lumiverse lacks, and why it needs it.", shape.object({ permission: T33, why: T33 }));
   checkStopped = shape.named("CheckStoppedShown", "A generation RPE's extension stopped because it could not tell whose chat it was: neither RPE's registration nor the connection's own record could be read.", shape.object({
     at: shape.field(shape.number(), "When, epoch milliseconds by the extension's clock."),
-    chat: T32,
-    generation: shape.field(shape.nullable(T32), "The generation; null where Lumiverse had not announced it."),
-    connection: T32,
-    registration: shape.field(T32, "How the read of RPE's registration from the extension's storage failed."),
-    mark: shape.field(T32, "How the read of the connection's own record in Lumiverse failed.")
+    chat: T33,
+    generation: shape.field(shape.nullable(T33), "The generation; null where Lumiverse had not announced it."),
+    connection: T33,
+    registration: shape.field(T33, "How the read of RPE's registration from the extension's storage failed."),
+    mark: shape.field(T33, "How the read of the connection's own record in Lumiverse failed.")
   }));
   extensionStatusReply = shape.named("ExtensionStatusReply", "How RPE's extension in Lumiverse last said it stands with RPE: whether it holds RPE's registration, why it does not, and the permissions it says it lacks.", shape.object({
     registered: shape.field(shape.yesNo(), "Whether the extension holds RPE's registration, and so marks the replies RPE plays."),
-    why: shape.field(shape.nullable(T32), "Why it does not, in words a user is shown; null when it does."),
+    why: shape.field(shape.nullable(T33), "Why it does not, in words a user is shown; null when it does."),
     missing: shape.field(shape.nullable(shape.list(missingPermission)), "The permissions it says it lacks, and why it needs each; null until it has said."),
     stopped: shape.field(shape.nullable(shape.object({ last: checkStopped, count: shape.number() })), "The generations it stopped because it could not tell whose chat they were: the latest, and how many since RPE started; null when none.")
   }));
   messageShown = shape.named("ChatMessageShown", "A message of a chat as Lumiverse holds it: its place (`index_in_chat`, with a gap where one was deleted), who said it, the text the prompt is built from, the swipe it shows, whether it is hidden, and Lumiverse's revision of it.", shape.object({
-    id: shape.field(T32, "Lumiverse's id of the message."),
-    chat: shape.field(T32, "Its chat's id."),
+    id: shape.field(T33, "Lumiverse's id of the message."),
+    chat: shape.field(T33, "Its chat's id."),
     index: shape.field(shape.number(), "Lumiverse's `index_in_chat`: a gap where a message was deleted."),
     role: shape.field(shape.oneOf("user", "assistant", "system"), "Who said it."),
-    name: shape.field(T32, "The name it was said under."),
-    text: shape.field(T32, "The text the prompt is built from."),
+    name: shape.field(T33, "The name it was said under."),
+    text: shape.field(T33, "The text the prompt is built from."),
     swipe: shape.field(shape.number(), "The swipe it shows."),
     swipes: shape.field(shape.number(), "How many swipes it has."),
     hidden: shape.field(shape.yesNo(), "Hidden from the prompt."),
@@ -315840,8 +316471,8 @@ var init_shapes6 = __esm(() => {
   chatMessagesReply = shape.named("ChatMessagesReply", "The messages of a chat asked for, in the chat's order.", shape.object({ messages: shape.list(messageShown) }));
   chatWindowReply = shape.named("ChatWindowReply", "What the chat's history window is now, for its marker: whether it is on, the first history message it keeps on the chat's current path, the message just above that, how many messages lie above it, and how many of those the story does not cover yet.", shape.object({
     on: shape.field(shape.yesNo(), "The window is on for this chat."),
-    first: shape.field(shape.nullable(T32), "Lumiverse's id of the first history message the prompt holds: the first the window keeps, with the step and the hold as the chat's settings set them, or past it, where the chat's setting lets agents read hidden messages, the first one after it not hidden; null where nothing lies before it, or the window is off."),
-    before: shape.field(shape.nullable(T32), "Lumiverse's id of the history message just above `first`, the one the marker stands under; null where nothing is above it."),
+    first: shape.field(shape.nullable(T33), "Lumiverse's id of the first history message the prompt holds: the first the window keeps, with the step and the hold as the chat's settings set them, or past it, where the chat's setting lets agents read hidden messages, the first one after it not hidden; null where nothing lies before it, or the window is off."),
+    before: shape.field(shape.nullable(T33), "Lumiverse's id of the history message just above `first`, the one the marker stands under; null where nothing is above it."),
     above: shape.field(shape.number(), "History messages above the window."),
     uncovered: shape.field(shape.number(), "Of those, how many the story record does not cover yet; a hidden message counts, among those above, only where the chat's setting lets agents read hidden messages."),
     hiddenByRpe: shape.field(shape.number(), "Messages of the chat RPE hid in Lumiverse past its `history.hide` threshold, wherever they lie; they count among those above whatever the chat's setting on hidden messages.")
@@ -316640,11 +317271,11 @@ function agentsRoutes(deps) {
     })
   ];
 }
-var T33, N18, opt16, nullable15, toolsAs, definitionLimits, runsOn, agentShown, agentsReply, registeredTool, toolsReply, skillMode, skillCell, skillsReply, LOADS, chatQuery2;
+var T34, N18, opt16, nullable15, toolsAs, definitionLimits, runsOn, agentShown, agentsReply, registeredTool, toolsReply, skillMode, skillCell, skillsReply, LOADS, chatQuery2;
 var init_routes9 = __esm(() => {
   init_app2();
   init_live();
-  T33 = shape.text();
+  T34 = shape.text();
   N18 = shape.number();
   opt16 = shape.optional;
   nullable15 = shape.nullable;
@@ -316662,47 +317293,47 @@ var init_routes9 = __esm(() => {
     toolsAtOnce: opt16(N18),
     messages: opt16(N18)
   }));
-  runsOn = shape.named("DefinitionRun", "What a definition runs on, resolved among the user's connections for the chat it is listed for, with what the settings there set for it standing over its header: the connection its header names (his default where it names none), that connection's model, the effort it thinks at (the settings' for its definition, else the settings' for its connection, else its definition's, else its connection's own), the level its model is really sent for that effort (the nearest it has where it has none so high; null where its provider's own default stands or no connection resolves), and the limits it is held to (its header's, each one the settings set standing over it; absent where none holds).", shape.object({ connection: nullable15(shape.object({ id: T33, name: T33 })), model: nullable15(T33), effort: nullable15(effort), sent: nullable15(effort), limits: opt16(definitionLimits) }));
+  runsOn = shape.named("DefinitionRun", "What a definition runs on, resolved among the user's connections for the chat it is listed for, with what the settings there set for it standing over its header: the connection its header names (his default where it names none), that connection's model, the effort it thinks at (the settings' for its definition, else the settings' for its connection, else its definition's, else its connection's own), the level its model is really sent for that effort (the nearest it has where it has none so high; null where its provider's own default stands or no connection resolves), and the limits it is held to (its header's, each one the settings set standing over it; absent where none holds).", shape.object({ connection: nullable15(shape.object({ id: T34, name: T34 })), model: nullable15(T34), effort: nullable15(effort), sent: nullable15(effort), limits: opt16(definitionLimits) }));
   agentShown = shape.named("AgentShown", "A definition in force for a chat, as RPH lists it: its file and level, the farther files it replaces, whether it is switched off, its profile, effort and limits as its header says them, how its tools are offered, its fixed tools, the instruction files it reads, what it is given at a run's start and what it is given for each purpose a start may name, the definition its reply goes to a writer through, and what it runs on.", shape.object({
-    name: T33,
-    description: T33,
-    path: T33,
+    name: T34,
+    description: T34,
+    path: T34,
     level: layerLevel,
-    replaces: shape.list(shape.object({ level: layerLevel, path: T33 })),
+    replaces: shape.list(shape.object({ level: layerLevel, path: T34 })),
     off: shape.yesNo(),
-    model: opt16(T33),
+    model: opt16(T34),
     effort: opt16(effort),
     limits: opt16(definitionLimits),
     toolsAs: opt16(toolsAs),
-    tools: shape.list(T33),
-    reads: shape.list(T33),
-    given: shape.list(T33),
-    purposes: opt16(shape.record(shape.list(T33))),
-    starts: opt16(shape.list(T33)),
-    writer: opt16(T33),
+    tools: shape.list(T34),
+    reads: shape.list(T34),
+    given: shape.list(T34),
+    purposes: opt16(shape.record(shape.list(T34))),
+    starts: opt16(shape.list(T34)),
+    writer: opt16(T34),
     runsOn
   }));
-  agentsReply = shape.named("AgentsReply", "Every definition in force for a chat, or for none: the shipped and global levels as a new chat takes them.", shape.object({ chat: nullable15(T33), agents: shape.list(agentShown) }));
-  registeredTool = shape.named("RegisteredTool", "A tool the registry holds for a chat: its name, its family, and whose it is: RPH's own, the host's, or his own from a manifest.", shape.object({ name: T33, family: T33, from: shape.oneOf("rph", "host", "owner") }));
+  agentsReply = shape.named("AgentsReply", "Every definition in force for a chat, or for none: the shipped and global levels as a new chat takes them.", shape.object({ chat: nullable15(T34), agents: shape.list(agentShown) }));
+  registeredTool = shape.named("RegisteredTool", "A tool the registry holds for a chat: its name, its family, and whose it is: RPH's own, the host's, or his own from a manifest.", shape.object({ name: T34, family: T34, from: shape.oneOf("rph", "host", "owner") }));
   toolsReply = shape.named("AgentToolsReply", "What an agent's requests carry as its fixed list for a chat, as declared (each tool's name and description), the whole's size in tokens against the most the user allows (`tools.fixedTokens`; a list over it is marked, nothing is refused), and every tool the registry holds.", shape.object({
-    agent: T33,
-    declared: shape.list(shape.object({ name: T33, description: T33 })),
+    agent: T34,
+    declared: shape.list(shape.object({ name: T34, description: T34 })),
     tokens: N18,
     most: N18,
     registered: shape.list(registeredTool)
   }));
   skillMode = shape.named("SkillMode", "How a skill stands before an agent: not shown and not loaded (`off`), in its list of skills (`listed`), its whole text in the agent's opening (`always`), or loaded by name or put before it by a rule (`when`).", shape.oneOf("off", "listed", "always", "when"));
   skillCell = shape.named("DefinitionSkill", "How one skill stands before one definition's agents, as a run reads it: its mode; what says so, the first that names it (the setting `agents.<definition>.skills`'s entry for it at a level, the definition's `skills:` entry for it, the setting's `*`, the header's `*`; else the default, `listed`), with the entry (the skill's name or `*`) and the file that decides it; and the rules in force for the definition that put the skill before it when they fire.", shape.object({
-    definition: T33,
-    skill: T33,
+    definition: T34,
+    skill: T34,
     mode: skillMode,
-    from: shape.union(shape.object({ by: shape.literal("setting"), entry: T33, level: layerLevel, path: T33 }), shape.object({ by: shape.literal("header"), entry: T33, level: layerLevel, path: T33 }), shape.object({ by: shape.literal("default") })),
-    rules: shape.list(shape.object({ name: T33, path: T33, level: layerLevel, trigger: shape.oneOf("always", "pattern", "question", "moment", "command", "interval") }))
+    from: shape.union(shape.object({ by: shape.literal("setting"), entry: T34, level: layerLevel, path: T34 }), shape.object({ by: shape.literal("header"), entry: T34, level: layerLevel, path: T34 }), shape.object({ by: shape.literal("default") })),
+    rules: shape.list(shape.object({ name: T34, path: T34, level: layerLevel, trigger: shape.oneOf("always", "pattern", "question", "moment", "command", "interval") }))
   }));
   skillsReply = shape.named("AgentSkillsReply", "How each skill in force stands before each definition's agents in a chat (or for none: the shipped and global levels a new chat takes), for the Agents page's grid: each skill with its description, the level of its file, and its whole text's size in tokens at the chat's characters to a token (what `always` adds to every call of an agent); each definition with whether it can load skills (it holds `skill_load` or `tool_use`); and a cell for each definition and skill, as RPH reads it.", shape.object({
-    chat: nullable15(T33),
-    skills: shape.list(shape.object({ name: T33, description: T33, level: layerLevel, tokens: N18 })),
-    definitions: shape.list(shape.object({ name: T33, loads: shape.yesNo() })),
+    chat: nullable15(T34),
+    skills: shape.list(shape.object({ name: T34, description: T34, level: layerLevel, tokens: N18 })),
+    definitions: shape.list(shape.object({ name: T34, loads: shape.yesNo() })),
     cells: shape.list(skillCell)
   }));
   LOADS = ["skill_load", "tool_use"];
@@ -317407,18 +318038,18 @@ function worldsArea(takes) {
     }
   };
 }
-var T34, WORLD_KIND;
+var T35, WORLD_KIND;
 var init_area4 = __esm(() => {
   init_app2();
   init_config_read();
   init_limits2();
   init_service4();
-  T34 = shape.text();
+  T35 = shape.text();
   WORLD_KIND = liveKind("world", {
     data: shape.named("WorldChanged", "A change to one of his worlds, once it is kept: the world, what was written (a revision, the index, the draft, a history note, or the whole world removed), and for the draft its version and whether one is stored now.", shape.object({
-      world: shape.field(T34, "The world's id."),
+      world: shape.field(T35, "The world's id."),
       part: shape.field(shape.oneOf("revision", "index", "draft", "history", "removed"), "What was written."),
-      revision: shape.optional(T34, "For a revision: the revision kept."),
+      revision: shape.optional(T35, "For a revision: the revision kept."),
       version: shape.optional(shape.whole(), "For the draft: its version after the write."),
       stored: shape.optional(shape.yesNo(), "For the draft: whether one is stored now (false once it is discarded or committed).")
     })),
@@ -317435,7 +318066,7 @@ function chatsRoutes(service) {
       access: "page",
       group: "worlds",
       does: "The chats that play one of his worlds (one world's, or one chat), each with its name, the revision it plays and whether that is behind the world's head.",
-      query: { world: opt17(T35, "Only the chats that play this world."), chat: opt17(T35, "Only this chat, if it plays a world.") },
+      query: { world: opt17(T36, "Only the chats that play this world."), chat: opt17(T36, "Only this chat, if it plays a world.") },
       reply: shape.object({ chats: shape.list(worldChat) }),
       handle: ({ query, user }) => guarded4(async () => ({ chats: await service.chats.chatsOf(user, { ...query.world === undefined ? {} : { world: query.world }, ...query.chat === undefined ? {} : { chat: query.chat } }) }))
     }),
@@ -317445,11 +318076,11 @@ function chatsRoutes(service) {
       access: "page",
       group: "worlds",
       does: "Attaches the world to a chat. A chat that plays no world takes the world's head revision from its next turn (a turn that runs now keeps the state it started with); so does one whose world was deleted, from the revision it played, which the deletion kept; one that plays an older revision of it is answered with where it stands, so the Upgrade is offered, and one that plays another world, with which. A chat that is not one of the user's chats in Lumiverse is refused (404). RPE writes nothing to Lumiverse for it.",
-      body: shape.object({ chat: field11(T35, "The chat to attach it to.") }),
+      body: shape.object({ chat: field11(T36, "The chat to attach it to.") }),
       reply: shape.named("WorldAttached", "What attaching came to: whether the chat plays the world's head from its next turn, the revision it plays, where it stood if it played a world already, and whether a turn runs now.", shape.object({
         attached: field11(shape.yesNo(), "The chat takes the world's head revision from its next turn."),
-        revision: field11(T35, "The revision it plays, or will."),
-        plays: opt17(shape.object({ world: field11(T35, "The world it plays."), name: field11(T35, "That world's name."), revision: field11(T35, "The revision it plays."), behind: field11(shape.yesNo(), "That world has a newer revision.") }), "For a chat that plays a world already."),
+        revision: field11(T36, "The revision it plays, or will."),
+        plays: opt17(shape.object({ world: field11(T36, "The world it plays."), name: field11(T36, "That world's name."), revision: field11(T36, "The revision it plays."), behind: field11(shape.yesNo(), "That world has a newer revision.") }), "For a chat that plays a world already."),
         waiting: field11(shape.yesNo(), "A turn runs now, so the next turn is the first to play it.")
       })),
       handle: ({ params, body, user }) => guarded4(async () => await service.chats.attach(user, params.world, body.chat))
@@ -317460,7 +318091,7 @@ function chatsRoutes(service) {
       access: "page",
       group: "worlds",
       does: "What moving the chat to a revision of its world would bring in, entity by entity and part by part, each with the pick it defaults to and why; a secret row is marked behind the spoiler gate.",
-      query: { to: field11(T35, "The revision to move to.") },
+      query: { to: field11(T36, "The revision to move to.") },
       reply: shape.json(),
       handle: ({ params, query, user }) => guarded4(async () => await service.chats.preview(user, params.chat, query.to))
     }),
@@ -317470,8 +318101,8 @@ function chatsRoutes(service) {
       access: "page",
       group: "worlds",
       does: "Moves the chat to a revision of its world from its next turn, with his picks (a change not named takes its default): his own change, placed after the newest reply while a run goes on. The turn that runs now keeps the revision it started with; the next plays the new one and tells the Author.",
-      body: shape.object({ to: field11(T35, "The revision to move to."), merge: opt17(shape.json(), "His picks by entity; none takes every default.") }),
-      reply: shape.named("ChatUpgraded", "What the move came to: the revision the chat plays from its next turn, the id its Undo takes (null where it already plays that revision), whether it took effect, and whether a turn runs now.", shape.object({ revision: field11(T35, "The revision from the next turn."), edit: field11(shape.nullable(T35), "The id its Undo takes."), applied: field11(shape.yesNo(), "It took effect where it was recorded."), waiting: field11(shape.yesNo(), "A turn runs now.") })),
+      body: shape.object({ to: field11(T36, "The revision to move to."), merge: opt17(shape.json(), "His picks by entity; none takes every default.") }),
+      reply: shape.named("ChatUpgraded", "What the move came to: the revision the chat plays from its next turn, the id its Undo takes (null where it already plays that revision), whether it took effect, and whether a turn runs now.", shape.object({ revision: field11(T36, "The revision from the next turn."), edit: field11(shape.nullable(T36), "The id its Undo takes."), applied: field11(shape.yesNo(), "It took effect where it was recorded."), waiting: field11(shape.yesNo(), "A turn runs now.") })),
       handle: ({ params, body, user }) => guarded4(async () => await service.chats.upgrade(user, params.chat, body.to, body.merge ?? {}))
     }),
     route({
@@ -317480,28 +318111,28 @@ function chatsRoutes(service) {
       access: "page",
       group: "worlds",
       does: "Takes an Upgrade of the chat back, whole: the chat goes to the revision it came from, from its next turn; what play changed since stays as played.",
-      body: shape.object({ edit: field11(T35, "The id the Upgrade's answer gave.") }),
-      reply: shape.named("ChatUpgradeUndone", "Whether the Upgrade was taken back, and why not where it was not.", shape.object({ undone: field11(shape.yesNo(), "Something was recorded."), words: field11(T35, "Why not, in words; empty where it was.") })),
+      body: shape.object({ edit: field11(T36, "The id the Upgrade's answer gave.") }),
+      reply: shape.named("ChatUpgradeUndone", "Whether the Upgrade was taken back, and why not where it was not.", shape.object({ undone: field11(shape.yesNo(), "Something was recorded."), words: field11(T36, "Why not, in words; empty where it was.") })),
       handle: ({ params, body, user }) => guarded4(async () => await service.chats.undoUpgrade(user, params.chat, body.edit))
     })
   ];
 }
-var T35, field11, opt17, WORLD_CHATS_PATH = "/api/v1/worlds/chats", CHAT_UPGRADE_PATH = "/api/v1/chats/:chat/upgrade", worldChat;
+var T36, field11, opt17, WORLD_CHATS_PATH = "/api/v1/worlds/chats", CHAT_UPGRADE_PATH = "/api/v1/chats/:chat/upgrade", worldChat;
 var init_chats_routes = __esm(() => {
   init_app2();
   init_worlds_routes();
-  T35 = shape.text();
+  T36 = shape.text();
   field11 = shape.field;
   opt17 = shape.optional;
   worldChat = shape.named("WorldChat", "A chat that plays one of his worlds: its name, the world and the revision it plays now (a move that waits for its next turn counted), the world's head, and whether it is behind.", shape.object({
-    chat: field11(T35, "The chat's id."),
-    name: field11(T35, "Its name in Lumiverse; its id where Lumiverse gives none."),
-    world: field11(T35, "The world it plays."),
-    worldName: field11(T35, "The world's name."),
-    revision: field11(T35, "The revision it plays now."),
-    head: field11(shape.nullable(T35), "The world's head revision; null where the world is gone from his worlds."),
+    chat: field11(T36, "The chat's id."),
+    name: field11(T36, "Its name in Lumiverse; its id where Lumiverse gives none."),
+    world: field11(T36, "The world it plays."),
+    worldName: field11(T36, "The world's name."),
+    revision: field11(T36, "The revision it plays now."),
+    head: field11(shape.nullable(T36), "The world's head revision; null where the world is gone from his worlds."),
     behind: field11(shape.yesNo(), "The world has a newer revision than the chat plays."),
-    reason: opt17(T35, "Why the chat cannot be moved on.")
+    reason: opt17(T36, "Why the chat cannot be moved on.")
   }));
 });
 
@@ -317612,7 +318243,7 @@ async function mountJobs(at, takes) {
   at.routes.add("worlds", jobsRoutes(home));
   return home;
 }
-var T36, JOB_KIND3;
+var T37, JOB_KIND3;
 var init_area5 = __esm(() => {
   init_app2();
   init_config_read();
@@ -317620,15 +318251,15 @@ var init_area5 = __esm(() => {
   init_lab();
   init_limits4();
   init_routes7();
-  T36 = shape.text();
+  T37 = shape.text();
   JOB_KIND3 = liveKind("build_job", {
     data: shape.named("BuildJobChanged", "A job of Build changed once it is kept: its id, kind, world, status, how far it is, the words it carries, and its result (what it found so far, or at the end).", shape.object({
-      jobId: shape.field(T36, "The job's id."),
-      kind: shape.field(T36, "What the job does."),
-      worldId: shape.field(T36, "The world it works on."),
+      jobId: shape.field(T37, "The job's id."),
+      kind: shape.field(T37, "What the job does."),
+      worldId: shape.field(T37, "The world it works on."),
       status: shape.field(shape.oneOf("running", "done", "failed", "cancelled", "interrupted"), "Where it stands."),
       progress: shape.field(shape.number({ least: 0, most: 1 }), "How far it is, 0 to 1."),
-      message: shape.optional(T36, "What it says."),
+      message: shape.optional(T37, "What it says."),
       result: shape.optional(shape.json(), "What it found.")
     })),
     does: "A job of his changed: the page shows its progress or its result."
@@ -319345,7 +319976,7 @@ class ModelJobs {
     }
   }
 }
-var BUILD_GIVEN = "build:job", BUILD_JOBS_PART = "build-jobs", WORLD_PROPOSE = "world_propose", READS7, ENDED5;
+var BUILD_GIVEN = "build:job", BUILD_JOBS_PART = "build-jobs", WORLD_PROPOSE = "world_propose", READS7, BUILD_JOB_TOOLS, ENDED5;
 var init_model6 = __esm(() => {
   init_guidance();
   init_world2();
@@ -319354,6 +319985,7 @@ var init_model6 = __esm(() => {
   init_words2();
   init_kinds4();
   READS7 = ["world_read", "world_shape", "world_status", "world_history"];
+  BUILD_JOB_TOOLS = [...READS7, WORLD_PROPOSE];
   ENDED5 = ["done", "failed", "cancelled", "off-path", "interrupted"];
 });
 
@@ -320098,7 +320730,7 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
     access: "page",
     group: "lore",
     does,
-    body: shape.object({ version: field12(T37, "The version the page read the book at (`SecrecyBookPlan.version`): a book or move that changed since is refused as a conflict.") }),
+    body: shape.object({ version: field12(T38, "The version the page read the book at (`SecrecyBookPlan.version`): a book or move that changed since is refused as a conflict.") }),
     reply: shape.object({ book: field12(shape.json(), "The book's move as it stands after.") }),
     handle: async ({ params, body, user }) => ({ book: await ops.secrecyStep(user, name, params.book, body.version) })
   });
@@ -320109,7 +320741,7 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       access: "page",
       group: "lore",
       does: "His World Info books a pin may name an entry of, the engine's own left out: those the chat has first, then by name, each with whether a character brought it and when it was made, which tells books of one name apart.",
-      query: { chat: opt18(T37, "The chat whose books come first.") },
+      query: { chat: opt18(T38, "The chat whose books come first.") },
       reply: shape.object({ books: field12(shape.json(), "The books.") }),
       handle: async ({ query, user }) => ({ books: await owner.books(user, query.chat ?? null) })
     }),
@@ -320148,7 +320780,7 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       access: "page",
       group: "lore",
       does: "Every pin of a world's draft (with `world`) or of the revision a chat plays (with `chat`), read now: by character, by place and by step, each with its entry's or book's title, where it comes from and whether it reads.",
-      query: { world: opt18(T37, "A world: its draft's pins."), chat: opt18(T37, "A chat: the pins of the revision it plays.") },
+      query: { world: opt18(T38, "A world: its draft's pins."), chat: opt18(T38, "A chat: the pins of the revision it plays.") },
       reply: shape.object({ pins: field12(shape.json(), "The pins.") }),
       handle: async ({ query, user }) => ({ pins: await owner.pins(user, { ...query.world === undefined ? {} : { world: query.world }, ...query.chat === undefined ? {} : { chat: query.chat } }) })
     }),
@@ -320158,7 +320790,7 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       access: "page",
       group: "lore",
       does: "The lore index of the books a world reads, as its draft names them: the text an index entry holds, each book with how many entries it lists, and the entry written of it, if one is, with whether the index has changed since.",
-      query: { world: field12(T37, "The world.") },
+      query: { world: field12(T38, "The world.") },
       reply: shape.object({ index: field12(shape.json(), "The index.") }),
       handle: async ({ query, user }) => ({ index: await owner.index(user, query.world) })
     }),
@@ -320168,7 +320800,7 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       access: "page",
       group: "lore",
       does: "Writes the world's lore index as an entry, on his press: the entry written before, where it is still at the revision Build left it at (one changed in Lumiverse since is refused as a conflict), else a new entry of the book named.",
-      body: shape.object({ world: field12(T37, "The world."), book: opt18(T37, "The book a new entry goes into.") }),
+      body: shape.object({ world: field12(T38, "The world."), book: opt18(T38, "The book a new entry goes into.") }),
       reply: shape.object({ index: field12(shape.json(), "The index as it stands after.") }),
       handle: async ({ body, user }) => ({ index: await ops.indexWrite(user, body.world, body.book) })
     }),
@@ -320178,8 +320810,8 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       access: "page",
       group: "lore",
       does: "Saves the chat's latest reply, or an excerpt of its messages (found whatever its spacing and case; text it does not hold word for word is saved at its latest reply), as a draft lore entry of the world the chat plays, with the message it came from. The title is its first words; nothing is committed; the same title twice gets a fresh id. A chat that plays no world is refused.",
-      body: shape.object({ text: opt18(T37, "An excerpt of the chat's messages; the latest reply when left out.") }),
-      reply: shape.object({ world: field12(T37, "The world whose draft took the entry."), id: field12(T37, "The entry's id in the world's lore.") }),
+      body: shape.object({ text: opt18(T38, "An excerpt of the chat's messages; the latest reply when left out.") }),
+      reply: shape.object({ world: field12(T38, "The world whose draft took the entry."), id: field12(T38, "The entry's id in the world's lore.") }),
       takesChat: false,
       handle: ({ params, body, user }) => owner.save(user, params.chat, body.text)
     }),
@@ -320206,13 +320838,13 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
     step("restore", "Restore secrecy as it was: every entry in the undo copy goes back as it stood before the move, byte for byte, after what he changed since is kept in the copy.")
   ];
 }
-var T37, field12, opt18, LORE_BOOKS_PATH2 = "/api/v1/build/lore/books", LORE_PINS_PATH = "/api/v1/build/lore/pins", LORE_SAVE_PATH = "/api/v1/chats/:chat/lore/save", LORE_INDEX_PATH2 = "/api/v1/build/lore/index", SECRECY_BOOKS_PATH = "/api/v1/build/secrecy/books", entries5;
+var T38, field12, opt18, LORE_BOOKS_PATH2 = "/api/v1/build/lore/books", LORE_PINS_PATH = "/api/v1/build/lore/pins", LORE_SAVE_PATH = "/api/v1/chats/:chat/lore/save", LORE_INDEX_PATH2 = "/api/v1/build/lore/index", SECRECY_BOOKS_PATH = "/api/v1/build/secrecy/books", entries5;
 var init_routes10 = __esm(() => {
   init_app2();
   init_marks();
   init_owner2();
   init_service5();
-  T37 = shape.text();
+  T38 = shape.text();
   field12 = shape.field;
   opt18 = shape.optional;
   entries5 = shape.named("BookEntries", "A book's entries in its order: each with its title, whether it is switched off, its length, the revision a write must name, LRE's fields, its secret marks and what starts like one that can't be read.", shape.json());
@@ -320232,7 +320864,7 @@ function buildArea(takes) {
     liveKinds: [JOB_KIND3],
     fills: {
       views: async (scope, agent, ref) => models === null ? null : await models.views(scope, agent, ref),
-      jobTools: async (scope) => models === null ? [] : await models.tools(scope),
+      jobTools: { give: async (scope) => models === null ? [] : await models.tools(scope), names: BUILD_JOB_TOOLS },
       assistant: {
         lorebuild: () => {
           if (owner === null)
@@ -320359,21 +320991,21 @@ function loreRoutes2(deps) {
     })
   ];
 }
-var TURN_LORE_PATH = "/api/v1/chats/:chat/turns/:turn/lore", T38, field13, how, activatedRow, turnLoreReply;
+var TURN_LORE_PATH = "/api/v1/chats/:chat/turns/:turn/lore", T39, field13, how, activatedRow, turnLoreReply;
 var init_routes11 = __esm(() => {
   init_app2();
   init_store2();
   init_activated();
   init_lore3();
   init_sources2();
-  T38 = shape.text();
+  T39 = shape.text();
   field13 = shape.field;
   how = shape.named("LoreActivation", "How Lumiverse activated an entry: always on, by one of its keys, by meaning, or still in force from an earlier turn.", shape.oneOf(...HOWS4));
   activatedRow = shape.named("TurnLoreRow", "An entry Lumiverse activated for a turn's prompt: its lore map id, its id and its book's id in Lumiverse, its title, how it activated where the turn's tag says, what RPE's check of the lore on receipt did to it, its size, how it stood against the turn before, and what the turn's lead did with it.", shape.object({
-    id: field13(T38, "The id the Author's lore map gives the entry: `e-` and its number."),
-    entry: field13(T38, "Lumiverse's id of the entry."),
-    book: field13(T38, "Lumiverse's id of its book; empty where the tag does not say."),
-    title: field13(T38, "Its title as Lumiverse gave it."),
+    id: field13(T39, "The id the Author's lore map gives the entry: `e-` and its number."),
+    entry: field13(T39, "Lumiverse's id of the entry."),
+    book: field13(T39, "Lumiverse's id of its book; empty where the tag does not say."),
+    title: field13(T39, "Its title as Lumiverse gave it."),
     how: field13(shape.nullable(how), "How it activated; null where the tag does not say."),
     receipt: field13(shape.nullable(shape.oneOf(...LORE_RECEIPTS)), "Where the extension applied its own verdict on the secrets and RPE checked the lore on receipt: kept out of the prompt, worded otherwise, or its text not found in the prompt (so RPE's verdict was not applied to it); null where the check left it as it was, or nothing was checked."),
     tokens: field13(shape.nullable(shape.whole({ least: 0 })), "The size of its text as the prompt carried it, in tokens as the chat counts them; null where its text was not found in the prompt, or the turn kept no list of what its prompt held."),
@@ -320495,17 +321127,17 @@ function projectionRoutes(projection) {
     })
   ];
 }
-var T39, field14, LORE_PROJECTION_PATH = "/api/v1/chats/:chat/lore/projection", LORE_PROJECTION_REFRESH_PATH = "/api/v1/chats/:chat/lore/projection/refresh", stateReply, refreshedReply;
+var T40, field14, LORE_PROJECTION_PATH = "/api/v1/chats/:chat/lore/projection", LORE_PROJECTION_REFRESH_PATH = "/api/v1/chats/:chat/lore/projection/refresh", stateReply, refreshedReply;
 var init_projection_routes = __esm(() => {
   init_app2();
-  T39 = shape.text();
+  T40 = shape.text();
   field14 = shape.field;
-  stateReply = shape.named("LoreProjectionState", "Whether a chat has the projection book on, and the book RPE made for it where it has.", shape.object({ on: field14(shape.yesNo(), "Whether the chat's setting `lore.projection` has it on."), book: field14(shape.nullable(T39), "Lumiverse's id of the chat's book; null where none is made.") }));
+  stateReply = shape.named("LoreProjectionState", "Whether a chat has the projection book on, and the book RPE made for it where it has.", shape.object({ on: field14(shape.yesNo(), "Whether the chat's setting `lore.projection` has it on."), book: field14(shape.nullable(T40), "Lumiverse's id of the chat's book; null where none is made.") }));
   refreshedReply = shape.named("LoreProjectionRefreshed", "What applying the setting did: the book as it now stands and whether it was rewritten, or, with the setting off, the book that was taken away.", shape.object({
     on: field14(shape.yesNo(), "Whether the chat's setting has it on."),
-    book: field14(shape.nullable(T39), "Lumiverse's id of the chat's book after the press; null where there is none."),
+    book: field14(shape.nullable(T40), "Lumiverse's id of the chat's book after the press; null where there is none."),
     written: field14(shape.yesNo(), "Whether the book was rewritten (false where it already held what the path says)."),
-    removed: field14(shape.nullable(T39), "The book taken away because the setting is off; null where none was.")
+    removed: field14(shape.nullable(T40), "The book taken away because the setting is off; null where none was.")
   }));
 });
 
@@ -320991,123 +321623,123 @@ var init_page2 = __esm(() => {
 });
 
 // src/migrate/shapes.ts
-var T40, N19, field15, nullable16, json10, outcome, difference, summary, rehearsalShown, done, waiting, offRpe, notCarried, migrationFailureReply, folders, migrationReply, ends, rowShown3, migrationRowsReply, chatShown, migrationChatsReply, migrationChatReply, migrationDifferencesReply, itemShown2, migrationItemsReply, migrationTextReply, migrationFileReply, rehearsalBody, rehearsalReply, switchOnBody, switchOnReply, pickBody, pickReply, answerBody2, answerReply2, oldText, oldEngine, carriedTurnReply, carriedTurnsReply;
+var T41, N19, field15, nullable16, json10, outcome, difference, summary, rehearsalShown, done, waiting, offRpe, notCarried, migrationFailureReply, folders, migrationReply, ends, rowShown3, migrationRowsReply, chatShown, migrationChatsReply, migrationChatReply, migrationDifferencesReply, itemShown2, migrationItemsReply, migrationTextReply, migrationFileReply, rehearsalBody, rehearsalReply, switchOnBody, switchOnReply, pickBody, pickReply, answerBody2, answerReply2, oldText, oldEngine, carriedTurnReply, carriedTurnsReply;
 var init_shapes7 = __esm(() => {
   init_app2();
-  T40 = shape.text();
+  T41 = shape.text();
   N19 = shape.number();
   field15 = shape.field;
   nullable16 = shape.nullable;
   json10 = shape.json();
   outcome = shape.named("ChatImportOutcome", "What came of a chat the last run looked at, in the run's own words.", shape.oneOf("imported", "replaced", "played on RPE: left alone", "a chat made from it was played on RPE: left alone", "gone from Lumiverse: removed", "gone from Lumiverse, played on RPE: left alone", "gone from Lumiverse, a chat made from it was played on RPE: left alone", "not imported", "not asked for"));
-  difference = shape.named("FoldDifference", "Where RPE's fold of a chat differs from today's: at a swipe (its message and number) or at the chat's head; the values that differ, by path; and whether today's state there is kept as the turn's start.", shape.object({ at: shape.union(shape.object({ message: T40, swipe: N19 }), shape.literal("head")), turn: shape.turnId(), values: shape.list(T40), kept: shape.yesNo() }));
+  difference = shape.named("FoldDifference", "Where RPE's fold of a chat differs from today's: at a swipe (its message and number) or at the chat's head; the values that differ, by path; and whether today's state there is kept as the turn's start.", shape.object({ at: shape.union(shape.object({ message: T41, swipe: N19 }), shape.literal("head")), turn: shape.turnId(), values: shape.list(T41), kept: shape.yesNo() }));
   summary = shape.named("MigrationSummaryShown", "A migration report in brief: a rehearsal or the real run, when it read today's data, what you said there is no runtime of the previous build for and this user's found all the same (what was found, and what is therefore not carried), why the real run would not start on it (after a real run: what of it did not balance), how much of each part there is to page through, the disk it takes and the backup a real run took.", shape.object({
     mode: shape.oneOf("rehearsal", "real run"),
-    at: T40,
-    disowned: shape.list(T40),
-    refusals: shape.list(T40),
+    at: T41,
+    disowned: shape.list(T41),
+    refusals: shape.list(T41),
     counts: shape.object({ rows: N19, chats: N19, items: N19, notClassified: N19, unreadable: N19, differences: N19, offRpe: N19 }),
     disk: shape.object({ backup: N19, import: N19, total: N19, free: nullable16(N19) }),
-    backup: nullable16(shape.object({ path: T40, bytes: N19, sha256: T40 }))
+    backup: nullable16(shape.object({ path: T41, bytes: N19, sha256: T41 }))
   }));
-  rehearsalShown = shape.named("RehearsalShown", "The rehearsal started from the page, held in memory by the running RPE: none since it started, under way since a time (ms), read (in brief), or failed with why.", shape.union(shape.object({ state: shape.literal("none") }), shape.object({ state: shape.literal("running"), since: N19 }), shape.object({ state: shape.literal("ready"), summary }), shape.object({ state: shape.literal("failed"), why: T40 })));
+  rehearsalShown = shape.named("RehearsalShown", "The rehearsal started from the page, held in memory by the running RPE: none since it started, under way since a time (ms), read (in brief), or failed with why.", shape.union(shape.object({ state: shape.literal("none") }), shape.object({ state: shape.literal("running"), since: N19 }), shape.object({ state: shape.literal("ready"), summary }), shape.object({ state: shape.literal("failed"), why: T41 })));
   done = field15(shape.yesNo(), "Whether it is done: its line is struck.");
-  waiting = shape.named("WaitingOnUser", "One thing waiting on the user, by what it is, each with its press and whether it is done: his GUIDANCE.md, his own agents (with the pins carried for each and the tools it names that no longer exist) and skills, a model choice with no match, a paused chat's question, a staged change, a chat's chips and rollback, the filing, a file no row names, a pin carried for the Author, a text set apart.", shape.union(shape.object({ kind: shape.literal("guidance"), path: T40, done }), shape.object({ kind: shape.literal("agent"), id: T40, path: T40, done, pins: shape.list(T40), deadTools: shape.list(T40) }), shape.object({ kind: shape.literal("skill"), id: T40, path: T40, done }), shape.object({ kind: shape.literal("connection"), where: T40, connection: T40, agent: nullable16(T40), path: nullable16(T40), done }), shape.object({ kind: shape.literal("paused"), chat: T40, questions: N19, answered: nullable16(shape.oneOf("keep", "discard")), done }), shape.object({ kind: shape.literal("staged"), chat: T40, staged: N19, done }), shape.object({ kind: shape.literal("chat"), chat: T40, chips: N19, reviewCards: N19, rollback: shape.yesNo(), done }), shape.object({ kind: shape.literal("filing"), chat: T40, characters: N19, notes: shape.yesNo(), done }), shape.object({ kind: shape.literal("row"), path: T40, done }), shape.object({ kind: shape.literal("pin"), file: T40, role: T40, done }), shape.object({ kind: shape.literal("text"), id: T40, reason: T40, missing: shape.list(T40), path: T40, done })));
+  waiting = shape.named("WaitingOnUser", "One thing waiting on the user, by what it is, each with its press and whether it is done: his GUIDANCE.md, his own agents (with the pins carried for each and the tools it names that no longer exist) and skills, a model choice with no match, a paused chat's question, a staged change, a chat's chips and rollback, the filing, a file no row names, a pin carried for the Author, a text set apart.", shape.union(shape.object({ kind: shape.literal("guidance"), path: T41, done }), shape.object({ kind: shape.literal("agent"), id: T41, path: T41, done, pins: shape.list(T41), deadTools: shape.list(T41) }), shape.object({ kind: shape.literal("skill"), id: T41, path: T41, done }), shape.object({ kind: shape.literal("connection"), where: T41, connection: T41, agent: nullable16(T41), path: nullable16(T41), done }), shape.object({ kind: shape.literal("paused"), chat: T41, questions: N19, answered: nullable16(shape.oneOf("keep", "discard")), done }), shape.object({ kind: shape.literal("staged"), chat: T41, staged: N19, done }), shape.object({ kind: shape.literal("chat"), chat: T41, chips: N19, reviewCards: N19, rollback: shape.yesNo(), done }), shape.object({ kind: shape.literal("filing"), chat: T41, characters: N19, notes: shape.yesNo(), done }), shape.object({ kind: shape.literal("row"), path: T41, done }), shape.object({ kind: shape.literal("pin"), file: T41, role: T41, done }), shape.object({ kind: shape.literal("text"), id: T41, reason: T41, missing: shape.list(T41), path: T41, done })));
   offRpe = shape.named("OffRpeShown", "A chat that was on today and was on none of RPE's connections when the run read it, as it stands now: the connection it is pinned to in Lumiverse (null: none, so it follows the one active for you) and its name; where none, the connection active for you now with its name and whether it is one of RPE's; whether RPE has played it; and whether it is on RPE now (pinned to one of RPE's connections, or pinned to none while the one active for you is one of RPE's). Your step, in Lumiverse: choose one of RPE's connections for it.", shape.object({
-    chat: T40,
-    pinned: nullable16(T40),
-    pinnedName: nullable16(T40),
-    active: nullable16(shape.object({ id: T40, name: nullable16(T40), rpe: shape.yesNo() })),
+    chat: T41,
+    pinned: nullable16(T41),
+    pinnedName: nullable16(T41),
+    active: nullable16(shape.object({ id: T41, name: nullable16(T41), rpe: shape.yesNo() })),
     played: shape.yesNo(),
     done
   }));
-  notCarried = shape.named("NotCarriedShown", "The chats a real run did not carry that hold records of the previous build, while each one's record of why is kept, in the migration's own words (`.prompts/history-migration.md`): the head, with where the records are kept, and each chat by its id, with its line (its name and its character's as Lumiverse's database holds them, its id, and the cause: the stage, the message it stood at, the error's own words) and what of it RPE holds and what it does not, and what to do, and the file of its record (null where he removed it); and the chats the last real run carried that an earlier run could not, each with its line.", shape.object({ head: T40, chats: shape.list(shape.object({ chat: T40, line: T40, lines: shape.list(T40), record: nullable16(T40) })), carried: shape.list(shape.object({ chat: T40, line: T40 })) }));
+  notCarried = shape.named("NotCarriedShown", "The chats a real run did not carry that hold records of the previous build, while each one's record of why is kept, in the migration's own words (`.prompts/history-migration.md`): the head, with where the records are kept, and each chat by its id, with its line (its name and its character's as Lumiverse's database holds them, its id, and the cause: the stage, the message it stood at, the error's own words) and what of it RPE holds and what it does not, and what to do, and the file of its record (null where he removed it); and the chats the last real run carried that an earlier run could not, each with its line.", shape.object({ head: T41, chats: shape.list(shape.object({ chat: T41, line: T41, lines: shape.list(T41), record: nullable16(T41) })), carried: shape.list(shape.object({ chat: T41, line: T41 })) }));
   migrationFailureReply = shape.named("MigrationFailureReply", "One chat's record of why a run could not carry it, as RPE's data folder keeps it, and the file it is in: when that run read the previous build's data, the stage, the error's own name, message and stack, the world and revision, the message it stood at (its id, its place in the chat, the swipe), the record of the ledger that broke by its place, its kind and its shape alone (never its content), and where that record is in the previous build's files.", shape.object({
-    path: T40,
+    path: T41,
     failure: shape.object({
-      chat: T40,
-      at: T40,
+      chat: T41,
+      at: T41,
       stage: shape.oneOf("read", "fold", "store", "check"),
-      error: shape.object({ name: T40, message: T40, stack: nullable16(T40) }),
-      world: nullable16(shape.object({ id: T40, revision: T40 })),
-      message: nullable16(shape.object({ id: T40, number: N19, swipe: N19 })),
-      record: nullable16(shape.object({ place: T40, kind: T40, shape: json10 })),
-      file: nullable16(shape.object({ store: shape.oneOf("lumiverse-database", "user-storage", "runtime-copy"), path: T40, row: nullable16(T40), at: T40, inside: nullable16(T40) }))
+      error: shape.object({ name: T41, message: T41, stack: nullable16(T41) }),
+      world: nullable16(shape.object({ id: T41, revision: T41 })),
+      message: nullable16(shape.object({ id: T41, number: N19, swipe: N19 })),
+      record: nullable16(shape.object({ place: T41, kind: T41, shape: json10 })),
+      file: nullable16(shape.object({ store: shape.oneOf("lumiverse-database", "user-storage", "runtime-copy"), path: T41, row: nullable16(T41), at: T41, inside: nullable16(T41) }))
     })
   }));
-  folders = shape.object({ configDir: T40, dataDir: T40 });
+  folders = shape.object({ configDir: T41, dataDir: T41 });
   migrationReply = shape.named("MigrationReply", "The Migration page's summary: the last real run and the page's rehearsal in brief; the folders a rehearsal reads; the backup with its checksum and whether it is still there; what is waiting on the user; the swap's steps; going back's steps with the permissions the previous build asks for; and what today's build put in Lumiverse. Before any run as after.", shape.object({
     run: field15(nullable16(summary), "Null before any real run."),
     rehearsal: rehearsalShown,
-    sources: field15(shape.object({ lumiverse: nullable16(T40), runtime: nullable16(folders) }), "The folders a rehearsal from the page reads: the last run's, else Lumiverse's database's folder as RPE's config names it and today's runtime's own."),
-    backup: field15(nullable16(shape.object({ path: T40, bytes: N19, sha256: T40, present: field15(shape.yesNo(), "Whether a file of that size is still there.") })), "The backup the last run took before it wrote anything."),
+    sources: field15(shape.object({ lumiverse: nullable16(T41), runtime: nullable16(folders) }), "The folders a rehearsal from the page reads: the last run's, else Lumiverse's database's folder as RPE's config names it and today's runtime's own."),
+    backup: field15(nullable16(shape.object({ path: T41, bytes: N19, sha256: T41, present: field15(shape.yesNo(), "Whether a file of that size is still there.") })), "The backup the last run took before it wrote anything."),
     notCarried: field15(nullable16(notCarried), "The chats a real run did not carry that hold records of the previous build, at the top of the page while each one's record of why is kept, and the chats the last real run carried that an earlier one could not; null where there is neither."),
     offRpe: field15(shape.list(offRpe), "The chats still off RPE: a group of its own at the head of the page."),
     waiting: field15(shape.list(waiting), "In the order the plan lists it: GUIDANCE.md first."),
-    given: field15(shape.list(shape.object({ path: T40, fate: shape.oneOf("archived", "attached"), line: T40 })), "The rows he has given (`migration.rows`)."),
-    swap: shape.list(T40),
-    goingBack: shape.object({ steps: shape.list(T40), permissions: shape.list(T40) }),
+    given: field15(shape.list(shape.object({ path: T41, fate: shape.oneOf("archived", "attached"), line: T41 })), "The rows he has given (`migration.rows`)."),
+    swap: shape.list(T41),
+    goingBack: shape.object({ steps: shape.list(T41), permissions: shape.list(T41) }),
     lumiverse: field15(nullable16(json10), "What today's build put in Lumiverse, left as it is until the user says they will not go back.")
   }));
   ends = shape.object({ found: N19, carried: N19, attached: N19, archived: N19, backup: N19 });
   rowShown3 = shape.named("MigrationRowShown", "A row of the plan's table as a report counts it: what it holds, how it is found, its things' ends (found, carried, attached, archived, kept in the backup only), those with no place and why, their bytes and digest, what it counts inside other rows' things (a document the migration kept as JSON), and after a real run where its things now are.", shape.object({
-    row: T40,
-    what: T40,
+    row: T41,
+    what: T41,
     found: shape.oneOf("own", "inside", "not read"),
-    why: shape.optional(T40),
+    why: shape.optional(T41),
     count: ends,
-    stranded: nullable16(shape.object({ count: N19, why: shape.list(T40) })),
+    stranded: nullable16(shape.object({ count: N19, why: shape.list(T41) })),
     bytes: N19,
-    digest: T40,
+    digest: T41,
     inside: nullable16(json10),
-    landed: nullable16(T40)
+    landed: nullable16(T41)
   }));
   migrationRowsReply = shape.named("MigrationRowsReply", "A page of a report's rows, in the plan's order.", shape.page(rowShown3));
   chatShown = shape.named("MigrationChatShown", "One chat of a report: its name in Lumiverse (null where Lumiverse's database can't be read), what today's readers found of it, what the real run did with it and why, its own turns imported, the messages it shares with the chat it was made from, its check (matched at the head and at how many swipes, where its swipes were placed, how many differences), and, where the report found it off RPE, where it stands now (the same read as the list at the head of the page; null where the report did not find it off RPE).", shape.object({
-    chat: T40,
-    name: nullable16(T40),
+    chat: T41,
+    name: nullable16(T41),
     engine: nullable16(shape.oneOf("classic", "agents", "harness")),
     turns: N19,
     replies: N19,
     journal: nullable16(shape.oneOf("read", "none", "unreadable", "malformed", "from another run of this chat", "not opened")),
     waiting: nullable16(shape.object({ questions: N19, staged: N19, chips: N19, reviewCards: N19, rollback: shape.yesNo() })),
     outcome: nullable16(outcome),
-    why: nullable16(T40),
+    why: nullable16(T41),
     imported: N19,
-    shares: nullable16(shape.object({ chat: T40, messages: N19 })),
+    shares: nullable16(shape.object({ chat: T41, messages: N19 })),
     check: nullable16(shape.object({ matched: shape.object({ head: shape.yesNo(), swipes: N19, of: N19 }), placed: shape.object({ own: N19, shown: N19, lost: N19 }), differences: N19 })),
     offRpe: nullable16(offRpe)
   }));
   migrationChatsReply = shape.named("MigrationChatsReply", "A page of a report's chats, in the order the report holds them.", shape.page(chatShown));
   migrationChatReply = shape.named("MigrationChatReply", "One chat of a report in full: as listed, what today's readers found of it (a document the migration kept as JSON), and what the last real run that imported it carried of it.", shape.object({ chat: chatShown, read: nullable16(json10), carried: nullable16(json10) }));
   migrationDifferencesReply = shape.named("MigrationDifferencesReply", "A page of where a chat's state differed from today's fold, in the order the run checked it.", shape.page(difference));
-  itemShown2 = shape.named("MigrationItemShown", "One thing a report found: where it is, its path, its size and SHA-256, its row and fate (null: found, not classified), and the report's note on it.", shape.object({ where: shape.oneOf("user storage", "extension storage", "runtime", "Lumiverse database"), path: T40, bytes: N19, sha256: T40, row: nullable16(T40), fate: nullable16(shape.oneOf("carried", "attached", "archived")), note: shape.optional(T40) }));
+  itemShown2 = shape.named("MigrationItemShown", "One thing a report found: where it is, its path, its size and SHA-256, its row and fate (null: found, not classified), and the report's note on it.", shape.object({ where: shape.oneOf("user storage", "extension storage", "runtime", "Lumiverse database"), path: T41, bytes: N19, sha256: T41, row: nullable16(T41), fate: nullable16(shape.oneOf("carried", "attached", "archived")), note: shape.optional(T41) }));
   migrationItemsReply = shape.named("MigrationItemsReply", "A page of the things a report found, in the order it found them.", shape.page(itemShown2));
-  migrationTextReply = shape.named("MigrationTextReply", "A report's printed text, as the rehearsal or the run printed it.", shape.object({ text: T40 }));
-  migrationFileReply = shape.named("MigrationFileReply", "A report whole, to be saved as a file: the name to save it under, the report (a document the migration made, as JSON: counts, paths and checksums, never content) and its printed text.", shape.object({ name: T40, report: json10, text: T40 }));
-  rehearsalBody = shape.named("RehearsalAsk", "Where a rehearsal from the page reads today's data: Lumiverse's data folder (the one holding lumiverse.db), and today's runtime's two folders, or none where the server runs no runtime of today's build. Left out: the folders the page's summary gives.", shape.object({ lumiverse: shape.optional(T40), runtime: shape.optional(nullable16(folders)) }));
+  migrationTextReply = shape.named("MigrationTextReply", "A report's printed text, as the rehearsal or the run printed it.", shape.object({ text: T41 }));
+  migrationFileReply = shape.named("MigrationFileReply", "A report whole, to be saved as a file: the name to save it under, the report (a document the migration made, as JSON: counts, paths and checksums, never content) and its printed text.", shape.object({ name: T41, report: json10, text: T41 }));
+  rehearsalBody = shape.named("RehearsalAsk", "Where a rehearsal from the page reads today's data: Lumiverse's data folder (the one holding lumiverse.db), and today's runtime's two folders, or none where the server runs no runtime of today's build. Left out: the folders the page's summary gives.", shape.object({ lumiverse: shape.optional(T41), runtime: shape.optional(nullable16(folders)) }));
   rehearsalReply = shape.named("RehearsalReply", "The rehearsal started from the page, once read: its report in brief, which the page then reads a page at a time.", shape.object({ summary }));
-  switchOnBody = shape.named("SwitchOnAsk", "One of his attached files to switch on: GUIDANCE.md, an agent or a skill under `imported/`, by its path below the user's level.", shape.object({ path: T40 }));
-  switchOnReply = shape.named("SwitchedOnShown", "What the press did: switched the file on where its kind is read (`to`, the path written), or left it off because a file of that name is in force there (`inForce`: its level and text, beside the attached file's text), for him to choose.", shape.union(shape.object({ switched: shape.literal(true), from: T40, to: T40 }), shape.object({ switched: shape.literal(false), from: T40, to: T40, inForce: shape.object({ level: shape.oneOf("global", "shipped"), text: T40 }), attached: T40 })));
-  pickBody = shape.named("ConnectionPick", "One of RPE's connections, by its id, picked for the work one of his own agents does, where today's choice named a connection that lives in Lumiverse.", shape.object({ agent: T40, connection: T40 }));
-  pickReply = shape.named("ConnectionPicked", "Each of the agent's files whose `model:` now names the connection picked: the attached one, and the one in force where it is switched on.", shape.object({ written: shape.list(T40) }));
-  answerBody2 = shape.named("PausedAnswerAsk", "His answer to the question today's build left the chat paused on: keep or discard; `message`, the edited message it names (the first where left out).", shape.object({ choice: shape.oneOf("keep", "discard"), message: shape.optional(T40) }));
-  answerReply2 = shape.named("PausedAnswered", "What his answer did: the answer kept; whether today's build holds it for a reply still under way in the chat (it lands at the run after that reply's window closes, as today's build lands it); each imported turn that took the held changes today's fold now applies there, with how many; and, per chat through them, what of the later turns no longer applies and the stretch its next briefing names.", shape.object({ answer: shape.object({ chat: T40, message: T40, choice: shape.oneOf("keep", "discard"), at: N19 }), held: shape.yesNo(), turns: shape.list(shape.object({ turn: shape.turnId(), changes: N19 })), landed: json10 }));
-  oldText = shape.named("CarriedText", "One text an old engine's record of a reply names, kept word for word beside its turn: the part of the record that names it, where it was in today's user storage, and its words (null where today's clean-up had removed it).", shape.object({ part: T40, path: T40, text: nullable16(T40) }));
+  switchOnBody = shape.named("SwitchOnAsk", "One of his attached files to switch on: GUIDANCE.md, an agent or a skill under `imported/`, by its path below the user's level.", shape.object({ path: T41 }));
+  switchOnReply = shape.named("SwitchedOnShown", "What the press did: switched the file on where its kind is read (`to`, the path written), or left it off because a file of that name is in force there (`inForce`: its level and text, beside the attached file's text), for him to choose.", shape.union(shape.object({ switched: shape.literal(true), from: T41, to: T41 }), shape.object({ switched: shape.literal(false), from: T41, to: T41, inForce: shape.object({ level: shape.oneOf("global", "shipped"), text: T41 }), attached: T41 })));
+  pickBody = shape.named("ConnectionPick", "One of RPE's connections, by its id, picked for the work one of his own agents does, where today's choice named a connection that lives in Lumiverse.", shape.object({ agent: T41, connection: T41 }));
+  pickReply = shape.named("ConnectionPicked", "Each of the agent's files whose `model:` now names the connection picked: the attached one, and the one in force where it is switched on.", shape.object({ written: shape.list(T41) }));
+  answerBody2 = shape.named("PausedAnswerAsk", "His answer to the question today's build left the chat paused on: keep or discard; `message`, the edited message it names (the first where left out).", shape.object({ choice: shape.oneOf("keep", "discard"), message: shape.optional(T41) }));
+  answerReply2 = shape.named("PausedAnswered", "What his answer did: the answer kept; whether today's build holds it for a reply still under way in the chat (it lands at the run after that reply's window closes, as today's build lands it); each imported turn that took the held changes today's fold now applies there, with how many; and, per chat through them, what of the later turns no longer applies and the stretch its next briefing names.", shape.object({ answer: shape.object({ chat: T41, message: T41, choice: shape.oneOf("keep", "discard"), at: N19 }), held: shape.yesNo(), turns: shape.list(shape.object({ turn: shape.turnId(), changes: N19 })), landed: json10 }));
+  oldText = shape.named("CarriedText", "One text an old engine's record of a reply names, kept word for word beside its turn: the part of the record that names it, where it was in today's user storage, and its words (null where today's clean-up had removed it).", shape.object({ part: T41, path: T41, text: nullable16(T41) }));
   oldEngine = shape.oneOf("classic", "agents", "harness");
   carriedTurnReply = shape.named("CarriedTurnReply", "What an old engine recorded on a reply the migration carried, for the reply's Turn page: the engine that played the chat, each part of the record by name, every text it names, why the reply stood with no turn played, and each line where it says something against its turn.", shape.object({
     turn: shape.turnId(),
-    chat: T40,
-    message: T40,
+    chat: T41,
+    message: T41,
     swipe: N19,
     engine: field15(nullable16(oldEngine), "The engine that played the chat as today's build had it; null where it was not read."),
-    fields: field15(shape.list(shape.object({ name: T40, value: json10 })), "The record's parts that hold what an old engine recorded (session, agents, memoryNext, finalEdits, finalParts, prompts, diag, harness), by name, as they were."),
+    fields: field15(shape.list(shape.object({ name: T41, value: json10 })), "The record's parts that hold what an old engine recorded (session, agents, memoryNext, finalEdits, finalParts, prompts, diag, harness), by name, as they were."),
     texts: shape.list(oldText),
-    unplayed: field15(nullable16(T40), "Why the reply stood with no turn played (stopped, failed, restarted); null where a turn was played."),
-    departures: field15(shape.list(T40), "Each line where the reply says something against what its turn decided.")
+    unplayed: field15(nullable16(T41), "Why the reply stood with no turn played (stopped, failed, restarted); null where a turn was played."),
+    departures: field15(shape.list(T41), "Each line where the reply says something against what its turn decided.")
   }));
   carriedTurnsReply = shape.named("CarriedTurnsReply", "A page of a migrated chat's carried turns, in the order the run imported them: each tied to its message and swipe, with the engine that played it, why it stood unplayed, how many departures and texts it holds. `more` says whether turns follow.", shape.object({
-    turns: shape.list(shape.object({ turn: shape.turnId(), message: T40, swipe: N19, engine: nullable16(oldEngine), unplayed: nullable16(T40), departures: N19, texts: N19 })),
+    turns: shape.list(shape.object({ turn: shape.turnId(), message: T41, swipe: N19, engine: nullable16(oldEngine), unplayed: nullable16(T41), departures: N19, texts: N19 })),
     total: N19,
     more: shape.yesNo()
   }));
@@ -321699,580 +322331,39 @@ function goingBackArea(takes) {
     }
   };
 }
-var isEngineBook = (book) => book.metadata.lumi_rp_engine === true, T41, N20, field16, nullable17, engineBook, goingBackReply, wordBody, wordReply, removedReply;
+var isEngineBook = (book) => book.metadata.lumi_rp_engine === true, T42, N20, field16, nullable17, engineBook, goingBackReply, wordBody, wordReply, removedReply;
 var init_engine_book = __esm(() => {
   init_app2();
   init_going_back();
   init_routes12();
   init_tables3();
-  T41 = shape.text();
+  T42 = shape.text();
   N20 = shape.whole({ least: 0 });
   field16 = shape.field;
   nullable17 = shape.nullable;
   engineBook = shape.named("EngineBookShown", "A book today's build made for its worlds, as the press beside it would remove it: its entries, and every chat it is attached to, by name.", shape.object({
-    book: T41,
-    name: T41,
+    book: T42,
+    name: T42,
     entries: field16(N20, "How many entries the book holds, all removed with it."),
-    chats: field16(shape.list(shape.object({ chat: T41, name: T41 })), "The chats it is attached to: the press takes it out of each, and changes nothing else of them.")
+    chats: field16(shape.list(shape.object({ chat: T42, name: T42 })), "The chats it is attached to: the press takes it out of each, and changes nothing else of them.")
   }));
   goingBackReply = shape.named("GoingBackShown", "Going back as it stands, and his word: the steps with the configured branch and what the swap recorded, the permissions by name, what today's build put in Lumiverse, and, only once he has said he will not go back, each engine book with a press.", shape.object({
-    branch: field16(T41, "The branch the previous build is kept on (`migration.previousBranch`)."),
-    steps: field16(shape.list(T41), "The steps of going back, as rpe down prints them."),
-    permissions: field16(shape.list(T41), "The permissions the previous build asks for, by name."),
-    said: field16(nullable17(T41), "When he said he will not go back; null where he has not."),
+    branch: field16(T42, "The branch the previous build is kept on (`migration.previousBranch`)."),
+    steps: field16(shape.list(T42), "The steps of going back, as rpe down prints them."),
+    permissions: field16(shape.list(T42), "The permissions the previous build asks for, by name."),
+    said: field16(nullable17(T42), "When he said he will not go back; null where he has not."),
     lumiverse: field16(nullable17(shape.json()), "What today's build put in Lumiverse, counted, as the last real run found it; null before any run."),
     books: field16(nullable17(shape.list(engineBook)), "The engine books in Lumiverse now, each with a press: null until he has said he will not go back."),
-    booksWhy: field16(nullable17(T41), "Why no engine book is listed where he has said it: RPE is not set up for a Lumiverse, or Lumiverse could not be read.")
+    booksWhy: field16(nullable17(T42), "Why no engine book is listed where he has said it: RPE is not set up for a Lumiverse, or Lumiverse could not be read.")
   }));
   wordBody = shape.named("NoGoingBackAsk", "His word that he will not go back, confirmed.", shape.object({ sure: field16(shape.yesNo(), "true: he confirmed he will not go back; kept once, and the first time stands.") }));
-  wordReply = shape.named("NoGoingBackSaid", "When he said he will not go back.", shape.object({ said: T41 }));
+  wordReply = shape.named("NoGoingBackSaid", "When he said he will not go back.", shape.object({ said: T42 }));
   removedReply = shape.named("EngineBookRemoved", "What the press removed: the book, the chats it was taken out of, whether the book itself was deleted, and what could not be done.", shape.object({
-    book: T41,
-    detached: field16(shape.list(T41), "The chats the book was taken out of."),
+    book: T42,
+    detached: field16(shape.list(T42), "The chats the book was taken out of."),
     removed: field16(shape.yesNo(), "The book was deleted; false where Lumiverse had it no longer, or the removal stopped."),
-    failed: field16(nullable17(T41), "Why the removal stopped part way, in Lumiverse's words; null where it went through.")
+    failed: field16(nullable17(T42), "Why the removal stopped part way, in Lumiverse's words; null where it went through.")
   }));
-});
-
-// src/engine/gm-view.ts
-function fieldOf3(reg, ctx, entity, kind, id, def, stored) {
-  const numeric = def.type === "number" || def.type === "money" || def.type === "duration";
-  const derived = def.derived !== undefined;
-  const read = derived ? scopeEnv({ reg, ctx, bindings: { self: entity } }).lookup(["self", id]) : undefined;
-  const prog = levelProgression(reg, ctx.world, kind, id);
-  return {
-    id,
-    label: def.label ?? id.replace(/_/g, " "),
-    type: def.type,
-    value: derived ? read ?? null : stored ?? def.default ?? null,
-    ...def.values ? { values: def.values } : {},
-    ...numeric ? fieldBounds(reg, ctx, entity, def) : {},
-    ...def.ref ? { ref: def.ref } : {},
-    ...derived ? { derived: true } : {},
-    ...def.locked ? { locked: true } : {},
-    ...prog ? { follows: fieldDef(reg, ctx.world, kind, prog.xpField)?.label ?? prog.xpField.replace(/_/g, " ") } : {}
-  };
-}
-function entityOf2(reg, ctx, id) {
-  const { world, state } = ctx;
-  const e = own2(state.entities, id);
-  if (!e)
-    return null;
-  const defs = kindFields(reg, world, e.kind);
-  const fields = Object.entries(defs).map(([field, def]) => fieldOf3(reg, ctx, id, e.kind, field, def, own2(e.fields, field)));
-  for (const [field, value] of Object.entries(e.fields)) {
-    if (field === GONE_FIELD || hasOwn(ENGINE_FIELDS, field) || own2(defs, field))
-      continue;
-    fields.push({ id: field, label: field.replace(/_/g, " "), type: typeof value === "number" ? "number" : typeof value === "boolean" ? "bool" : Array.isArray(value) ? "list" : "text", value, extra: true });
-  }
-  const regard = optionalQuery(ctx, "regard");
-  const life = lifeStateOf(world, lifeOf(state, id));
-  const awareness = lifeAwareness(reg, world, state, id);
-  const named = (ids) => ids.map((p) => ({ id: p, name: own2(state.entities, p)?.name ?? p }));
-  const containment = optionalQuery(ctx, "gear.containment")?.(ctx, id);
-  return {
-    id,
-    name: e.name,
-    kind: e.kind,
-    tier: e.tier,
-    agent: e.agent,
-    pov: id === world.pov,
-    person: kindIs(reg, world, e.kind, "person"),
-    gone: isGone(state, id),
-    spawned: !own2(world.entities, id),
-    ...isDiscoverable(world, state, id) ? { visibility: "discoverable", found: knows(state, world.pov, id) } : { visibility: entityVisibility(world, state, id) },
-    place: placeOfEntity(state, id),
-    holder: e.relations.find((r) => r.type === "in")?.to ?? null,
-    ...containment?.holds ? { holds: containment.holds } : {},
-    ...containment && containment.goes !== "any" ? { goes: containment.goes } : {},
-    claimed: e.fields.claimed === true,
-    ...own2(state.accounts, id) !== undefined ? { balance: own2(state.accounts, id) } : {},
-    fields,
-    relations: e.relations.map((r) => ({
-      type: r.type,
-      to: r.to,
-      toName: own2(state.entities, r.to)?.name ?? r.to,
-      ...r.fields ? { fields: r.fields } : {},
-      ...r.until !== undefined ? { until: r.until } : {},
-      ...r.type === "regard" && regard && own2(state.entities, r.to) ? { value: Math.round(regard(ctx, id, r.to) * 10) / 10 } : {}
-    })),
-    levels: DOMAINS.map((domain) => ({ domain, level: ctx.levelOf(id, domain), override: e.levels[domain] ?? null })),
-    class: Object.fromEntries(Object.keys(world.classifications).flatMap((facet) => {
-      const values = classValues(world, state, id, facet);
-      return values.length > 0 ? [[facet, [...values]]] : [];
-    })),
-    tags: [...tagsOf(world, state, id)],
-    sheet: buildEntitySheet(ctx, id),
-    life: { state: lifeOf(state, id), label: life.label, acts: life.acts, everyone: awareness.everyone, aware: named(awareness.aware), unaware: named(awareness.unaware) }
-  };
-}
-function rosterOf(reg, ctx, id) {
-  const { world, state } = ctx;
-  const e = own2(state.entities, id);
-  if (!e)
-    return null;
-  const now = lifeOf(state, id);
-  const life = lifeStateOf(world, now);
-  const containment = optionalQuery(ctx, "gear.containment")?.(ctx, id);
-  const discoverable = isDiscoverable(world, state, id);
-  const visibility = discoverable ? "discoverable" : entityVisibility(world, state, id);
-  const holder = e.relations.find((r) => r.type === "in")?.to ?? null;
-  const tags = [...tagsOf(world, state, id)];
-  return {
-    id,
-    name: e.name,
-    kind: e.kind,
-    tier: e.tier,
-    place: placeOfEntity(state, id),
-    ...holder !== null ? { holder } : {},
-    ...visibility !== "public" ? { visibility } : {},
-    ...discoverable ? { found: knows(state, world.pov, id) } : {},
-    ...now !== "alive" ? { life: { state: now, label: life.label, acts: life.acts } } : {},
-    ...containment?.holds ? { holds: containment.holds } : {},
-    ...containment && containment.goes !== "any" ? { goes: containment.goes } : {},
-    ...tags.length > 0 ? { tags } : {},
-    ...id === world.pov ? { pov: true } : {},
-    ...kindIs(reg, world, e.kind, "person") ? { person: true } : {},
-    ...e.agent ? { agent: true } : {},
-    ...isGone(state, id) ? { gone: true } : {},
-    ...!own2(world.entities, id) ? { spawned: true } : {},
-    ...e.fields.claimed === true ? { claimed: true } : {}
-  };
-}
-function picked(reg, ctx, pick) {
-  const ids = pick.ids ? [...new Set(pick.ids)].filter((id) => own2(ctx.state.entities, id)) : Object.keys(ctx.state.entities).sort();
-  const kind = pick.kind;
-  return kind === undefined ? ids : ids.filter((id) => kindIs(reg, ctx.world, own2(ctx.state.entities, id)?.kind ?? "", kind));
-}
-function buildGmWorldPart(reg, world, state, part, pick = {}) {
-  return WORLD_PARTS2[part](reg, reg.context(world, state), pick);
-}
-function buildGmRoster(reg, world, state, pick = {}) {
-  const ctx = reg.context(world, state);
-  return picked(reg, ctx, pick).flatMap((id) => rosterOf(reg, ctx, id) ?? []);
-}
-function gmWorldPartCount(reg, world, state, part) {
-  const ctx = reg.context(world, state);
-  switch (part) {
-    case "entities":
-      return Object.keys(ctx.state.entities).length;
-    case "kinds":
-      return new Set([...[...reg.kinds.values()].map((k) => k.id), ...Object.values(world.kinds).map((k) => k.id)]).size;
-    case "tiers":
-      return tiersInOrder(world).length;
-    case "lifeStates":
-      return lifeStatesOf(world).length;
-    case "domains":
-      return DOMAINS.length;
-    case "places":
-      return Object.keys(ctx.world.places).length;
-    case "tracks":
-      return Object.keys(ctx.world.tracks).length;
-    case "classifications":
-      return Object.keys(ctx.world.classifications).length;
-    case "relationTypes":
-      return new Set([...[...reg.relations.values()].map((d) => d.id), ...Object.values(world.relations).map((d) => d.id), ...BUILTIN_RELATIONS]).size;
-    default: {
-      const value = WORLD_PARTS2[part](reg, ctx, {});
-      return Array.isArray(value) ? value.length : value === null ? 0 : 1;
-    }
-  }
-}
-var WORLD_PARTS2;
-var init_gm_view = __esm(() => {
-  init_json();
-  init_lore();
-  init_ids();
-  init_tiers();
-  init_world();
-  init_finance();
-  init_effects();
-  init_pack_kit();
-  init_life();
-  init_ruleset();
-  init_scope();
-  init_selector();
-  init_visibility();
-  WORLD_PARTS2 = {
-    entities: (reg, ctx, pick) => picked(reg, ctx, pick).flatMap((e) => entityOf2(reg, ctx, e) ?? []),
-    kinds: (reg, { world }) => {
-      const kinds = new Map;
-      for (const k of reg.kinds.values())
-        kinds.set(k.id, { label: k.label, extends: k.extends ?? null });
-      for (const k of Object.values(world.kinds))
-        kinds.set(k.id, { label: k.label, extends: kindParent(reg, world, k.id) ?? null });
-      return [...kinds].map(([id, k]) => ({ id, label: k.label, extends: k.extends })).sort((a, b) => a.label.localeCompare(b.label));
-    },
-    tiers: (_reg, { world }) => tiersInOrder(world).map(([id, t]) => ({ id, label: t.label })),
-    lifeStates: (_reg, { world }) => lifeStatesOf(world).map(([id, def]) => ({ id, label: def.label, acts: def.acts })),
-    domains: (reg) => DOMAINS.map((id) => ({ id, label: reg.packs.find((p) => p.domain === id)?.label ?? id })),
-    classifications: (_reg, { world }) => world.classifications,
-    places: (_reg, ctx) => {
-      const entry = optionalQuery(ctx, "orgs.place_entry");
-      return Object.values(ctx.world.places).map((p) => ({ id: p.id, name: p.name, visibility: p.visibility ?? "public", parent: p.parent ?? null, pins: own2(lorePinsOf(ctx.world).places, p.id)?.length ?? 0, ...entry ? { entry: entry(ctx, p.id) } : {} }));
-    },
-    tracks: (_reg, { world, state }) => Object.values(world.tracks).map((t) => ({
-      id: t.id,
-      label: t.label,
-      kind: t.kind,
-      visibility: t.visibility,
-      owner: t.owner === GM_OWNER ? GM_OWNER_NAME : t.owner ? own2(state.entities, t.owner)?.name ?? t.owner : null,
-      stage: own2(state.tracks, t.id)?.stage ?? t.start,
-      stages: Object.entries(t.stages).map(([id, s]) => ({ id, label: s.label, ...s.truth ? { truth: s.truth } : {} }))
-    })),
-    relationTypes: (reg, { world }) => {
-      const relationTypes = new Map;
-      for (const def of [...reg.relations.values(), ...Object.values(world.relations)]) {
-        relationTypes.set(def.id, { id: def.id, label: def.label, from: def.from, to: def.to, fields: Object.entries(isRecord(def.fields) ? def.fields : {}).map(([id, f]) => ({ id, label: f.label ?? id.replace(/_/g, " "), type: f.type, ...f.min !== undefined ? { min: f.min } : {}, ...f.max !== undefined ? { max: f.max } : {}, ...f.values ? { values: f.values } : {} })) });
-      }
-      for (const id of BUILTIN_RELATIONS)
-        if (!relationTypes.has(id))
-          relationTypes.set(id, { id, label: id.replace(/_/g, " "), from: "*", to: "*", fields: [] });
-      return [...relationTypes.values()].sort((a, b) => a.label.localeCompare(b.label));
-    },
-    money: (reg, ctx, pick) => {
-      if (pick.ids === undefined) {
-        const all = optionalQuery(ctx, "economy.people_money")?.(ctx) ?? [];
-        const kind = pick.kind;
-        return kind === undefined ? all : all.filter((m) => kindIs(reg, ctx.world, own2(ctx.state.entities, m.party)?.kind ?? "", kind));
-      }
-      const finance = optionalQuery(ctx, "economy.finance");
-      if (!finance)
-        return [];
-      return picked(reg, ctx, pick).flatMap((id) => {
-        const e = own2(ctx.state.entities, id);
-        return e && PARTY_KINDS.some((k) => kindIs(reg, ctx.world, e.kind, k)) ? [finance(ctx, id, false)] : [];
-      });
-    },
-    orgs: (_reg, ctx, pick) => optionalQuery(ctx, "orgs.gm")?.(ctx, pick.ids) ?? [],
-    encounter: (_reg, ctx) => optionalQuery(ctx, "combat.gm")?.(ctx) ?? null,
-    routineRoles: (_reg, ctx) => optionalQuery(ctx, "castlife.chat_roles")?.(ctx) ?? []
-  };
-});
-
-// src/play/gm-read.ts
-function pathEventsAtHead(s, chat) {
-  const head = headTurn(s, chat);
-  const out = head === null ? [] : pathEventsBefore(s, head);
-  const seen = new Set(out.map((e) => e.unit));
-  const turn = out.reduce((n, e) => Math.max(n, e.turn), 0) + 1;
-  const missed = new Set(s.headState(chat).notApplied.map((n) => n.change));
-  const put = (origin, id, op, value, applied) => {
-    const event = applied && !missed.has(id) && !seen.has(`change:${id}`) ? eventOf(op, value) : null;
-    if (event !== null)
-      out.push({ turn, origin, unit: `change:${id}`, event });
-  };
-  const row = head === null ? null : s.turn(head);
-  if (head !== null)
-    for (const c of s.changes(head))
-      put(c.job !== null ? "agent" : "turn", c.id, c.op, c.value, c.applied);
-  for (const c of s.ownerChanges(chat))
-    if (row === null || c.created >= row.created)
-      put("fix", c.id, c.op, c.value, c.applied);
-  return out;
-}
-function editsOf(s, chat, ctx) {
-  const undone = new Set;
-  const edits = new Map;
-  const path = s.path(chat);
-  const last = path.at(-1)?.message ?? "";
-  for (const c of s.ownerChanges(chat)) {
-    if (isRecord(c.cite) && typeof c.cite.undoes === "number")
-      undone.add(c.cite.undoes);
-    const tap = isRecord(c.cite) && typeof c.cite.tap === "string" ? c.cite.tap : null;
-    if (tap === null)
-      continue;
-    const edit = edits.get(tap) ?? { message: last, events: [], markers: [], ids: [] };
-    if (c.op === STORE_OPS.marker && isRecord(c.value))
-      edit.markers.push(c.value);
-    const event = eventOf(c.op, c.value);
-    if (event !== null)
-      edit.events.push(event);
-    edit.ids.push(c.id);
-    edits.set(tap, edit);
-  }
-  return [...edits.entries()].filter(([, e]) => !e.ids.some((id) => undone.has(id)) && (e.events.length > 0 || e.markers.length > 0)).reverse().slice(0, GM_EDITS).map(([tap, e], i) => ({ messageId: e.message, seq: i, lines: [...markerLines(ctx.state, e.markers), ...authorLines(ctx.registry, ctx.world, ctx.state, e.events, 12)], undo: tap }));
-}
-function problemOf(ask, part) {
-  if (part === undefined)
-    return `A part is one of ${[...GM_PARTS, GM_ROSTER].join(", ")} or ${GM_OUTLINE}, not ${JSON.stringify(ask.part)}.`;
-  if (part === GM_OUTLINE)
-    return ask.id !== undefined || ask.ids !== undefined || ask.kind !== undefined ? "The outline is read whole." : null;
-  if (NOT_HERE.includes(part))
-    return "RPE keeps the characters' minds in the cast record: the Cast page shows them.";
-  if (ask.bytes !== undefined)
-    return "Only the outline tells each part's bytes.";
-  if (ask.id !== undefined && !GM_KEYED_PARTS.some((p) => p === part))
-    return `Only ${GM_KEYED_PARTS.join(", ")} take an id; ${part} is read whole.`;
-  if (ask.id !== undefined && (ask.ids !== undefined || ask.kind !== undefined))
-    return "Name one by its id, or several by ids, not both.";
-  if (ask.ids !== undefined && !GM_IDS_PARTS.includes(part))
-    return `Only ${GM_IDS_PARTS.join(", ")} take ids; ${part} is read whole.`;
-  if (ask.ids !== undefined && ask.ids.length > GM_IDS_MAX)
-    return `At most ${GM_IDS_MAX} ids at once.`;
-  if (ask.kind !== undefined && !GM_KIND_PARTS.includes(part))
-    return `Only ${GM_KIND_PARTS.join(", ")} take a kind; ${part} is read whole.`;
-  return null;
-}
-function keyOf12(s, chat) {
-  const row = s.chat(chat);
-  return `${row?.head ?? "~"}\x00${row?.revision ?? ""}\x00${s.ownerChanges(chat).at(-1)?.id ?? 0}`;
-}
-function gmPart(store, user, chat, ask, since) {
-  const s = store.user(user);
-  const part = ask.part === GM_OUTLINE ? GM_OUTLINE : ask.part === GM_ROSTER ? GM_ROSTER : GM_PARTS.find((p) => p === ask.part);
-  const problem = problemOf(ask, part);
-  if (problem !== null || part === undefined)
-    throw new RouteError(400, problem ?? "");
-  const key = keyOf12(s, chat);
-  if (since === key)
-    return { part: ask.part, id: ask.id ?? null, key, same: true };
-  const ctx = chatContext(store, user, chat);
-  const { registry, world, state } = ctx;
-  const chatParts = { edits: () => editsOf(s, chat, ctx), refused: () => [], held: () => [] };
-  const whole = (p) => chatParts[p]?.() ?? (p === GM_ROSTER ? buildGmRoster(registry, world, state) : buildGmWorldPart(registry, world, state, p));
-  const answer = readPass(() => {
-    if (part === GM_OUTLINE) {
-      const outline = [GM_PARTS[0], GM_ROSTER, ...GM_PARTS.slice(1)].filter((p) => !NOT_HERE.includes(p)).map((p) => {
-        const value = p === GM_ROSTER || p === "entities" || chatParts[p] !== undefined ? null : gmWorldPartCount(registry, world, state, p);
-        const count = value ?? (p === GM_ROSTER || p === "entities" ? Object.keys(state.entities).length : whole(p).length);
-        return { part: p, count, ...ask.bytes === true ? { bytes: Buffer.byteLength(JSON.stringify(whole(p)), "utf8") } : {} };
-      });
-      return { part: GM_OUTLINE, id: null, value: outline };
-    }
-    const pick = { ...ask.ids !== undefined ? { ids: ask.ids } : {}, ...ask.kind !== undefined ? { kind: ask.kind } : {} };
-    if (ask.id === undefined) {
-      if (pick.ids === undefined && pick.kind === undefined)
-        return { part, id: null, value: whole(part) };
-      return { part, id: null, value: part === GM_ROSTER ? buildGmRoster(registry, world, state, pick) : buildGmWorldPart(registry, world, state, part, pick) };
-    }
-    const keyed = GM_KEYED_PARTS.find((p) => p === part);
-    if (keyed === undefined)
-      throw new RouteError(400, `Only ${GM_KEYED_PARTS.join(", ")} take an id.`);
-    const id = ask.id;
-    if (keyed === "orgs") {
-      const all = buildGmWorldPart(registry, world, state, "orgs");
-      const named = keyedItem(all, id, (o) => o.page.id, (o) => o.page.name);
-      if (named !== null && "ambiguous" in named)
-        throw new RouteError(400, `${named.ambiguous.length} have the name ${JSON.stringify(id)}: ${named.ambiguous.join(", ")}; name one by its id.`);
-      return named === null ? { part: keyed, id, value: [] } : { part: keyed, id: named.item.page.id, value: [named.item] };
-    }
-    const named = keyedItem(Object.entries(state.entities).map(([e, def]) => ({ id: e, name: def.name })), id, (e) => e.id, (e) => e.name);
-    if (named !== null && "ambiguous" in named)
-      throw new RouteError(400, `${named.ambiguous.length} have the name ${JSON.stringify(id)}: ${named.ambiguous.join(", ")}; name one by its id.`);
-    if (named === null)
-      return { part: keyed, id, value: [] };
-    return { part: keyed, id: named.item.id, value: buildGmWorldPart(registry, world, state, keyed, { ids: [named.item.id] }) };
-  });
-  return { ...answer, key };
-}
-function draftOf2(raw) {
-  if (!isRecord(raw) || !isRecord(raw.entities) || !isRecord(raw.places))
-    throw new RouteError(400, "Send the world's draft with its entities and places.");
-  return raw;
-}
-function gmReads(deps) {
-  const { store } = deps;
-  const read = (user, chat, run) => readPass(() => run(chatContext(store, user, chat)));
-  return {
-    read,
-    async part(user, chat, ask, since) {
-      return await withHistoryLines(deps.texts(user, chat), () => gmPart(store, user, chat, ask, since));
-    },
-    day(user, chat, entity, view, day) {
-      return read(user, chat, (ctx) => {
-        if (view === "gm") {
-          if (!Object.hasOwn(ctx.state.entities, entity))
-            throw new RouteError(404, `Chat ${chat} has no one ${entity}.`);
-          return { gm: routineGmView(ctx, entity, day) };
-        }
-        const player = routinePlayerView(ctx, entity);
-        if (player === null)
-          throw new RouteError(404, `Chat ${chat} has no one ${entity} your character knows.`);
-        return { player };
-      });
-    },
-    changed(user, chat) {
-      return read(user, chat, (ctx) => ({ changed: routineChanges(ctx) }));
-    }
-  };
-}
-function gmRoutes(deps, desk = gmReads(deps)) {
-  const { read } = desk;
-  const things = gmThingsOps(deps);
-  return [
-    route({
-      method: "GET",
-      path: "/api/v1/chats/:chat/gm/parts/:part",
-      access: "page",
-      group: "state",
-      does: "One part of the GM view of the chat at its head (everything, secrets included): one of the view's parts, the roster, or the outline of them all; with `id`, of the entities, money or organizations that one (by id or name), with `ids` those, with `kind` those of the kind. With `since` the key of an answer held: `same` while the head is still there.",
-      query: {
-        id: shape.optional(T42, "One entity, party or organization, by its id or name."),
-        ids: shape.optional(T42, "Several, by their ids, joined by commas."),
-        kind: shape.optional(T42, "Only those of this kind or one extending it."),
-        since: shape.optional(T42, "The key of the answer held."),
-        bytes: shape.optional(T42, "`true`: the outline tells each part's bytes.")
-      },
-      reply: answer6,
-      handle: async ({ user, params, query }) => {
-        const ask = { part: params.part, ...query.id ? { id: query.id } : {}, ...query.ids ? { ids: query.ids.split(",") } : {}, ...query.kind ? { kind: query.kind } : {}, ...query.bytes === "true" ? { bytes: true } : {} };
-        return await desk.part(user, params.chat, ask, query.since || null);
-      }
-    }),
-    route({
-      method: "GET",
-      path: "/api/v1/chats/:chat/gm/things",
-      access: "page",
-      group: "state",
-      does: "GM \u2192 Things' list of the chat at its head: each thing with who has it and where, where the player character is, and why each thing someone has is theirs.",
-      reply: answer6,
-      handle: ({ user, params }) => things.list(user, params.chat)
-    }),
-    route({
-      method: "GET",
-      path: "/api/v1/chats/:chat/gm/things/:entity",
-      access: "page",
-      group: "state",
-      does: "A thing's page as the GM reads it: the page, the pickers, and what the GM's adds (its rest, why it is had, its history in this chat over the path's events, its findings).",
-      reply: answer6,
-      handle: ({ user, params }) => things.thing(user, params.chat, params.entity)
-    }),
-    route({
-      method: "GET",
-      path: "/api/v1/chats/:chat/gm/people/:entity/things",
-      access: "page",
-      group: "state",
-      does: "A person's things as the GM reads them, with the pickers.",
-      reply: answer6,
-      handle: ({ user, params }) => read(user, params.chat, (ctx) => {
-        const person = personThings(ctx, params.entity);
-        if (person === null)
-          throw new RouteError(404, `Chat ${params.chat} has no person ${params.entity}.`);
-        return { person, pick: thingPicks(ctx) };
-      })
-    }),
-    route({
-      method: "GET",
-      path: "/api/v1/chats/:chat/tidy",
-      access: "page",
-      group: "state",
-      does: "Tidy up: what does not add up among the chat's things at its head, every kind, each with its fix or fixes, less those he left as they are, at most `things.maxTidyFindings`; with the switch on or off. Nothing is changed.",
-      reply: answer6,
-      handle: ({ user, params }) => things.tidy(user, params.chat)
-    }),
-    route({
-      method: "POST",
-      path: "/api/v1/chats/:chat/tidy/left",
-      access: "page",
-      group: "state",
-      does: "Leave it, or bring it back: the finding's key put in the chat's `things.tidyLeft` (newest last, the oldest gone past `things.maxTidyLeft`), or taken out; then Tidy up's run as it stands.",
-      body: shape.object({ key: shape.text({ blank: false }), left: shape.yesNo() }),
-      reply: answer6,
-      handle: ({ user, params, body }) => things.leave(user, params.chat, body)
-    }),
-    route({
-      method: "POST",
-      path: "/api/v1/chats/:chat/made",
-      access: "page",
-      group: "state",
-      does: "What the chat made in play (things, places, the grids laid or changed) that the world's draft sent does not have, or has already.",
-      body: shape.object({ draft: draftParts }),
-      reply: answer6,
-      takesChat: false,
-      handle: ({ user, params, body }) => {
-        const draft = draftOf2(body.draft);
-        return read(user, params.chat, (ctx) => ({ made: { things: madeThings(ctx, draft), places: madePlaceViews(ctx, draft) } }));
-      }
-    }),
-    route({
-      method: "POST",
-      path: "/api/v1/chats/:chat/made/keep",
-      access: "page",
-      group: "state",
-      does: "Keep in the world: the draft patch that copies the picked places, then things, into the world's draft sent, each under its own id, with what would be kept, what skipped and why. The page sends the patch to Build's draft route.",
-      body: shape.object({ draft: draftParts, things: shape.list(T42), places: shape.list(T42) }),
-      reply: answer6,
-      takesChat: false,
-      handle: ({ user, params, body }) => {
-        const draft = draftOf2(body.draft);
-        return read(user, params.chat, (ctx) => {
-          const placed = keepPlaces(ctx, body.places, draft);
-          const kept = keepThings(ctx, body.things, draft, new Set(placed.result.places));
-          return { ops: [...placed.ops, ...kept.ops], kept: { things: kept.result.things, places: placed.result.places, skipped: [...placed.result.skipped, ...kept.result.skipped], notes: kept.result.notes } };
-        });
-      }
-    }),
-    route({
-      method: "GET",
-      path: "/api/v1/chats/:chat/people/:entity/day",
-      access: "page",
-      group: "state",
-      does: "A person's usual day at the chat's head: as far as the player character may know them (`view=player`; one he does not know reads as no one), or the GM's, with why each block is there (`view=gm`, at `day` where given).",
-      query: { view: shape.oneOf("player", "gm"), day: shape.optional(T42, "The day's index, for the GM's view; today's where left out.") },
-      reply: answer6,
-      handle: ({ user, params, query }) => desk.day(user, params.chat, params.entity, query.view, query.day ? Number(query.day) : undefined)
-    }),
-    route({
-      method: "GET",
-      path: "/api/v1/chats/:chat/routines/changed",
-      access: "page",
-      group: "state",
-      does: "Whose routines or schedules this chat changed, by him or by the story.",
-      reply: answer6,
-      handle: ({ user, params }) => desk.changed(user, params.chat)
-    })
-  ];
-}
-function gmThingsOps(deps) {
-  const { store } = deps;
-  const read = (user, chat, run) => readPass(() => run(chatContext(store, user, chat)));
-  const tidy = async (user, chat) => {
-    const { taps } = await deps.settings(user, chat);
-    const path = pathEventsAtHead(store.user(user), chat);
-    return read(user, chat, (ctx) => ({ tidy: tidyRun2(tidyFindings(ctx, path), new Set(taps.tidy.left), taps.tidyRunMost) }));
-  };
-  return {
-    tidy,
-    list: (user, chat) => read(user, chat, (ctx) => ({ list: thingsList(ctx), here: gmThingsList(ctx) })),
-    thing: (user, chat, entity) => {
-      const path = pathEventsAtHead(store.user(user), chat);
-      return read(user, chat, (ctx) => {
-        const thing = thingPage(ctx, entity);
-        if (thing === null)
-          throw new RouteError(404, `Chat ${chat} has no thing ${entity}.`);
-        return { thing, pick: thingPicks(ctx), gm: gmThingExtras(ctx.registry, ctx, path, entity, tidyFindings(ctx, path), HISTORY4) };
-      });
-    },
-    leave: async (user, chat, ask) => {
-      const { taps } = await deps.settings(user, chat);
-      const rest = taps.tidy.left.filter((k) => k !== ask.key);
-      await deps.writeChatSetting(chat, TIDY_LEFT, (ask.left ? [...rest, ask.key] : rest).slice(-taps.tidy.leftMost));
-      return await tidy(user, chat);
-    }
-  };
-}
-var GM_EDITS = 40, HISTORY4 = 12, NOT_HERE, TIDY_LEFT = "things.tidyLeft", T42, answer6, draftParts;
-var init_gm_read = __esm(() => {
-  init_app2();
-  init_gm_view();
-  init_player_events();
-  init_iface();
-  init_thing_gm();
-  init_thing_tidy();
-  init_thing_view2();
-  init_view9();
-  init_gm_parts();
-  init_json();
-  init_fold();
-  init_types();
-  init_path_events();
-  init_things4();
-  init_view11();
-  NOT_HERE = ["minds"];
-  T42 = shape.text();
-  answer6 = shape.json();
-  draftParts = shape.field(shape.json(), "The world's draft as Build holds it now: its `entities` and `places`.");
 });
 
 // src/play/desk.ts
@@ -326398,5 +326489,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "742cf119", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "2943609c", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }
