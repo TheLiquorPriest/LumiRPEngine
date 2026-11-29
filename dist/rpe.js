@@ -163227,6 +163227,14 @@ async function recordWritten(writes, user, file, at) {
     db.run("INSERT INTO tree_written (user, file, seen, at) VALUES (?1, ?2, COALESCE((SELECT MAX(seq) FROM tree_default WHERE user = ?1), 0), ?3) ON CONFLICT (user, file) DO UPDATE SET seen = excluded.seen, at = excluded.at", [user, file, at]);
   }, "keeping when you wrote a file");
 }
+function settledOf(db, user) {
+  return new Map(db.query("SELECT file, seq, at FROM tree_settled WHERE user = ?").all(user).map((r) => [r.file, { seen: r.seq, at: r.at }]));
+}
+async function recordSettled(writes, user, file, at) {
+  await writes.run((db) => {
+    db.run("INSERT INTO tree_settled (user, file, seq, at) VALUES (?1, ?2, COALESCE((SELECT MAX(seq) FROM tree_default WHERE user = ?1), 0), ?3) ON CONFLICT (user, file) DO UPDATE SET seq = excluded.seq, at = excluded.at", [user, file, at]);
+  }, "keeping that you settled an update for a file");
+}
 function linesOf4(text) {
   const lines = text.split(`
 `);
@@ -163235,8 +163243,9 @@ function linesOf4(text) {
   return lines;
 }
 function lineDiff(before, after, cells) {
-  const a = linesOf4(before);
-  const b = linesOf4(after);
+  return diffOf(linesOf4(before), linesOf4(after), cells);
+}
+function diffOf(a, b, cells) {
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head])
     head++;
@@ -163618,7 +163627,8 @@ var init_settings12 = __esm(() => {
     suggestionsDecidedKept: 500,
     chatsListed: 50,
     recheckHours: 6,
-    hashStates: 256
+    hashStates: 256,
+    updateAlike: 50
   });
   TREE_SETTING_DEFS = {
     turnFolders: {
@@ -163636,6 +163646,16 @@ var init_settings12 = __esm(() => {
     grepLineChars: { key: "files.grepLineChars", default: TREE_DEFAULTS.grepLineChars, takes: { type: "whole", least: 1 }, perConnection: false, name: "Line a grep tests", about: "Characters of a line a grep tests and shows of a hit; the rest of the line is cut.", effect: "use" },
     grepMs: { key: "files.grepMs", default: TREE_DEFAULTS.grepMs, takes: { type: "whole", least: 1 }, perConnection: false, name: "Time a grep runs", about: "Milliseconds a grep runs before it stops with the hits it has found.", effect: "use" },
     diffCells: { key: "files.diffCells", default: TREE_DEFAULTS.diffCells, takes: { type: "whole", least: 0 }, perConnection: false, name: "Lines a difference compares", about: "Line pairs the Files page's difference compares one by one; past it, the changed middle is shown removed, then added whole.", effect: "use" },
+    updateAlike: {
+      key: "files.updateAlike",
+      default: TREE_DEFAULTS.updateAlike,
+      takes: { type: "whole", least: 0 },
+      advice: [{ above: 100, says: "No copy shares more than all of its lines: above 100 a merge is offered for no copy but one you never changed." }],
+      perConnection: false,
+      name: "Likeness a copy needs for an update to be merged into it",
+      about: "How much of a shipped file a copy of your own must still be for RPE to offer to bring an update's changes into it by a merge: the lines the two share, in hundredths of the fewer of their lines, blank lines aside. A copy less like every text the shipped file has held is taken as written from nothing, and is offered whole: to keep, or to replace with the shipped file. 0 offers a merge for every copy.",
+      effect: "use"
+    },
     notesListed: { key: "notes.page", default: TREE_DEFAULTS.notesListed, takes: { type: "whole", least: 1 }, perConnection: false, name: "Notes listed", about: "Note files each of the Storage page's lists gives when the page asks for no number.", effect: "use" },
     notesMost: { key: "notes.maxPage", default: TREE_DEFAULTS.notesMost, takes: { type: "whole", least: 1 }, perConnection: false, name: "Most notes listed", about: "The most note files one of the Storage page's lists gives.", effect: "use" },
     idChars: {
@@ -165024,7 +165044,20 @@ CREATE TABLE tree_tidy (
 );
 `
     },
-    FILE_VERSIONS_MIGRATION
+    FILE_VERSIONS_MIGRATION,
+    {
+      version: 14,
+      name: "the updates you settled for your own files",
+      sql: `
+CREATE TABLE tree_settled (
+  user TEXT NOT NULL,
+  file TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (user, file)
+);
+`
+    }
   ];
   TREE_TABLES = { area: "files", migrations: TREE_MIGRATIONS };
 });
@@ -165973,13 +166006,18 @@ class OwnFiles {
       throw error;
     }
   }
-  async remove(user, loc, at, dropVersions) {
+  async remove(user, loc, at, dropVersions, expect) {
     if (at.is !== "file")
       throw new RouteError(404, `The tree has no file ${at.path}.`);
     if (!userMayWrite(at.level, at.rest, at.kind))
       throw new RouteError(403, at.level === "shipped" ? "A shipped file is not removed: switch it off instead." : `${at.path} is not a file you remove: RPE makes it again.`);
     const key = writtenKey(this.#d.files, at.disk);
     await oneFileAtATime(at.disk, async () => {
+      if (expect !== undefined) {
+        const now = await hashOf4(at.disk);
+        if (now !== expect)
+          throw new RouteError(409, `${at.path} ${now === null ? "is gone" : "has changed"} since it was read: nothing was removed.`, { hash: now });
+      }
       if (at.kind === "yours" && this.#d.versions !== undefined) {
         const before = dropVersions ? null : await this.#held(at.disk);
         if (dropVersions)
@@ -166171,7 +166209,7 @@ var init_route_kit = __esm(() => {
 });
 
 // src/tree/shapes.ts
-var T15, N7, field6, opt4, nullable5, fileKind, chatQuery, fileProblem, treeFileRow, listedRow, treeListedReply, treeListingReply, treeFileReply, diffRow, treeDiffReply, fileWriteBody, fileSwitchBody, filePinBody, pinsReply, fileWrittenReply, fileRemovedReply, versionRow, fileVersionsReply, versionedFilesReply, ruleBase, ruleView, ruleSwitchBody, ruleSwitchedReply, guidanceKind, folderBody, folderMadeReply, fileMoveBody, fileMovedReply, applyBody, applyReply, suggestionState, suggestionFields, suggestionRow, suggestionShown, suggestionsReply, suggestionAcceptBody, suggestionAcceptedReply, suggestionDismissedReply, chatStorageRow, storageReply, noteRow, notesReply, prunedShown, pruneBody, pruneReply, keptFor2, pruneWhat, pruneItemKind, storageKindRow, tidyRun, storageKindsReply, pruneItem, storagePruneBody, storagePruneReply, stackPartRow, stackHandedRow, stackReply, partPreviewBody, partProblem, partPreview, partPreviewReply;
+var T15, N7, field6, opt4, nullable5, fileKind, chatQuery, fileProblem, treeFileRow, listedRow, treeListedReply, treeListingReply, treeFileReply, diffRow, treeDiffReply, fileWriteBody, fileSwitchBody, filePinBody, pinsReply, fileWrittenReply, fileRemovedReply, versionRow, fileVersionsReply, versionedFilesReply, ruleBase, ruleView, ruleSwitchBody, ruleSwitchedReply, guidanceKind, folderBody, folderMadeReply, fileMoveBody, fileMovedReply, applyBody, applyReply, ownLevel, mergeConflict, mergedText, fileUpdate, fileUpdatesQuery, fileUpdatesReply, updateHow, updateDid, fileUpdateApplyBody, fileUpdateAppliedReply, suggestionState, suggestionFields, suggestionRow, suggestionShown, suggestionsReply, suggestionAcceptBody, suggestionAcceptedReply, suggestionDismissedReply, chatStorageRow, storageReply, noteRow, notesReply, prunedShown, pruneBody, pruneReply, keptFor2, pruneWhat, pruneItemKind, storageKindRow, tidyRun, storageKindsReply, pruneItem, storagePruneBody, storagePruneReply, stackPartRow, stackHandedRow, stackReply, partPreviewBody, partProblem, partPreview, partPreviewReply;
 var init_shapes4 = __esm(() => {
   init_app2();
   T15 = shape.text();
@@ -166294,6 +166332,68 @@ var init_shapes4 = __esm(() => {
   fileMovedReply = shape.named("FileMovedReply", "Where a file or folder went: its path, the file as the listing now shows it (none for a folder), and the kind of guidance it now is when it went into a folder of one.", shape.object({ path: T15, file: nullable5(treeFileRow), guidance: field6(nullable5(guidanceKind), "The kind of guidance the place is a folder of: a file moved into `rules/` is a rule; null for any other.") }));
   applyBody = shape.named("ApplyNowAsk", "The chat whose open session starts its opening block afresh.", shape.object({ chat: shape.text({ blank: false }) }));
   applyReply = shape.named("ApplyNowReply", 'What "Apply now" did: the session whose opening block was made afresh at the press, which the next run of each agent takes, or none when no session is open, and what that means in words.', shape.object({ session: nullable5(T15), note: T15 }));
+  ownLevel = shape.oneOf("global", "character", "chat");
+  mergeConflict = shape.named("MergeConflict", "One place a merge of an update into a file of the user's left for him to settle: where it is in the merged text, and his lines and the update's as they stand between its marks.", shape.object({
+    line: field6(N7, "The line of its opening mark (`<<<<<<<`) in the merged text, from 1."),
+    part: field6(shape.oneOf("header", "body"), "Whether it is in the file's header or in its text."),
+    key: opt4(T15, "For a key of the header: its name, a key inside a key as `skills.voice`."),
+    mine: field6(shape.list(T15), "His lines, as they stand between the opening mark and the middle one (`=======`)."),
+    theirs: field6(shape.list(T15), "The update's lines, as they stand between the middle mark and the closing one (`>>>>>>>`).")
+  }));
+  mergedText = shape.named("MergedText", "What merging an update's changes into a file of the user's comes to: the merged text, and the places left for him to settle, each marked in it.", shape.object({ text: field6(T15, "The merged text; a place left to settle holds his lines, then the update's, between marks."), conflicts: shape.list(mergeConflict) }));
+  fileUpdate = shape.named("FileUpdate", "One of the user's own files that stands behind the shipped file of its name: a copy made from a shipped text that updates have changed since, or taken away, so that what they brought is not in it. Which shipped text it was made from is told by its lines: the nearest of every text the shipped file has held.", shape.object({
+    chat: field6(nullable5(T15), "A chat whose view names the file by `path`, to send with it; null for a file of every chat."),
+    chats: field6(shape.list(T15), "Every chat whose view holds the file: none for a file of every chat, one for a chat's own, each chat of the character for a character's."),
+    path: field6(T15, "Its path in that chat's view, as the file routes take it."),
+    level: ownLevel,
+    character: field6(nullable5(T15), "The folder of the character (or group) its level is or sits in, as the tree names it; null for a file of every chat."),
+    folder: field6(nullable5(T15), "For a chat's own file, the chat's folder as the tree names it; null otherwise."),
+    shipped: field6(nullable5(T15), "The shipped file of its name; null where an update took it away."),
+    hash: field6(T15, "The SHA-256 of the user's file now: send it as an apply's `expect`."),
+    at: field6(N7, "When the latest update that changed the shipped file, or took it away, came, epoch milliseconds."),
+    since: field6(N7, "When the update came that first changed the shipped file from the text this copy was made from."),
+    updates: field6(N7, "How many updates changed the shipped file since that text."),
+    gone: field6(shape.yesNo(), "An update took the shipped file away: there is nothing to merge, and taking the shipped file is taking this one away too."),
+    untouched: field6(shape.yesNo(), "The copy is byte for byte the shipped file as it was before the update of `since`: nothing in it is the user's."),
+    base: field6(shape.yesNo(), "Whether the copy is enough of a shipped text to have been made from it (the setting `files.updateAlike`); where it is not, no merge is offered."),
+    added: field6(N7, "Lines the updates added to the shipped file since the text this copy was made from."),
+    removed: field6(N7, "Lines the updates took out of it."),
+    merge: field6(nullable5(shape.object({
+      clean: field6(shape.yesNo(), "Whether the update's changes go into the copy with nothing left to settle."),
+      conflicts: field6(N7, "How many places would be left to settle."),
+      same: field6(shape.yesNo(), "The merge comes out the shipped file itself: applying it takes the copy away, since nothing of the user's would be left in it.")
+    })), "What merging the updates' changes into the copy would come to; null where no merge is offered (`base` false, or `gone`)."),
+    settled: field6(nullable5(N7), "When the user settled it (took the update into it, or chose to keep it as it is), where no update changed the shipped file since; null while it waits."),
+    lines: opt4(shape.list(diffRow), "Asked for one file: what the updates changed of the shipped file, line by line, from the text the copy was made from to the shipped file now."),
+    merged: opt4(nullable5(mergedText), "Asked for one file: the merged text, with the places left to settle marked; null where no merge is offered.")
+  }));
+  fileUpdatesQuery = {
+    chat: opt4(T15, "The chat whose levels are read beside the user's own: its own and its character's. Left out, the levels of every chat."),
+    path: opt4(T15, "One file alone, by its path in the chat's view: answered with what the updates changed line by line and what a merge would come to."),
+    level: opt4(ownLevel, "With `path`: the level the user's own file of that name is at, where the path names another level's file of the name (the shipped one's).")
+  };
+  fileUpdatesReply = shape.named("FileUpdatesReply", "The user's own files that stand behind the shipped files of their names, those he settled among them, and how many wait.", shape.object({ waiting: field6(N7, "How many of them wait: are not settled."), files: shape.list(fileUpdate) }));
+  updateHow = shape.named("FileUpdateHow", "What is done with an update that waits for a file of the user's: `merge` brings its changes into his file, `shipped` takes his file away so the shipped one is taken, `keep` leaves his as it is, `text` writes a text he settled by hand.", shape.oneOf("merge", "shipped", "keep", "text"));
+  updateDid = shape.oneOf("merged", "shipped", "kept", "written", "none");
+  fileUpdateApplyBody = shape.named("FileUpdateApplyAsk", "One of the user's own files that stands behind the shipped file of its name, and what to do with the update that waits for it.", shape.object({
+    chat: opt4(nullable5(T15), "The chat whose view names the file; none for a file of every chat."),
+    path: field6(T15, "The file's path in that view, as the list gives it."),
+    level: opt4(ownLevel, "The level the user's own file is at, where `path` names another level's file of its name; left out, the file at `path` itself."),
+    how: updateHow,
+    expect: opt4(T15, "The `hash` the list gave for the file. Nothing is written or removed unless the file is still as it was then: if it has changed since (or is gone), the answer is 409 with `hash`, the file's hash now (null where it is gone). Left out, the file as this call reads it."),
+    text: opt4(T15, "With `text`: the whole text to write, the merge as he settled it.")
+  }));
+  fileUpdateAppliedReply = shape.named("FileUpdateApplied", "What was done with an update that waited for a file of the user's, and how the file stands after it.", shape.object({
+    path: T15,
+    level: ownLevel,
+    chat: field6(nullable5(T15), "A chat whose view names the file; null for a file of every chat."),
+    did: field6(updateDid, "`merged`: the file was written with the update's changes brought into it. `shipped`: the file was taken away and the shipped one is in force (also where a merge came out the shipped file itself, or the copy was never changed). `kept`: the file stands as it was, and the update is settled for it. `written`: the text sent was written. `none`: the merge left places to settle, so nothing was written and `merged` holds the text with them marked."),
+    hash: field6(nullable5(T15), "The file's hash now; null where it was taken away."),
+    gone: field6(shape.yesNo(), "Whether an update took away the shipped file this one stood in place of: where it did, no file of the name is in force once this one is taken away."),
+    version: field6(nullable5(N7), "The earlier version that keeps the file's text as it was before this (its time, as the versions route names it), where this replaced or removed that text; null otherwise."),
+    file: field6(nullable5(treeFileRow), "The file as the listing now shows it; null where it was taken away."),
+    merged: field6(nullable5(mergedText), "For `none`: the merged text with the places to settle marked; null otherwise.")
+  }));
   suggestionState = shape.named("SuggestionStatus", "Where an agent's suggestion stands: waiting on the user, accepted, or dismissed.", shape.oneOf("open", "accepted", "dismissed"));
   suggestionFields = {
     id: N7,
@@ -166611,6 +166711,26 @@ function fileRoutes(kit, files) {
       handle: async ({ user, body }) => await files.apply(user, body.chat)
     }),
     route({
+      method: "GET",
+      path: "/api/v1/files-updates",
+      access: "page",
+      group: "files",
+      does: "The user's own files that stand behind the shipped files of their names: each a copy made from a shipped text that updates have changed since or taken away, so what they brought is not in it and does not reach his agents. For each: where it is, when the update came, how much it changed, whether its changes would merge into the copy cleanly or leave places to settle, whether the copy is the shipped text unchanged, and whether he settled it already. Of the user's own level and the levels of the chat named, or of every chat's with none; only each level's top and its folders of guidance are read. With `path`, one file alone, with the update's changes line by line and the merged text. Nothing is written.",
+      query: fileUpdatesQuery,
+      reply: fileUpdatesReply,
+      handle: async ({ user, query }) => await files.updatesWaiting(user, { chat: chatOf3(query.chat), path: query.path, level: query.level })
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/files-updates/apply",
+      access: "page",
+      group: "files",
+      does: "Does with an update that waits for one of the user's own files what he chose: `merge` writes his file with the update's changes brought into it (the text before is kept as an earlier version), and where the merge leaves places to settle writes nothing and answers the merged text with them marked; `shipped` takes his file away so the shipped one is in force, his text kept as an earlier version; `keep` leaves his file as it is and settles the update for it, until a later one changes the shipped file; `text` writes a text he settled by hand. A copy he never changed, and a merge that comes out the shipped file itself, are taken away as `shipped` does. A file that changed since `expect` was read is answered 409 with its `hash` now, and nothing is done.",
+      body: fileUpdateApplyBody,
+      reply: fileUpdateAppliedReply,
+      handle: async ({ user, body }) => await files.updateApply(user, { chat: chatOf3(body.chat), path: body.path, level: body.level, how: body.how, expect: body.expect, text: body.text })
+    }),
+    route({
       method: "POST",
       path: "/api/v1/files-folder",
       access: "page",
@@ -166903,8 +167023,523 @@ function withStanding(entry, standing) {
   return { ...entry, applies: entry.applies && held === null, held, problems: s?.problems ?? [], joins: s?.joins ?? [], ...hooks === undefined ? {} : { hooks } };
 }
 
+// src/tree/merge.ts
+function plainText2(text) {
+  return (text.startsWith("\uFEFF") ? text.slice(1) : text).replace(/\r\n/g, `
+`);
+}
+function sameLines(a, b) {
+  return a.length === b.length && a.every((line, i) => line === b[i]);
+}
+function hunksOf(base, side, cells) {
+  const out = [];
+  let at = 0;
+  let open = null;
+  for (const op of diffOf(base, side, cells)) {
+    if (op.op === "same") {
+      open = null;
+      at++;
+      continue;
+    }
+    if (open === null) {
+      open = { start: at, end: at, lines: [] };
+      out.push(open);
+    }
+    if (op.op === "removed")
+      open.end = ++at;
+    else
+      open.lines.push(op.text);
+  }
+  return out;
+}
+function overlap2(a, b) {
+  const adds = (s) => s.start === s.end;
+  if (adds(a) && adds(b))
+    return a.start === b.start;
+  if (adds(a))
+    return b.start < a.start && a.start < b.end;
+  if (adds(b))
+    return a.start < b.start && b.start < a.end;
+  return a.start < b.end && b.start < a.end;
+}
+function applied3(base, span, hunks) {
+  const out = [];
+  let at = span.start;
+  for (const h of hunks) {
+    out.push(...base.slice(at, h.start), ...h.lines);
+    at = h.end;
+  }
+  out.push(...base.slice(at, span.end));
+  return out;
+}
+function merge32(base, mine, theirs, cells) {
+  const ours = hunksOf(base, mine, cells);
+  const others = hunksOf(base, theirs, cells);
+  const out = [];
+  const say = (lines) => {
+    if (lines.length === 0)
+      return;
+    const last = out.at(-1);
+    if (last !== undefined && "lines" in last)
+      last.lines.push(...lines);
+    else
+      out.push({ lines: [...lines] });
+  };
+  let at = 0;
+  let i = 0;
+  let j = 0;
+  while (i < ours.length || j < others.length) {
+    const a = ours[i];
+    const b = others[j];
+    if (a !== undefined && b !== undefined && overlap2(a, b)) {
+      const span = { start: Math.min(a.start, b.start), end: Math.max(a.end, b.end) };
+      let ni = i + 1;
+      let nj = j + 1;
+      for (let grew = true;grew; ) {
+        grew = false;
+        const na = ours[ni];
+        if (na !== undefined && overlap2(na, span)) {
+          span.end = Math.max(span.end, na.end);
+          ni++;
+          grew = true;
+        }
+        const nb = others[nj];
+        if (nb !== undefined && overlap2(nb, span)) {
+          span.end = Math.max(span.end, nb.end);
+          nj++;
+          grew = true;
+        }
+      }
+      say(base.slice(at, span.start));
+      out.push({ base: base.slice(span.start, span.end), mine: applied3(base, span, ours.slice(i, ni)), theirs: applied3(base, span, others.slice(j, nj)) });
+      at = span.end;
+      i = ni;
+      j = nj;
+    } else if (a !== undefined && (b === undefined || a.start < b.start || a.start === b.start && a.start === a.end)) {
+      say(base.slice(at, a.start));
+      say(a.lines);
+      at = a.end;
+      i++;
+    } else if (b !== undefined) {
+      say(base.slice(at, b.start));
+      say(b.lines);
+      at = b.end;
+      j++;
+    }
+  }
+  say(base.slice(at));
+  return out;
+}
+function settled3(pieces) {
+  const out = [];
+  const say = (lines) => {
+    if (lines.length === 0)
+      return;
+    const last = out.at(-1);
+    if (last !== undefined && "lines" in last)
+      last.lines.push(...lines);
+    else
+      out.push({ lines: [...lines] });
+  };
+  pieces.forEach((piece, n) => {
+    if ("lines" in piece)
+      return say(piece.lines);
+    const { mine, theirs, base } = piece;
+    let head = 0;
+    while (head < mine.length && head < theirs.length && mine[head] === theirs[head])
+      head++;
+    let tail = 0;
+    while (tail < mine.length - head && tail < theirs.length - head && mine[mine.length - 1 - tail] === theirs[theirs.length - 1 - tail])
+      tail++;
+    const ours = mine.slice(head, mine.length - tail);
+    const others = theirs.slice(head, theirs.length - tail);
+    const alike = mine.slice(0, head);
+    say(alike);
+    if (ours.length === 0 && others.length === 0) {} else if (base.length === 0 && (ours.length === 0 || others.length === 0)) {
+      say(ours.length === 0 ? others : ours);
+    } else if (base.length === 0 && n === pieces.length - 1) {
+      say(others);
+      if (alike.every((line) => line.trim() === ""))
+        say(alike);
+      say(ours);
+    } else {
+      out.push({ base, mine: ours, theirs: others });
+    }
+    say(mine.slice(mine.length - tail));
+  });
+  return out;
+}
+function indentOf2(line) {
+  return line.length - line.trimStart().length;
+}
+function unquoted(text) {
+  const q = text[0];
+  return text.length >= 2 && (q === '"' || q === "'") && text.endsWith(q) ? text.slice(1, -1) : text;
+}
+function keyOf6(text) {
+  const quote = text[0];
+  if (quote === '"' || quote === "'") {
+    const close = text.indexOf(quote, 1);
+    const after = close < 0 ? null : /^\s*:(?:\s+(.*))?$/.exec(text.slice(close + 1));
+    return after === null ? null : { key: text.slice(1, close), value: (after[1] ?? "").trim() };
+  }
+  if (/^[[\]{}&*!|>%@`?,#]/.test(text))
+    return null;
+  const found = /^((?:[^:]|:(?!\s|$))+?)\s*:(?:\s+(.*))?$/.exec(text);
+  return found === null ? null : { key: (found[1] ?? "").trim(), value: (found[2] ?? "").trim() };
+}
+function parseBlock(lines) {
+  const first = lines.find((line) => !BLANK.test(line));
+  if (first === undefined)
+    return { entries: [], tail: [...lines], indent: 0 };
+  const indent = indentOf2(first);
+  const entries = [];
+  let pending = [];
+  let open = null;
+  for (const line of lines) {
+    if (BLANK.test(line)) {
+      pending.push(line);
+      continue;
+    }
+    const at = indentOf2(line);
+    const text = line.slice(at);
+    if (at > indent || at === indent && isItem(text) && open !== null && open.inline === "") {
+      if (open === null)
+        return null;
+      open.rest.push(...pending, line);
+      pending = [];
+      continue;
+    }
+    const named = at < indent || isItem(text) ? null : keyOf6(text);
+    if (named === null || named.key === "")
+      return null;
+    open = { key: named.key, lead: pending, line, rest: [], inline: named.value };
+    pending = [];
+    entries.push(open);
+  }
+  if (new Set(entries.map((e) => e.key)).size !== entries.length)
+    return null;
+  return { entries, tail: pending, indent };
+}
+function splitFlow(inner) {
+  const out = [];
+  let depth = 0;
+  let quote = null;
+  let from = 0;
+  let fresh = true;
+  for (let i = 0;i < inner.length; i++) {
+    const c = inner[i] ?? "";
+    if (quote !== null) {
+      if (c === quote)
+        quote = null;
+      continue;
+    }
+    if ((c === '"' || c === "'") && fresh)
+      quote = c;
+    else if (c === "[" || c === "{")
+      depth++;
+    else if (c === "]" || c === "}") {
+      if (depth === 0)
+        return null;
+      depth--;
+    } else if (c === "," && depth === 0) {
+      out.push(inner.slice(from, i).trim());
+      from = i + 1;
+      fresh = true;
+      continue;
+    }
+    if (c.trim() !== "")
+      fresh = false;
+  }
+  if (quote !== null || depth !== 0)
+    return null;
+  out.push(inner.slice(from).trim());
+  return out.filter((item) => item !== "");
+}
+function parseList(lines) {
+  const first = lines.find((line) => !BLANK.test(line));
+  if (first === undefined)
+    return null;
+  const indent = indentOf2(first);
+  const items = [];
+  let pending = [];
+  for (const line of lines) {
+    if (BLANK.test(line)) {
+      pending.push(line);
+      continue;
+    }
+    const at = indentOf2(line);
+    const text = line.slice(at);
+    const open = items.at(-1);
+    if (at === indent && isItem(text))
+      items.push({ lines: [...pending, line], own: [text.slice(1).trim()] });
+    else if (at > indent && open !== undefined) {
+      open.lines.push(...pending, line);
+      open.own.push(line.slice(indent));
+    } else
+      return null;
+    pending = [];
+  }
+  return { kind: "items", flow: false, indent, tail: pending, items: items.map((item) => item.own.length === 1 ? { key: unquoted(item.own[0] ?? ""), lines: item.lines, text: item.own[0] ?? "" } : { key: item.own.join(`
+`), lines: item.lines, text: null }) };
+}
+function valueOf2(entry) {
+  const known = VALUES.get(entry);
+  if (known !== undefined)
+    return known;
+  const read = () => {
+    if (entry.rest.length === 0) {
+      if (entry.inline.startsWith("[") && entry.inline.endsWith("]")) {
+        const items = splitFlow(entry.inline.slice(1, -1));
+        if (items !== null)
+          return { kind: "items", flow: true, indent: 0, tail: [], items: items.map((text) => ({ key: unquoted(text), lines: [], text })) };
+      }
+      return { kind: "scalar", text: unquoted(entry.inline) };
+    }
+    if (entry.inline !== "")
+      return { kind: "other" };
+    const first = entry.rest.find((line) => !BLANK.test(line));
+    if (first === undefined)
+      return { kind: "scalar", text: "" };
+    if (isItem(first.trimStart()))
+      return parseList(entry.rest) ?? { kind: "other" };
+    const block = parseBlock(entry.rest);
+    return block === null || block.indent <= indentOf2(entry.line) ? { kind: "other" } : { kind: "map", block };
+  };
+  const value = read();
+  VALUES.set(entry, value);
+  return value;
+}
+function sameValue(a, b) {
+  const va = valueOf2(a);
+  const vb = valueOf2(b);
+  if (va.kind === "scalar" && vb.kind === "scalar")
+    return va.text === vb.text;
+  if (va.kind === "items" && vb.kind === "items")
+    return sameLines(va.items.map((i) => i.key), vb.items.map((i) => i.key));
+  if (va.kind === "map" && vb.kind === "map") {
+    return va.block.entries.length === vb.block.entries.length && va.block.entries.every((e) => {
+      const other = vb.block.entries.find((o) => o.key === e.key);
+      return other !== undefined && sameValue(e, other);
+    });
+  }
+  return va.kind === "other" && vb.kind === "other" && sameLines([a.inline, ...a.rest], [b.inline, ...b.rest]);
+}
+function three(base, mine, theirs) {
+  return [...sameLines(mine, base) ? theirs : mine];
+}
+function mergeItems(base, mine, theirs, cells) {
+  const keys = (items) => items.map((item) => item.key);
+  const order = [];
+  for (const piece of merge32(keys(base), keys(mine), keys(theirs), cells)) {
+    if ("lines" in piece)
+      order.push(...piece.lines);
+    else
+      order.push(...piece.mine.filter((k) => piece.theirs.includes(k) || !piece.base.includes(k)), ...piece.theirs.filter((k) => !piece.mine.includes(k) && !piece.base.includes(k)));
+  }
+  const out = [];
+  for (const key of new Set(order)) {
+    const own = mine.find((item) => item.key === key);
+    const other = own ?? theirs.find((item) => item.key === key);
+    if (other !== undefined)
+      out.push({ own: own !== undefined, item: other });
+  }
+  return out;
+}
+function listLines(mine, own, other, merged) {
+  if (own.flow) {
+    const texts = merged.map((m) => m.item.text);
+    if (texts.some((text) => text === null))
+      return null;
+    return [`${mine.line.slice(0, mine.line.lastIndexOf(mine.inline))}[${texts.join(", ")}]`];
+  }
+  const pad = " ".repeat(own.indent);
+  const lines = [mine.line];
+  for (const { own: his, item } of merged) {
+    if (his)
+      lines.push(...item.lines);
+    else if (other.flow)
+      lines.push(`${pad}- ${item.text ?? ""}`);
+    else
+      lines.push(...item.lines.map((line) => BLANK.test(line) ? line : `${pad}${line.slice(other.indent)}`));
+  }
+  return [...lines, ...own.tail];
+}
+function mergeEntry(base, mine, theirs, path, cells) {
+  const raw = (a, b) => a !== undefined && b !== undefined && sameLines(whole7(a), whole7(b));
+  if (mine === undefined && theirs === undefined)
+    return [];
+  if (raw(mine, theirs))
+    return [{ lines: whole7(mine) }];
+  if (base === undefined ? mine === undefined : raw(mine, base))
+    return theirs === undefined ? [] : [{ lines: whole7(theirs) }];
+  if (base === undefined ? theirs === undefined : raw(theirs, base))
+    return mine === undefined ? [] : [{ lines: whole7(mine) }];
+  const key = path.join(".");
+  if (mine === undefined || theirs === undefined) {
+    const kept = mine ?? theirs;
+    if (base !== undefined && sameValue(kept, base))
+      return [];
+    return [{ key, mine: mine === undefined ? [] : whole7(mine), theirs: theirs === undefined ? [] : whole7(theirs) }];
+  }
+  const lead = three(base?.lead ?? [], mine.lead, theirs.lead);
+  if (sameValue(mine, theirs))
+    return [{ lines: [...lead, mine.line, ...mine.rest] }];
+  if (base !== undefined && sameValue(mine, base))
+    return [{ lines: [...lead, theirs.line, ...theirs.rest] }];
+  if (base !== undefined && sameValue(theirs, base))
+    return [{ lines: [...lead, mine.line, ...mine.rest] }];
+  const [vb, vm, vt] = [base === undefined ? null : valueOf2(base), valueOf2(mine), valueOf2(theirs)];
+  if (vm.kind === "items" && vt.kind === "items" && (vb === null || vb.kind === "items")) {
+    const lines = listLines(mine, vm, vt, mergeItems(vb?.items ?? [], vm.items, vt.items, cells));
+    if (lines !== null)
+      return [{ lines: [...lead, ...lines] }];
+  } else if (vm.kind === "map" && vt.kind === "map" && (vb === null || vb.kind === "map")) {
+    return [{ lines: [...lead, mine.line] }, ...mergeBlock(vb?.block ?? NO_BLOCK, vm.block, vt.block, path, cells)];
+  } else if (base !== undefined && vb?.kind === "other" && vm.kind === "other" && vt.kind === "other") {
+    const pieces = settled3(merge32([base.line, ...base.rest], [mine.line, ...mine.rest], [theirs.line, ...theirs.rest], cells));
+    return [{ lines: lead }, ...pieces.map((p) => ("lines" in p) ? p : { key, mine: p.mine, theirs: p.theirs })];
+  }
+  return [{ key, mine: whole7(mine), theirs: whole7(theirs) }];
+}
+function mergeBlock(base, mine, theirs, path, cells) {
+  const of = (block, key) => block.entries.find((e) => e.key === key);
+  const order = mine.entries.map((e) => e.key);
+  let after = -1;
+  for (const entry of theirs.entries) {
+    const at = order.indexOf(entry.key);
+    if (at >= 0)
+      after = at;
+    else
+      order.splice(++after, 0, entry.key);
+  }
+  return [...order.flatMap((key) => mergeEntry(of(base, key), of(mine, key), of(theirs, key), [...path, key], cells)), { lines: three(base.tail, mine.tail, theirs.tail) }];
+}
+function partsOf5(text) {
+  const lines = linesOf4(text);
+  const ends = text.endsWith(`
+`);
+  const close = FENCE5.test(lines[0] ?? "") ? lines.findIndex((line, i) => i > 0 && FENCE5.test(line)) : -1;
+  if (close < 0)
+    return { header: null, open: "---", close: "---", body: lines, ends };
+  return { header: lines.slice(1, close), open: lines[0] ?? "---", close: lines[close] ?? "---", body: lines.slice(close + 1), ends };
+}
+function mergeHeader(base, mine, theirs, cells) {
+  const same = (a, b) => a.header === null === (b.header === null) && sameLines(a.header ?? [], b.header ?? []);
+  if (same(mine, base))
+    return [{ lines: theirs.header ?? [] }];
+  if (same(theirs, base) || same(mine, theirs))
+    return [{ lines: mine.header ?? [] }];
+  const [b, m, t] = [parseBlock(base.header ?? []), parseBlock(mine.header ?? []), parseBlock(theirs.header ?? [])];
+  if (b !== null && m !== null && t !== null)
+    return mergeBlock(b, m, t, [], cells);
+  return settled3(merge32(base.header ?? [], mine.header ?? [], theirs.header ?? [], cells)).map((p) => ("lines" in p) ? p : { mine: p.mine, theirs: p.theirs });
+}
+function merge4(base, mine, theirs, options = {}) {
+  if (mine === base || mine === theirs)
+    return { text: theirs, clean: true, conflicts: [] };
+  if (theirs === base)
+    return { text: mine, clean: true, conflicts: [] };
+  const cells = options.cells ?? Number.POSITIVE_INFINITY;
+  const marks = options.marks ?? { mine: "", theirs: "" };
+  const [b, m, t] = [partsOf5(plainText2(base)), partsOf5(plainText2(mine)), partsOf5(plainText2(theirs))];
+  const out = [];
+  const conflicts = [];
+  const put = (part, piece) => {
+    if ("lines" in piece)
+      return void out.push(...piece.lines);
+    conflicts.push({ line: out.length + 1, part, ...piece.key === undefined ? {} : { key: piece.key }, mine: piece.mine, theirs: piece.theirs });
+    out.push(`${MERGE_MARKS.open} ${marks.mine}`.trimEnd(), ...piece.mine, MERGE_MARKS.middle, ...piece.theirs, `${MERGE_MARKS.close} ${marks.theirs}`.trimEnd());
+  };
+  if (b.header !== null || m.header !== null || t.header !== null) {
+    const pieces = mergeHeader(b, m, t, cells);
+    const fences = m.header !== null ? m : pieces.some((p) => !("lines" in p) || p.lines.length > 0) ? t : null;
+    if (fences !== null) {
+      out.push(fences.open);
+      for (const piece of pieces)
+        put("header", piece);
+      out.push(fences.close);
+    }
+  }
+  for (const piece of settled3(merge32(b.body, m.body, t.body, cells)))
+    put("body", piece);
+  const ends = m.ends === b.ends ? t.ends : m.ends;
+  const joined = `${out.join(`
+`)}${ends && out.length > 0 ? `
+` : ""}`;
+  const text = `${mine.startsWith("\uFEFF") ? "\uFEFF" : ""}${mine.includes(`\r
+`) ? joined.replace(/\n/g, `\r
+`) : joined}`;
+  return { text, clean: conflicts.length === 0, conflicts };
+}
+var MERGE_MARKS, BLANK, FENCE5, NO_BLOCK, isItem = (text) => text === "-" || text.startsWith("- "), VALUES, whole7 = (entry) => [...entry.lead, entry.line, ...entry.rest];
+var init_merge = __esm(() => {
+  init_defaults();
+  MERGE_MARKS = { open: "<<<<<<<", middle: "=======", close: ">>>>>>>" };
+  BLANK = /^\s*(#.*)?$/;
+  FENCE5 = /^---[ \t]*$/;
+  NO_BLOCK = { entries: [], tail: [], indent: 0 };
+  VALUES = new WeakMap;
+});
+
+// src/tree/updates.ts
+function linesApart(a, b, cells) {
+  return a === b ? 0 : diffOf(linesOf4(plainText2(a)), linesOf4(plainText2(b)), cells).filter((line) => line.op !== "same").length;
+}
+function nearestText(mine, texts, pointed, cells) {
+  let best = -1;
+  let least = Number.POSITIVE_INFINITY;
+  texts.forEach((text, i) => {
+    const apart = linesApart(text, mine, cells);
+    if (apart < least || apart === least && Math.abs(i - pointed) < Math.abs(best - pointed)) {
+      best = i;
+      least = apart;
+    }
+  });
+  return best;
+}
+function alikeness(shipped, mine, cells) {
+  const telling = (text) => linesOf4(plainText2(text)).filter((line) => line.trim() !== "" && line.trim() !== "---");
+  const [a, b] = [telling(shipped), telling(mine)];
+  if (a.length === 0 || b.length === 0)
+    return a.length === b.length ? 100 : 0;
+  return Math.floor(100 * diffOf(a, b, cells).filter((line) => line.op === "same").length / Math.min(a.length, b.length));
+}
+function standingOf(ask) {
+  const last = ask.history.at(-1);
+  if (last === undefined)
+    return null;
+  const texts = [...ask.history.map((u) => ({ text: u.before, until: u.at })), ...ask.now === null ? [] : [{ text: ask.now, until: null }]];
+  const pointed = Math.min(ask.history.length - updatesSince(ask.history, ask.written, ask.changed).length, texts.length - 1);
+  const at = nearestText(ask.mine, texts.map((t) => t.text), pointed, ask.cells);
+  const made = texts[at];
+  if (made === undefined || made.until === null)
+    return null;
+  if (ask.now !== null && plainText2(made.text) === plainText2(ask.now))
+    return null;
+  const untouched = ask.mine === made.text;
+  const known = untouched || alikeness(made.text, ask.mine, ask.cells) >= ask.alike;
+  return {
+    base: made.text,
+    since: made.until,
+    at: last.at,
+    updates: ask.history.length - at,
+    theirs: ask.now,
+    untouched,
+    known,
+    changes: diffOf(linesOf4(plainText2(made.text)), ask.now === null ? [] : linesOf4(plainText2(ask.now)), ask.cells),
+    merged: ask.now === null || !known ? null : merge4(made.text, ask.mine, ask.now, { cells: ask.cells, ...ask.marks === undefined ? {} : { marks: ask.marks } })
+  };
+}
+var UPDATE_HOWS;
+var init_updates = __esm(() => {
+  init_defaults();
+  init_merge();
+  UPDATE_HOWS = ["merge", "shipped", "keep", "text"];
+});
+
 // src/tree/service.ts
-import { stat as stat11 } from "fs/promises";
+import { readFile as readFile15, stat as stat11 } from "fs/promises";
 import { join as join42 } from "path";
 async function readFound(loc, at, ask) {
   if (at.is !== "file")
@@ -166943,6 +167578,27 @@ async function viewNameOf(loc, key) {
       return { path: found.at.path, gone: found.at.is !== "file" };
   }
   return null;
+}
+async function* ownGuidance(loc, level) {
+  const base = levelBase(loc, level);
+  const layer = treeLayers().find((l) => l.level === level);
+  if (base === null || layer === undefined)
+    return;
+  const top = join42(loc.files, ...base);
+  const file = (rest, disk) => ({ path: viewPath(level, rest), level, rest, disk, kind: kindOf3(level, rest), is: "file" });
+  for (const e of await entriesOf3(loc, level, [], top)) {
+    if (!e.folder)
+      yield file([e.name], join42(top, e.name));
+    else if (kindAt(layer, e.name) !== undefined) {
+      for await (const f of walk5(loc, level, [e.name], join42(top, e.name), Number.POSITIVE_INFINITY))
+        if (!f.folder)
+          yield file(f.rest, f.disk);
+    }
+  }
+}
+function judging(loc) {
+  let read = null;
+  return () => read ??= Promise.all([namesInForce(loc), treeSettingsOf(loc)]).then(([names, s]) => ({ layered: names.layered, cells: s.diffCells, alike: s.updateAlike }));
 }
 function yourFiles(kit) {
   const { deps, own, versions } = kit;
@@ -166993,6 +167649,98 @@ function yourFiles(kit) {
     if (ask.at !== undefined && version === null)
       throw new RouteError(404, `${at.path} has no version kept at ${ask.at}.`);
     return { path: at.path, gone: at.is !== "file", versions: kept, version };
+  };
+  const behindOf = async (user, where, at, kept, judged, marks) => {
+    const layer = treeLayers().find((l) => l.level === at.level);
+    const item = layer === undefined || at.level === "shipped" || !userMayWrite(at.level, at.rest, at.kind) ? null : itemOf5(layer, at.rest, at.kind);
+    const place = item === null ? null : placeAt2(at.level, at.rest, "shipped");
+    if (item === null || place === null || at.level === "shipped")
+      return null;
+    const shipped = viewPath("shipped", place);
+    const last = kept.standing.updates.get(shipped)?.at(-1);
+    if (last === undefined)
+      return null;
+    const { layered, cells, alike } = await judged();
+    if (!item.includes("/") && layered.has(item))
+      return null;
+    const mine = await Promise.all([readFile15(at.disk), stat11(at.disk)]).catch((error) => {
+      if (isMissing(error))
+        return null;
+      throw error;
+    });
+    if (mine === null)
+      return null;
+    const held = heldOf2(mine[0]);
+    const theirs = await locate2(where.loc, shipped);
+    const now = theirs.ok && theirs.at.is === "file" && theirs.at.disk !== null ? await readText(theirs.at.disk) : null;
+    const key = writtenKey(deps.files, at.disk);
+    const standing = standingOf({ mine: held.text, history: defaultUpdateTexts(deps.db, user, shipped), now, written: kept.standing.written.get(key), changed: mine[1].mtimeMs, cells, alike, marks });
+    if (standing === null)
+      return null;
+    const settled = kept.settled.get(key);
+    return { ...where, at, level: at.level, key, shipped, hash: held.hash, standing, settled: settled !== undefined && settled.seen >= last.seq ? settled.at : null };
+  };
+  const behindAll = async (user, chat, marks) => {
+    const kept = { standing: defaultStanding(deps.db, user), settled: settledOf(deps.db, user) };
+    if (kept.standing.updates.size === 0)
+      return [];
+    const out = [];
+    const scan = async (where, level, judged) => {
+      for await (const at of ownGuidance(where.loc, level)) {
+        const behind = await behindOf(user, where, at, kept, judged, marks);
+        if (behind !== null)
+          out.push(behind);
+      }
+    };
+    const shared = { files: deps.files, character: null, chat: null };
+    await scan({ loc: shared, chat: null, chats: [] }, "global", judging(shared));
+    const placed = deps.chats.placed(user).filter((c) => c.deleted === null);
+    const characters = new Set;
+    for (const c of chat === null ? placed : placed.filter((p) => p.chat === chat)) {
+      const loc = { files: deps.files, character: c.character, chat: c.folder };
+      if (!characters.has(c.character)) {
+        characters.add(c.character);
+        await scan({ loc, chat: c.chat, chats: placed.filter((p) => p.character === c.character).map((p) => p.chat) }, "character", judging({ ...loc, chat: null }));
+      }
+      await scan({ loc, chat: c.chat, chats: [c.chat] }, "chat", judging(loc));
+    }
+    return out;
+  };
+  const behindAt = async (user, ask, marks) => {
+    const loc = own.locationOf(user, ask.chat);
+    const named = await own.found(loc, viewPathOf(ask.path));
+    const level = ask.level === undefined ? named.level : levelOf2(ask.level, OWN_LEVELS, ask.chat);
+    const place = placeAt2(named.level, named.rest, level);
+    const at = place === null ? null : await own.found(loc, viewPath(level, place));
+    if (at === null || at.is !== "file" || !userMayWrite(at.level, at.rest, at.kind))
+      throw new RouteError(404, `You have no file of your own of the name of ${named.path} at the ${level} level.`);
+    const chats = at.level === "chat" && ask.chat !== null ? [ask.chat] : at.level === "character" ? deps.chats.placed(user).filter((c) => c.deleted === null && c.character === loc.character).map((c) => c.chat) : [];
+    const kept = { standing: defaultStanding(deps.db, user), settled: settledOf(deps.db, user) };
+    return { loc, at, behind: await behindOf(user, { loc, chat: at.level === "global" ? null : ask.chat, chats }, at, kept, judging(loc), marks) };
+  };
+  const updateOf = (b, detail) => {
+    const { changes, merged, theirs } = b.standing;
+    return {
+      chat: b.chat,
+      chats: b.chats,
+      path: b.at.path,
+      level: b.level,
+      character: b.level === "global" ? null : b.loc.character,
+      folder: b.level === "chat" ? b.loc.chat : null,
+      shipped: theirs === null ? null : b.shipped,
+      hash: b.hash,
+      at: b.standing.at,
+      since: b.standing.since,
+      updates: b.standing.updates,
+      gone: theirs === null,
+      untouched: b.standing.untouched,
+      base: b.standing.known,
+      added: changes.filter((line) => line.op === "added").length,
+      removed: changes.filter((line) => line.op === "removed").length,
+      merge: merged === null ? null : { clean: merged.clean, conflicts: merged.conflicts.length, same: merged.text === theirs },
+      settled: b.settled,
+      ...detail ? { lines: changes, merged: merged === null ? null : { text: merged.text, conflicts: merged.conflicts } } : {}
+    };
   };
   return {
     shown,
@@ -167218,23 +167966,85 @@ function yourFiles(kit) {
       if (!await deps.suggestions.decide(user, s.id, "dismissed"))
         throw new RouteError(409, `Suggestion ${s.id} was decided already.`);
       return { suggestion: deps.suggestions.one(user, s.id) };
+    },
+    async updatesWaiting(user, ask) {
+      const marks = ask.marks ?? PAGE_MARKS;
+      const one = ask.path === undefined ? null : (await behindAt(user, { chat: ask.chat, path: ask.path, level: ask.level }, marks)).behind;
+      const files = ask.path === undefined ? (await behindAll(user, ask.chat, marks)).map((b) => updateOf(b, false)) : one === null ? [] : [updateOf(one, true)];
+      return { waiting: files.filter((f) => f.settled === null).length, files };
+    },
+    async updateApply(user, ask) {
+      const { loc, at, behind } = await behindAt(user, ask, ask.marks ?? PAGE_MARKS);
+      if (behind === null)
+        throw new RouteError(409, `No update waits for ${at.path}: it does not stand behind the shipped file of its name.`);
+      const { standing, key, hash: before } = behind;
+      const answered = async (did, hash) => ({
+        path: at.path,
+        level: behind.level,
+        chat: behind.chat,
+        did,
+        hash,
+        gone: standing.theirs === null,
+        version: did === "kept" || did === "none" ? null : versions.list(user, key).find((v) => v.hash === before)?.at ?? null,
+        file: did === "shipped" ? null : await shown(user, ask.chat, loc, at.path),
+        merged: did === "none" && standing.merged !== null ? { text: standing.merged.text, conflicts: standing.merged.conflicts } : null
+      });
+      const takeShipped = async () => {
+        await own.remove(user, loc, at, false, ask.expect ?? before);
+        await kit.written(user, ask.chat, at.path, at.level);
+        return await answered("shipped", null);
+      };
+      const write = async (text, did) => {
+        await own.writeAsUser(user, loc, at.path, at.level, text, ask.expect ?? before);
+        await recordSettled(deps.writes, user, key, deps.now());
+        await kit.written(user, ask.chat, at.path, at.level);
+        return await answered(did, heldOf2(Buffer.from(text)).hash);
+      };
+      if (ask.how === "keep") {
+        await recordSettled(deps.writes, user, key, deps.now());
+        return await answered("kept", before);
+      }
+      if (ask.how === "shipped")
+        return await takeShipped();
+      if (ask.how === "text") {
+        if (ask.text === undefined)
+          throw new RouteError(400, "A text settled by hand is sent as `text`.");
+        return await write(ask.text, "written");
+      }
+      if (standing.theirs === null)
+        throw new RouteError(409, `An update took away the shipped file ${at.path} stands in place of, so there is nothing to bring into it: take yours away too, or keep it.`);
+      if (standing.untouched)
+        return await takeShipped();
+      if (standing.merged === null)
+        throw new RouteError(409, `${at.path} is not made from any shipped text RPE has a record of, so RPE cannot bring the update's changes into it: take the shipped file, or keep yours.`);
+      if (!standing.merged.clean)
+        return await answered("none", before);
+      return standing.merged.text === standing.theirs ? await takeShipped() : await write(standing.merged.text, "merged");
+    },
+    async standingBehind(user, changed) {
+      const paths = new Set(changed.map((path) => `${MOUNTS.shipped}${path}`));
+      return (await behindAll(user, null, PAGE_MARKS)).filter((b) => b.settled === null && paths.has(b.shipped)).length;
     }
   };
 }
-var OWN_LEVELS;
+var OWN_LEVELS, PAGE_MARKS;
 var init_service = __esm(() => {
   init_app2();
   init_disk();
   init_catalog2();
   init_defaults();
+  init_files2();
   init_layout2();
   init_listing2();
   init_own_files2();
   init_ranged();
   init_route_kit();
   init_settings12();
+  init_updates();
+  init_versions();
   init_view10();
   OWN_LEVELS = ["global", "character", "chat"];
+  PAGE_MARKS = { mine: "yours", theirs: "the update" };
 });
 
 // src/tree/kinds.ts
@@ -168249,7 +169059,7 @@ function stageOf2(store, state, scene) {
   if (at === null)
     return asRecorded;
   const who = [...asRecorded.who];
-  const named = new Set(who.map(keyOf6));
+  const named = new Set(who.map(keyOf7));
   const things = [];
   for (const id of entitiesAt(state.world, at)) {
     const e = state.world.entities[id];
@@ -168257,8 +169067,8 @@ function stageOf2(store, state, scene) {
       continue;
     if (!kindIs(reg, doc, e.kind, "person"))
       things.push(e.name);
-    else if (id !== doc.pov && !named.has(keyOf6(e.name))) {
-      named.add(keyOf6(e.name));
+    else if (id !== doc.pov && !named.has(keyOf7(e.name))) {
+      named.add(keyOf7(e.name));
       who.push(e.name);
     }
   }
@@ -168375,7 +169185,7 @@ function namedIn2(store, user, chat, turn, texts) {
       out.add(p.name);
   return [...out];
 }
-var keyOf6 = (name) => name.trim().toLowerCase().replace(/\s+/g, " "), SCENE_WINDOW = "scene-window", wordsOf11 = (text) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+var keyOf7 = (name) => name.trim().toLowerCase().replace(/\s+/g, " "), SCENE_WINDOW = "scene-window", wordsOf11 = (text) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 var init_stage2 = __esm(() => {
   init_scope();
   init_places_in_play();
@@ -170095,10 +170905,10 @@ var init_view11 = __esm(() => {
 });
 
 // src/play/service.ts
-import { readFile as readFile15 } from "fs/promises";
+import { readFile as readFile16 } from "fs/promises";
 import { join as join45 } from "path";
 async function playAnswers(guidance) {
-  return readPart(await readFile15(join45(guidance, ".prompts", `${PLAY_ANSWERS}.md`), "utf8"), `.prompts/${PLAY_ANSWERS}.md`);
+  return readPart(await readFile16(join45(guidance, ".prompts", `${PLAY_ANSWERS}.md`), "utf8"), `.prompts/${PLAY_ANSWERS}.md`);
 }
 function answerWords2(part, line, fields = {}, codes = {}) {
   const said = Object.fromEntries(Object.entries(codes).map(([name, list]) => [name, [...new Set(list.map((code) => own2(part.keys, code) ?? code))]]));
@@ -170678,10 +171488,10 @@ var init_service2 = __esm(() => {
 });
 
 // src/turn/card-words.ts
-import { readFile as readFile16 } from "fs/promises";
+import { readFile as readFile17 } from "fs/promises";
 import { join as join46 } from "path";
 async function engineAnswers(guidance) {
-  return Lines.parse(await readFile16(join46(guidance, ".prompts", `${ANSWERS_PART}.md`), "utf8"), `.prompts/${ANSWERS_PART}.md`);
+  return Lines.parse(await readFile17(join46(guidance, ".prompts", `${ANSWERS_PART}.md`), "utf8"), `.prompts/${ANSWERS_PART}.md`);
 }
 function changeSaid(part, registry, world, state, change) {
   const way = wayOf(change);
@@ -180902,7 +181712,7 @@ var init_checks3 = __esm(() => {
 function newAnnotations() {
   return { props: null, allProps: false, items: 0, allItems: false, indexes: null };
 }
-function merge4(a, b) {
+function merge5(a, b) {
   if (b.props !== null)
     for (const k of b.props)
       addProp(a, k);
@@ -180946,7 +181756,7 @@ function isolateAnnotations(check) {
     const b = newAnnotations();
     if (!check(v, b))
       return false;
-    merge4(a, b);
+    merge5(a, b);
     return true;
   };
 }
@@ -181031,7 +181841,7 @@ function annotateAny(branches, exactlyOne) {
       const b = newAnnotations();
       if (branch(v, b)) {
         n++;
-        merge4(a, b);
+        merge5(a, b);
       }
     }
     return exactlyOne ? n === 1 : n > 0;
@@ -181041,7 +181851,7 @@ function annotateIf(cond, then, otherwise) {
   return (v, a) => {
     const b = newAnnotations();
     if (cond(v, b)) {
-      merge4(a, b);
+      merge5(a, b);
       return then === undefined || then(v, a);
     }
     return otherwise === undefined || otherwise(v, a);
@@ -265348,7 +266158,7 @@ function saidIn(content) {
     return content;
   return Array.isArray(content) ? content.flatMap((part) => isRecord3(part) && typeof part.text === "string" ? [part.text] : []).join("") : "";
 }
-function whole7(body, shape, settings) {
+function whole8(body, shape, settings) {
   if (!Array.isArray(body.messages))
     throw new NotCarried("it has no list of messages");
   const messages = body.messages.map((m) => {
@@ -265420,7 +266230,7 @@ async function passRequest(deps, request, sink, signal) {
   const out = createAssistantMessageEventStream();
   try {
     refuseUntaken(body.messages, shape);
-    const call = shape.model.api === "openai-completions" ? whole7(body, shape, terms.settings) : carried(body, shape, terms.settings);
+    const call = shape.model.api === "openai-completions" ? whole8(body, shape, terms.settings) : carried(body, shape, terms.settings);
     makeCall(deps, shape, call.context, call.ask, { ...terms, texts: { ...terms.texts, markNote: undefined } }, signal, out);
   } catch (error) {
     if (error instanceof NotCarried)
@@ -266333,7 +267143,7 @@ function text15(args, name) {
   const value = args[name];
   return typeof value === "string" ? value : undefined;
 }
-function whole8(args, name) {
+function whole9(args, name) {
   const value = args[name];
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
@@ -266397,8 +267207,8 @@ async function readerAnswer(ctx, words, tool, question, sources, lines = []) {
 }
 function pullOf(given) {
   const how = text15(given, "how");
-  const start = whole8(given, "start");
-  const end = whole8(given, "end");
+  const start = whole9(given, "start");
+  const end = whole9(given, "end");
   return { ...how === "gist" || how === "part" || how === "whole" ? { how } : {}, ...start !== undefined ? { start } : {}, ...end !== undefined ? { end } : {} };
 }
 function tokensOf3(chars, sizes) {
@@ -266474,7 +267284,7 @@ function promptName(ref) {
 }
 async function find2(prompt, name, reader, reading) {
   if (name.startsWith("*"))
-    return whole9(prompt);
+    return whole10(prompt);
   if (name.toLowerCase() === "layout")
     return layout(prompt);
   const kind = KIND4.exec(name)?.[1]?.toLowerCase();
@@ -266517,7 +267327,7 @@ function byMarker(slices, marker) {
 function sliceItem(prompt, slice) {
   return { type: "slice", slice, text: prompt.text(slice) };
 }
-function whole9(prompt) {
+function whole10(prompt) {
   const items = [];
   prompt.texts.forEach((text, index) => {
     items.push({ type: "message", index, role: prompt.roles[index] ?? "system", length: text.length, ...images(prompt, index) });
@@ -267035,7 +267845,7 @@ var init_prompt3 = __esm(() => {
 });
 
 // node_modules/rp-harness/src/prompt/memory.ts
-function keyOf7(scope) {
+function keyOf8(scope) {
   return `prompt/turns/${textHash3(`${scope.user}
 ${scope.chat}`)}`;
 }
@@ -267091,7 +267901,7 @@ class PromptMemory {
     return file?.status === "refused" ? undefined : file;
   }
   async#found(scope, turn) {
-    const all = keptOf3(await this.#store.get(scope, keyOf7(scope)));
+    const all = keptOf3(await this.#store.get(scope, keyOf8(scope)));
     const kept = turn === undefined ? all.at(-1) : all.find((k) => k.turn === turn);
     const file = kept === undefined ? undefined : await this.#file(scope, kept);
     const held = file?.status === "read" ? heldOf3(file.text) : undefined;
@@ -267106,7 +267916,7 @@ class PromptMemory {
     const turn = scope.turn;
     if (turn === undefined)
       return;
-    const [folder, earlier] = await Promise.all([this.#files.places(scope).then((places) => places.turn), this.#store.get(scope, keyOf7(scope)).then(keptOf3)]);
+    const [folder, earlier] = await Promise.all([this.#files.places(scope).then((places) => places.turn), this.#store.get(scope, keyOf8(scope)).then(keptOf3)]);
     if (folder === undefined)
       return;
     const looked = await Promise.all(earlier.map(async (k) => k.turn !== turn && (await this.#file(scope, k))?.status === "missing" ? [k.turn] : []));
@@ -267115,7 +267925,7 @@ class PromptMemory {
     const written = await this.#files.write(scope, `${folder}${KEPT_FILE}`, { op: "write", text: JSON.stringify({ messages: texts, located, record }) }, "harness");
     if (written.status !== "written")
       throw new Error(`The host did not let RPH write ${folder}${KEPT_FILE} (${written.status}).`);
-    await this.#store.update(scope, keyOf7(scope), (current) => ({ turns: [...keptOf3(current).filter((k) => k.turn !== turn && !gone.has(k.turn)), { turn, session: scope.session, folder }] }));
+    await this.#store.update(scope, keyOf8(scope), (current) => ({ turns: [...keptOf3(current).filter((k) => k.turn !== turn && !gone.has(k.turn)), { turn, session: scope.session, folder }] }));
   }
   async held(scope, turn) {
     const found = await this.#found(scope, turn);
@@ -267124,7 +267934,7 @@ class PromptMemory {
     return { turn: found.kept.turn, session: found.kept.session, messages: found.held.messages, located: found.held.located };
   }
   async remark(env, scope, map, renamed) {
-    const earlier = keptOf3(await this.#store.get(scope, keyOf7(scope)));
+    const earlier = keptOf3(await this.#store.get(scope, keyOf8(scope)));
     for (const kept of earlier) {
       const found = await this.#found(scope, kept.turn);
       if (found === undefined)
@@ -268039,12 +268849,12 @@ function fileFind(deps) {
       const by = text15(given, "by");
       const path = text15(given, "path");
       const pattern = text15(given, "pattern");
-      const asked = whole8(given, "limit");
+      const asked = whole9(given, "limit");
       const limit = asked === undefined ? undefined : Math.min(asked, deps.most ?? asked);
       const where = { ...path !== undefined ? { path } : {}, ...limit !== undefined ? { limit } : {} };
       if (by !== "list" && pattern === undefined)
         return answer2(deps.words("needs", { op: by ?? "", fields: ["pattern"] }), true);
-      const depth = whole8(given, "depth");
+      const depth = whole9(given, "depth");
       const glob = text15(given, "glob");
       const query = by === "list" ? { by: "list", ...where, ...depth !== undefined ? { depth } : {} } : by === "glob" ? { by: "glob", pattern: pattern ?? "", ...where } : { by: "grep", pattern: pattern ?? "", ...where, ...given["literal"] === true ? { literal: true } : {}, ...given["ignore_case"] === true ? { ignoreCase: true } : {}, ...glob !== undefined ? { glob } : {} };
       let found;
@@ -271131,7 +271941,7 @@ function sentOf(found, wanted, ratio) {
     return { name, tokens: tokensOf(text, ratio), from: from === "delegate" ? "caller" : from };
   });
 }
-function partsOf5(of) {
+function partsOf6(of) {
   let kinds;
   const kindsAt = (index) => {
     if (kinds === undefined) {
@@ -271883,7 +272693,7 @@ function toolSearch(deps) {
       }
       const ranked = (deps.rank ?? plainRank)(covered, asked);
       const found = ranked.filter((tool) => !waitingOn.has(tool));
-      const shown = found.slice(0, Math.min(whole8(given, "limit") ?? deps.hits, deps.perCall));
+      const shown = found.slice(0, Math.min(whole9(given, "limit") ?? deps.hits, deps.perCall));
       const waiting = new Map;
       for (const tool of ranked) {
         const thing = waitingOn.get(tool);
@@ -273653,7 +274463,7 @@ class Team {
       ...origin.purpose !== undefined ? { purpose: origin.purpose } : {},
       reader: (ctx, question, read) => this.reader(question, read, ctx),
       ...d.cache !== undefined ? { cache: () => d.cache?.() } : {},
-      describe: agentWindow !== undefined ? windowed(agentWindow, partsOf5({ given: found })) : partsOf5({ given: found })
+      describe: agentWindow !== undefined ? windowed(agentWindow, partsOf6({ given: found })) : partsOf6({ given: found })
     };
     const compaction = d.compaction?.();
     const window2 = model.limits.contextWindow?.tokens;
@@ -273751,7 +274561,7 @@ class Team {
     const questions = d.questions?.();
     const tools = source.options.tools ?? [];
     const agentWindow = await d.windows?.open(ref, { session, placed: briefPlaced(briefMessage, found), ratio: source.options.terms.charsPerToken });
-    const own = partsOf5({ given: found });
+    const own = partsOf6({ given: found });
     const theirs = source.options.describe;
     const describe = (message, made) => message === briefMessage || theirs === undefined ? own(message, made) : theirs(message, made) ?? own(message, made);
     const { agent: _agent, session: _session, cacheSession, context: _context, channel: _channel, point: _point, gate: _gate, keep: _keep, stream: _stream, runEnd: _runEnd, afterMessage: _afterMessage, questions: _questions, atRunEnd: _atRunEnd, changed: _changed, judges: _judges, describe: _describe, operation: _operation, purpose: _purpose, ...same } = source.options;
@@ -275703,15 +276513,15 @@ var init_tools10 = __esm(() => {
 
 // node_modules/rp-harness/src/tools/base/chat.ts
 async function askedOf(given, length, most, position) {
-  const last = whole8(given, "last");
+  const last = whole9(given, "last");
   if (last !== undefined)
     return { from: Math.max(0, length - Math.min(last, most)), to: length - 1, stop: length - 1, cut: Math.min(last, length) > most };
   const fromId = text15(given, "from_id");
   const toId = text15(given, "to_id");
-  const from = fromId !== undefined ? await position(fromId) : whole8(given, "from") ?? 0;
+  const from = fromId !== undefined ? await position(fromId) : whole9(given, "from") ?? 0;
   if (from === undefined)
     return { unknown: fromId ?? "" };
-  const to = toId !== undefined ? await position(toId) : whole8(given, "to") ?? length - 1;
+  const to = toId !== undefined ? await position(toId) : whole9(given, "to") ?? length - 1;
   if (to === undefined)
     return { unknown: toId ?? "" };
   const stop = Math.min(to, from + most - 1);
@@ -275799,7 +276609,7 @@ function chatSearch(deps) {
         return at.answer;
       const given = fieldsOf7(args);
       const story = given["story"] === true;
-      const limit = heldLimit(whole8(given, "limit"), deps.perCall);
+      const limit = heldLimit(whole9(given, "limit"), deps.perCall);
       const asked = story ? deps.perCall : limit;
       const [words, found] = await Promise.all([wordsOf12(deps.guidance), deps.env.chat.search(at.scope, { text: text15(given, "query") ?? "", ...asked !== undefined ? { limit: asked } : {} })]);
       const hits = (story ? found.filter((hit) => hit.story !== false) : found).slice(0, limit ?? deps.perCall);
@@ -275836,7 +276646,7 @@ function gapCheck(deps) {
       if (topic === "")
         return answer2(words("gap_no_topic"), true);
       const terms = [...new Set(textsOf2(given["terms"]).map((term) => term.trim()))].filter((term) => term !== "" && term !== topic);
-      const limit = Math.min(whole8(given, "limit") ?? deps.gapHits, deps.perCall);
+      const limit = Math.min(whole9(given, "limit") ?? deps.gapHits, deps.perCall);
       const looked = [topic, ...terms].join(" ");
       const searches = [
         { where: "chat", search: async () => (await env.chat.search(scope, { text: looked, limit })).map((hit) => ({ ref: hit.id, title: hit.name, snippet: hit.snippet, how: hit.how })) },
@@ -275974,7 +276784,7 @@ function loreSearch2(deps) {
         return at.answer;
       const given = fieldsOf7(args);
       const sources = textsOf2(given["sources"]);
-      const limit = heldLimit(whole8(given, "limit"), deps.perCall);
+      const limit = heldLimit(whole9(given, "limit"), deps.perCall);
       const query = { text: text15(given, "query") ?? "", ...sources.length > 0 ? { sources } : {}, ...limit !== undefined ? { limit } : {} };
       const [words, found] = await Promise.all([wordsOf12(deps.guidance), deps.env.lore.search(at.scope, query, ctx.agent)]);
       const hits = found.slice(0, limit ?? deps.perCall);
@@ -276166,7 +276976,7 @@ function archiveSearch(deps, stores) {
       if (unknown !== undefined)
         return answer2(words("no_store", { name: unknown, stores: kept.join(", ") }), true);
       const asked = named.length > 0 ? named : kept;
-      const limit = heldLimit(whole8(given, "limit"), deps.perCall) ?? deps.perCall;
+      const limit = heldLimit(whole9(given, "limit"), deps.perCall) ?? deps.perCall;
       const lists = await Promise.all(asked.map(async (name) => {
         const found = name === own.name ? await sessions.search(scope, query, limit) : await stores.search(scope, { text: query, stores: [name], limit });
         return found.slice(0, limit).map((hit) => ({ ...hit, store: name }));
@@ -276188,7 +276998,7 @@ function webSearch(deps, web) {
       const words = await wordsOf12(deps.guidance);
       if (web === undefined || !await web.enabled(ctx.scope))
         return answer2(words("web_off"), true);
-      const limit = heldLimit(whole8(given, "limit"), deps.perCall);
+      const limit = heldLimit(whole9(given, "limit"), deps.perCall);
       const found = await web.search(ctx.scope, { text: text15(given, "query") ?? "", ...limit !== undefined ? { limit } : {} });
       return hitsAnswer(words, "web_hit", found.slice(0, limit ?? deps.perCall));
     }
@@ -278523,7 +279333,7 @@ function emitChangedValue(operations, path, before, after) {
       operations.push(["a", path, ownedSlice2(after, before.length)]);
       return true;
     }
-    const shared = overlap2(before, after, 65536);
+    const shared = overlap3(before, after, 65536);
     if (shared > 0) {
       operations.push(["t", path, before.length - shared]);
       if (after.length > shared)
@@ -279042,7 +279852,7 @@ function mergeLeaf(op, folding) {
   const key = pathKey(op[1]);
   const at = folding.leaves.get(key);
   if (at !== undefined) {
-    const merged = merge5(folding.ops[at], op);
+    const merged = merge6(folding.ops[at], op);
     if (merged !== undefined) {
       folding.ops[at] = merged;
       return true;
@@ -279054,7 +279864,7 @@ function mergeLeaf(op, folding) {
 function pathKey(path) {
   return JSON.stringify(path);
 }
-function merge5(previous, next) {
+function merge6(previous, next) {
   if (next[0] === "s")
     return next;
   if (previous[0] === "a")
@@ -279072,7 +279882,7 @@ var init_pending = __esm(() => {
 });
 
 // node_modules/@earendil-works/chord/dist/delta/index.js
-function overlap2(a, b, scan, probe = 64, maxCandidates = 8) {
+function overlap3(a, b, scan, probe = 64, maxCandidates = 8) {
   if (a.length === 0 || b.length === 0 || scan === 0)
     return 0;
   const tail = a.length > scan ? a.slice(a.length - scan) : a;
@@ -280217,7 +281027,7 @@ function internalsOf(token) {
     throw new TypeError(`Signal ${token.name} was not built by defineSignal()`);
   return found;
 }
-function settled3(type, status, fields = {}) {
+function settled4(type, status, fields = {}) {
   const common = {
     id: int4(),
     conversationId: int4(),
@@ -280353,12 +281163,12 @@ var init_signals = __esm(() => {
     name: "pi.submission-settled",
     version: 1,
     schema: unsafe(union([
-      settled3("input", "done", { entry: int4(), answer: int4() }),
-      settled3("write", "done", { entry: int4() }),
-      settled3("continue", "done", { answer: int4() }),
-      settled3("input", "unanswered", { entry: opt5(int4()), reason: str31() }),
-      settled3("write", "unanswered", { reason: str31() }),
-      settled3("continue", "unanswered", { reason: str31() })
+      settled4("input", "done", { entry: int4(), answer: int4() }),
+      settled4("write", "done", { entry: int4() }),
+      settled4("continue", "done", { answer: int4() }),
+      settled4("input", "unanswered", { entry: opt5(int4()), reason: str31() }),
+      settled4("write", "unanswered", { reason: str31() }),
+      settled4("continue", "unanswered", { reason: str31() })
     ]))
   });
 });
@@ -288018,7 +288828,7 @@ function publishProgress(runtime, reported, enabled, context) {
     const detailsChanged = current.details !== written.details;
     let bytes = 0;
     if (snapshot.text !== written.text) {
-      const shared = snapshot.text.startsWith(written.text) ? written.text.length : overlap2(written.text, snapshot.text, 65536);
+      const shared = snapshot.text.startsWith(written.text) ? written.text.length : overlap3(written.text, snapshot.text, 65536);
       bytes += utf8ByteLength(snapshot.text.slice(shared));
     }
     if (detailsChanged)
@@ -290498,7 +291308,7 @@ function anchorsOf(seat) {
   }
   return anchors;
 }
-function keyOf8(owner) {
+function keyOf9(owner) {
   return JSON.stringify([owner.user, owner.chat ?? null, owner.session]);
 }
 
@@ -290531,7 +291341,7 @@ class JobBatches {
   }
 }
 async function liveJob(seats, port, owner, settings, job) {
-  if (WORKING.get(port)?.has(keyOf8(owner)) === true)
+  if (WORKING.get(port)?.has(keyOf9(owner)) === true)
     return;
   if (!await Bun.file(await port.file(owner)).exists())
     return;
@@ -290563,7 +291373,7 @@ async function endJob2(seats, port, owner, settings, job, log) {
 }
 async function seatJob(seats, port, owner, settings, job, log, found) {
   const held = found?.held ?? await seats.hold(owner, settings);
-  const key = keyOf8(owner);
+  const key = keyOf9(owner);
   const working = WORKING.get(port) ?? new Set;
   WORKING.set(port, working);
   working.add(key);
@@ -295162,11 +295972,11 @@ function itemsOf3(entry) {
     return [];
   const items = [];
   for (const value of data.items)
-    if (isItem(value))
+    if (isItem2(value))
       items.push(value);
   return items;
 }
-function isItem(value) {
+function isItem2(value) {
   if (typeof value !== "object" || value === null)
     return false;
   if ("m" in value)
@@ -295804,14 +296614,14 @@ function keepOnly(state, turns) {
     if (!turns.has(turn))
       state.memories.delete(turn);
 }
-function keyOf9(scope) {
+function keyOf10(scope) {
   return JSON.stringify([scope.user, scope.chat, scope.session]);
 }
 
 class Sessions6 {
   #sessions = new Map;
   of(scope) {
-    const key = keyOf9(scope);
+    const key = keyOf10(scope);
     let state = this.#sessions.get(key);
     if (state === undefined) {
       state = { openings: new Map, memories: new Map, unregistered: new Map, handles: new Map };
@@ -295820,7 +296630,7 @@ class Sessions6 {
     return state;
   }
   drop(scope) {
-    this.#sessions.delete(keyOf9(scope));
+    this.#sessions.delete(keyOf10(scope));
   }
   heldNow() {
     let openings = 0;
@@ -296219,7 +297029,7 @@ class ThinkingFeed {
   piece(agent, call, text) {
     if (text === "" || !this.#takes(agent) || !this.#o.open())
       return;
-    const key = keyOf10(agent, call);
+    const key = keyOf11(agent, call);
     if (this.#shown === null) {
       this.#shown = key;
       this.#give(agent, text, true);
@@ -296234,7 +297044,7 @@ class ThinkingFeed {
     }
   }
   ended(agent, call) {
-    const key = keyOf10(agent, call);
+    const key = keyOf11(agent, call);
     if (this.#shown === key) {
       this.#shown = null;
       this.#next();
@@ -296278,7 +297088,7 @@ class ThinkingFeed {
     this.#o.sink.thinking({ agent, text, first });
   }
 }
-var keyOf10 = (agent, call) => `${agent.id}\x00${call}`;
+var keyOf11 = (agent, call) => `${agent.id}\x00${call}`;
 
 // node_modules/rp-harness/src/reply/reply.ts
 function heldSentences(rules, setting, tools = false) {
@@ -297107,7 +297917,7 @@ class Turn {
       operation: "lead",
       reader: (ctx, question, sources) => team.reader(question, sources, ctx),
       cache: () => ({ inPlay: this.#inPlay, ...this.#front.length > 0 ? { front: this.#front } : {} }),
-      describe: windowed(leadWindow, partsOf5({ prompt: { at: promptAt, turn: this.#prompt }, briefing: req.briefing, given: givenFound }))
+      describe: windowed(leadWindow, partsOf6({ prompt: { at: promptAt, turn: this.#prompt }, briefing: req.briefing, given: givenFound }))
     };
     const point = leadWindow.point(compactor.point(model.limits.contextWindow?.tokens));
     if (earlierTurns?.left() === true) {
@@ -297646,7 +298456,7 @@ ${text}` } : { op: "write", text };
       ...this.#hooks !== undefined ? { atRunEnd: () => this.#hooks?.atRunEnd(this.scope, { agent: ref, parent }) ?? Promise.resolve(undefined) } : {},
       operation: "writer",
       reader: async (ctx, question, sources) => await this.#team?.reader(question, sources, ctx) ?? { content: [] },
-      describe: partsOf5({ prompt: { at: promptAt, turn: this.#prompt }, given: givenFound }),
+      describe: partsOf6({ prompt: { at: promptAt, turn: this.#prompt }, given: givenFound }),
       ...window2 !== undefined ? { point: window2.point() } : {}
     });
     const stretchEnded = (ended) => {
@@ -299539,7 +300349,7 @@ var init_refused = __esm(() => {
 function text16(value) {
   return typeof value === "string" ? value.trim() : "";
 }
-function whole10(value) {
+function whole11(value) {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
 function chatOf5(call) {
@@ -299589,10 +300399,10 @@ var init_cast_desk = __esm(() => {
             const asked = turn === "" ? undefined : turn;
             const list = who === "" ? await cast.list(user, chat, asked) : null;
             const part = listOf10(args.part);
-            const skip = whole10(args.skip);
+            const skip = whole11(args.skip);
             const view = plain9(list ?? await cast.character(user, chat, who, { turn: asked, part, skip }));
             const lines = { whole: who === "" ? "cast_read" : "character_read", outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
-            return pointedAnswer(call.reply(), view, { at: text16(args.at), offset: whole10(args.offset), chars: call.settings.worldChars }, lines, { chat, who }, { chat, ...who === "" ? {} : { who }, ...turn === "" ? {} : { turn } });
+            return pointedAnswer(call.reply(), view, { at: text16(args.at), offset: whole11(args.offset), chars: call.settings.worldChars }, lines, { chat, who }, { chat, ...who === "" ? {} : { who }, ...turn === "" ? {} : { turn } });
           });
         }
       },
@@ -299606,7 +300416,7 @@ var init_cast_desk = __esm(() => {
         async run(args, call) {
           return await casting(call, async (cast, user, chat) => {
             const turn = text16(args.turn);
-            const count = whole10(args.count);
+            const count = whole11(args.count);
             const record = await cast.perceptions(user, chat, { turn: turn === "" ? undefined : turn, count });
             return call.reply().line("perceptions_read", { chat, n: record.turns.length, one: record.turns.length === 1 }).data({ chat, record: plain9(record) });
           });
@@ -300979,7 +301789,7 @@ function sectionsOf3(markdown) {
   for (const line of markdown.split(`
 `)) {
     at++;
-    if (FENCE5.test(line))
+    if (FENCE6.test(line))
       fenced = !fenced;
     const heading = fenced ? null : HEADING.exec(line);
     if (heading) {
@@ -300996,7 +301806,7 @@ function sectionsOf3(markdown) {
   flush();
   return out;
 }
-function partsOf6(section) {
+function partsOf7(section) {
   if (section.body.length <= PART2)
     return [section];
   const parts = [];
@@ -301020,7 +301830,7 @@ function partsOf6(section) {
   };
   for (const line of section.body.split(`
 `)) {
-    if (FENCE5.test(line))
+    if (FENCE6.test(line))
       fenced = !fenced;
     if (!fenced && line.trim() === "" && size >= PART2)
       flush();
@@ -301101,17 +301911,17 @@ function rank(sections, query) {
   });
   return ranked.sort((a, b) => b.score - a.score || a.i - b.i).map(({ section, score }) => ({ section, score }));
 }
-var PART2 = 4000, HEADING, FENCE5, STOPWORDS, TERM, TITLE_WEIGHT = 3, K1 = 1.2, B3 = 0.75, indexes;
+var PART2 = 4000, HEADING, FENCE6, STOPWORDS, TERM, TITLE_WEIGHT = 3, K1 = 1.2, B3 = 0.75, indexes;
 var init_docs_rank = __esm(() => {
   HEADING = /^(#{1,4})\s+(.*)$/;
-  FENCE5 = /^\s*```/;
+  FENCE6 = /^\s*```/;
   STOPWORDS = Object.fromEntries("a about after all an and any are as at be been before being but by can could did do does doing each for from had has have how i if in into is it its me my no nor not of on once only or other our out over own so some such than that the their them then there these they this those through to too under until up very was we were what when where which while who whom why will with would you your".split(" ").map((w) => [w, true]));
   TERM = /[a-z0-9]+(?:[._][a-z0-9]+)*/g;
   indexes = new WeakMap;
 });
 
 // src/assistant/tools/docs-sources.ts
-import { readdir as readdir17, readFile as readFile18 } from "fs/promises";
+import { readdir as readdir17, readFile as readFile19 } from "fs/promises";
 import { join as join49 } from "path";
 import { fileURLToPath as fileURLToPath6 } from "url";
 function linesOf11(text) {
@@ -301137,7 +301947,7 @@ async function readSource2(source, folder) {
   const docs = [];
   for (const name of names) {
     try {
-      const text = await readFile18(join49(folder, name), "utf8");
+      const text = await readFile19(join49(folder, name), "utf8");
       docs.push({ name: `${source}/${name}`, source, text, lines: linesOf11(text).length });
     } catch {}
   }
@@ -301145,7 +301955,7 @@ async function readSource2(source, folder) {
 }
 function sectionsOfDocs(docs) {
   return docs.flatMap((doc) => sectionsOf3(doc.text).flatMap((section) => {
-    const parts = partsOf6(section);
+    const parts = partsOf7(section);
     return parts.map((p, i) => ({ ...p, doc, heading: section.title, part: parts.length > 1 ? i + 1 : null }));
   }));
 }
@@ -301187,7 +301997,7 @@ function headingsOf(doc) {
   let fenced = false;
   const lines = linesOf11(doc.text);
   lines.forEach((line, i) => {
-    if (FENCE5.test(line))
+    if (FENCE6.test(line))
       fenced = !fenced;
     const heading = fenced ? null : HEADING.exec(line);
     if (heading === null)
@@ -301988,7 +302798,7 @@ var init_lore_owner = __esm(() => {
 function text20(value) {
   return typeof value === "string" ? value.trim() : "";
 }
-function whole11(value) {
+function whole12(value) {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
 function chatOf7(call) {
@@ -302003,7 +302813,7 @@ async function serving(call, service, work) {
 }
 function seen(call, line, view, args, base) {
   const lines = { whole: line, outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
-  return pointedAnswer(call.reply(), view, { at: text20(args.at), offset: whole11(args.offset), chars: call.settings.worldChars }, lines, base, base);
+  return pointedAnswer(call.reply(), view, { at: text20(args.at), offset: whole12(args.offset), chars: call.settings.worldChars }, lines, base, base);
 }
 var ANY, books = (call) => call.deps.services.lorebooks?.(), index = (call) => call.deps.services.loreindex?.(), family10;
 var init_lore_pages = __esm(() => {
@@ -302026,7 +302836,7 @@ var init_lore_pages = __esm(() => {
           return await serving(call, books(call), async (lore, user) => {
             const book = text20(args.book);
             const entry = text20(args.entry);
-            const revision = whole11(args.revision);
+            const revision = whole12(args.revision);
             if (book === "" || entry === "" || revision === undefined || !isRecord(args.change))
               return call.reply().line("mark_needs").fail();
             const entries = await lore.mark(user, book, entry, args.change, revision);
@@ -302107,7 +302917,7 @@ var init_lore_pages = __esm(() => {
             const chat = chatOf7(call);
             const after = text20(args.after);
             const sizes = lore.sizes();
-            const page = await lore.list(user, chat, { after: after === "" ? undefined : after, limit: Math.min(whole11(args.limit) ?? sizes.default, sizes.most) });
+            const page = await lore.list(user, chat, { after: after === "" ? undefined : after, limit: Math.min(whole12(args.limit) ?? sizes.default, sizes.most) });
             return call.reply().line("index_listed", { chat, n: page.items.length, one: page.items.length === 1, more: page.next !== null, next: page.next ?? "" }).data({ chat, page: plain9(page) });
           });
         }
@@ -302213,7 +303023,7 @@ var init_lore_pages = __esm(() => {
         async run(args, call) {
           return await serving(call, call.deps.services.loreproposals?.(), async (owner, user) => {
             const after = text20(args.after);
-            const page = owner.writes(user, { ...after === "" ? {} : { after }, limit: whole11(args.limit) ?? 20 });
+            const page = owner.writes(user, { ...after === "" ? {} : { after }, limit: whole12(args.limit) ?? 20 });
             return call.reply().line("writes_listed", { n: page.items.length, one: page.items.length === 1, more: page.next !== null, next: page.next ?? "" }).data({ page: plain9(page) });
           });
         }
@@ -302247,12 +303057,12 @@ async function pressing(call, service, work) {
     return call.reply().line("not_given").fail();
   return await refusing(call, () => work(service, call.scope.user));
 }
-function whole12(value) {
+function whole13(value) {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
 function seen2(call, view, args, base) {
   const lines = { whole: "migration_read", outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
-  return pointedAnswer(call.reply(), view, { at: text21(args.at), offset: whole12(args.offset), chars: call.settings.worldChars }, lines, base, base);
+  return pointedAnswer(call.reply(), view, { at: text21(args.at), offset: whole13(args.offset), chars: call.settings.worldChars }, lines, base, base);
 }
 var READS6, family11;
 var init_migration_acts = __esm(() => {
@@ -302289,7 +303099,7 @@ var init_migration_acts = __esm(() => {
           const row = text21(args.row);
           const page = async () => {
             const sizes = await reads.sizes();
-            return { ...after === "" ? {} : { after }, limit: Math.min(whole12(args.limit) ?? sizes.default, sizes.most) };
+            return { ...after === "" ? {} : { after }, limit: Math.min(whole13(args.limit) ?? sizes.default, sizes.most) };
           };
           if ((what === "chat" || what === "differences" || what === "failure" || what === "carried" || what === "carried_turn") && chat === "")
             return call.reply().line("migration_needs", { what, need: "chat" }).fail();
@@ -302321,7 +303131,7 @@ var init_migration_acts = __esm(() => {
                   return seen2(call, plain9(reads.failure(user, chat)), args, base);
                 case "carried": {
                   const asked = await page();
-                  const from = whole12(args.from);
+                  const from = whole13(args.from);
                   return seen2(call, plain9(await reads.carried(user, chat, { limit: asked.limit, ...from === undefined ? {} : { from } })), args, base);
                 }
                 case "carried_turn":
@@ -303301,7 +304111,7 @@ var init_job_routes = __esm(() => {
 function text22(value) {
   return typeof value === "string" ? value.trim() : "";
 }
-function whole13(value) {
+function whole14(value) {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
 function names5(value) {
@@ -303372,7 +304182,7 @@ var init_owner_jobs2 = __esm(() => {
             const chat = text22(args.chat);
             const state = text22(args.state);
             const after = text22(args.after);
-            const page = await ops.list(call.scope.user, { ...chat === "" ? {} : { chat }, ...state === "" ? {} : { state }, limit: Math.min(whole13(args.limit) ?? sizes.default, sizes.most), ...after === "" ? {} : { after } });
+            const page = await ops.list(call.scope.user, { ...chat === "" ? {} : { chat }, ...state === "" ? {} : { state }, limit: Math.min(whole14(args.limit) ?? sizes.default, sizes.most), ...after === "" ? {} : { after } });
             const reply = call.reply();
             if (page.items.length === 0)
               return reply.line("jobs_none");
@@ -303442,7 +304252,7 @@ var init_owner_jobs2 = __esm(() => {
         async run(args, call) {
           return await refusing(call, async () => {
             const { ops } = jobsOf2(call);
-            const askAt = whole13(args.askAt);
+            const askAt = whole14(args.askAt);
             const go = args.go === "end" ? "end" : "on";
             const { job } = await ops.answer(call.scope.user, text22(args.job), go === "end" ? { go } : { go, ...askAt === undefined ? {} : { askAt } });
             const reply = call.reply().line(go === "end" ? "job_ended" : "job_goes_on", { job: job.id, state: job.state }).data({ job: plain9(job) });
@@ -303495,7 +304305,7 @@ var init_owner_jobs2 = __esm(() => {
           if (bootstrap === undefined)
             return call.reply().line("not_given").fail();
           const relive = text22(args.relive);
-          const started = await bootstrap.start(call.scope.user, chatOf8(call), { relive: relive === "" ? null : relive, tokenLimit: whole13(args.tokenLimit) ?? null });
+          const started = await bootstrap.start(call.scope.user, chatOf8(call), { relive: relive === "" ? null : relive, tokenLimit: whole14(args.tokenLimit) ?? null });
           if ("refused" in started)
             return call.reply().line("refused", { why: started.refused.why }).data({ status: started.refused.status }).fail();
           const reply = call.reply().line("bootstrap_started", { job: started.started.id, relive, named: relive !== "" }).data({ job: plain9(started.started) });
@@ -303517,7 +304327,7 @@ var init_owner_jobs2 = __esm(() => {
           const user = call.scope.user;
           const status = await bootstrap.chat(user, chat);
           const after = text22(args.after);
-          const kept = args.jobs === true ? await bootstrap.jobs(user, chat, whole13(args.limit) ?? 50, after === "" ? undefined : after) : null;
+          const kept = args.jobs === true ? await bootstrap.jobs(user, chat, whole14(args.limit) ?? 50, after === "" ? undefined : after) : null;
           const waiting = status.questions.length;
           return call.reply().line("bootstrap_status", { chat, skill: status.start.skill, underWay: status.underWay.length, oneUnder: status.underWay.length === 1, waiting, tokenLimit: status.start.tokenLimit }).data({ chat, status: plain9(status), ...kept === null ? {} : { jobs: plain9(kept.items), next: kept.next } });
         }
@@ -303534,7 +304344,7 @@ var init_owner_jobs2 = __esm(() => {
           if (bootstrap === undefined)
             return call.reply().line("not_given").fail();
           const go = args.go === "end" ? "end" : "on";
-          const answered = await bootstrap.answer(call.scope.user, chatOf8(call), text22(args.job), go === "end" ? { go } : { go, more: whole13(args.more) ?? null });
+          const answered = await bootstrap.answer(call.scope.user, chatOf8(call), text22(args.job), go === "end" ? { go } : { go, more: whole14(args.more) ?? null });
           if ("refused" in answered)
             return call.reply().line("refused", { why: answered.refused.why }).data({ status: answered.refused.status }).fail();
           const reply = call.reply().line(go === "end" ? "bootstrap_ended" : "bootstrap_goes_on", { job: answered.started.id, state: answered.started.state }).data({ job: plain9(answered.started) });
@@ -303607,7 +304417,7 @@ var init_owner_jobs2 = __esm(() => {
 function text23(value) {
   return typeof value === "string" ? value.trim() : "";
 }
-function whole14(value) {
+function whole15(value) {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
 function chatOf9(call) {
@@ -303643,7 +304453,7 @@ var init_places_desk = __esm(() => {
             const turn = text23(args.turn);
             const after = text23(args.after);
             const sizes = await places.sizes(user, chat);
-            const page = await places.list(user, chat, { turn: turn === "" ? undefined : turn, after: after === "" ? undefined : after, limit: Math.min(whole14(args.limit) ?? sizes.default, sizes.most) });
+            const page = await places.list(user, chat, { turn: turn === "" ? undefined : turn, after: after === "" ? undefined : after, limit: Math.min(whole15(args.limit) ?? sizes.default, sizes.most) });
             return call.reply().line("places_listed", { chat, n: page.items.length, one: page.items.length === 1, more: page.next !== null, next: page.next ?? "" }).data({ chat, ...turn === "" ? {} : { turn }, page: plain9(page) });
           });
         }
@@ -303663,7 +304473,7 @@ var init_places_desk = __esm(() => {
             const turn = text23(args.turn);
             const view = plain9(await places.place(user, chat, place, turn === "" ? null : turn));
             const lines = { whole: "place_read", outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
-            return pointedAnswer(call.reply(), view, { at: text23(args.at), offset: whole14(args.offset), chars: call.settings.worldChars }, lines, { chat, place }, { chat, place, ...turn === "" ? {} : { turn } });
+            return pointedAnswer(call.reply(), view, { at: text23(args.at), offset: whole15(args.offset), chars: call.settings.worldChars }, lines, { chat, place }, { chat, place, ...turn === "" ? {} : { turn } });
           });
         }
       },
@@ -303719,7 +304529,7 @@ function refusedTap(call, done) {
 function readLines2(line) {
   return { whole: line, outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
 }
-function whole15(value) {
+function whole16(value) {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
 var HUD_FIXES, ANY2, PRESS_FROM, family14;
@@ -303958,7 +304768,7 @@ var init_player = __esm(() => {
         async run(args, call) {
           return await playing(call, async (play, user, chat) => {
             const notes = plain9(await play.journal(user, chat));
-            return pointedAnswer(call.reply(), { chat, notes }, { at: text24(args.at), offset: whole15(args.offset), chars: call.settings.worldChars }, readLines2("journal_read"), { chat }, { chat });
+            return pointedAnswer(call.reply(), { chat, notes }, { at: text24(args.at), offset: whole16(args.offset), chars: call.settings.worldChars }, readLines2("journal_read"), { chat }, { chat });
           });
         }
       },
@@ -303973,7 +304783,7 @@ var init_player = __esm(() => {
           return await playing(call, async (play, user, chat) => {
             const turn = text24(args.turn);
             const due = plain9(await play.due(user, chat, turn === "" ? null : turn));
-            return pointedAnswer(call.reply(), due, { at: text24(args.at), offset: whole15(args.offset), chars: call.settings.worldChars }, readLines2("due_read"), { chat }, { chat, ...turn === "" ? {} : { turn } });
+            return pointedAnswer(call.reply(), due, { at: text24(args.at), offset: whole16(args.offset), chars: call.settings.worldChars }, readLines2("due_read"), { chat }, { chat, ...turn === "" ? {} : { turn } });
           });
         }
       },
@@ -303992,7 +304802,7 @@ var init_player = __esm(() => {
             const page = await play.orgPage(user, chat, org);
             if (page === null)
               return call.reply().line("org_none", { chat, org }).data({ chat, org, page: null });
-            return pointedAnswer(call.reply(), plain9(page), { at: text24(args.at), offset: whole15(args.offset), chars: call.settings.worldChars }, readLines2("org_page"), { chat, org }, { chat, org });
+            return pointedAnswer(call.reply(), plain9(page), { at: text24(args.at), offset: whole16(args.offset), chars: call.settings.worldChars }, readLines2("org_page"), { chat, org }, { chat, org });
           });
         }
       },
@@ -304179,7 +304989,7 @@ var init_prompt_routes = __esm(() => {
 function text25(value) {
   return typeof value === "string" ? value.trim() : "";
 }
-function whole16(value) {
+function whole17(value) {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
 function texts4(value) {
@@ -304267,7 +305077,7 @@ var init_prompt_map = __esm(() => {
             const ops = promptOps(call.deps.turns());
             const sizes = await ops.sizes(call.scope.user, chat);
             const after = text25(args.after);
-            const page = ops.history(call.scope.user, chat, { limit: Math.min(whole16(args.limit) ?? sizes.default, sizes.most), ...after === "" ? {} : { after } });
+            const page = ops.history(call.scope.user, chat, { limit: Math.min(whole17(args.limit) ?? sizes.default, sizes.most), ...after === "" ? {} : { after } });
             const reply = call.reply();
             if (page.items.length === 0)
               return reply.line("prompt_map_history_none");
@@ -304283,7 +305093,7 @@ var init_prompt_map = __esm(() => {
 function text26(value) {
   return typeof value === "string" ? value.trim() : "";
 }
-function whole17(value) {
+function whole18(value) {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
 function chatOf12(call) {
@@ -304320,7 +305130,7 @@ var init_quests_desk = __esm(() => {
           return await questing(call, async (quests, user, chat) => {
             const turn = text26(args.turn);
             const view = plain9(await quests.journal(user, chat, turn === "" ? null : turn));
-            return pointedAnswer(call.reply(), view, { at: text26(args.at), offset: whole17(args.offset), chars: call.settings.worldChars }, linesOf12("journal_read"), { chat }, { chat, ...turn === "" ? {} : { turn } });
+            return pointedAnswer(call.reply(), view, { at: text26(args.at), offset: whole18(args.offset), chars: call.settings.worldChars }, linesOf12("journal_read"), { chat }, { chat, ...turn === "" ? {} : { turn } });
           });
         }
       },
@@ -304335,7 +305145,7 @@ var init_quests_desk = __esm(() => {
           return await questing(call, async (quests, user, chat) => {
             const after = text26(args.after);
             const sizes = await quests.sizes(user, chat);
-            const page = await quests.list(user, chat, { after: after === "" ? undefined : after, limit: Math.min(whole17(args.limit) ?? sizes.default, sizes.most) });
+            const page = await quests.list(user, chat, { after: after === "" ? undefined : after, limit: Math.min(whole18(args.limit) ?? sizes.default, sizes.most) });
             return call.reply().line("quests_listed", { chat, n: page.items.length, one: page.items.length === 1, more: page.next !== null, next: page.next ?? "" }).data({ chat, page: plain9(page) });
           });
         }
@@ -304353,7 +305163,7 @@ var init_quests_desk = __esm(() => {
             if (quest === "")
               return call.reply().line("quest_needed").fail();
             const view = plain9(await quests.quest(user, chat, quest));
-            return pointedAnswer(call.reply(), view, { at: text26(args.at), offset: whole17(args.offset), chars: call.settings.worldChars }, linesOf12("quest_read"), { chat, quest }, { chat, quest });
+            return pointedAnswer(call.reply(), view, { at: text26(args.at), offset: whole18(args.offset), chars: call.settings.worldChars }, linesOf12("quest_read"), { chat, quest }, { chat, quest });
           });
         }
       }
@@ -305475,7 +306285,7 @@ var init_sessions11 = __esm(() => {
 function text30(value) {
   return typeof value === "string" ? value.trim() : "";
 }
-function whole18(s) {
+function whole19(s) {
   return {
     key: s.key,
     name: s.name,
@@ -305541,7 +306351,7 @@ var init_settings15 = __esm(() => {
             return reply.line("settings_none", { key, find }).data({ chat: read.chat, problems });
           if (key === "" && find === "")
             return reply.line("settings_index", { n: matched.length }).data({ chat: read.chat, sections: read.sections.map((s) => ({ title: s.title, about: s.about })), settings: matched.map(brief), problems });
-          return reply.line("settings_listed", { n: matched.length, one: matched.length === 1 }).data({ chat: read.chat, settings: matched.map(whole18), problems });
+          return reply.line("settings_listed", { n: matched.length, one: matched.length === 1 }).data({ chat: read.chat, settings: matched.map(whole19), problems });
         }
       },
       {
@@ -306096,7 +306906,7 @@ var init_routes6 = __esm(() => {
 function text31(value) {
   return typeof value === "string" ? value.trim() : "";
 }
-function whole19(value) {
+function whole20(value) {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
 function chatOf16(call) {
@@ -306140,8 +306950,8 @@ var init_story_desk = __esm(() => {
         async run(args, call) {
           return await storying(call, async (story, user, chat) => {
             const turn = text31(args.turn);
-            const view = plain9(await story.read(user, chat, { turn: turn === "" ? undefined : turn, part: partOf6(args.part), skip: whole19(args.skip) }));
-            return pointedAnswer(call.reply(), view, { at: text31(args.at), offset: whole19(args.offset), chars: call.settings.worldChars }, linesOf13("story_read"), { chat }, { chat, ...turn === "" ? {} : { turn } });
+            const view = plain9(await story.read(user, chat, { turn: turn === "" ? undefined : turn, part: partOf6(args.part), skip: whole20(args.skip) }));
+            return pointedAnswer(call.reply(), view, { at: text31(args.at), offset: whole20(args.offset), chars: call.settings.worldChars }, linesOf13("story_read"), { chat }, { chat, ...turn === "" ? {} : { turn } });
           });
         }
       },
@@ -306155,7 +306965,7 @@ var init_story_desk = __esm(() => {
         async run(args, call) {
           return await storying(call, async (story, user, chat) => {
             const after = text31(args.after);
-            const page = await story.timeline(user, chat, { after: after === "" ? undefined : after, limit: whole19(args.limit) });
+            const page = await story.timeline(user, chat, { after: after === "" ? undefined : after, limit: whole20(args.limit) });
             return call.reply().line("timeline_read", { chat, n: page.items.length, one: page.items.length === 1, more: page.next !== null, next: page.next ?? "" }).data({ chat, page: plain9(page) });
           });
         }
@@ -306170,7 +306980,7 @@ var init_story_desk = __esm(() => {
         async run(args, call) {
           return await storying(call, async (story, user, chat) => {
             const view = plain9(await story.coverage(user, chat));
-            return pointedAnswer(call.reply(), view, { at: text31(args.at), offset: whole19(args.offset), chars: call.settings.worldChars }, linesOf13("coverage_read"), { chat }, { chat });
+            return pointedAnswer(call.reply(), view, { at: text31(args.at), offset: whole20(args.offset), chars: call.settings.worldChars }, linesOf13("coverage_read"), { chat }, { chat });
           });
         }
       },
@@ -306184,7 +306994,7 @@ var init_story_desk = __esm(() => {
         async run(args, call) {
           return await storying(call, async (story, user, chat) => {
             const view = plain9(await story.soFar(user, chat));
-            return pointedAnswer(call.reply(), view, { at: text31(args.at), offset: whole19(args.offset), chars: call.settings.worldChars }, linesOf13("so_far_read"), { chat }, { chat });
+            return pointedAnswer(call.reply(), view, { at: text31(args.at), offset: whole20(args.offset), chars: call.settings.worldChars }, linesOf13("so_far_read"), { chat }, { chat });
           });
         }
       },
@@ -306291,7 +307101,7 @@ var init_story_desk = __esm(() => {
 function text32(value) {
   return typeof value === "string" ? value.trim() : "";
 }
-function whole20(value) {
+function whole21(value) {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
 function chatOf17(call) {
@@ -306333,7 +307143,7 @@ var init_turns4 = __esm(() => {
           const chat = chatOf17(call);
           return await reading2(call, async (reads) => {
             const before = text32(args.before);
-            const page = await reads.turns.list(call.scope.user, chat, { limit: whole20(args.limit), ...before === "" ? {} : { before } });
+            const page = await reads.turns.list(call.scope.user, chat, { limit: whole21(args.limit), ...before === "" ? {} : { before } });
             const reply = call.reply();
             if (page.turns.length === 0)
               return reply.line("turns_none");
@@ -306354,7 +307164,7 @@ var init_turns4 = __esm(() => {
             const user = call.scope.user;
             const id = text32(args.turn);
             const run = text32(args.run);
-            const turn = await reads.turns.read(user, chat, id, run === "" ? undefined : run, whole20(args.from) ?? 1);
+            const turn = await reads.turns.read(user, chat, id, run === "" ? undefined : run, whole21(args.from) ?? 1);
             const files = await reads.turns.files(user, chat, id);
             return call.reply().line("turn_read", { turn: id, status: turn.status, runs: turn.runs.length, one: turn.runs.length === 1, files: files.files.length, oneFile: files.files.length === 1 }).data({ chat, turn: plain9(turn), files: plain9(files) });
           });
@@ -306404,7 +307214,7 @@ var init_turns4 = __esm(() => {
           return await reading2(call, async (reads) => {
             const chat = text32(args.chat);
             const offset = typeof args.offset === "number" ? args.offset : undefined;
-            const used = await reads.usage.span(call.scope.user, { ...chat === "" ? {} : { chat }, turns: whole20(args.turns), from: whole20(args.from), to: whole20(args.to), offset });
+            const used = await reads.usage.span(call.scope.user, { ...chat === "" ? {} : { chat }, turns: whole21(args.turns), from: whole21(args.from), to: whole21(args.to), offset });
             return call.reply().line("usage_read", { calls: used.total.calls, turns: used.turns ?? 0, ofTurns: used.turns !== null, chat, named: chat !== "" }).data({ usage: plain9(used) });
           });
         }
@@ -306425,7 +307235,7 @@ var init_turns4 = __esm(() => {
               return call.reply().line("turn_file_needs_path").fail();
             const file = await reads.turns.file(call.scope.user, chat, id, path);
             const chars = call.settings.worldChars;
-            const from = Math.max(0, whole20(args.offset) ?? 0);
+            const from = Math.max(0, whole21(args.offset) ?? 0);
             const piece = file.text.slice(from, from + chars);
             const to = from + piece.length;
             const more = to < file.text.length;
@@ -306452,7 +307262,7 @@ var init_turns4 = __esm(() => {
               return call.reply().line("turn_file_needs_path").fail();
             const rebuilt = plain9(await reads.turns.request(call.scope.user, chat, id, path));
             const lines = { whole: "turn_request_read", outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
-            return pointedAnswer(call.reply(), rebuilt, { at: text32(args.at), offset: whole20(args.offset), chars: call.settings.worldChars }, lines, { chat, turn: id, path }, { chat, turn: id, path });
+            return pointedAnswer(call.reply(), rebuilt, { at: text32(args.at), offset: whole21(args.offset), chars: call.settings.worldChars }, lines, { chat, turn: id, path }, { chat, turn: id, path });
           });
         }
       },
@@ -307124,7 +307934,7 @@ var init_state_routes = __esm(() => {
 });
 
 // src/turn/world-routes.ts
-function partsOf7(env, c, ref) {
+function partsOf8(env, c, ref) {
   const v = isRecord(c.value) ? c.value : {};
   try {
     const area = env.areas?.of(c.op);
@@ -307195,7 +308005,7 @@ function worldOps(turns) {
           let row = rows.get(ref);
           if (row === undefined)
             rows.set(ref, row = { ref, name: view.nameOf(ref) ?? ref, changes: [] });
-          row.changes.push({ id: String(c.id), turn, n, placed: before, his: his(c), lane: c.lane, op: c.op, words: c.op, by: c.by, value: c.value, applied: c.applied && !missed.has(c.id), parts: partsOf7(env, c, ref) });
+          row.changes.push({ id: String(c.id), turn, n, placed: before, his: his(c), lane: c.lane, op: c.op, words: c.op, by: c.by, value: c.value, applied: c.applied && !missed.has(c.id), parts: partsOf8(env, c, ref) });
         }
       }
       const endTurn = head === null ? end : path[path.length - 1] ?? null;
@@ -307443,7 +308253,7 @@ var init_world_routes = __esm(() => {
 function text33(value) {
   return typeof value === "string" ? value.trim() : "";
 }
-function whole21(value) {
+function whole22(value) {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
 function chatOf18(call) {
@@ -307457,7 +308267,7 @@ async function reading3(call, work) {
 }
 function seen3(call, line, view, args, chat, base = {}) {
   const lines = { whole: line, outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
-  return pointedAnswer(call.reply(), view, { at: text33(args.at), offset: whole21(args.offset), chars: call.settings.worldChars }, lines, { chat }, { chat, ...base });
+  return pointedAnswer(call.reply(), view, { at: text33(args.at), offset: whole22(args.offset), chars: call.settings.worldChars }, lines, { chat }, { chat, ...base });
 }
 var family25;
 var init_world_pages = __esm(() => {
@@ -307487,7 +308297,7 @@ var init_world_pages = __esm(() => {
               return call.reply().line("history_needs_value").fail();
             const turn = text33(args.turn);
             const cursor = text33(args.cursor);
-            const page = plain9(stateOps(call.deps.turns()).history(user, chat, { at: level, part, turn: turn === "" ? undefined : turn, limit: whole21(args.limit), cursor: cursor === "" ? undefined : cursor }));
+            const page = plain9(stateOps(call.deps.turns()).history(user, chat, { at: level, part, turn: turn === "" ? undefined : turn, limit: whole22(args.limit), cursor: cursor === "" ? undefined : cursor }));
             return seen3(call, "history_read", page, args, chat, { level, part });
           });
         }
@@ -308150,7 +308960,7 @@ var init_job_apply = __esm(() => {
 function text34(value) {
   return typeof value === "string" ? value.trim() : "";
 }
-function whole22(value) {
+function whole23(value) {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
 function opsOf3(value) {
@@ -308209,7 +309019,7 @@ function wrote2(call, world, done, line, fields) {
 }
 function seen4(call, line, view, args, base) {
   const lines = { whole: line, outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
-  return pointedAnswer(call.reply(), view, { at: text34(args.at), offset: whole22(args.offset), chars: call.settings.worldChars }, lines, base, base);
+  return pointedAnswer(call.reply(), view, { at: text34(args.at), offset: whole23(args.offset), chars: call.settings.worldChars }, lines, base, base);
 }
 async function buildJobs(call, work) {
   const home = call.deps.services.buildJobs?.();
@@ -308303,7 +309113,7 @@ var init_worlds4 = __esm(() => {
           return await onWorld(call, args, async (service, user, world) => {
             const revision = text34(args.revision);
             const file = JSON.stringify(await service.exportFile(user, world, revision === "" ? undefined : revision));
-            const from = Math.max(0, whole22(args.offset) ?? 0);
+            const from = Math.max(0, whole23(args.offset) ?? 0);
             const piece = file.slice(from, from + call.settings.worldChars);
             const to = from + piece.length;
             return call.reply().line("world_exported", { world, from, to, size: file.length, more: to < file.length }).data({ world, ...revision === "" ? {} : { revision }, size: file.length, offset: from, next: to < file.length ? to : null, text: piece });
@@ -308320,7 +309130,7 @@ var init_worlds4 = __esm(() => {
           return await onWorld(call, args, async (service, user, world) => {
             const now = await drafted(() => service.draft(user, world, { op: "get" }));
             const head = (await service.read(user, world)).revision;
-            return call.reply().line("draft_read", { world, version: now.version, stored: now.stored, behind: now.base !== null && now.base !== head }).data({ world, draft: standing8(now), head, behind: now.base !== null && now.base !== head, lint: lintOf(now.lint, call.settings.worldListed, whole22(args.from) ?? 0) });
+            return call.reply().line("draft_read", { world, version: now.version, stored: now.stored, behind: now.base !== null && now.base !== head }).data({ world, draft: standing8(now), head, behind: now.base !== null && now.base !== head, lint: lintOf(now.lint, call.settings.worldListed, whole23(args.from) ?? 0) });
           });
         }
       },
@@ -308335,7 +309145,7 @@ var init_worlds4 = __esm(() => {
             const ops = opsOf3(args.ops);
             if (ops === null)
               return call.reply().line("ops_needed").fail();
-            const version = whole22(args.version);
+            const version = whole23(args.version);
             const base = text34(args.base);
             const done = await drafted(() => service.draft(user, world, { op: "patch", ops }, { base: base === "" ? null : base, ...version === undefined ? {} : { version } }));
             return wrote2(call, world, done, "draft_edited", { n: ops.length, one: ops.length === 1 });
@@ -308352,7 +309162,7 @@ var init_worlds4 = __esm(() => {
           return await onWorld(call, args, async (service, user, world) => {
             const revision = text34(args.revision);
             const lint = args.draft === true ? (await service.draft(user, world, { op: "get" })).lint : await service.lint(user, world, revision === "" ? undefined : revision);
-            const shown = lintOf(lint, call.settings.worldListed, whole22(args.from) ?? 0);
+            const shown = lintOf(lint, call.settings.worldListed, whole23(args.from) ?? 0);
             return call.reply().line("world_checked", { world, errors: shown.errors ?? 0, warnings: shown.warnings ?? 0, info: shown.info ?? 0, of: args.draft === true ? "draft" : revision === "" ? "head" : "revision" }).data({ world, lint: shown });
           });
         }
@@ -308382,7 +309192,7 @@ var init_worlds4 = __esm(() => {
           return await onWorld(call, args, async (service, user, world) => {
             const now = await service.draft(user, world, { op: "get" });
             const note = text34(args.note);
-            const version = whole22(args.version);
+            const version = whole23(args.version);
             const made = await commitDraft(service, user, world, { base: text34(args.base) === "" ? now.base : text34(args.base), source: "agent", ...note === "" ? {} : { note }, ...version === undefined ? {} : { version } });
             const lint = lintOf(made.lint, call.settings.worldListed);
             if (made.revision === null)
@@ -308400,7 +309210,7 @@ var init_worlds4 = __esm(() => {
         example: { world: "w_a-world", version: 4 },
         async run(args, call) {
           return await onWorld(call, args, async (service, user, world) => {
-            const version = whole22(args.version);
+            const version = whole23(args.version);
             const done = await drafted(() => service.draft(user, world, { op: "discard" }, version === undefined ? {} : { version }));
             return wrote2(call, world, done, "draft_discarded", {});
           });
@@ -308415,7 +309225,7 @@ var init_worlds4 = __esm(() => {
         async run(args, call) {
           return await onWorld(call, args, async (service, user, world) => {
             const revision = text34(args.revision);
-            const version = whole22(args.version);
+            const version = whole23(args.version);
             const base = text34(args.base);
             const done = await drafted(() => service.draft(user, world, { op: "restore", revision }, { base: base === "" ? null : base, ...version === undefined ? {} : { version } }));
             return wrote2(call, world, done, "draft_restored", { revision });
@@ -308596,7 +309406,7 @@ var init_worlds4 = __esm(() => {
             if (value === undefined)
               return call.reply().line("job_nothing_at", { at: text34(args.at) }).fail();
             const base = { world, job: id, at: text34(args.at) };
-            const reading = readOf3(value, call.settings.worldChars, args.offset === undefined ? undefined : whole22(args.offset) ?? 0);
+            const reading = readOf3(value, call.settings.worldChars, args.offset === undefined ? undefined : whole23(args.offset) ?? 0);
             if (reading.kind === "whole")
               return call.reply().line("job_read", { job: id, kind: job.kind, status: job.status }).data({ ...base, value: reading.value });
             if (reading.kind === "outline")
@@ -308638,7 +309448,7 @@ var init_worlds4 = __esm(() => {
             if (chosen.length === 0)
               return call.reply().line("proposals_none_left", { job: id, problems: named === undefined && result.proposals.length > 0 }).fail();
             const draft = await service.draft(user, world, { op: "get" });
-            const version = whole22(args.version) ?? draft.version;
+            const version = whole23(args.version) ?? draft.version;
             const done = await drafted(() => service.draft(user, world, { op: "patch", ops: proposalPatch(draft.draft, chosen) }, { base: draft.base, version }));
             if (done.moved)
               return wrote2(call, world, done, "draft_edited", {});
@@ -308690,7 +309500,7 @@ var init_worlds4 = __esm(() => {
             for (const [part, choice] of Object.entries(isRecord(args.choices) ? args.choices : {}))
               if (choice === "mine" || choice === "profile")
                 choices[part] = choice;
-            const version = whole22(args.version);
+            const version = whole23(args.version);
             const base = text34(args.base);
             const done = await drafted(() => service.draft(user, world, { op: "profile", profile, choices }, { base: base === "" ? null : base, ...version === undefined ? {} : { version } }));
             return wrote2(call, world, done, "profile_applied", { profile });
@@ -308708,7 +309518,7 @@ var init_worlds4 = __esm(() => {
             const tables = Array.isArray(args.tables) ? args.tables.flatMap((t) => typeof t === "string" && t.trim() !== "" ? [t.trim()] : []) : [];
             if (tables.length === 0)
               return call.reply().line("tables_needed").fail();
-            const version = whole22(args.version);
+            const version = whole23(args.version);
             const base = text34(args.base);
             const done = await drafted(() => service.draft(user, world, { op: "shipped", tables }, { base: base === "" ? null : base, ...version === undefined ? {} : { version } }));
             return wrote2(call, world, done, "shipped_taken", { n: tables.length, one: tables.length === 1 });
@@ -308927,6 +309737,82 @@ var init_yourfiles_standing = __esm(() => {
   standingTools = [fileSwitch, filePin, filePreview, agentStack, filesApply, suggestionsList, suggestionAnswer];
 });
 
+// src/assistant/tools/yourfiles-updates.ts
+function marksOf4(call) {
+  return { mine: call.lines.line("mark_mine") ?? "", theirs: call.lines.line("mark_theirs") ?? "" };
+}
+function markFields3(marks) {
+  return { open: `${MERGE_MARKS.open} ${marks.mine}`.trimEnd(), middle: MERGE_MARKS.middle, close: `${MERGE_MARKS.close} ${marks.theirs}`.trimEnd() };
+}
+var fileUpdatesList, fileUpdateApply, updateTools;
+var init_yourfiles_updates = __esm(() => {
+  init_kit();
+  init_merge();
+  init_updates();
+  init_kit4();
+  init_yourfiles_support();
+  fileUpdatesList = {
+    name: "file_updates_list",
+    tier: "read",
+    properties: { chat: TEXT2, all: YES_NO, path: TEXT2 },
+    required: [],
+    example: { all: true },
+    async run(args, call) {
+      return await acting(call, async (files) => {
+        const named = textOf12(args, "chat")?.trim();
+        const chat = named === undefined || named === "" ? call.chat : named;
+        const path = textOf12(args, "path")?.trim();
+        const marks = marksOf4(call);
+        const reply = call.reply();
+        if (path !== undefined && path !== "") {
+          const one = (await files.updatesWaiting(call.scope.user, { chat, path, marks })).files[0];
+          if (one === undefined)
+            return reply.line("update_none_for", { path });
+          const places = one.merged?.conflicts.length ?? 0;
+          return reply.line("update_read", { path: one.path, level: one.level, hash: one.hash, added: one.added, removed: one.removed, gone: one.gone, untouched: one.untouched, offered: one.merge !== null, clean: one.merge?.clean === true, same: one.merge?.same === true, n: places, one: places === 1, settled: one.settled !== null, ...markFields3(marks) }).data(jsonOf(one));
+        }
+        const everywhere = flagOf(args, "all") || chat === null;
+        const listed = await files.updatesWaiting(call.scope.user, { chat: everywhere ? null : chat, marks });
+        if (listed.files.length === 0)
+          return reply.line("updates_none", { everywhere });
+        const settled = listed.files.length - listed.waiting;
+        return reply.line("updates_listed", { n: listed.files.length, one: listed.files.length === 1, waiting: listed.waiting, one_waiting: listed.waiting === 1, settled, any_settled: settled > 0, everywhere }).data(jsonOf(listed));
+      });
+    }
+  };
+  fileUpdateApply = {
+    name: "file_update_apply",
+    asks: true,
+    tier: "write",
+    at: "level",
+    properties: { path: TEXT2, how: oneOf3(UPDATE_HOWS), hash: TEXT2, text: TEXT2 },
+    required: ["path", "how", "hash"],
+    example: { path: "@global/.agents/gm.md", how: "merge", hash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" },
+    async run(args, call) {
+      return await acting(call, async (files) => {
+        const asked = textOf12(args, "how");
+        const how = UPDATE_HOWS.find((h) => h === asked);
+        const reply = call.reply();
+        if (how === undefined)
+          return reply.line("update_how", { how: asked ?? "" }).fail();
+        const text = textOf12(args, "text");
+        const marks = marksOf4(call);
+        const done = await files.updateApply(call.scope.user, { chat: call.chat, path: textOf12(args, "path") ?? "", how, expect: textOf12(args, "hash"), ...text === undefined ? {} : { text }, marks });
+        const problems = problemsOf2(done.file);
+        const said = { path: done.path, level: done.level, hash: done.hash ?? "", version: done.version ?? 0, kept_version: done.version !== null, gone: done.gone, found: problems.length > 0, n_problems: problems.length, one_problem: problems.length === 1 };
+        const data = { path: done.path, level: done.level, did: done.did, hash: done.hash, version: done.version, gone: done.gone, ...problems.length === 0 ? {} : { problems } };
+        if (done.did === "none") {
+          const places = done.merged?.conflicts.length ?? 0;
+          return reply.line("update_unsettled", { ...said, n: places, one: places === 1, ...markFields3(marks) }).data(jsonOf({ ...data, merged: done.merged }));
+        }
+        const lines = { merged: "update_merged", shipped: "update_shipped", kept: "update_kept", written: "update_written" };
+        return receipt(reply.line(lines[done.did], { ...said, asked_merge: how === "merge" }).data(data), { changed: [done.path], changes: [] });
+      });
+    }
+  };
+  updateTools = [fileUpdatesList, fileUpdateApply];
+});
+
 // src/assistant/tools/yourfiles.ts
 function relocating(name, copy) {
   return {
@@ -308951,6 +309837,7 @@ var init_yourfiles = __esm(() => {
   init_kit4();
   init_yourfiles_support();
   init_yourfiles_standing();
+  init_yourfiles_updates();
   PATH_PROPERTIES = { path: TEXT2 };
   filesList = {
     name: "files_list",
@@ -309102,7 +309989,7 @@ Be kind.
   };
   family27 = {
     name: "yourfiles",
-    tools: [filesList, fileOpen, fileSave, fileNew, relocating("file_move", false), relocating("file_copy", true), fileDelete, fileCompare, ...standingTools]
+    tools: [filesList, fileOpen, fileSave, fileNew, relocating("file_move", false), relocating("file_copy", true), fileDelete, fileCompare, ...standingTools, ...updateTools]
   };
 });
 
@@ -310514,7 +311401,7 @@ function spentBy(calls, weights) {
   const sum = nothingSpent();
   for (const c of calls)
     add4(sum, countedOf(c), weightsOf(weights, c.connection));
-  return whole23(sum);
+  return whole24(sum);
 }
 
 class CallRows {
@@ -310622,7 +311509,7 @@ class CallRows {
           sums.set(r.cut, sum = nothingSpent());
         add4(sum, r, weightsOf(weights, r.connection));
       }
-      return [...sums].map(([cut, sum]) => ({ key: cut, spent: whole23(sum) })).sort((a, b) => b.spent.weighted - a.spent.weighted || b.spent.input + b.spent.output - (a.spent.input + a.spent.output) || (a.key === b.key ? 0 : a.key === null ? 1 : b.key === null ? -1 : a.key < b.key ? -1 : 1));
+      return [...sums].map(([cut, sum]) => ({ key: cut, spent: whole24(sum) })).sort((a, b) => b.spent.weighted - a.spent.weighted || b.spent.input + b.spent.output - (a.spent.input + a.spent.output) || (a.key === b.key ? 0 : a.key === null ? 1 : b.key === null ? -1 : a.key < b.key ? -1 : 1));
     };
     const total = nothingSpent();
     let withParts = 0;
@@ -310634,7 +311521,7 @@ class CallRows {
            COALESCE(sum(json_extract(p.value, '$.chars')), 0) AS chars, COALESCE(sum(json_extract(p.value, '$.tokens')), 0) AS tokens
          FROM call c, json_each(c.parts) p WHERE ${span} AND c.parts IS NOT NULL GROUP BY 1, 2 ORDER BY tokens DESC, 1, 2`).all(...args);
     return {
-      total: whole23(total),
+      total: whole24(total),
       withParts,
       byDefinition: by("c.definition").map((r) => ({ definition: r.key ?? "", spent: r.spent })),
       byOperation: by("c.operation").map((r) => ({ operation: r.key, spent: r.spent })),
@@ -310645,7 +311532,7 @@ class CallRows {
   }
 }
 var noUsage = () => ({ calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }), SPENT = `count(*) AS calls, COALESCE(sum(c.input), 0) AS input, COALESCE(sum(c.cache_read), 0) AS cacheRead, COALESCE(sum(c.cache_write), 0) AS cacheWrite,
-  COALESCE(sum(CASE WHEN json_extract(c.cache, '$.asked') = 'long' THEN c.cache_write ELSE 0 END), 0) AS cacheWriteLong, COALESCE(sum(c.output), 0) AS output, COALESCE(sum(c.reasoning), 0) AS reasoning`, nothingSpent = () => ({ calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0, reasoning: 0, weighted: 0 }), whole23 = (sum) => ({ ...sum, weighted: Math.round(sum.weighted) }), countedOf = (c) => ({ calls: 1, input: c.input, cacheRead: c.cacheRead, cacheWrite: c.cacheWrite, cacheWriteLong: c.cache?.asked === "long" ? c.cacheWrite : 0, output: c.output, reasoning: c.reasoning ?? 0 });
+  COALESCE(sum(CASE WHEN json_extract(c.cache, '$.asked') = 'long' THEN c.cache_write ELSE 0 END), 0) AS cacheWriteLong, COALESCE(sum(c.output), 0) AS output, COALESCE(sum(c.reasoning), 0) AS reasoning`, nothingSpent = () => ({ calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0, reasoning: 0, weighted: 0 }), whole24 = (sum) => ({ ...sum, weighted: Math.round(sum.weighted) }), countedOf = (c) => ({ calls: 1, input: c.input, cacheRead: c.cacheRead, cacheWrite: c.cacheWrite, cacheWriteLong: c.cache?.asked === "long" ? c.cacheWrite : 0, output: c.output, reasoning: c.reasoning ?? 0 });
 
 // src/turn/lane.ts
 import { join as join51 } from "path";
@@ -311829,7 +312716,7 @@ function problemOf(ask, part) {
     return `Only ${GM_KIND_PARTS.join(", ")} take a kind; ${part} is read whole.`;
   return null;
 }
-function keyOf11(s, chat) {
+function keyOf12(s, chat) {
   const row = s.chat(chat);
   return `${row?.head ?? "~"}\x00${row?.revision ?? ""}\x00${s.ownerChanges(chat).at(-1)?.id ?? 0}`;
 }
@@ -311839,7 +312726,7 @@ function gmPart(store, user, chat, ask, since) {
   const problem = problemOf(ask, part);
   if (problem !== null || part === undefined)
     throw new RouteError(400, problem ?? "");
-  const key = keyOf11(s, chat);
+  const key = keyOf12(s, chat);
   if (since === key)
     return { part: ask.part, id: ask.id ?? null, key, same: true };
   const ctx = chatContext(store, user, chat);
@@ -313590,7 +314477,7 @@ function own4(tag, m) {
     return { role: t.role, partial: t.partial === true, form: "parts", chunks: t.parts.map((length, part) => ({ member: m, part, length })), owner: m, media };
   return { role: t.role, partial: t.partial === true, form: "joined", chunks: [{ member: m, part: null, length: t.length }], owner: null, media };
 }
-function whole24(x, tag) {
+function whole25(x, tag) {
   if (x.form === "joined")
     return x.chunks;
   const owner = x.owner;
@@ -313607,7 +314494,7 @@ function merged3(list, tag) {
     const prev = out[i - 1];
     const cur = out[i];
     if (cur.role === prev.role) {
-      out[i - 1] = { role: prev.role, partial: prev.partial, form: "joined", chunks: [...whole24(prev, tag), ...whole24(cur, tag)], owner: null, media: [] };
+      out[i - 1] = { role: prev.role, partial: prev.partial, form: "joined", chunks: [...whole25(prev, tag), ...whole25(cur, tag)], owner: null, media: [] };
       out.splice(i, 1);
     } else
       i++;
@@ -313642,7 +314529,7 @@ function replay(joining, tag, members) {
   if (joining.post === "merge")
     list = merged3(list, tag);
   else if (joining.post === "single" && list.length > 1)
-    list = [{ role: "system", partial: false, form: "joined", chunks: list.flatMap((x) => whole24(x, tag)), owner: null, media: [] }];
+    list = [{ role: "system", partial: false, form: "joined", chunks: list.flatMap((x) => whole25(x, tag)), owner: null, media: [] }];
   list = list.filter((x) => kept4(x, tag));
   if (joining.collapse && list.length > 1)
     list = [collapsed(list)];
@@ -314314,7 +315201,7 @@ class IndexFeed {
         return null;
       }
       const had = await this.#had(this.#chats, "messages", chat);
-      const now = new Map(path.map((s) => [s.id, keyOf12(s)]));
+      const now = new Map(path.map((s) => [s.id, keyOf13(s)]));
       const changed = path.filter((s) => had.get(s.id) !== now.get(s.id)).map((s) => s.id);
       const gone = [...had.keys()].filter((id) => !now.has(id));
       for (let at = 0;at < changed.length; at += STRETCH) {
@@ -314394,7 +315281,7 @@ class IndexFeed {
     return this.#bookOf.get(entry) ?? null;
   }
 }
-var STRETCH = 500, keyOf12 = (s) => `${s.revision}.${s.swipe}.${s.shown.hash}`, entryText = (e) => [e.comment, ...e.keys, ...e.secondaryKeys, e.content].join(`
+var STRETCH = 500, keyOf13 = (s) => `${s.revision}.${s.swipe}.${s.shown.hash}`, entryText = (e) => [e.comment, ...e.keys, ...e.secondaryKeys, e.content].join(`
 `), namesText = (e) => [e.comment, ...e.keys, ...e.secondaryKeys, ...bookLoreFieldsOf(e.extensions)?.aliases ?? []].join(`
 `), namesId = (entry) => `${entry}\x00n`, namesScope = (book) => `${book}\x00n`;
 var init_index_feed = __esm(() => {
@@ -318979,7 +319866,7 @@ function itemsOf4(reply) {
     return null;
   return [...Array.isArray(routines) ? routines.map((raw, index) => ({ type: "routine", index, raw })) : [], ...Array.isArray(schedules) ? schedules.map((raw, index) => ({ type: "schedule", index, raw })) : []];
 }
-function plainText2(text) {
+function plainText3(text) {
   return text.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 function shortQuote(quote) {
@@ -318993,7 +319880,7 @@ function checkSource(scope, raw, say) {
   if (!isRecord(raw))
     return sayOr(say, "fix_no_source");
   const quote = typeof raw.quote === "string" ? raw.quote.trim() : "";
-  if (plainText2(quote) === "")
+  if (plainText3(quote) === "")
     return sayOr(say, "fix_no_quote");
   const entry = typeof raw.lore === "string" ? raw.lore : raw.type === "lore" && typeof raw.entry === "string" ? raw.entry : null;
   if (entry !== null) {
@@ -319002,7 +319889,7 @@ function checkSource(scope, raw, say) {
       return sayOr(say, "fix_lore_not_citable", { entry });
     const text = `${def.title}
 ${def.content}`;
-    if (!plainText2(text).includes(plainText2(quote)))
+    if (!plainText3(text).includes(plainText3(quote)))
       return sayOr(say, "fix_quote_not_in_lore", { entry });
     return { source: { type: "lore", entry, quote: shortQuote(quote) }, key: entry, name: def.title || entry, text, refs: [...def.links] };
   }
@@ -319015,7 +319902,7 @@ ${def.content}`;
   const shown = sheetFields(scope, entity).find((f) => f.field === field);
   if (!shown)
     return sayOr(say, "fix_no_sheet_field", { name: nameOf14(scope, entity), field });
-  if (!plainText2(shown.text).includes(plainText2(quote)))
+  if (!plainText3(shown.text).includes(plainText3(quote)))
     return sayOr(say, "fix_quote_not_in_sheet", { name: nameOf14(scope, entity), field });
   const value = own2(scope.state.entities, entity)?.fields[field];
   const refs = (Array.isArray(value) ? value : [value]).filter((v) => typeof v === "string" && readable(scope, v));
@@ -319343,7 +320230,7 @@ function heldRuns(scope, owner) {
   return out;
 }
 function standing9(scope, p, held) {
-  const doing = (h) => h.activity !== undefined && plainText2(h.activity) === plainText2(p.activity);
+  const doing = (h) => h.activity !== undefined && plainText3(h.activity) === plainText3(p.activity);
   const there = (h) => h.activity === undefined && !!h.place && !!p.place && (h.place === p.place || placeWithin(scope.world, p.place, h.place) || placeWithin(scope.world, h.place, p.place));
   if (p.fixed.length > 0) {
     for (const agrees of [doing, there]) {
@@ -319396,10 +320283,10 @@ function freeId3(base, taken) {
 function sameKey(c) {
   if (c.block) {
     const b = c.block;
-    return JSON.stringify(["routine", c.owner, b.kind, plainText2(b.activity), b.place ?? "home", b.at ?? b.window, b.perWeek ?? 7, b.days ?? {}]);
+    return JSON.stringify(["routine", c.owner, b.kind, plainText3(b.activity), b.place ?? "home", b.at ?? b.window, b.perWeek ?? 7, b.days ?? {}]);
   }
   const s = c.schedule;
-  return JSON.stringify(["schedule", c.owner, plainText2(s?.activity ?? ""), s?.place, s?.recurrence, s?.start, s?.end]);
+  return JSON.stringify(["schedule", c.owner, plainText3(s?.activity ?? ""), s?.place, s?.recurrence, s?.start, s?.end]);
 }
 function finishRoutines(scope, candidates, drops = new Map) {
   const drop = (why) => addDrop(drops, why);
@@ -320197,7 +321084,7 @@ function standing10(file) {
   const move = last !== null && last.restored === null ? last : null;
   return { last, move, state: move === null ? "legacy" : move.restoring ? "restoring" : move.confirmed !== null ? "confirmed" : "applied" };
 }
-function partsOf8(e) {
+function partsOf9(e) {
   return { content: e.content, keys: [...e.keys], disabled: e.disabled, extensions: JSON.parse(JSON.stringify(e.extensions)) };
 }
 function patchTo(from, to) {
@@ -320245,7 +321132,7 @@ function asNoted(extensions, fields) {
 function planEntry(e) {
   if (engineWroteEntry(e.extensions))
     return null;
-  const before = partsOf8(e);
+  const before = partsOf9(e);
   const entry = { id: e.id, title: bookEntryTitle(e), before, applied: false, confirmed: false };
   const note = secretCopyOf(e.extensions);
   if (note) {
@@ -320345,14 +321232,14 @@ class SecrecyMoves {
     const planned = move ? [] : entries.flatMap((e) => planEntry(e) ?? []);
     const views = move ? move.entries.map((b) => {
       const e = byId.get(b.id);
-      const parts = e ? partsOf8(e) : null;
+      const parts = e ? partsOf9(e) : null;
       const now = parts === null ? "gone" : patchTo(parts, leftAs(b)) === null ? "moved" : patchTo(parts, b.before) === null ? "before" : "changed";
       return { ...entryView2(b, e?.disabled ?? b.before.disabled), ...e && e.comment.trim() !== "" ? { title: bookEntryTitle(e) } : {}, now, ...b.kind === "mark" && e ? { marked: hasSecretMarks(e.content) } : {}, ...b.error ? { error: b.error } : {} };
     }) : planned.map((b) => entryView2(b, b.before.disabled));
     const ids = (move ? move.entries : planned).map((b) => b.id);
     const version = hashParts("lre-secrecy-v1", bookId, move ? JSON.stringify(move) : null, ...ids.flatMap((id) => {
       const e = byId.get(id);
-      return [id, e ? JSON.stringify(partsOf8(e)) : null];
+      return [id, e ? JSON.stringify(partsOf9(e)) : null];
     }));
     const plan = { bookId, name: book.name, state, applied: last?.applied ?? null, confirmed: last?.confirmed ?? null, restored: last?.restored ?? null, version, entries: views, damaged };
     return { name: book.name, file, move, planned, byId, plan };
@@ -320443,8 +321330,8 @@ class SecrecyMoves {
         throw new SecrecyError("bad_request", "this book has no move to put back");
       for (const b of move.entries) {
         const e = look.byId.get(b.id);
-        if (e && b.replaced === undefined && patchTo(partsOf8(e), leftAs(b)) !== null && patchTo(partsOf8(e), b.before) !== null)
-          b.replaced = partsOf8(e);
+        if (e && b.replaced === undefined && patchTo(partsOf9(e), leftAs(b)) !== null && patchTo(partsOf9(e), b.before) !== null)
+          b.replaced = partsOf9(e);
       }
       move.restoring = true;
       await this.write(look.file, userId);
@@ -320453,7 +321340,7 @@ class SecrecyMoves {
         const e = look.byId.get(b.id);
         if (!e)
           continue;
-        const patch = patchTo(partsOf8(e), b.before);
+        const patch = patchTo(partsOf9(e), b.before);
         try {
           if (patch !== null)
             await this.put(userId, e, patch);
@@ -323220,6 +324107,7 @@ function treeArea(takes) {
   let timer;
   let files = null;
   let storage = null;
+  let laid = [];
   return {
     name: "tree",
     tables: [TREE_TABLES],
@@ -323242,7 +324130,7 @@ function treeArea(takes) {
       const user = at.config.lumiverse.user;
       if (user === null)
         throw new Error(NO_OWNER);
-      await layDefaults({ files: at.paths.files, scratch: at.paths.root, sources: { rph: SHIPPED_GUIDANCE, rpe: RPE_GUIDANCE }, writes: at.writes, user, now: at.now });
+      laid = (await layDefaults({ files: at.paths.files, scratch: at.paths.root, sources: { rph: SHIPPED_GUIDANCE, rpe: RPE_GUIDANCE }, writes: at.writes, user, now: at.now })).map((change) => change.path);
     },
     mounted: (at) => {
       const taken = takes();
@@ -323257,6 +324145,9 @@ function treeArea(takes) {
       const user = at.config.lumiverse.user;
       if (user === null || measurer === null)
         return;
+      if (laid.length > 0 && files !== null) {
+        files.standingBehind(user, laid).then((behind) => at.log.info("This start laid shipped files an update changed.", { changed: laid.length, yoursBehind: behind }), (error) => at.log.warn("Your own files could not be read against the shipped files an update changed.", { error: error instanceof Error ? error.message : String(error) }));
+      }
       const check = async () => {
         const { recheckHours } = await treeSettingsOf({ files: at.paths.files, character: null, chat: null }, at.log);
         measurer?.requestStale(user, recheckHours * 3600000);
@@ -324331,7 +325222,7 @@ var init_settings17 = __esm(() => {
 });
 
 // src/turn/bootstrap/jobs.ts
-function keyOf13(chat) {
+function keyOf14(chat) {
   return `${KEPT9}${Buffer.from(chat, "utf8").toString("base64url")}`;
 }
 function keptOf5(value) {
@@ -324427,7 +325318,7 @@ class BootstrapJobs {
   }
   async chat(user, chat) {
     const turns = this.#deps.turns();
-    const kept = keptOf5(await turns.env.store.get({ user }, keyOf13(chat)));
+    const kept = keptOf5(await turns.env.store.get({ user }, keyOf14(chat)));
     const asks = new Map(kept.map((k) => [k.job, k]));
     const [facts, start, going] = await Promise.all([this.facts(user, chat), this.startShown(user, chat), turns.harness.jobs.list({ user, chat, states: Object.keys(UNDER_WAY3) })]);
     const underWay = going.jobs.flatMap((view) => {
@@ -324439,7 +325330,7 @@ class BootstrapJobs {
   }
   async jobs(user, chat, limit, after) {
     const turns = this.#deps.turns();
-    const kept = keptOf5(await turns.env.store.get({ user }, keyOf13(chat)));
+    const kept = keptOf5(await turns.env.store.get({ user }, keyOf14(chat)));
     const asks = new Map(kept.map((k) => [k.job, k]));
     const page = jobsAmong(turns.store.db, user, [...asks.keys()], limit, after);
     return { items: page.jobs.map((view) => ({ id: view.id, relive: asks.get(view.id)?.relive ?? null, tokenLimit: asks.get(view.id)?.tokenLimit ?? 0, view })), next: page.next };
@@ -324457,7 +325348,7 @@ class BootstrapJobs {
   }
   async answer(user, chat, job, word) {
     const turns = this.#deps.turns();
-    const kept = keptOf5(await turns.env.store.get({ user }, keyOf13(chat))).find((k) => k.job === job);
+    const kept = keptOf5(await turns.env.store.get({ user }, keyOf14(chat))).find((k) => k.job === job);
     if (kept === undefined)
       return refused8(404, `Chat ${chat} has no bootstrap job ${job}.`);
     const view = await turns.harness.jobs.get(user, job);
@@ -324473,7 +325364,7 @@ class BootstrapJobs {
       return JSON.stringify(await this.facts(scope.user, scope.chat));
     if (ref !== BOOTSTRAP_JOB || agent.job === undefined)
       return null;
-    const kept = keptOf5(await this.#deps.turns().env.store.get(scope, keyOf13(scope.chat))).find((k) => k.job === agent.job);
+    const kept = keptOf5(await this.#deps.turns().env.store.get(scope, keyOf14(scope.chat))).find((k) => k.job === agent.job);
     const ask = kept ?? this.#asking.get(`${scope.user}\x00${scope.chat}`);
     return ask === undefined ? null : JSON.stringify({ ...ask.relive !== null ? { relive: ask.relive } : {}, tokenLimit: ask.tokenLimit });
   }
@@ -324513,7 +325404,7 @@ class BootstrapJobs {
       if ("refused" in view)
         return refused8(409, `No bootstrap job was started: ${refusalWords(view)}`);
       const job = { job: view.id, ...given };
-      await turns.env.store.update(scope, keyOf13(chat), (current) => ({ jobs: [...keptOf5(current), job] }));
+      await turns.env.store.update(scope, keyOf14(chat), (current) => ({ jobs: [...keptOf5(current), job] }));
       return { started: view };
     } finally {
       this.#asking.delete(place);
@@ -326502,5 +327393,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "47a7487a", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "d92c7735", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }
