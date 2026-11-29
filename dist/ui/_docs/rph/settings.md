@@ -1,0 +1,299 @@
+# Settings
+
+Every setting RPH reads, as a config file writes it (`config.yml` at the global level, or a chat's): a
+dotted key is nested YAML (`limits.turn.calls: 40` is `limits:\n  turn:\n    calls: 40`). A nearer
+level's value stands over a farther one's. `~` sets none where a setting takes it. A value a setting
+does not take is logged and its default holds; a key RPH does not read, in a section where it reads
+others, is logged, but the host's own (`Environment.settingKeys`). `<connection>` stands for a
+connection's name or id, `<definition>` for an agent definition's name.
+
+Every key follows one convention. Its first part is its group, the section it is shown in. Every part
+is lowerCamel. A time or a size ends with its unit (`Ms`, `Seconds`, `Minutes`, `Hours`, `Days`,
+`Bytes`, `KiB`, `MiB`, `Chars`, `Tokens`, `Words`, `Lines`, `Feet`), which the Settings page shows
+beside the number; under `limits` the names are the things limited (`limits.turn.seconds`). A count
+names what it counts. A ceiling is `max<Thing>`, a floor `min<Thing>`; how many run at the same time
+is `atOnce`. A value set for one connection is `connections.<connection>.` and the key it stands for
+there; one set for one agent, `agents.<definition>.` and its key.
+
+A host lists these from `rp-harness/helpers` (`SETTINGS`: each key, what it takes, its default, its
+name and what it is for) and checks a value with `checkSettingValue`; RPE shows them on its Settings
+page, the per-connection and per-agent ones as tables, a row per connection or per agent. What a
+setting takes is one kind of `SettingTakes`; a mapping of names each to one of its values
+(`choices`, as `agents.<definition>.skills` takes them) is merged by the levels name by name.
+
+Levels: every level where none is named; `shipped, global` means a chat's own file cannot set it.
+
+No setting is capped (§2.1): "Takes" holds only a bound past which a value has no meaning at all. Where
+a value past a point still has a meaning, but one to know of, the setting's words end with what happens
+past it ("Above 540: …"); `SETTINGS` gives it as `advice`, and the value is taken. Where "Default" says
+"as its definition says", a level that sets none leaves the agent's header in force, and `~` is what the
+words say after "`~`:".
+
+## `limits`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `limits.turn.calls` | whole ≥ 0 | no limit | all | **Calls in a turn.** Model calls all the agents of one turn may make between them. Below 1: At 0 no call is made, and the turn ends with no reply. |
+| `limits.turn.tokensIn` | whole ≥ 0 | no limit | all | **Tokens sent in a turn.** Tokens sent to models across all the agents of one turn. Below 1: At 0 no call can be sent, and the turn ends with no reply. |
+| `limits.turn.tokensOut` | whole ≥ 0 | no limit | all | **Tokens written in a turn.** Tokens models write across all the agents of one turn. Below 1: At 0 no answer can be written, and the turn ends with no reply. |
+| `limits.turn.seconds` | whole ≥ 0 | no limit | all | **Time for a turn.** Seconds one turn may take, all its agents' work included. Below 1: At 0 the turn ends as it starts, with no reply. |
+| `limits.turn.toolRounds` | whole ≥ 0 | no limit | all | **Tool rounds in a turn.** Answers that call tools, across all the agents of one turn; past it the turn's work ends at this limit. Below 1: At 0 the turn's work ends at its first answer that calls a tool. |
+| `limits.turn.depth` | whole ≥ 0 | 3 | all | **Sub-agent depth.** How deep sub-agents, a task's pieces among them, may go: at 1 only the lead starts them, at 2 they may start their own, at 0 none is started. |
+| `limits.turn.agents` | whole ≥ 0 | no limit | all | **Sub-agents in a turn.** Sub-agents, a task's pieces among them, one turn may start in all. |
+| `limits.turn.agentsAtOnce` | whole ≥ 1 | 6 | all | **Sub-agents at once.** Sub-agents of one run at work at the same time; one more waits for a place, first come first served. An agent waiting for those it started holds no place while it waits. |
+| `limits.toolsAtOnce` | whole ≥ 1 | 4 | all | **Tool calls at once for every agent.** An answer's tool calls that run at the same time, for an agent whose definition sets none of its own; one more waits for a place. |
+| `limits.repeats` | whole ≥ 1 | 10 | all | **Same call in a row.** The same tool call with the same arguments this many times in a row, with nothing written by any agent between, ends that agent's work at this limit. Below 2: At 1 an agent's work ends at its first tool call. |
+| `limits.cachedWeight` | number ≥ 0 | 0.1 | all | **Weight of a cached token.** What a token read again from a provider's cache counts for against every limit on tokens sent: an agent's, a turn's, a job's and a day's; 1 counts it in full. Above 1: Above 1 a token read again from the cache counts for more than one sent anew. |
+| `limits.cacheWriteWeight` | number ≥ 0 | 1.25 | all | **Weight of a token written to the cache.** What a token a provider writes to its cache counts for, beside one sent anew: the window tool weighs the write a change to an agent's window costs at it. 1 counts it as one sent anew. |
+| `limits.day.tokens` | whole ≥ 0 | no limit | all | **Tokens in a day.** Tokens, sent and written, that all your agents may spend over any 24 hours, turns and jobs alike; past it no call is made. Below 1: At 0 no call is made at all. |
+| `limits.minAnswerTokens` | whole ≥ 1 | 256 | all | **Least room for an answer.** Tokens an answer must have left at least, across every limit on tokens written; with less, no call is made and the work ends at the limit. |
+
+## `agents`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `agents.<definition>.effort` | off \\| minimal \\| low \\| medium \\| high \\| xhigh \\| max | as its definition says | all | **Effort.** How hard this agent's model reasons, in place of its definition's effort: off to max; a level its model does not have is the nearest it has. `~`: its connection's. |
+| `agents.<definition>.cacheRetention` | none \\| short \\| long \\| auto | as its connection's, else calls.cacheRetention | all | **Prompt cache retention of an agent.** How long a provider is asked to keep the prompts of this agent's calls (none, short, long or auto), in place of its connection's setting and calls.cacheRetention. Without it, those hold. |
+| `agents.<definition>.skills` | names, each off \\| listed \\| always \\| when, or `~` | as its definition says | all | **Skills.** How each skill stands before this agent, by the skill's name, * for every skill not named: off (not shown, not loaded), listed (in its list of skills), always (its whole text in the agent's opening) or when (loaded by name, or put before it by a rule). Each skill not set here is as its definition says. The levels merge it skill by skill: the nearest that names a skill decides it, and an entry none of the four is passed over. `~`: every skill as its definition says, whatever a farther level sets. |
+| `agents.<definition>.limits.calls` | whole ≥ 0 | as its definition says | all | **Calls.** Model calls this agent may make in one stretch of its work; past it its work ends at this limit. `~`: no limit. Below 1: At 0 this agent makes no call: its work ends as it starts. |
+| `agents.<definition>.limits.tokensIn` | whole ≥ 0 | as its definition says | all | **Tokens sent.** Tokens this agent's calls may send in one stretch of its work. `~`: no limit. Below 1: At 0 no call of this agent can be sent. |
+| `agents.<definition>.limits.tokensOut` | whole ≥ 0 | as its definition says | all | **Tokens written.** Tokens this agent's model may write in one stretch of its work. `~`: no limit. Below 1: At 0 this agent's model can write nothing. |
+| `agents.<definition>.limits.seconds` | whole ≥ 0 | as its definition says | all | **Time.** Seconds one stretch of this agent's work may take. `~`: no limit. Below 1: At 0 this agent's work ends as it starts. |
+| `agents.<definition>.limits.callTokensIn` | whole ≥ 0 | as its definition says | all | **Tokens sent in a call.** Tokens one call of this agent may send, as estimated before it is sent. `~`: no limit. Below 1: At 0 no call of this agent can be sent. |
+| `agents.<definition>.limits.callTokensOut` | whole ≥ 0 | as its definition says | all | **Tokens written in a call.** Tokens the answer to one call of this agent may take. `~`: no limit. Below 1: At 0 no answer of this agent can be written. |
+| `agents.<definition>.limits.callSeconds` | whole ≥ 0 | as its definition says | all | **Time for a call.** Seconds one call of this agent may take, apart from the wait on a silent answer. `~`: no limit. Below 1: At 0 every call of this agent ends as it starts. |
+| `agents.<definition>.limits.toolRounds` | whole ≥ 0 | as its definition says | all | **Tool rounds.** Answers of this agent that call tools, in one stretch of its work. `~`: no limit. Below 1: At 0 this agent's work ends at its first answer that calls a tool. |
+| `agents.<definition>.limits.toolsPerAnswer` | whole ≥ 0 | as its definition says | all | **Tool calls in an answer.** Tool calls one answer of this agent may make; the calls past it are answered and not run. `~`: no limit. Below 1: At 0 no tool call of this agent is run. |
+| `agents.<definition>.limits.toolsAtOnce` | whole ≥ 1 | as its definition says | all | **Tool calls at once.** This agent's tool calls of one answer that run at the same time; one more waits for a place. `~`: as limits.toolsAtOnce says. |
+| `agents.<definition>.limits.messages` | whole ≥ 0 | as its definition says | all | **Messages after its first answer.** Messages this agent may be sent after its first answer, as a sub-agent; one past it is answered and the agent is not run. `~`: no limit. |
+| `agents.<definition>.sampling.temperature` | number ≥ 0 | the provider's own | all | **Temperature.** The temperature every call of this agent is made with; unset, its provider's own. Above 2: Most providers take a temperature of at most 2; one that takes less refuses the call. |
+| `agents.<definition>.sampling.topP` | number ≥ 0, ≤ 1 | the provider's own | all | **Top P.** The top P every call of this agent is made with, where its provider takes one; unset, its provider's own. |
+| `agents.<definition>.sampling.topK` | whole ≥ 0 | the provider's own | all | **Top K.** The top K every call of this agent is made with, where its provider takes one; unset, its provider's own. |
+| `agents.<definition>.sampling.frequencyPenalty` | number | the provider's own | all | **Frequency penalty.** The frequency penalty every call of this agent is made with, where its provider takes one; unset, its provider's own. Below -2: Most providers take a frequency penalty from -2 to 2; one that takes less refuses the call. Above 2: Most providers take a frequency penalty from -2 to 2; one that takes less refuses the call. |
+| `agents.<definition>.sampling.presencePenalty` | number | the provider's own | all | **Presence penalty.** The presence penalty every call of this agent is made with, where its provider takes one; unset, its provider's own. Below -2: Most providers take a presence penalty from -2 to 2; one that takes less refuses the call. Above 2: Most providers take a presence penalty from -2 to 2; one that takes less refuses the call. |
+| `agents.<definition>.sampling.repetitionPenalty` | number ≥ 0 | the provider's own | all | **Repetition penalty.** The repetition penalty every call of this agent is made with, where its provider takes one; unset, its provider's own. |
+
+## `connections`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `connections.<connection>.effort` | off \\| minimal \\| low \\| medium \\| high \\| xhigh \\| max | as each agent's definition says | all | **Effort on a connection.** How hard every agent on this connection reasons, in place of its definition's effort; an agent's own effort setting stands over it. |
+| `connections.<connection>.jobs.atOnce` | whole ≥ 1 | no limit of its own | all | **Jobs at once on a connection.** Jobs on this connection that run at the same time. |
+| `connections.<connection>.jobs.perDay` | whole ≥ 0 | no limit of its own | all | **Jobs in a day on a connection.** Jobs on this connection that may be started in a day. Below 1: At 0 no job starts on this connection. |
+| `connections.<connection>.throttles.requestsPerMinute` | whole ≥ 1 | no limit | shipped, global | **Requests a minute on a connection.** Calls sent on this connection over any minute, across every agent, turn and job; one past it waits for room. |
+| `connections.<connection>.throttles.tokensPerMinute` | whole ≥ 1 | no limit | shipped, global | **Tokens a minute on a connection.** Tokens sent and written on this connection over any minute; a call waits for room, and one bigger than the whole minute is not made. |
+| `connections.<connection>.throttles.atOnce` | whole ≥ 1 | as every connection | shipped, global | **Calls at once on a connection.** Calls on this connection under way at the same time; one past it waits in line, first come first served. |
+| `connections.<connection>.cacheRetention` | none \\| short \\| long \\| auto | as calls.cacheRetention says | shipped, global | **Prompt cache retention on a connection.** How long this connection's provider is asked to keep a prompt, in place of calls.cacheRetention; an agent's own setting stands over it. Without it, calls.cacheRetention holds. |
+| `connections.<connection>.reply.form` | tags \\| two-step | as reply.form says | all | **Reply form of a connection.** The reply form of this connection, in place of the one every connection takes. |
+| `connections.<connection>.rules.interrupt` | stop \\| remind | as rules.interrupt says | all | **A stream rule that interrupts, on a connection.** Stop or remind, for one connection whose stopped reply cannot go on cleanly. |
+
+## `usage`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `usage.keptRuns` | whole ≥ 1 | 1000 | shipped, global | **Runs whose usage is kept.** Finished runs whose calls and tokens can still be asked for, a restart between; past it the oldest goes. |
+
+## `jobs`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `jobs.atOnce` | whole ≥ 1 | 2 | all | **Jobs at once.** Jobs that run at the same time, across all your chats; a job started past it waits for a place. |
+| `jobs.perDay` | whole ≥ 0 | no limit | all | **Jobs in a day.** Jobs that may be started in a day. Below 1: At 0 no job starts. |
+| `jobs.perRun` | whole ≥ 0 | no limit | all | **Jobs one run may start.** Jobs the agents of one run, a turn's or a job's, may start; 0 starts none. |
+| `jobs.tokensPerDay` | whole ≥ 0 | no limit | all | **Job tokens in a day.** Tokens, sent and written, that all your jobs may spend in a day; past it no job starts, and a running job stops at its next call. Below 1: At 0 no job starts. |
+| `jobs.run.calls` | whole ≥ 0 | no limit | all | **Calls in a job's run.** Model calls all the agents of one job's run may make between them. Below 1: At 0 a job's run makes no call and ends as it starts. |
+| `jobs.run.tokensIn` | whole ≥ 0 | no limit | all | **Tokens sent in a job's run.** Tokens sent to models across all the agents of one job's run. Below 1: At 0 a job's run can send no call and ends as it starts. |
+| `jobs.run.tokensOut` | whole ≥ 0 | no limit | all | **Tokens written in a job's run.** Tokens models write across all the agents of one job's run. Below 1: At 0 a job's run can write nothing and ends as it starts. |
+| `jobs.run.seconds` | whole ≥ 0 | no limit | all | **Time for a job's run.** Seconds one job's run may take. Below 1: At 0 a job's run ends as it starts. |
+| `jobs.run.agents` | whole ≥ 0 | no limit | all | **Sub-agents in a job's run.** Sub-agents the agents of one job's run may start in all; 0 starts none. |
+| `jobs.keepDays` | whole ≥ 1 | 90 | all | **Days a job is kept.** Days the record of a job is kept; the older ones are removed when the next job starts. |
+
+## `turn`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `turn.lead` | text | the asking agent's own | shipped, global, chat | **The Author.** The definition that leads the chat's turns, the Author: in a job, its connection judges a rule's question where neither the rule nor rules.judge names one. |
+
+## `calls`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `calls.silentAfterSeconds` | whole ≥ 1 | 300 | all | **Silent answer ends after.** Seconds an answer that has begun may go with nothing from its server before it is ended. |
+| `calls.unansweredAfterSeconds` | whole ≥ 1 | 300 | all | **Unanswered call ends after.** Seconds a call that has been sent may wait for the first word, thought or tool call of its answer; past them it is called failed, as a call that timed out, and made again as a failed call is. It finds a provider that took the call and went dead; it is no limit on an agent's work, which takes as long as it takes once its answer has begun. |
+| `calls.providerWaitSeconds` | whole ≥ 1 | 60 | shipped, global | **Provider wait.** Seconds a provider has to answer a connection's test or list its models. |
+| `calls.signInOpenSeconds` | whole ≥ 1 | 600 | shipped, global | **Sign-in stays open.** Seconds a sign-in to a provider stays open for you to finish it. |
+| `calls.testRoomTokens` | whole ≥ 1 | 64 | shipped, global | **Test call's room.** Tokens a connection's test call lets its answer take. |
+| `calls.maxModelListMiB` | whole ≥ 1 | 8 | shipped, global | **Most of a model list read.** Mebibytes of a server's list of its models that are read; a longer list is refused. |
+| `calls.quotedChars` | whole ≥ 0 | 80 | shipped, global | **Address quoted in a refusal.** Characters of a media address that the words of a refused request quote. |
+| `calls.signInWordsKeptSeconds` | whole ≥ 0 | 600 | shipped, global | **Failed sign-in's words kept.** Seconds the words of why a sign-in did not finish are kept to be shown. |
+| `calls.maxFailureChars` | whole ≥ 1 | 2000 | shipped, global | **Length of failure words.** Characters of a provider's or a call's failure words that are kept; the rest is cut. |
+| `calls.minSecretChars` | whole ≥ 1 | 8 | shipped, global | **Length a secret is looked for at.** Characters from which a key or a header's value is taken out of a provider's words wherever it stands; a shorter one is taken out where it stands as a word of its own. A key shorter than this is refused. |
+| `calls.retries` | whole ≥ 0 | 2 | shipped, global | **Retries of a failed call.** Times a failed call is made again, whenever in the call it failed, where another try can help and its kind of failure is switched on; its connection's own number stands over this. Each try counts as a call against every limit, and a reply already partly shown goes on from where it stopped. A request passed through with no turn is made again only when it failed before any of its answer came. |
+| `calls.retryWaitSeconds` | whole ≥ 0 | 1 | shipped, global | **Wait before a retry.** Seconds before a failed call is made again the first time; each wait after it grows by the retry wait growth. |
+| `calls.retryWaitGrowth` | number ≥ 1 | 2 | shipped, global | **Retry wait growth.** Each wait before a retry after the first is the one before times this: 2 doubles it, 1 keeps it the same. |
+| `calls.maxRetryWaitSeconds` | whole ≥ 0 | 60 | shipped, global | **Longest wait before a retry.** Seconds no wait before a retry goes past, a wait the provider asked for included. |
+| `calls.retryWaitAsAsked` | true or false | true | shipped, global | **Wait as the provider asks.** A provider that asks for a wait before the next try (it is busy, or asks to slow down) is waited for so long, up to the longest wait; off, the wait is the one these settings give. |
+| `calls.retryOn.connection` | true or false | true | shipped, global | **Retry when the connection breaks.** A call whose connection was refused, reset or cut, or whose stream ended before its answer did, is made again. |
+| `calls.retryOn.timeout` | true or false | true | shipped, global | **Retry when a call times out.** A call that timed out, or whose answer went silent for longer than a silent answer may, is made again. |
+| `calls.retryOn.overloaded` | true or false | true | shipped, global | **Retry when the provider is busy.** A call the provider turned away as overloaded or asked to slow down is made again. |
+| `calls.retryOn.server` | true or false | true | shipped, global | **Retry when the provider's server fails.** A call that met a fault of the provider's server is made again. |
+| `calls.retryOn.other` | true or false | true | shipped, global | **Retry on any other failure.** A call that failed in a way none of the kinds above names is made again. No credit, a key refused, a request the provider calls invalid or too long, and a call never sent are never made again. |
+| `calls.cacheRetention` | none \\| short \\| long \\| auto | auto | shipped, global | **Prompt cache retention.** How long a provider is asked to keep a prompt in its cache: none, short, long or auto. Auto asks the long lifetime of the front that turns share while the chat is in play (its last two turns began within that lifetime of each other) and the short one otherwise, and the short one of what changes each turn; on an API that takes one lifetime for the whole request, the long one while the chat is in play. |
+| `calls.cacheFront` | true or false | true | shipped, global | **Cache mark at the shared front.** A turn's request carries a cache mark at the end of what it shares with the request the session's previous turn sent, so that the next turn reads that front from the provider's cache and does not write it again. On the APIs that take such marks. |
+| `calls.cacheWarm` | true or false | true | shipped, global | **Warm read before the cache lapses.** An agent's request is read once more, asked for one token, when its call has run, or it has waited on others, to within the margin of the cache's lifetime: its next call then still reads the cache. The read is traced and counted as its own operation, warm. |
+| `calls.cacheWarmMarginSeconds` | whole ≥ 1 | a tenth of the lifetime, ten seconds at least | shipped, global | **Margin of a warm read.** Seconds before the cache's lifetime ends at which the warm read is made. Without it, the model layer's own rule: at nine tenths of the lifetime, ten seconds before its end at least. |
+| `calls.toolRefusalMinutes` | whole ≥ 0 | 60 | shipped, global | **Native tools tried again after.** Minutes a connection's model that refused native tools is offered them as text; then native tools are tried again. |
+| `calls.effortRefusalMinutes` | whole ≥ 0 | 60 | shipped, global | **Refused thinking level tried again after.** Minutes a connection's model that refused a thinking level is sent the next level down it has at once; then the refused level is tried again. |
+
+## `throttles`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `throttles.atOnce` | whole ≥ 1 | no limit | shipped, global | **Calls at once on any connection.** Calls under way at the same time on each connection that sets no number of its own. |
+
+## `embedding`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `embedding.connection` | text | no search by meaning | shipped, global | **Embedding connection.** The connection, by its name or id, that makes the vectors a search by meaning compares; none: nothing is searched by meaning. Its provider must offer embeddings (OpenAI, Google Gemini, Mistral, an OpenAI-compatible server). |
+| `embedding.model` | text | none named | shipped, global | **Embedding model.** The model on the embedding connection that makes the vectors, such as text-embedding-3-small; the connection's own chat model makes none. |
+| `embedding.batch` | whole ≥ 1 | 64 | shipped, global | **Texts per embedding request.** Texts sent in one request for their vectors; more go in further requests. |
+
+## `tokens`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `tokens.charsPerToken` | number ≥ 0.01 | 3.2 | all | **Characters per token.** Characters counted as one token when a prompt is measured before its provider counts it: whether a call fits, when to compact, and the trace's figures. Below 1: Below 1 a prompt is measured larger than any provider counts it, so agents compact early and calls look too big to fit. |
+
+## `reply`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `reply.form` | tags \\| two-step | tags | all | **Reply form.** How a connection marks its reply: with tags, or in two steps for a connection that does not keep them. |
+| `reply.check.turns` | whole ≥ 1 | 30 | all | **Turns a tag check plays.** Simple turns a tag check plays on a connection to see whether it keeps the reply's tags. |
+| `reply.check.kept` | whole ≥ 1 | 28 | all | **Turns that must keep the tags.** Turns of a tag check that must come back with the reply and the intent record in their tags for the connection to be given the tag form; fewer give it the two-step form. |
+| `reply.streamAnyway` | names | none | all | **Two-step connections that stream.** Two-step connections whose replies are shown as they are written, not when their message ends. |
+| `reply.heldSentences` | whole ≥ 0 | 1 | all | **Sentences held back.** Sentences the reply is held back by while a rule that interrupts covers it. |
+| `reply.tailSentences` | whole ≥ 0 | 3 | all | **Sentences shown again.** Sentences of what was already shown that go with the line an agent goes on under after a rule stopped it. |
+| `reply.leadSampling` | own \\| preset | own | all | **The lead's sampling.** Whether the lead samples as its own model does, or as the chat's preset says. |
+
+## `progress`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `progress.show` | all \\| least | all | all | **Progress lines.** All the progress lines in the chat's thinking block, or the least: only the line that keeps a silent turn alive. |
+| `progress.silenceSeconds` | whole ≥ 1 | 60 | all | **Silence before a progress line.** Seconds of nothing shown before a progress line goes to the chat's thinking block. Above 540: Lumiverse ends a generation that has shown nothing for ten minutes: past nine, a silent turn may be cut off before its progress line comes. |
+| `progress.thinking` | lines \\| lead \\| all | all | all | **Thinking in the chat.** Whose thinking goes to the chat's thinking block as the model writes it, between the progress lines: lines, the progress lines alone; lead, the lead agent's; all, every agent's of the turn, each stretch under its agent's name. An agent's thinking can hold what the story has not shown yet, and the chat application keeps it with the message. The host is given it a stretch at a time (`ReplySink.thinking`), and a stretch shown keeps the silence's line back. |
+
+## `results`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `results.clipChars` | whole ≥ 1 | no ceiling | all | **Length of a tool's answer.** The most characters of a tool's answer, its reports with it, that the model reads, where you set one; without it an answer is cut only where it would not fit the call. The whole answer is kept in a file. |
+
+## `tools`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `tools.search` | whole ≥ 1 | 8 | all | **Tools a search gives.** Tools one tool_search gives when the agent asks for no number. |
+| `tools.gap.hits` | whole ≥ 1 | 20 | all | **Hits a gap check takes.** Hits gap_check takes from each place it searches when the agent asks for no number. |
+| `tools.perCall` | whole ≥ 1 | 100 | all | **The most one tool call takes.** Messages chat_read gives, entries lore_read reads, hits a search asks each place for, and messages a stretch of the chat an agent is given holds. |
+| `tools.partTokens` | whole ≥ 1 | 2000 | all | **A part of a text.** Tokens a part of a lore entry, a message or a file holds when a reading tool is asked for a part (how part) and names no last line. |
+| `tools.taskReceiptTokens` | whole ≥ 0, or `~` | 1500 | all | **A piece's receipt.** Tokens of each piece's answer the task tool's answer holds; the whole is kept in a file the receipt names. Without it, each answer is given whole. `~`: whole. |
+| `tools.reader` | text | reader | all | **The reader.** The agent definition that answers a question a reading tool is asked with: it reads what the tool read, whole, answers once, and nothing of the reading is added to the asker's window. Without it, a question is answered with why it was not. |
+| `tools.schemaShownChars` | whole ≥ 0 | 600 | all | **Schema shown with a call that does not fit.** Characters of a tool's schema shown whole in the answer to a call that does not fit it; a longer schema is left out of that answer. |
+| `tools.fixedTokens` | whole ≥ 0 | 8000 | all | **Size of an agent's tool list.** Tokens an agent's fixed list of tools, as its requests carry it, should stay under; a list over it is marked in the live view and on the Turn page, and still runs. |
+| `tools.commandTimeoutSeconds` | whole ≥ 1 | 30 | all | **Time a command tool may take.** Seconds one of your command tools may run when its manifest names no timeout; past them it is stopped and the agent is told. |
+| `tools.httpTimeoutSeconds` | whole ≥ 1 | 30 | all | **Time an HTTP tool may take.** Seconds one of your HTTP tools may wait for its address's answer when its manifest names no timeout; past them the call is given up and the agent is told. |
+| `tools.maxAnswerBytes` | whole ≥ 1 | 1048576 | all | **The most read of a tool's answer.** Bytes read of what a command tool, an HTTP tool or an MCP server answers; past them the answer is cut and the agent is told. |
+
+## `mcp`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `mcp.startTimeoutSeconds` | whole ≥ 1 | 30 | all | **Time an MCP server may take to start.** Seconds one of your MCP servers may take to start, or to answer at its address, and list its tools; past them it is stopped and its tools are not offered this time. |
+| `mcp.callTimeoutSeconds` | whole ≥ 1 | 60 | all | **Time an MCP tool may take.** Seconds one call of an MCP server's tool may take; past them the call is given up and the agent is told. |
+
+## `hooks`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `hooks.timeoutSeconds` | whole ≥ 1 | 30 | all | **Time a hook may take.** Seconds one of your hooks may take where hooks.yml names no timeout of its own; past them it is stopped, blocks nothing, and is shown as timed out. |
+| `hooks.blockExit` | whole ≥ 1 | 2 | all | **Exit code that blocks.** The exit code with which a hook blocks, its error output as the reason; any other failing code blocks nothing and is shown as failed. |
+| `hooks.maxAnswerBytes` | whole ≥ 1 | 1048576 | all | **Most of a hook's answer read.** Bytes read of what a hook answers; an answer past them is cut, blocks nothing, and is shown as failed. |
+| `hooks.reasonChars` | whole ≥ 0 | 2000 | all | **Most of a hook's reason kept.** Characters of a hook's error output kept as its reason or as why it failed; the last of them are kept. |
+
+## `rules`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `rules.windowChars` | whole ≥ 1 | the whole text | all | **What a pattern looks at.** Characters a rule's pattern looks at at a time, the newest of what is written and stretches of a tool's arguments or result; none: the whole text. |
+| `rules.patternMs` | whole ≥ 1 | 50 | all | **Time a rule's pattern may run.** Milliseconds one rule's pattern may run on one text; past it the run is stopped, counts as no match, and is shown on the Turn page. |
+| `rules.interrupt` | stop \\| remind | stop | all | **A stream rule that interrupts.** What a stream rule that interrupts does: stop the call where it matched, or remind the agent after it instead. |
+| `rules.judge` | text | the Author's connection | shipped, global | **Connection that judges questions.** The connection that answers a rule's question, by its name or id, where the rule names none. |
+| `rules.commandTimeoutSeconds` | whole ≥ 1 | 10 | all | **Time a rule's command may take.** Seconds a rule's command may take to answer yes or no; past them it is stopped and the rule is shown as unable to work, never as a no. |
+
+## `trace`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `trace.requests` | first \\| all \\| none | first | all | **Requests kept.** Which model calls have what they were sent kept in the turn's folder: each agent's first, all of them, or none. |
+
+## `live`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `live.backlog` | whole ≥ 1 | 5000 | all | **Live view backlog.** Items of one run a page following it live may have yet to take; past that, the page is cut off and told so, and no run waits on a slow page. |
+
+## `prompt`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `prompt.signatureChars` | whole ≥ 1 | 64 | all | **Start a slice is known by.** Characters at the start of a slice's text that the prompt map keeps, to find the slice again in a later prompt. A map learned under another value is still found. |
+
+## `compaction`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `compaction.reserveTokens` | whole ≥ 0 | 16384 | all | **Room kept for the answer.** Tokens kept free for the answer: a run is compacted when any call of any agent would not fit its model's window less this. |
+| `compaction.keepTurns` | whole ≥ 0 | 3 | all | **Turns kept whole.** The newest of a session's earlier turns that a summary never stands for. |
+| `compaction.recordsTokens` | whole ≥ 1 | 6000 | all | **Records before folding.** Tokens of records the records mode carries before a compaction folds them into the summary. |
+| `compaction.saveCalls` | whole ≥ 1 | 1 | all | **Calls before a compaction.** Model calls the lead makes at the moment before a compaction; the tools of the last of them run, and nothing after them. |
+| `compaction.overflowTries` | whole ≥ 0 | 1 | all | **Tries after a too-long refusal.** Times in a row a call the provider refused as too long is compacted and sent again; past them the run ends as the provider answered. |
+| `compaction.keepRecentTokens` | whole ≥ 0 | 20000 | all | **Newest work kept whole.** Tokens of a run's newest calls and results kept as they are when its own older calls are summarized. |
+
+## `sessions`
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `sessions.carried` | names | scratch/scene.md | all | **Scratch files a scene keeps.** Files of a turn's scratch/ the session's cache keeps as they stand: each turn starts with the newest on its path, and its own version becomes the standing one at its end. Empty: nothing is carried. |
+| `sessions.held` | whole ≥ 0 | 8 | all | **Sessions kept read.** Sessions whose file stays read in memory between their turns, so a turn starts without reading it again; past this many, the one used least recently is let go and read whole when next asked for. |
+| `sessions.page` | whole ≥ 1 | 50 | all | **Sessions a page.** Sessions listed in one page of the Sessions page when it asks for no number. |
+| `sessions.carriedResultTokens` | whole ≥ 0, or `~` | 300 | all | **A call's answer, carried.** Tokens of one tool call's answer that a session carries into its later turns. A longer answer that a file holds whole is carried by its head, with how much that is of how much and that file; an answer no file holds, a failed call's answer, and every call's arguments and reports, are carried whole. At 0 it is carried by that line alone. `~`: each answer whole. |
+| `sessions.maxUnwrittenMiB` | whole ≥ 1 | 64 | shipped, global | **Most session lines held unwritten.** Mebibytes of session lines held in memory, every session's, while their files cannot be written (a full disk, a folder taken away, a host that refuses), to go out with the next write that lands. Past them, a turn or a job whose own session file cannot be written is stopped and ends failed, saying why; what is held stays held. |
+
+## `durable`
+
+Where a host gives a place for each root session's database (`Environment.durable`), RPH runs its agents on pi durable: each run is stored as it goes and goes on after RPH starts again. These are bounds of the process.
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `durable.idleSeconds` | whole ≥ 0, or `~` | 600 | shipped, global | **A session's database kept open.** Seconds a session's database stays open after its last work ends, so its next turn opens nothing again. A session that is closed and has nothing at work is let go at once. None keeps every database open while RPH runs. `~`: kept open while RPH runs. |
+| `durable.restartLimit` | whole ≥ 1, or `~` | 5 | shipped, global | **Restarts a task may be cut off by.** How many times in a row a piece of stored work (a run, a tool call, a job) may be cut off by RPH stopping before it ends as failed instead of going on. A job that stops RPH each time it goes on would otherwise keep RPH from ever starting. None never ends one for it. `~`: no limit. |
+| `durable.resumeJobs` | yes or no | yes | shipped, global | **Jobs go on after a restart.** Whether a job at work when RPH stopped goes on by itself when RPH starts again. Off, it is listed as interrupted, with Resume. |
+| `durable.synchronous` | normal \\| full | normal | shipped, global | **How safely each change is written.** normal: what RPH writes survives RPH stopping or crashing, but a power loss or a crash of the machine may lose the last few changes, which may already have been shown. full: nothing is lost to those either, and every change waits on the disk, which is slower. |
+| `durable.busyTimeoutMs` | whole ≥ 0, or `~` | 5000 | shipped, global | **Wait for a database's lock.** Milliseconds a write waits on a session's database while other work of RPH's has it, before it fails. RPH holds each database alone, so a wait is short. None waits for as long as it takes. `~`: no limit. |
+| `durable.checkpointPages` | whole ≥ 1, or `~` | 1000 | shipped, global | **How much a database's log grows.** Pages (of durable.pageBytes each) a session database's log grows to before it is folded into the database. More means fewer, longer folds and a larger log file beside the database meanwhile. None folds it only when the database closes. `~`: only at close. |
+| `durable.progressMs` | whole ≥ 0 | 100 | shipped, global | **Pace of what is stored as it comes.** Milliseconds between two stored pieces of an answer being written, or of a tool's output, as they come. |
+| `durable.persistWithinMs` | whole ≥ 0 | 1000 | shipped, global | **Longest an answer waits to be stored.** Milliseconds a piece of an answer being written may wait in memory before it is stored: about this much of an answer is what a crash may lose. |
+| `durable.pageBytes` | whole from 512 to 65536 | 1024 | shipped, global | **Page size of a new session's database.** Bytes in each page of a session's database, set when the database is made; one made before keeps its own. A smaller page keeps a database that holds little small: every job has one of its own. SQLite takes a power of two from 512 to 65536. |
+
+## `talk`
+
+How the user talks with an agent outside a turn (`harness.talk`, `harness.talks`): the Assistant's threads. A thread of no chat reads the shipped and global levels.
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `talk.whileBusy` | steer \\| follow-up | steer | all | **A message while the agent works.** How a message to a thread whose agent is at work joins its work. steer: it goes in with the agent's next call, so the agent reads it at once, in the middle of what it is doing. follow-up: it waits until the agent has finished what it was doing, then the agent goes on with it. |
+| `talk.page` | whole ≥ 1 | 50 | all | **Threads a page.** Threads listed in one page of a list of talk threads when the page asks for no number. |
+| `talk.entriesPage` | whole ≥ 1 | 100 | all | **A thread's entries a page.** Entries of a talk thread (the user's messages, the agent's words and thinking, its tool calls) in one page of the thread when the page asks for no number. |

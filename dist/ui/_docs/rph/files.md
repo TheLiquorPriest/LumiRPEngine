@@ -1,0 +1,429 @@
+# The files you write
+
+How a turn is run lives in markdown and YAML files you own. RPH reads them through the host's file
+port; code holds no text of its own. This page gives every kind of file and its format. RPH's own
+shipped files (`guidance/` in this repository) are the lowest level, and each is an example of its kind.
+
+## Levels and folders
+
+Files are read at four levels, farthest first: **shipped** (RPH's own), **global** (yours, for every
+chat), **character** (one character's chats), **chat** (one chat). A file of the same name at a nearer
+level replaces the farther one, of every kind. A file that does not parse is reported with its path
+and line (on the host's Files page, and by the folder host in its log), is not used, and the farther
+file of its name is not used in its place either.
+
+Each level keeps each kind in a folder the host names. In the folder host (and in RPE):
+
+| Kind | Shipped and global | Character | Chat |
+|---|---|---|---|
+| Agent definitions | `.agents/<name>.md` | `agents/` | `agents/` |
+| Skills | `.skills/<name>/SKILL.md` | `skills/` | `skills/` |
+| Rules | `.rules/<name>.md` | `rules/` | `rules/` |
+| Hooks | `.hooks/hooks.yml` | | `hooks/hooks.yml` |
+| Prompt parts | `.prompts/<name>.md` | | |
+| Tool descriptions, your tools | `.tools/<name>.md`, `.tools/<name>.json`, `.tools/mcp.json` | | |
+| Instruction files | `<NAME>.md` at the level's root | the same | the same |
+| Config | `config.yml` (global) | | `config.yml` |
+
+Agents see the chat's folder as their root, and the other levels mounted read-only as `@shipped/`,
+`@global/` and `@character/`. They write only in the chat's notes folder (`persistent-workspace/`) and
+in the turn's own folders (`queries/`, `scratch/`, `output/`, `cache/` under the session's turn folder);
+an agent of a run of no turn (a job's) writes in its session's `scratch/` too, where the host gives it.
+
+## Config (`config.yml`)
+
+YAML. Besides the settings ([settings.md](settings.md)), five keys under `stack`, each read at every
+level (`stack.off: [WORLD]` is `stack:\n  off: [WORLD]`):
+
+- `stack.off` names switched off, at every level: `stack: { off: [rules/perceptions-owed, TURN, hooks/sourced-writes, tools/mcp] }`.
+  An instruction file by its name; anything else as `<kind>/<name>`.
+- `stack.layered` instruction files read at every level that has one, farther first, instead of the nearest
+  alone: `stack: { layered: [AGENTS] }`.
+- `stack.added` the instruction files a kind of turn adds to the briefing: `stack: { added: { swipe: [SWIPE], delete: [DELETE] } }`.
+- `stack.instructions` files added to the stack of every agent that reads instruction files
+  (`stack: { instructions: [STYLE, house/canon.md] }`), or per agent (`stack: { instructions: { gm: [house/rules.md] } }`).
+  An entry is an instruction file's name, or a path or glob in the agents' view.
+- `stack.pins` files handed whole to an agent at the start of each of its runs:
+  `stack: { pins: [{ file: persistent-workspace/plan.md, agent: keeper }] }`.
+
+`turn.lead` (a setting) names the definition that leads the chat's turns.
+
+### The provider's cache
+
+`calls.cacheRetention` says how long a provider is asked to keep a prompt: `none`, `short`, `long`, or
+`auto`, which is shipped. Under `auto` a chat is in play when a turn begins within the cache's long
+lifetime of the session's turn before it: what turns share is then asked the long lifetime and what
+changes each turn the short one; a chat not in play asks the short one of everything. A connection's
+own setting (`connections.<connection>.cacheRetention`) stands over it, and an agent's
+(`agents.<definition>.cacheRetention`) over both. On Anthropic's API the lead's request takes one mark
+more than pi-ai places (`calls.cacheFront`): at the end of what its prompt shares with the prompt the
+session's previous turn sent, so that the next turn reads that front and writes only what was added to
+it. The API takes four marks; where the front's would be a fifth, the tools' mark gives way, which
+the system prompt's stands for. On an API that takes one lifetime for the whole request, `auto` asks
+the long one while the chat is in play.
+
+With `calls.cacheWarm` on, an agent's request is read once more, asked for one token, when its call
+has run, or it has waited on others, to within a margin of the lifetime of the first of what it asked
+to keep (`calls.cacheWarmMarginSeconds`; without it pi-ai's own rule, nine tenths of the lifetime).
+One read for each request: the agent's next request lets go of it, and an agent whose work has ended
+is read no more. The trace records the read as work of its own, under the handle `<agent>-warm` with
+the operation `warm`, and its tokens count against the run's limits. A model that thinks to a budget
+cannot be read this way; the trace says so once a session (`warm_unmade`).
+
+## Agent definitions (`<agents>/<name>.md`)
+
+A YAML header between `---` lines, then the agent's instructions. RPH ships none: the lead and every
+agent are yours.
+
+```markdown
+---
+name: lead
+description: The lead of a roleplay; gives the one reply the player sees.
+model: default
+effort: max
+tools: [file_read, file_write, chat_read, lore_search, skill_load, tool_search, tool_use, delegate, reply_release]
+reads: [rules]
+given:
+  - prompt:*
+  - session:carry
+  - briefing
+---
+You are the lead of this roleplay ...
+```
+
+| Field | What it says |
+|---|---|
+| `name`, `description` | Its name (the file's) and what it is for. |
+| `model` | The connection it runs on, by name or id; `default` (or left out) is the user's default connection. |
+| `effort` | How hard its model reasons: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; a level its model does not have is the nearest it has, so `max` is its highest; left out, the connection's own. The setting `connections.<connection>.effort` stands over it for every agent on that connection, and `agents.<definition>.effort` over both ([settings](settings.md)). |
+| `tools_as` | How its tools are offered: `auto` (natively until the connection refuses them, then as text), `native`, `text`. |
+| `tools` | The tools it holds from its first call. Any other tool it reaches through `tool_search` and `tool_use`. |
+| `out_of_reach` | Families of tools it does not reach by searching. |
+| `reads` | The instruction files of its stack, and `rules` for the always-on rules it is named in. Their order in the stack is fixed: `ALL-AGENTS`, the rules, `AGENTS`, `WORLD`, `SIMULATION`, `WRITING`, then other files, the definition, then `TURN`, `PRESET`. |
+| `given` | What it is handed at the start of a run, by name (below): all of it where the start names no purpose. |
+| `purposes` | What it is handed for each purpose a start may name, by the same names: `purposes: { take-in: [a, b], check: [c] }`, or one `take-in: [a, b]` line each under it. |
+| `opening` | What it is handed once, when its session opens, by the same names. |
+| `starts` | The profiles its agent may start, by their definitions' names (`starts: [character]`): a start of another, by `delegate`, a piece of `task` or `job_start`, is answered with why. Left out, it may start any. |
+| `limits` | Its own limits: `calls`, `tokensIn`, `tokensOut`, `time` (s), `callTokensIn`, `callTokensOut`, `callTime` (s), `toolRounds`, `toolsPerAnswer`, `toolsAtOnce`, `messages`. Each setting `agents.<definition>.limits.<limit>` stands over the header's, `~` lifting it; the settings for `time` and `callTime` are `seconds` and `callSeconds` ([settings](settings.md)). |
+| `skills` | How each skill stands before its agents, by the skill's name, `"*"` (in quotes: YAML reads a bare `*` as something else) for every skill it does not name: `skills: { "*": listed, combat: always, sandbox: off, verse: when }` ([Skills](#skills-skillsnameskillmd)). Left out, every skill is listed. |
+| `writer` | The definition `write_reply` hands the prose to. |
+
+The body is a template ([Templates](#templates)); a sub-agent's may name `{{agent}}`, `{{definition}}`
+and `{{plays}}`. A body that names `{{plays}}` or `{{agent}}` gives each instance an opening of its
+own, which no two of them share in a provider's cache; the brief's frame says whom an agent plays, so
+a body need not.
+
+Names `given:`, `purposes:` and `opening:` take: `prompt:<name>` (`prompt:*` the whole prompt;
+`prompt:history[-30:]`; `prompt:lore[e-112]`; `prompt:message[3]`; a slice by its marker),
+`session:carry` (what the session carries from earlier turns), `briefing`, `file:<path>`,
+`chat:history[scene]`, `chat:history[-30:]`, `chat:history[#120..#179]`, `lore:<id>`. Any other
+name is a view the host offers. `prompt:kind(lore)`, handed to an agent of a turn, holds the entries
+the lead keeps whole in its window and, for each it let go, its line (`.prompts/prompt-map.md`,
+`entry_line`: its size and the `lore_read` call that reads it whole). An entry the lead's window found
+no place for in the prompt is whole while the lead holds any of the prompt, and its line once it holds
+none of it. `prompt:lore[<id>]` is the entry whole whatever the lead did. The `prompt` tool reads names
+the same way, and its map gives each part its size in tokens and says of each activated entry whether
+the lead keeps it whole or let it go.
+
+A start names its purpose with `for` (`delegate`, a piece of `task`, `job_start`, and `agent_message`
+for the agent it goes on with) and is handed its definition's list for that purpose in place of
+`given:`, less the names its `leave` lists, with what its `attach` adds. A start that names no purpose
+is handed `given:`, and so is one that names a purpose the definition does not have, whose answer says
+so. With `preview: true` nobody is started: the answer lists what the start would hand over, each name
+with its size in tokens and who named it (its definition, the caller, or a pin). The Files page shows
+each definition's purposes. The `attach` of a `delegate` start or a piece of `task` also takes a name
+of the caller's own window ([below](#the-window)), handed over whole even where the caller let it go.
+
+### Tasks
+
+`task` starts every piece of one call at once and answers once all have ended. Each piece is an
+instance of a profile, the caller's own unless the call or the piece names another, and reads as its
+caller reads: a piece started by an agent that plays a character plays that character. `shared` is
+told to every piece before its brief (`.prompts/delegate-brief.md` lays both out); with `together:
+true` the pieces share one notes file, named in each brief: `scratch/task-<call>-notes.md` of the
+turn's folder, or for a run with no turn (a job's) of its session's folder, where the host lets its
+agents write there; where it does not, the pieces work each alone and the answer says so
+(`notes_none`). A piece with `fork: true` starts from the caller's own request as it stands: its
+first request is the caller's last, byte for byte, then the answer that made the call, each call of
+it answered (`fork_here`, `fork_elsewhere`), and its brief; the provider's cache knows it by its
+caller's session, and it keeps a session and a file of its own.
+The answer is a receipt for each piece: what it used, the lines of `cache/task/<call>.md` that hold
+its whole answer, and its answer cut to `tools.taskReceiptTokens` (the lines of `.prompts/delegation.md`).
+While an agent waits for the agents it started, by `task`, `delegate` or `agent_message`, its place
+among the agents at once (`limits.turn.agentsAtOnce`) is another's; it takes one again, in line, as the
+wait ends.
+
+Work over a list (entries to index, a stretch of history to read, a backlog) is one `task` call: each
+piece is one batch, its brief naming that batch alone, with the brief every batch shares in `shared`
+and a short running note in the notes file `together: true` gives them. Each piece starts from its
+brief and what it is handed, so what one batch read does not ride on the next piece's request, and a
+job's agent splits its list the same way (`task` is one of the tools a job's agent may hold). The
+pieces count among the agents of the run and its limits (`jobs.run.*` in a job), not among the jobs.
+
+### What an agent that plays a character hands on
+
+An agent it starts plays the same character and holds only what that character may know. So the
+names its own call attaches (`attach`, in `task`, `delegate` or `job_start`) are handed over only
+where it holds them or could read them itself: a thing of its own window; a lore entry, read as the
+one given it reads; a file, a stretch of the chat or a slice of the prompt only where its
+definition gives it the tool that reads such a thing (`file_read`, `chat_read`, `prompt`); and a
+view of the host's as the host gives it for that character ([hosts.md](hosts.md), `handedBy`). A
+name withheld is told in the call's answer (`withheld` in `.prompts/delegation.md`). What its
+definition's `given:` and the user's pins name is not its choice and is given as it is. An agent
+that plays nobody hands on whatever it names.
+
+### Readers
+
+`lore_read`, `chat_read` and `file_read` take a `question`. Asked with one, the tool reads what it
+would have given, whole, and hands it with the question to a reader: an agent of the definition
+`tools.reader` names (shipped `reader`; a host ships the definition, RPH ships none). The reader
+starts from the question and the texts, each under its name (an entry's id, `chat:<from>-<to>`, a
+file's path), laid out by `.prompts/delegate-brief.md`; it reads as its caller reads (the character
+its caller plays, it plays), answers once, and leaves no handle. The caller is given the reader's
+answer under the line `read` of `.prompts/delegation.md`, and none of the text: an entry read this
+way is not kept in the session's lore cache. A reader's own call with a `question` is answered with
+why not (`question_none` in `.prompts/tool-notices.md`); where the setting names no definition, or
+none by that name is in force, the call is answered with `no_reader` and reads nothing. A reader
+counts among the agents a run starts and those at work at once; a definition's `starts:` and the
+limit on how deep do not bear on it, since a tool starts it and whatever it would start itself is
+held to both. The trace marks its calls `operation: reader`. A host's own tool does the same through
+`ToolCtx.reader(question, sources)` ([hosts.md](hosts.md)).
+
+### The window
+
+An agent whose definition lists the tool `window` sees and changes what its requests carry after its
+opening block and its tools, which always stay. Each thing in it has a name: `prompt:<marker>` a slice
+of the prompt, `lore:<id>` an entry that activated where its text stands in the prompt,
+`briefing:<block>` each of the host's blocks of the briefing (`briefing:rest` what is left of it),
+`given:<name>` an item given by name, `carry` what the session carries, `call:<id>` the result of one
+of its calls, and `work:<id>..<id>` a stretch of its own work from one call to the results of another.
+`window` with nothing asked lists them, each with its size in tokens, its age in calls and where it
+stands. A thing let go is one line in its place (`.prompts/window.md`, `line`; with the agent's note,
+`note_line`); a lore entry's line also names the `lore_read` call that reads it whole and the line the
+host's index keeps for it (`LoreEntry.gist`). A result's call stays with its line. `bring_back` makes
+a thing whole again, or, where something inside it stays let go, brings it back with that still its
+line, and the answer says which; `handoff` goes on in a fresh window, the agent's note and the things
+it keeps laid out by `.prompts/window-kept.md`. What that layout leaves out of them follows it, whole
+and plain (all of it, with the part switched off), so a handoff keeps what it names whatever the
+layout; a name the window cannot give whole is not kept, and the answer says so. What one call asks
+is put in place at the agent's next request, all of it in one step. Each change is checked and
+measured on the request as the changes before it leave it, and the answer says what it holds of each
+thing, what each later call is spared (the size the trace's `window` record gives) and what the
+change costs once (`limits.cachedWeight`, `limits.cacheWriteWeight`). A trace `window` record tells
+each change. What is let go, and what the window holds in a message of its own making (a handoff's
+fresh window, a thing brought back after the work), is kept whole in `cache/window/<session>.json` in
+the turn's folder (the session's for a run with no turn), so a job that goes on after a restart finds
+it as it was: let go still, a handoff it made in place of its work up to the call that asked it with
+what came after standing as it stood, and a thing it brought back after the work where it came back.
+A rule reads the agent's window by the facts `window.tokens` (its whole next request) and
+`window.resultTokens` (the results of its calls in it).
+
+## Instruction files (`<NAME>.md`)
+
+Plain markdown at a level's root, no header, never filled in: `ALL-AGENTS.md`, `AGENTS.md`, `WORLD.md`,
+`SIMULATION.md`, `WRITING.md`, `TURN.md`, `PRESET.md`, or any name a definition's `reads:` gives.
+
+## Skills (`<skills>/<name>/SKILL.md`)
+
+The Agent Skills shape: a header with `name` and `description`, and a body. Each skill stands before
+each agent in one of four ways:
+
+- `listed` (as before there were modes): its name and description are in the index of skills, for an
+  agent that can load it (it holds `skill_load`, or `tool_use` with `skills` not out of its reach),
+  and the agent loads the body with `skill_load`.
+- `always`: its whole text stands in the agent's opening, after the index, for an agent that cannot
+  load skills too (a narrator), in the cached front.
+- `off`: it is not listed, and `skill_load` answers with `tool-notices.md`'s `skill_off` line.
+- `when`: it is not listed, `skill_load` gives it by its name, and a rule that names it puts it before
+  the agent.
+
+What says how it stands, the first that names it: the setting `agents.<definition>.skills`'s entry
+for it ([settings](settings.md)), the definition's `skills:` entry for it, the setting's `"*"`, the
+header's `"*"`, else `listed`. With neither, every agent is given what it was before. The index and
+each skill's whole text are laid out by `.prompts/skills.md` (`listed` and `skills` for the index,
+`loaded` for the skills given whole).
+
+## Rules (`<rules>/<name>.md`)
+
+A header and a body, the text the rule puts in front of an agent. `.rules/examples/rule-fields.md`
+(shipped) shows every field; a rule under `examples/` is listed and never in force.
+
+- `description:`, and `agents:` (`all`, or a list of definitions: it must be there).
+- `title:` what the rule is called in a person's words, a short phrase with no full stop: the thinking
+  block's line for a rule that fired shows it, the rule's name where there is none.
+- `needs:` names the rule is in force only while each is: a rule, an instruction file, or `<kind>/<name>`.
+- With no trigger the rule is **always on**: its text joins the stack of the agents it names. `turns:`
+  hands it over only in the briefings of those kinds of turn instead.
+- At most one **trigger**:
+  - `condition:` a JavaScript regular expression, with `scope:` (`text`, `thinking`, `reply`,
+    `arguments:<tool>` or `result:<tool>`, a glob, `*` for any), `case: ignore`, `interrupt: never`
+    (left out, a match on what is being written stops the call) and `hold: true` (on a tool's
+    arguments, the text comes back instead of running the tool).
+  - `question:` a yes-or-no question put to a judging model about `scope:` (`text`, `thinking`,
+    `reply`), with `judge:` (a connection) and `interrupt: always` (the agent waits for the answer).
+    The judging model's prompt is `.prompts/judge.md`.
+  - `at:` a moment, `turn-start`, `run-start` (each run of an agent it names: the lead, a sub-agent, a
+    piece of `task`, a job's agent, the writer, and the agent of a talk at each message; its text goes
+    in with the agent's first call, after what starts it, so the opening a provider's cache holds is
+    untouched), `run-end`,
+    `before-compaction` or `after-message` (after each message of an agent that made tool calls, its
+    text going in with the agent's next call: `fact: limits.left <= 2` warns of the last rounds as
+    they come), with or without `fact:` (a test of a named fact) or `command:` (a command of yours
+    asked yes or no, once the host switches it on).
+  - `every:` a number of turns, with or without `fact:`.
+- `repeat:` `once per turn` (left out), `once per session`, `after N turns`, `always`. In a talk,
+  each message is a turn of its thread and the thread is its session: `once per turn` gives a
+  `run-start` rule's text with every message (it stays in the thread's work, so it is read again with
+  each later one), `once per session` with the thread's first message alone. What should stand
+  before a talk's agent on every message without piling up in its work is a skill that is `always`
+  for it, which stands in its opening.
+- `skills:` skills by name (`skills: [combat]`): whenever the rule gives its text, its body (which may
+  be empty) is followed by each skill's whole text, laid out by `.prompts/skills.md`'s `loaded`
+  block, whatever mode the skill has for the agent. It works with every trigger: an always-on rule
+  with `skills:` is another way to say `always`, and `at: run-start` with a `fact:` puts a skill that
+  is `when` before an agent while the fact holds.
+
+A rule of a moment or of `every:` speaks to the agent whose moment it is, and not to an agent started
+by one of its own definition: a fork of it, or an instance it handed a piece of its work with `task`
+or `delegate`. Such an agent is its caller's work, so a reminder of what the caller owes fires for
+the caller, at the caller's moments. `run-start` is the one moment such an agent has of its own: every
+run starts. A rule that watches what is written, or what a tool is asked or answers, holds for every
+agent its `agents:` names, those among them.
+
+The facts a rule can test are RPH's own and the host's; the host's Rules page lists them. A rule's
+text shows a fact by its name (its count), `names`, a group under `by` and the fields the fact
+declares; inside a block over a list field, a name is first an item's field, which the fact declares
+as `<field>.<name>` (`{{#stage.untaken.held}}{{name}}{{/stage.untaken.held}}`). When a run begins,
+each name the text shows that nothing gives is reported, with the list it stands in.
+
+## Prompt parts and tool descriptions (`.prompts/<name>.md`, `.tools/<name>.md`)
+
+An optional header (any fields; `description` and `format` are read) and a body that is a template.
+A part whose header says `format: lines` holds one `name: text` line per message; a line you delete is
+a message that is not shown. Every text RPH sends a model besides your definitions comes from one of
+these: the reply contract (`reply-contract.md`, whose header names the reply's tags), the briefing,
+the judging model's prompt, the compaction prompt, the tools' answers (`tool-notices.md`) and the rest
+of `guidance/.prompts/`. Each tool RPH offers is described by `.tools/<tool>.md`, and a family's guide
+by `.tools/<family>.md`, handed over once a session when a search finds the family.
+
+`.prompts/own-folder.md` (a lines part) words the line of an agent's opening that names its own
+folder: `own_folder`, with the folder as `{{path}}`. It is given, after the guides of the tools'
+families, to an agent whose host gives it a folder of its own (`Places.own`) and that holds a file
+tool, and to no other; a definition's own `own-folder.md` words it for that definition. Delete the
+line and no agent is told its folder.
+
+A host may ship parts RPH does not: `.prompts/tag-check.md` (a lines part) holds the simple turns a
+tag check plays on a connection, `ask:` being what each turn asks besides the reply contract.
+
+### Templates
+
+`{{name.path}}` puts a field in; `{{#name}}…{{/name}}` shows its block when the field is there and not
+empty (once per item of a list, `{{.}}` the item); `{{^name}}…{{/name}}` when it is absent or empty.
+Nothing else. A line that holds only a block's tag leaves no line. A part's own header fields are the
+outermost fields.
+
+### A definition's own wording (`.prompts/<definition>/<name>.md`, `.tools/<definition>/<name>.md`, `<rules>/<definition>/<name>.md`)
+
+A definition can have its own wording of any prompt part, tool description or rule: the same file,
+one folder down, in a folder named after the definition (`.tools/character/task.md` is how the
+`character` agent is told of `task`; `.prompts/character/tool-notices.md` the notices it meets). For
+that definition alone:
+
+- Its own file at any level stands over the general file at any level: your general rewrite of
+  `.tools/task.md` at the global level does not reach an agent whose definition has its own `task.md`
+  shipped. Among its own files, and among the general ones, the nearer level's stands.
+- Its own part of lines (`format: lines`) merges line by line over the general one: write only the
+  lines that differ, and every other line is the general file's. Its own template stands whole.
+- Its own rule stands in place of the rule of that name, for it alone: in its stack where the rule is
+  always on, and among the rules a run fires. It is for that definition whatever its `agents:` says.
+  Its own rule with no general rule of its name is a rule for that definition alone.
+- `stack.off` names it by kind, definition and name (`stack: { off: [tools/character/task] }`); one
+  switched off, or one that does not read whole, leaves the general file in force for it.
+- Every other agent reads the general file as before. A tool's name never changes, only its words.
+- An agent of that definition is given its own wording wherever its text is made: its opening (each
+  tool's description and each family's guide, the skills' index), its brief's frame and how what it
+  is handed is laid out, what a message to it is given again, the lines its runner sends (`tool-notices`'
+  `not_held`, `invalid`, `failed`, `unfinished`, `said` and the rest, `continue-after-rule`,
+  `continue-after-break`), and its tools as declared: a tool its definition has its own `.tools/`
+  file of is declared with that file's description and each argument's words from its `arguments:`,
+  RPH's tools and the host's alike. A lead's session keeps its tools as declared when it opened.
+  What a tool itself answers, and a lead's reply contract, are the run's general files.
+- `examples` is never a definition's folder: `<rules>/examples/` holds the examples, and an
+  `examples/` folder of the other kinds holds nothing that is read.
+
+## Your own tools (`.tools/<name>.json`, `.tools/mcp.json`)
+
+Nothing here runs until the host switches it on (in the folder host, `rph-folder <dir> allow <name>`),
+and it waits again once what it runs changes.
+
+A tool's manifest, one per file, the tool named by the file:
+
+```json
+{ "family": "dice", "takes": { "type": "object", "properties": { "sides": { "type": "number" } } }, "command": "python3 /srv/tools/dice.py", "timeout": 10 }
+```
+
+- `command`: a command line run as you, the arguments as JSON on its stdin; the JSON it prints is the
+  result. Or `address`: an http(s) address the arguments are sent to as a JSON body, with `method`
+  (`POST`, `PUT`, `PATCH`) and `headers`, each header naming the secret its value is kept under
+  (`{ "Authorization": "weather-token" }`); a value is never written in a file.
+- `takes`: a JSON schema of an object; `timeout`: seconds, else `tools.commandTimeoutSeconds` / `tools.httpTimeoutSeconds`.
+- Its description for the model is `.tools/<name>.md` where there is one.
+
+MCP servers, `.tools/mcp.json`, every level's (a nearer server replaces a farther one of its name):
+
+```json
+{ "servers": {
+  "search": { "command": "uvx", "args": ["search-server"], "env": { "API_KEY": "search-key" }, "description": "Searches the web." },
+  "notes": { "address": "https://example.org/mcp", "headers": { "Authorization": "notes-token" } } } }
+```
+
+A server starts, or is reached, the first time one of its tools is needed once it is switched on; its
+tools are named `<server>_<tool>` and found by `tool_search` under the family of the server's name.
+
+## Hooks (`hooks.yml`)
+
+Your commands, run as you at a moment of a turn, with the moment's JSON on stdin.
+`.hooks/examples/hooks.yml` (shipped) explains every moment and is never in force.
+
+```yaml
+before-tool:
+  - name: sourced-writes
+    command: sh /srv/hooks/check-source.sh
+    timeout: 10
+```
+
+- Moments: `turn-start`, `before-tool`, `after-tool`, `before-release`, `after-release`, `run-end`,
+  `session-close`, `before-compaction`, `job-start`, `job-end`.
+- Each hook has a `name`, a `command` exactly as you would type it, and a `timeout` in seconds
+  (else `hooks.timeoutSeconds`). The hooks of a moment run one after another, the farthest level's first and
+  each file in its order; a nearer hook replaces a farther one of its name; `hooks/<name>` in `stack.off`
+  switches one off. A hook runs only once the host has switched it on.
+- The input always holds `hook` and `event`, and where the moment has them `scope` and `agent`;
+  `before-tool` adds `tool`, `callId`, `args`, and `after-tool` the `result`.
+- It answers with JSON on stdout: `{"decision": "block", "reason": "…"}` blocks; `{"context": "…"}`
+  adds a line to what is told next; `{"input": {…}}` before a tool gives the arguments the call goes
+  with. Exiting with `hooks.blockExit` (2) blocks too, its stderr the reason. Any other failure, an
+  answer past `hooks.maxAnswerBytes`, or a timeout blocks nothing and shows in the trace.
+- The hooks before a tool run before any call of the model's message runs, so a slow one holds the
+  message's other calls. A tool reached through `tool_use` is hooked as itself.
+
+## Sessions
+
+Each scene of a chat is a session; so is each sub-agent's run, each job's and each talk. A session is
+a file of entries, `sessions/<session>/<session>.jsonl` in the chat's folder, one line an entry,
+written by RPH alone, with each turn's folder beside it (`sessions/<session>/turns/<turn>/`: the
+agents' `queries/`, `scratch/`, `output/` and `cache/`, and RPH's transcripts, kept requests and
+`kept-prompt.json`, the turn's prompt as RPH keeps it for the next turn's comparison, the Prompt page
+and a job started from the turn; it lasts as long as the host keeps that part of the turn's folder).
+What a turn carries from the turns before it is the request's `carry`: `continuing` (what was done, as
+text), `records` (its record of each turn) or `nothing`. A session is compacted only when a call would
+not fit, or when you ask (`sessions compact`); the turns a summary stands for are kept, and the summary
+can be undone.
+
+The session's cache (`sessions/<session>/cache/`) keeps what holds across a scene's turns: the scratch
+files `sessions.carried` names, the prompt map, and the text of each lore entry that activated for a
+turn's prompt or that an agent read in full, under its id, in a file named by the hash of its text
+(`lore-<id>-<hash>.md`). An entry whose text stands is not written again; a changed text is a file of
+its own. The host keeps its own files beside them. The lead's briefing lists what the cache keeps that
+the turn's prompt does not hold, each with where it is and its size in tokens (`.prompts/briefing.md`):
+an entry the prompt holds is named, with its size, by the prompt map.
