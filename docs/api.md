@@ -2605,6 +2605,32 @@ Pauses a running job: every agent of its run waits at its next call until he let
 | Body | none |
 | Reply | [`JobReply`](#jobreply) |
 
+### `GET /api/v1/jobs/:job/questions`
+
+The questions a job of his asked: each call held for his word (in a job he started himself, the Assistant's tools that destroy or stop wait for it), waiting first, then in the order asked, with his answer once given.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `job` |
+| Query | none |
+| Body | none |
+| Reply | `{ questions: CardQuestion[] }` |
+
+### `POST /api/v1/jobs/:job/questions/:question/answer`
+
+His word on a question a job of his waits on: go ahead, or not with a reason the agent is given. Says whether it reached a question that was waiting.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | `job`, `question` |
+| Query | none |
+| Body | [`ApprovalAnswerBody`](#approvalanswerbody) |
+| Reply | [`ApprovalAnswerReply`](#approvalanswerreply) |
+
 ### `GET /api/v1/jobs/:job/record`
 
 One job whole, as RPH keeps it, without its run's work: what a page shows of a job it opens, its trace read behind the chat's gate.
@@ -6556,7 +6582,7 @@ export interface JobShownReply {
 
 ### `JobStartAsk`
 
-A job he starts: the agent definition it runs as, what it is to do, what it is given by name, and limits of its own.
+A job he starts: the agent definition it runs as, what it is to do, what it is given by name, limits of its own, and whether spoilers are open for it.
 
 ```ts
 export interface JobStartAsk {
@@ -6570,6 +6596,8 @@ export interface JobStartAsk {
   leave?: string[];
   /** Limits of its own: each holds in place of the setting's for this job. */
   limits?: JobLimitsAsk;
+  /** Whether spoilers are open for it: the Assistant's gated reads and the view talk:gate answer the job by this, as a thread's by its page's gate. Left out, shut. */
+  gate?: boolean;
 }
 ```
 
@@ -10384,10 +10412,10 @@ export type Takes = SettingTakes | { type: "table"; of: SettingTakes; whole?: tr
 
 ### `TalkEntryShown`
 
-One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, and the ids of the store's changes it made, which Undo takes.
+One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, and those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it).
 
 ```ts
-export type TalkEntryShown = { kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true } | { kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[] };
+export type TalkEntryShown = { kind: "user"; id: string; at: number; text: string; steer?: true; followUp?: true; unanswered?: true } | { kind: "agent"; id: string; at: number; agent: AgentRef; text: string; thinking?: string; error?: true } | { kind: "tool"; id: string; at: number; agent: AgentRef; call: string; tool: string; arguments: JsonValue; answer: string; error?: true; changes: number[]; undone: number[] };
 ```
 
 ### `TalkMessage`

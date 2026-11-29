@@ -299328,6 +299328,7 @@ function assistantTool(spec, text, made) {
     name: spec.name,
     family: made.family,
     tier: spec.tier,
+    ...spec.asks === true ? { lane: ASSISTANT_LANE } : {},
     description: text.description,
     parameters: described(properties, spec.required, { ...text, arguments: { ...kitWords, ...text.arguments } }),
     async run(args, ctx) {
@@ -299364,7 +299365,7 @@ async function familyTools(families, deps, files, settings) {
   }
   return out;
 }
-var TALK_SESSION = "talk-", KIT_PART = "assistant-answers", LEVELS8;
+var TALK_SESSION = "talk-", ASSISTANT_LANE = "assistant", KIT_PART = "assistant-answers", LEVELS8;
 var init_kit4 = __esm(() => {
   init_kit();
   init_texts();
@@ -300564,6 +300565,7 @@ var init_connections3 = __esm(() => {
       },
       {
         name: "connection_remove",
+        asks: true,
         tier: "write",
         properties: { connection: TEXT2 },
         required: ["connection"],
@@ -302358,6 +302360,7 @@ var init_migration_acts = __esm(() => {
       },
       {
         name: "engine_book_remove",
+        asks: true,
         tier: "write",
         properties: { book: TEXT2 },
         required: ["book"],
@@ -302391,6 +302394,8 @@ class Approvals {
     deps.writes.run((db) => db.run("UPDATE approval SET state = 'taken_down' WHERE state = 'waiting'"), "taking down the questions no run waits on").catch((error) => deps.log.warn("Taking down the approval questions of an earlier run failed.", { error }));
   }
   async permission(scope, lane) {
+    if (lane === ASSISTANT_LANE)
+      return await this.deps.ownJob?.(scope) === true ? "confirm" : "auto";
     if (scope.chat === undefined)
       return "auto";
     const settings = await turnSettings(this.deps.files, scope, this.deps.log);
@@ -302399,24 +302404,25 @@ class Approvals {
   async ask(scope, ask, signal) {
     if (signal.aborted)
       throw signal.reason;
-    if (scope.chat === undefined)
+    if (scope.chat === undefined && ask.lane !== ASSISTANT_LANE)
       return { go: true };
     if (await this.deps.idle?.(scope, ask.tool))
       return { go: true };
-    const { chat } = scope;
+    const chat = scope.chat ?? "";
     const turn = scope.turn ?? null;
     const id = `ap-${this.deps.now().toString(36)}-${(this.next++).toString(36)}`;
     const key = `${scope.user}\x00${id}`;
     const { promise: answered, resolve, reject } = Promise.withResolvers();
-    this.waiting.set(key, { chat, turn, resolve, reject });
-    await this.deps.writes.run((db) => db.run("INSERT INTO approval (user, id, chat, turn, job, agent, call, tool, lane, args, asked, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting')", [scope.user, id, chat, turn, ask.agent.job ?? null, JSON.stringify(ask.agent), ask.callId, ask.tool, ask.lane, JSON.stringify(ask.args), ask.at]), "keeping a question for your word");
-    this.deps.changed?.(chat, turn);
+    const job = ask.agent.job ?? null;
+    this.waiting.set(key, { chat, turn, job, resolve, reject });
+    await this.deps.writes.run((db) => db.run("INSERT INTO approval (user, id, chat, turn, job, agent, call, tool, lane, args, asked, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting')", [scope.user, id, chat, turn, job, JSON.stringify(ask.agent), ask.callId, ask.tool, ask.lane, JSON.stringify(ask.args), ask.at]), "keeping a question for your word");
+    this.#told(scope.user, chat, turn, job);
     const takeDown = () => {
       const held = this.waiting.get(key);
       if (held === undefined)
         return;
       this.waiting.delete(key);
-      this.deps.writes.run((db) => db.run("UPDATE approval SET state = 'taken_down' WHERE user = ? AND id = ? AND state = 'waiting'", [scope.user, id]), "taking a question down").then(() => this.deps.changed?.(chat, turn)).catch((error) => this.deps.log.warn("Taking an approval question down failed.", { error }));
+      this.deps.writes.run((db) => db.run("UPDATE approval SET state = 'taken_down' WHERE user = ? AND id = ? AND state = 'waiting'", [scope.user, id]), "taking a question down").then(() => this.#told(scope.user, chat, turn, job)).catch((error) => this.deps.log.warn("Taking an approval question down failed.", { error }));
       held.reject(signal.reason);
     };
     if (signal.aborted)
@@ -302439,8 +302445,17 @@ class Approvals {
     this.waiting.delete(key);
     await this.deps.writes.run((db) => db.run("UPDATE approval SET state = 'answered', answer = ?, answered = ? WHERE user = ? AND id = ? AND state = 'waiting'", [JSON.stringify(answer), this.deps.now(), user, id]), "keeping your word on a question");
     held.resolve(answer);
-    this.deps.changed?.(held.chat, held.turn);
+    this.#told(user, held.chat, held.turn, held.job);
     return { ok: true };
+  }
+  #told(user, chat, turn, job) {
+    if (chat !== "")
+      this.deps.changed?.(chat, turn);
+    if (job !== null)
+      this.deps.jobAsked?.(user, job);
+  }
+  ofJob(user, job) {
+    return this.deps.db.query("SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE user = ?1 AND job = ?2 ORDER BY CASE state WHEN 'waiting' THEN 0 ELSE 1 END, asked, id").all(user, job).map(rowOf6);
   }
   ofTurn(user, chat, turn) {
     const rows = this.deps.db.query("SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE user = ?1 AND chat = ?2 AND turn IS ?3 ORDER BY CASE state WHEN 'waiting' THEN 0 ELSE 1 END, asked, id").all(user, chat, turn);
@@ -302462,6 +302477,7 @@ function answerOf(body) {
   return body.go ? { go: true } : { go: false, ...typeof body.reason === "string" && body.reason.trim() !== "" ? { reason: body.reason.trim() } : {} };
 }
 var init_approvals2 = __esm(() => {
+  init_kit4();
   init_json();
   init_settings13();
 });
@@ -302531,6 +302547,9 @@ function reviewOps(turns) {
     },
     waiting(user) {
       return turns.approvals.waitingOf(user).map((row) => ({ ...questionOf2(row), chat: row.chat, turn: row.turn }));
+    },
+    ofJob(user, job) {
+      return turns.approvals.ofJob(user, job).map(questionOf2);
     }
   };
 }
@@ -302566,6 +302585,25 @@ function reviewRoutes(turns) {
       body: answerBody,
       reply: answerReply,
       handle: ({ user, params, body }) => ops.answer(user, params.approval, body)
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/jobs/:job/questions",
+      access: "page",
+      group: "jobs",
+      does: "The questions a job of his asked: each call held for his word (in a job he started himself, the Assistant's tools that destroy or stop wait for it), waiting first, then in the order asked, with his answer once given.",
+      reply: shape.object({ questions: shape.list(question) }),
+      handle: ({ user, params }) => ({ questions: ops.ofJob(user, params.job) })
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/jobs/:job/questions/:question/answer",
+      access: "page",
+      group: "jobs",
+      does: "His word on a question a job of his waits on: go ahead, or not with a reason the agent is given. Says whether it reached a question that was waiting.",
+      body: answerBody,
+      reply: answerReply,
+      handle: ({ user, params, body }) => ops.answer(user, params.question, body)
     })
   ];
 }
@@ -302628,10 +302666,17 @@ function ownerJobOps(turns) {
   };
   const recorded = (user, job) => {
     const { scope } = job;
-    if (scope.chat === undefined)
-      return [];
     const s = turns.store.user(user);
-    return (scope.turn !== undefined ? s.changes(scope.turn) : s.ownerChanges(scope.chat)).filter((c) => c.job === job.id);
+    const engine = scope.chat === undefined ? [] : (scope.turn !== undefined ? s.changes(scope.turn) : s.ownerChanges(scope.chat)).filter((c) => c.job === job.id);
+    const seen = new Set(engine.map((c) => c.id));
+    const tools = [...turns.talks.changes(user, scope.session).values()].flat().flatMap((id) => {
+      if (seen.has(id))
+        return [];
+      seen.add(id);
+      const row = s.change(id);
+      return row === null ? [] : [row];
+    });
+    return [...engine, ...tools].sort((a, b) => a.id - b.id);
   };
   const undoneBy = (user, ids) => {
     const by = new Map;
@@ -302828,15 +302873,20 @@ function jobOps(deps) {
     return wholeOf4(job);
   };
   const start = async (scope, ask) => {
-    const view = await jobs.start(scope, {
-      agent: ask.definition,
-      brief: ask.brief,
-      ...ask.given !== undefined ? { attach: ask.given } : {},
-      ...ask.for !== undefined && ask.for.trim() !== "" ? { for: ask.for.trim() } : {},
-      ...ask.leave !== undefined && ask.leave.length > 0 ? { leave: ask.leave } : {},
-      ...ask.limits !== undefined ? { limits: ask.limits } : {}
-    });
-    return { job: viewOrThrow(view, "No job was started") };
+    const expected = turns.ownJobs.expect({ user: scope.user, chat: "chat" in scope ? scope.chat : null, agent: ask.definition, gate: ask.gate === true });
+    try {
+      const view = await jobs.start(scope, {
+        agent: ask.definition,
+        brief: ask.brief,
+        ...ask.given !== undefined ? { attach: ask.given } : {},
+        ...ask.for !== undefined && ask.for.trim() !== "" ? { for: ask.for.trim() } : {},
+        ...ask.leave !== undefined && ask.leave.length > 0 ? { leave: ask.leave } : {},
+        ...ask.limits !== undefined ? { limits: ask.limits } : {}
+      });
+      return { job: viewOrThrow(view, "No job was started") };
+    } finally {
+      turns.ownJobs.forget(expected);
+    }
   };
   const control = async (answer) => ({ job: viewOrThrow(await answer, "Nothing was done") });
   const onRun = async (user, id, done, why) => {
@@ -302882,7 +302932,15 @@ function jobOps(deps) {
       const job = await jobOf(user, id);
       return { job: await jobs.cancel(user, job.id) ?? job };
     },
-    again: (user, id) => control(jobs.again(user, id)),
+    again: async (user, id) => {
+      const old = await jobOf(user, id);
+      const expected = turns.ownJobs.expect({ user, chat: old.scope.chat ?? null, agent: old.agent, gate: turns.ownJobs.gateOfJob(user, old.id) });
+      try {
+        return await control(jobs.again(user, id));
+      } finally {
+        turns.ownJobs.forget(expected);
+      }
+    },
     answer: (user, id, word) => control(jobs.answer(user, id, word)),
     async takeIn(user, chat, named) {
       const scope = { user, chat, session: NO_SESSION };
@@ -303168,13 +303226,14 @@ var init_job_routes = __esm(() => {
   jobState2 = shape.oneOf("queued", "held", "running", "asking", "done", "failed", "cancelled", "off-path", "interrupted");
   WHOLE2 = shape.whole({ least: 1 });
   jobLimitsAsk = shape.named("JobLimitsAsk", "Limits a start or a carry-on gives one job, each a whole number above 0: model calls, tokens sent, tokens written, tokens together as the day's job tokens are counted, seconds, and the tokens at which it is held and he is asked whether to go on.", shape.object({ calls: opt8(WHOLE2), tokensIn: opt8(WHOLE2), tokensOut: opt8(WHOLE2), tokens: opt8(WHOLE2), time: opt8(WHOLE2), askAt: opt8(WHOLE2) }));
-  jobStartAsk = shape.named("JobStartAsk", "A job he starts: the agent definition it runs as, what it is to do, what it is given by name, and limits of its own.", shape.object({
+  jobStartAsk = shape.named("JobStartAsk", "A job he starts: the agent definition it runs as, what it is to do, what it is given by name, limits of its own, and whether spoilers are open for it.", shape.object({
     definition: shape.text({ blank: false }),
     brief: T21,
     given: opt8(shape.list(T21), "What it is given by name, as an agent's attachments are named."),
     for: opt8(T21, "The purpose it is started for, one its definition names under `purposes:`: its agent is handed that list in place of what the definition gives every start. One the definition does not have hands it what every start is given."),
     leave: opt8(shape.list(T21), "Names of what it would be handed that this start leaves out."),
-    limits: opt8(jobLimitsAsk, "Limits of its own: each holds in place of the setting's for this job.")
+    limits: opt8(jobLimitsAsk, "Limits of its own: each holds in place of the setting's for this job."),
+    gate: opt8(shape.yesNo(), "Whether spoilers are open for it: the Assistant's gated reads and the view talk:gate answer the job by this, as a thread's by its page's gate. Left out, shut.")
   }));
   takeInAsk = shape.named("TakeInAsk", "The characters whose own agents are to take in what each has perceived and not yet taken in, by their names as the cast holds them: one character, several, or every one that holds any. A job is started for each.", shape.object({ characters: shape.list(shape.text({ blank: false })) }));
   takeInReply = shape.named("TakeInReply", "The jobs started, one for each character, each as it stands after the call; and the characters no job was started for, each with why.", shape.object({ jobs: shape.list(shape.object({ character: T21, job: jobView2 })), refused: shape.list(shape.object({ character: T21, why: T21 })) }));
@@ -303300,7 +303359,7 @@ var init_owner_jobs2 = __esm(() => {
             const leave = names5(args.leave);
             const limits = limitsOf4(args.limits);
             const purpose = text22(args.for);
-            const { job } = await ops.start(chat === null ? { user } : { user, chat, session: NO_SESSION }, { definition: text22(args.agent), brief: typeof args.brief === "string" ? args.brief : "", ...attach === undefined ? {} : { given: attach }, ...purpose === "" ? {} : { for: purpose }, ...leave === undefined ? {} : { leave }, ...limits === undefined ? {} : { limits } });
+            const { job } = await ops.start(chat === null ? { user } : { user, chat, session: NO_SESSION }, { definition: text22(args.agent), brief: typeof args.brief === "string" ? args.brief : "", ...attach === undefined ? {} : { given: attach }, ...purpose === "" ? {} : { for: purpose }, ...leave === undefined ? {} : { leave }, ...limits === undefined ? {} : { limits }, gate: call.gate });
             const reply = call.reply().line("job_started", { job: job.id, agent: job.agent, chat: chat ?? "", ofChat: chat !== null }).data({ job: plain9(job) });
             return receipt(reply, { changed: [`job:${job.id}`], changes: [] });
           });
@@ -303308,6 +303367,7 @@ var init_owner_jobs2 = __esm(() => {
       },
       {
         name: "owner_job_cancel",
+        asks: true,
         tier: "write",
         properties: { job: TEXT2 },
         required: ["job"],
@@ -304641,6 +304701,7 @@ var init_runs4 = __esm(() => {
       },
       {
         name: "run_stop",
+        asks: true,
         tier: "write",
         at: "chat",
         properties: { turn: TEXT2 },
@@ -305250,6 +305311,7 @@ var init_sessions11 = __esm(() => {
       },
       {
         name: "session_close",
+        asks: true,
         tier: "write",
         at: "chat",
         properties: { session: TEXT2 },
@@ -305575,6 +305637,7 @@ var init_storage3 = __esm(() => {
       },
       {
         name: "storage_prune",
+        asks: true,
         tier: "write",
         properties: { what: oneOf3(PRUNE_ONLY), chat: TEXT2, name: TEXT2, plan: TEXT2 },
         required: ["what", "plan"],
@@ -308278,6 +308341,7 @@ var init_worlds4 = __esm(() => {
       },
       {
         name: "world_draft_discard",
+        asks: true,
         tier: "write",
         properties: { world: TEXT2, version: WHOLE },
         required: [],
@@ -308308,6 +308372,7 @@ var init_worlds4 = __esm(() => {
       },
       {
         name: "world_delete",
+        asks: true,
         tier: "write",
         properties: { world: TEXT2 },
         required: ["world"],
@@ -308521,6 +308586,7 @@ var init_worlds4 = __esm(() => {
       },
       {
         name: "build_job_cancel",
+        asks: true,
         tier: "write",
         properties: { job: TEXT2 },
         required: ["job"],
@@ -308913,6 +308979,7 @@ Be kind.
   };
   fileDelete = {
     name: "file_delete",
+    asks: true,
     tier: "write",
     at: "level",
     properties: { ...PATH_PROPERTIES, contents: YES_NO, dropVersions: YES_NO },
@@ -309691,6 +309758,97 @@ var init_spans = __esm(() => {
   init_json();
 });
 
+// src/turn/own-jobs.ts
+class OwnJobs {
+  #d;
+  #known = new Map;
+  #gates = new Map;
+  #expected = [];
+  constructor(deps) {
+    this.#d = deps;
+  }
+  expect(start) {
+    this.#expected.push(start);
+    return start;
+  }
+  forget(start) {
+    const at = this.#expected.indexOf(start);
+    if (at >= 0)
+      this.#expected.splice(at, 1);
+  }
+  told(view) {
+    const key = `${view.scope.user}\x00${view.scope.session}`;
+    const own = view.startedBy === "user" && view.scope.turn === undefined;
+    const known = this.#known.get(key);
+    if (known !== undefined && known.job !== "")
+      return;
+    this.#known.set(key, { own, job: view.id });
+    if (!own)
+      return;
+    let gate = this.#gates.get(key);
+    if (gate === undefined) {
+      const start = this.#claim(view.scope.user, view.scope.chat ?? null, view.agent);
+      if (start === undefined)
+        return;
+      gate = start.gate;
+      this.#gates.set(key, gate);
+    }
+    const { user, session } = view.scope;
+    const open = gate;
+    this.#d.writes.run((db) => db.run("INSERT OR IGNORE INTO own_job (user, session, job, gate, started) VALUES (?, ?, ?, ?, ?)", [user, session, view.id, open ? 1 : 0, this.#d.now()]), "keeping the spoiler gate of a job of yours").catch((error) => this.#d.log.error("A job's spoiler gate could not be kept; it reads as shut.", { job: view.id, error: error instanceof Error ? error.message : String(error) }));
+  }
+  #claim(user, chat, agent) {
+    const at = this.#expected.findIndex((e) => e.user === user && e.chat === chat && (agent === undefined || e.agent === agent));
+    if (at < 0)
+      return;
+    return this.#expected.splice(at, 1)[0];
+  }
+  async reaches(scope) {
+    if (scope.turn !== undefined)
+      return false;
+    const key = `${scope.user}\x00${scope.session}`;
+    const known = this.#known.get(key);
+    if (known !== undefined)
+      return known.own;
+    if (this.#d.db.query("SELECT count(*) AS n FROM own_job WHERE user = ? AND session = ?").get(scope.user, scope.session)?.n === 1)
+      return true;
+    const start = this.#claim(scope.user, scope.chat ?? null);
+    if (start !== undefined) {
+      this.#known.set(key, { own: true, job: "" });
+      this.#gates.set(key, start.gate);
+      return true;
+    }
+    const jobs = this.#d.jobs();
+    let cursor;
+    for (;; ) {
+      const page = await jobs.list({ user: scope.user, ...scope.chat !== undefined ? { chat: scope.chat } : {}, limit: LOOK_PAGE, ...cursor !== undefined ? { cursor } : {} });
+      const found = page.jobs.find((j) => j.scope.session === scope.session);
+      if (found !== undefined) {
+        const own = found.startedBy === "user" && found.scope.turn === undefined;
+        this.#known.set(key, { own, job: found.id });
+        return own;
+      }
+      if (page.next === undefined)
+        return false;
+      cursor = page.next;
+    }
+  }
+  gate(scope) {
+    const key = `${scope.user}\x00${scope.session}`;
+    const told = this.#gates.get(key);
+    if (told !== undefined)
+      return told && this.#known.get(key)?.own !== false;
+    return this.#d.db.query("SELECT gate FROM own_job WHERE user = ? AND session = ?").get(scope.user, scope.session)?.gate === 1;
+  }
+  gateOfJob(user, job) {
+    for (const [key, at] of this.#known)
+      if (at.job === job && key.startsWith(`${user}\x00`))
+        return this.#gates.get(key) ?? this.gate({ user, session: key.slice(user.length + 1) });
+    return this.#d.db.query("SELECT gate FROM own_job WHERE user = ? AND job = ?").get(user, job)?.gate === 1;
+  }
+}
+var LOOK_PAGE = 50;
+
 // src/turn/talk.ts
 function talkShown(view) {
   return { id: view.session, chat: view.chat ?? null, agent: view.agent, opened: view.opened, last: view.last, state: view.state, run: view.run ?? null, first: view.first };
@@ -309766,7 +309924,9 @@ class Talks2 {
     };
   }
   gate(scope) {
-    return scope.session.startsWith(TALK_SESSION) && this.#gates.get(`${scope.user}\x00${scope.session}`) === true;
+    if (scope.session.startsWith(TALK_SESSION))
+      return this.#gates.get(`${scope.user}\x00${scope.session}`) === true;
+    return this.#d.jobs.gate(scope);
   }
   async view(scope, ref) {
     const gate = ref === TALK_GATE;
@@ -309774,7 +309934,10 @@ class Talks2 {
       return null;
     const text = await guidanceTexts(this.#d.files, scope.chat === undefined ? { user: scope.user } : scope, this.#d.log).read("prompts", TALK_GATE_PART);
     const lines = text === undefined ? Lines.none() : Lines.parse(text, `.prompts/${TALK_GATE_PART}.md`);
-    return (gate ? lines.line(this.gate(scope) ? "gate_open" : "gate_shut") : lines.line("no_chat", { view: ref })) ?? null;
+    if (!gate)
+      return lines.line("no_chat", { view: ref }) ?? null;
+    const open = this.gate(scope);
+    return (scope.session.startsWith(TALK_SESSION) ? lines.line(open ? "gate_open" : "gate_shut") : lines.line(open ? "job_gate_open" : "job_gate_shut")) ?? null;
   }
   async made(scope, tool, call, result) {
     const { ids, receipted } = changesOf2(result);
@@ -309783,7 +309946,7 @@ class Talks2 {
     await this.#d.writes.run((db) => {
       for (const id of ids)
         db.run("INSERT OR IGNORE INTO talk_change (user, talk, change, tool, call, at) VALUES (?, ?, ?, ?, ?, ?)", [scope.user, scope.session, id, tool, call, this.#d.now()]);
-    }, "keeping what a tool of the Assistant's thread changed");
+    }, "keeping what a tool of the Assistant changed");
     if (receipted)
       return result;
     const details = typeof result.details === "object" && result.details !== null && !Array.isArray(result.details) ? result.details : {};
@@ -309801,9 +309964,39 @@ class Talks2 {
   madeIn(user, talk, change) {
     return this.#d.db.query("SELECT count(*) AS n FROM talk_change WHERE user = ? AND talk = ? AND change = ?").get(user, talk, change)?.n === 1;
   }
+  undone(user, ids) {
+    if (ids.length === 0)
+      return new Set;
+    const { db } = this.#d;
+    const rows = db.query("SELECT id, json_extract(cite, '$.tap') AS edit, json_extract(value, '$.group') AS grp, turn, chat FROM change WHERE user = ? AND id IN (SELECT value FROM json_each(?))").all(user, JSON.stringify(ids));
+    const withIt = new Map;
+    for (const r of rows) {
+      const members = typeof r.edit === "string" && r.chat !== null ? db.query("SELECT id FROM change WHERE user = ? AND chat = ? AND json_extract(cite, '$.tap') = ?").all(user, r.chat, r.edit) : typeof r.grp === "string" ? db.query("SELECT id FROM change WHERE user = ? AND turn = ? AND json_extract(value, '$.group') = ?").all(user, r.turn, r.grp) : [{ id: r.id }];
+      withIt.set(r.id, members.map((m) => m.id));
+    }
+    const all = [...new Set([...withIt.values()].flat())];
+    const cited = new Set(db.query("SELECT DISTINCT json_extract(cite, '$.undoes') AS u FROM change WHERE user = ? AND json_extract(cite, '$.undoes') IN (SELECT value FROM json_each(?))").all(user, JSON.stringify(all)).map((r) => r.u));
+    return new Set(ids.filter((id) => (withIt.get(id) ?? [id]).some((m) => cited.has(m))));
+  }
   async undo(user, change) {
     const s = this.#d.store.user(user);
-    return await this.#d.writes.run(() => s.undo(change), "undoing a change of the Assistant's thread");
+    return await this.#d.writes.run(() => {
+      const made = s.change(change);
+      const cite = made?.cite;
+      const edit = typeof cite === "object" && cite !== null && !Array.isArray(cite) && typeof cite.tap === "string" ? cite.tap : null;
+      if (made === null || edit === null || made.chat === null)
+        return s.undo(change);
+      if (this.undone(user, [change]).size > 0)
+        return { changes: [], left: [] };
+      const all = s.ownerChanges(made.chat).filter((c) => typeof c.cite === "object" && c.cite !== null && !Array.isArray(c.cite) && c.cite.tap === edit);
+      const units = new Map;
+      for (const c of all) {
+        const group = typeof c.value === "object" && c.value !== null && !Array.isArray(c.value) && typeof c.value.group === "string" ? `group:${c.value.group}` : `change:${c.id}`;
+        if (!units.has(group))
+          units.set(group, c.id);
+      }
+      return s.undo([...units.values()].reverse());
+    }, "undoing a change of the Assistant's thread");
   }
 }
 var T29, TALK_GATE = "talk:gate", TALK_GATE_PART = "talk-gate", TALK_KIND, CHAT_VIEWS;
@@ -310602,7 +310795,15 @@ function buildTurns(app, options) {
     paused: (user, chat) => store.user(user).editsHeard(chat)
   });
   const web = webSearcher({ secrets: app.secrets, config: () => globalConfig(app.paths.files, app.log) });
-  const approvals = new Approvals({ db: app.db, writes: app.writes, files, log: app.log, now: () => clock.now(), idle: async (scope, tool) => tool === "web_search" && !await web.enabled(scope) });
+  const ownJobs = new OwnJobs({ db: app.db, writes: app.writes, log: app.log, now: () => clock.now(), jobs: () => harness.jobs });
+  const reaches = async (scope) => isTalk(scope) || await ownJobs.reaches(scope);
+  const jobAsked = (user, job) => {
+    harness.jobs.get(user, job).then((view) => {
+      if (view !== undefined)
+        JOB_KIND2.publish(app.live, LIVE_JOBS, { job: jobRowOf(view, globalConfig(app.paths.files, app.log)) });
+    }, (error) => app.log.warn("A job's question could not be told to its page.", { job, error: error instanceof Error ? error.message : String(error) }));
+  };
+  const approvals = new Approvals({ db: app.db, writes: app.writes, files, log: app.log, now: () => clock.now(), idle: async (scope, tool) => tool === "web_search" && !await web.enabled(scope), ownJob: (scope) => ownJobs.reaches(scope), jobAsked });
   const meaning = new MeaningIndex({ index: app.index, embed: (user, texts) => harness.models.embed(user, texts) });
   const worlds = storeWorlds(store, (user, chat, said) => findCharacter(store.db, user, chatLine(store.user(user), chat), said)?.name ?? null);
   const global = globalConfig(app.paths.files, app.log);
@@ -310778,7 +310979,7 @@ ${e.text}` })))
     return into === null ? scope : { ...scope, turn: into };
   };
   const lorePorts = lorePort(lore, loreIndex);
-  const talks = new Talks2({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place });
+  const talks = new Talks2({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place, jobs: ownJobs });
   const views = async (scope, agent, ref) => await options.views?.(scope, agent, ref) ?? await talks.view(scope, ref) ?? null;
   const eventsDeps = { db: app.db, writes: app.writes, store, runs, files, sources, search: memorySearch, loreIndex, notes, suggestions, tools: async (scope, definition) => (await harness.definitions.list(scope)).find((d) => d.name === definition)?.tools ?? [], proposals: options.proposals, due, views, now: () => clock.now(), jobEnded: (user, chat, turn) => lane.sessionsAfter(user, chat, turn), jobTold: (job) => JOB_KIND2.publish(app.live, LIVE_JOBS, { job: jobRowOf(job, globalConfig(app.paths.files, app.log)) }), kept: (user, chat, turn) => prompts.keptAt(user, chat, turn), log: app.log };
   const events = turnEvents(eventsDeps);
@@ -310802,8 +311003,9 @@ ${e.text}` })))
     web,
     tools: {
       all: async (scope) => {
-        const talk = isTalk(scope) ? await assistantTools(assistant, scope, files) : [];
-        const tools = scope.chat === undefined ? [...await options.jobTools?.(scope) ?? [], ...talk] : [
+        const reach = await reaches(scope);
+        const families = reach ? await assistantTools(assistant, scope, files) : [];
+        const tools = scope.chat === undefined ? [...await options.jobTools?.(scope) ?? [], ...families] : [
           ...(await hostTools(joined(scope))).map((tool) => ({
             ...tool,
             run: (args, ctx) => {
@@ -310811,9 +311013,9 @@ ${e.text}` })))
               return tool.run(args, at);
             }
           })),
-          ...talk
+          ...families
         ];
-        if (!isTalk(scope))
+        if (!reach)
           return tools;
         return tools.map((tool) => ({ ...tool, run: async (args, ctx) => await talks.made(ctx.scope, tool.name, ctx.callId, await tool.run(args, ctx)) }));
       }
@@ -310839,7 +311041,10 @@ ${e.text}` })))
       suggestion: (scope, agent, suggestion) => events.suggestion(joined(scope), agent, suggestion),
       released: (scope, release) => events.released(joined(scope), release),
       ended: (scope, outcome) => events.ended(joined(scope), outcome),
-      job: async (scope, job) => events.job?.(joined(scope), job)
+      job: async (scope, job) => {
+        ownJobs.told(job);
+        return events.job?.(joined(scope), job);
+      }
     },
     clock,
     ...options.seat === false ? {} : { durable: sessionDatabases({ files: app.paths.files, folders: (user, chat) => chats.folders(user, chat) }) },
@@ -310930,7 +311135,7 @@ ${e.text}` })))
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }]));
     }
   };
-  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks };
+  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches };
   return built;
 }
 var MACHINE_CLOCK;
@@ -311211,10 +311416,11 @@ var init_replies = __esm(() => {
 });
 
 // src/turn/talk-routes.ts
-function entryShown2(entry, changes) {
-  if (entry.kind === "tool")
-    return { ...entry, changes: [...changes.get(entry.call) ?? []] };
-  return { ...entry };
+function entryShown2(entry, changes, undone) {
+  if (entry.kind !== "tool")
+    return { ...entry };
+  const made = [...changes.get(entry.call) ?? []];
+  return { ...entry, changes: made, undone: made.filter((id) => undone.has(id)) };
 }
 function talkRoutes(turns) {
   const api = () => {
@@ -311270,7 +311476,8 @@ function talkRoutes(turns) {
         const { scope, view } = await thread(user, params.talk);
         const page = await api().read(scope, { ...query.before !== undefined ? { before: query.before } : {}, ...query.limit !== undefined ? { limit: query.limit } : {} });
         const changes = turns.talks.changes(user, params.talk);
-        return { talk: talkShown(view), entries: page.entries.map((e) => entryShown2(e, changes)), before: page.before ?? null };
+        const undone = turns.talks.undone(user, [...changes.values()].flat());
+        return { talk: talkShown(view), entries: page.entries.map((e) => entryShown2(e, changes, undone)), before: page.before ?? null };
       }
     }),
     route({
@@ -311343,7 +311550,7 @@ var init_talk_routes = __esm(() => {
   opt15 = shape.optional;
   nullable14 = shape.nullable;
   talkShape = shape.named("TalkShown", "One of his Assistant's threads: its id, the chat it is of (null: of no chat), the agent it talks with, when it opened and was last at work, whether it is closed (a message opens it again), the run going on in it now (null while it is idle; the page follows it on the live socket), and the first line of its first message.", shape.object({ id: T31, chat: nullable14(T31), agent: T31, opened: N17, last: N17, state: shape.oneOf("open", "closed"), run: nullable14(T31), first: T31 }));
-  entryShape = shape.named("TalkEntryShown", "One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, and the ids of the store's changes it made, which Undo takes.", shape.union(shape.object({ kind: shape.literal("user"), id: T31, at: N17, text: T31, steer: opt15(shape.literal(true)), followUp: opt15(shape.literal(true)), unanswered: opt15(shape.literal(true)) }), shape.object({ kind: shape.literal("agent"), id: T31, at: N17, agent: agentRef, text: T31, thinking: opt15(T31), error: opt15(shape.literal(true)) }), shape.object({ kind: shape.literal("tool"), id: T31, at: N17, agent: agentRef, call: T31, tool: T31, arguments: shape.json(), answer: T31, error: opt15(shape.literal(true)), changes: shape.list(N17) })));
+  entryShape = shape.named("TalkEntryShown", "One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, and those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it).", shape.union(shape.object({ kind: shape.literal("user"), id: T31, at: N17, text: T31, steer: opt15(shape.literal(true)), followUp: opt15(shape.literal(true)), unanswered: opt15(shape.literal(true)) }), shape.object({ kind: shape.literal("agent"), id: T31, at: N17, agent: agentRef, text: T31, thinking: opt15(T31), error: opt15(shape.literal(true)) }), shape.object({ kind: shape.literal("tool"), id: T31, at: N17, agent: agentRef, call: T31, tool: T31, arguments: shape.json(), answer: T31, error: opt15(shape.literal(true)), changes: shape.list(N17), undone: shape.list(N17) })));
   talkReply = shape.named("TalkReply", "A thread as it stands.", shape.object({ talk: talkShape }));
   talkRead = shape.named("TalkRead", "A thread and a page of its entries, oldest first, ending before the entry `before` asked for; `before`, where the page before this one ends, while earlier entries are left.", shape.object({ talk: talkShape, entries: shape.list(entryShape), before: nullable14(T31) }));
   opening = shape.named("TalkOpen", "A new thread: the chat it is of (null: of no chat), his first message, and whether spoilers are open in the chat as the page has its gate.", shape.object({ chat: nullable14(T31), message: shape.text({ blank: false }), gate: shape.yesNo() }));
@@ -312465,6 +312672,21 @@ CREATE TABLE talk_change (
   at INTEGER NOT NULL,
   PRIMARY KEY (user, talk, change)
 );
+`
+    },
+    {
+      version: 28,
+      name: "the spoiler gate of each job of his own",
+      sql: `
+CREATE TABLE own_job (
+  user TEXT NOT NULL,
+  session TEXT NOT NULL,
+  job TEXT NOT NULL,
+  gate INTEGER NOT NULL,
+  started INTEGER NOT NULL,
+  PRIMARY KEY (user, session)
+);
+CREATE INDEX own_job_job ON own_job (user, job);
 `
     }
   ];
@@ -318959,7 +319181,7 @@ class ModelJobs {
         parameters: described(spec.properties, spec.required, text),
         run: async (args, ctx) => {
           const live = await this.liveOf(ctx.scope.user, ctx.agent);
-          if (live === null && !isTalk(ctx.scope))
+          if (live === null && !await this.deps.reaches(ctx.scope))
             return new Reply(lines).line("no_chat_run", { tool: spec.name }).fail().result();
           const call = {
             scope: { user: ctx.scope.user, chat: "", session: ctx.scope.session },
@@ -319080,7 +319302,6 @@ class ModelJobs {
 }
 var BUILD_GIVEN = "build:job", BUILD_JOBS_PART = "build-jobs", WORLD_PROPOSE = "world_propose", READS7, ENDED5;
 var init_model6 = __esm(() => {
-  init_kit4();
   init_guidance();
   init_world2();
   init_kit();
@@ -319999,7 +320220,7 @@ function buildArea(takes) {
       owner = loreOwner(books, index);
       loreMoves = buildLoreOps(books, index);
       at.routes.add("lore", loreRoutes(books, index, owner, loreMoves));
-      models = new ModelJobs({ rph, worlds: deps.worlds, books: lore.books, log: at.log, limits: () => jobLimitsOf(at) });
+      models = new ModelJobs({ rph, worlds: deps.worlds, books: lore.books, log: at.log, limits: () => jobLimitsOf(at), reaches: deps.reaches });
       jobs = await mountJobs(at, { store: deps.store, worlds: deps.worlds, more: models.runners() });
     },
     stopping: () => jobs?.stop()
@@ -324476,6 +324697,7 @@ function compose(options = {}) {
     store: made().store,
     worlds: worlds.service(),
     rph: { jobs: made().harness.jobs, files: made().files },
+    reaches: (scope) => made().reaches(scope),
     lore: {
       books,
       writes: { edit: (user, entry, fields, revision) => proposals().edit(user, entry, fields, revision), create: (user, book, fields) => proposals().create(user, book, fields) },
@@ -326131,5 +326353,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "93e51547", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "90d6c088", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }

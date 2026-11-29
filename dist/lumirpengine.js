@@ -747,7 +747,7 @@ var DEFAULT_PLACE_CAPS = Object.freeze({ turn: 2, chat: 64 });
 // src/cli/version.ts
 var CLI_NAME = "lumirpengine";
 var CLI_VERSION = package_default.version;
-var BUILD = "93e51547";
+var BUILD = "90d6c088";
 function runtimeCannotFollow(bun) {
   if (bun === undefined)
     return null;
