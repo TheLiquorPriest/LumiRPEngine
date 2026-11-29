@@ -101746,7 +101746,7 @@ What the agents write in a chat's folder lasts for different times:
 - **Always**: its whole text stands in the agent's opening, on every call: the cell says what that adds ("+1,800 tokens on every call").
 - **When a rule puts it**: it is not listed; a rule whose \`skills:\` names it puts it before the agent when the rule fires. The cell names those rules, each a link to it on the Rules page, and is changed there.
 
-An agent that holds no tool to load skills (the narrator, and others) is marked **cannot load skills**: Listed shows it nothing, and a skill reaches it only Always or put before it by a rule. What the grid shows is what the agents get, whatever the agent can load.
+An agent that holds no tool to load skills (the historian, the indexer, the mapper, the reader and Build's agents) is marked **cannot load skills**: Listed shows it nothing, and a skill reaches it only Always or put before it by a rule. What the grid shows is what the agents get, whatever the agent can load.
 
 Off, Listed and Always are changed in the cell. A change is your own choice for that agent and skill (\`agents.<definition>.skills\`), written for every chat, this character's chats or this chat, as the level control above the grid says; the cell then says where its choice comes from ("your choice for this chat"). **Back to the shipped choice** takes your choice for that cell away at every level that makes it, and the agent's definition decides again. A choice of yours for every skill at once (\`"*"\`) is changed on the Settings page.
 
@@ -104093,7 +104093,7 @@ var package_default = {
     "bun-types": "^1.4.2",
     "lumiverse-spindle-types": "0.6.81",
     preact: "11.0.1",
-    "rp-harness": "git+https://github.com/TheLiquorPriest/RPHarness.git#1303bd25f8924b950ee98a369b0bab72eaa9e783",
+    "rp-harness": "git+https://github.com/TheLiquorPriest/RPHarness.git#1bdff11216b91b4a497e322723296d54381a4e45",
     typescript: "7.0.2"
   },
   exports: {
@@ -104129,7 +104129,7 @@ var package_default = {
 // src/cli/version.ts
 var CLI_NAME = "lumirpengine";
 var CLI_VERSION = package_default.version;
-var BUILD = "2943609c";
+var BUILD = "47a7487a";
 function runtimeCannotFollow(bun) {
   if (bun === undefined)
     return null;

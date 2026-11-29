@@ -665,7 +665,7 @@ var init_reply_words = __esm(() => {
     "reply.check.turns": { name: "Turns a tag check plays", about: "Simple turns a tag check plays on a connection to see whether it keeps the reply's tags." },
     "reply.check.kept": { name: "Turns that must keep the tags", about: "Turns of a tag check that must come back with the reply and the intent record in their tags for the connection to be given the tag form; fewer give it the two-step form." },
     "reply.streamAnyway": { name: "Two-step connections that stream", about: "Two-step connections whose replies are shown as they are written, not when their message ends." },
-    "reply.heldSentences": { name: "Sentences held back", about: "Sentences the reply is held back by while a rule that interrupts covers it." },
+    "reply.heldSentences": { name: "Sentences held back", about: "Sentences the reply is held back by while a rule that interrupts covers it, or while the writer of a live reply holds a tool, so a line it writes before calling one does not reach the chat." },
     "reply.tailSentences": { name: "Sentences shown again", about: "Sentences of what was already shown that go with the line an agent goes on under after a rule stopped it." },
     "reply.leadSampling": { name: "The lead's sampling", about: "Whether the lead samples as its own model does, or as the chat's preset says." },
     "progress.show": { name: "Progress lines", about: "All the progress lines in the chat's thinking block, or the least: only the line that keeps a silent turn alive." },
@@ -270211,8 +270211,11 @@ ${this.#fixed}`;
           this.#onText(stint, piece.delta);
         else if (piece.type === "thinking_delta")
           this.#onThinking(stint, piece.delta);
-        else if (piece.type === "toolcall_start" && stint.calling)
-          stint.writing.set(piece.contentIndex, this.#clock.now());
+        else if (piece.type === "toolcall_start") {
+          this.#o.channel?.calling?.();
+          if (stint.calling)
+            stint.writing.set(piece.contentIndex, this.#clock.now());
+        }
         return;
       }
       case "message_end": {
@@ -296043,6 +296046,16 @@ class MessageReply {
     }
     return this.#o.stream ? this.#release.drop() : written;
   }
+  calling() {
+    if (this.#state === "released" || this.#state === "checking")
+      return;
+    this.#unshown = true;
+    if (!this.#o.stream)
+      return;
+    this.#release.drop();
+    if (this.#release.shown === "")
+      this.#state = "none";
+  }
   end(message) {
     if (this.#state === "released" || this.#state === "checking" || this.#unshown)
       return;
@@ -296268,8 +296281,8 @@ class ThinkingFeed {
 var keyOf10 = (agent, call) => `${agent.id}\x00${call}`;
 
 // node_modules/rp-harness/src/reply/reply.ts
-function heldSentences(rules, setting) {
-  return rules?.coverReply === true ? setting : 0;
+function heldSentences(rules, setting, tools = false) {
+  return rules?.coverReply === true || tools ? setting : 0;
 }
 
 class TagReply {
@@ -297595,7 +297608,7 @@ ${text}` } : { op: "write", text };
     const shown = live ? new MessageReply({
       sink: this.#keep?.sink ?? this.#sink,
       stream: true,
-      heldSentences: heldSentences(streamRules, this.#settings.heldSentences),
+      heldSentences: heldSentences(streamRules, this.#settings.heldSentences, tools.length > 0),
       tailSentences: this.#settings.tailSentences,
       claim: () => this.#desk.claim("narrator-live"),
       onBegin: () => this.#say("writing"),
@@ -326489,5 +326502,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "2943609c", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "47a7487a", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }
