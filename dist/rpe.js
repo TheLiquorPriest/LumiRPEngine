@@ -300365,7 +300365,8 @@ var init_chats3 = __esm(() => {
           const reply = call.reply();
           if (chats.length === 0)
             return reply.line("chats_none");
-          return reply.line("chats_listed", { n: chats.length, one: chats.length === 1 }).data({ chats: chats.map((c) => ({ ...c })) });
+          const playing = chats.filter((c) => c.world).length;
+          return reply.line("chats_listed", { n: chats.length, one: chats.length === 1, playing, onePlaying: playing === 1 }).data({ chats: chats.map((c) => ({ ...c })) });
         }
       }
     ]
@@ -302691,7 +302692,11 @@ function ownerJobOps(turns) {
     async changes(user, id) {
       const job = await jobOf(user, id);
       const changes = recorded(user, job);
-      const undone = undoneBy(user, changes.map((c) => c.id));
+      const ids = changes.map((c) => c.id);
+      const undone = undoneBy(user, ids);
+      const gone = turns.talks.undone(user, ids);
+      const groups = turns.talks.together(user, ids);
+      const tools = turns.talks.madeBy(user, job.scope.session);
       const { db } = turns.store;
       const s = turns.store.user(user);
       const words = await playAnswers(RPE_GUIDANCE);
@@ -302699,7 +302704,7 @@ function ownerJobOps(turns) {
       return {
         job: job.id,
         changes: changes.map((c) => {
-          const undo = c.applied && !undone.has(c.id) ? s.undoPreview(c.id) : { ops: [], left: [] };
+          const undo = c.applied && !gone.has(c.id) ? s.undoPreview(c.id) : { ops: [], left: [] };
           return {
             id: String(c.id),
             lane: c.lane,
@@ -302712,7 +302717,10 @@ function ownerJobOps(turns) {
             cite: c.cite,
             applied: c.applied,
             reports: c.reports,
+            tool: tools.get(c.id) ?? null,
             undoneBy: undone.get(c.id) ?? [],
+            together: (groups.get(c.id) ?? []).filter((other) => other !== c.id).map(String),
+            undone: gone.has(c.id),
             undo: { ...undo, leftWords: leftLines(words, undo.left) }
           };
         }),
@@ -302730,18 +302738,14 @@ function ownerJobOps(turns) {
       const changeId = Number(change);
       if (!Number.isInteger(changeId) || !recorded(user, job).some((c) => c.id === changeId))
         throw new RouteError(404, `Job ${job.id} recorded no change ${change}.`);
-      const s = turns.store.user(user);
-      const undone = await turns.writes.run(() => s.undo(changeId), "undoing a change a job recorded");
-      return await undoAnswer(undone);
+      return await undoAnswer(await turns.talks.undo(user, changeId));
     },
     async undoAll(user, id) {
       const job = await jobOf(user, id);
       const changes = recorded(user, job);
-      const undone = undoneBy(user, changes.map((c) => c.id));
-      const ids = changes.filter((c) => !undone.has(c.id)).map((c) => c.id).reverse();
-      const s = turns.store.user(user);
-      const done = await turns.writes.run(() => s.undo(ids), "undoing all a job recorded");
-      return await undoAnswer(done);
+      const gone = turns.talks.undone(user, changes.map((c) => c.id));
+      const ids = changes.filter((c) => !gone.has(c.id)).map((c) => c.id).reverse();
+      return await undoAnswer(await turns.talks.undoAll(user, ids));
     }
   };
 }
@@ -302787,7 +302791,7 @@ var init_owner_jobs = __esm(() => {
   init_shapes5();
   T20 = shape.text();
   nullable9 = shape.nullable;
-  jobChange = shape.named("JobChange", "One change a job recorded: its id, its lane and operation, its value, who decided it, where it came from, how sure it is, what it cites, whether it applied, its reports, the changes of his that undid it, and what undoing it would do now: the operations it would record (none: an Undo would take nothing back) and what would be left, as report codes and, each part one sentence, in the play answers' words, its kind, what it was done to and why it stays (a change applied and not undone; for any other, nothing).", shape.object({
+  jobChange = shape.named("JobChange", "One change a job recorded: its id, its lane and operation, its value, who decided it, where it came from, how sure it is, what it cites, whether it applied, its reports, the tool whose call made it (for a change an Assistant's tool made in the job; null for an engine write), the changes of his that undid it, the other changes that go with it (of the edit or the unit it was made in, which one Undo takes back whole), whether it is taken back already (by its own Undo or with those), and what undoing it would do now: the operations it would record (none: an Undo would take nothing back) and what would be left, as report codes and, each part one sentence, in the play answers' words, its kind, what it was done to and why it stays (a change applied and not taken back; for any other, nothing).", shape.object({
     id: T20,
     lane: T20,
     op: T20,
@@ -302799,7 +302803,10 @@ var init_owner_jobs = __esm(() => {
     cite: shape.json(),
     applied: shape.yesNo(),
     reports: shape.list(report2),
+    tool: nullable9(T20),
     undoneBy: shape.list(T20),
+    together: shape.list(T20),
+    undone: shape.yesNo(),
     undo: shape.object({ ops: shape.list(T20), left: shape.list(report2), leftWords: shape.list(T20) })
   }));
   jobChangesReply = shape.named("JobChangesReply", "What a job recorded, change by change in the order recorded, and the evidence it was told as it went (its gap checks, consents and rules fired).", shape.object({ job: T20, changes: shape.list(jobChange), told: toldShown }));
@@ -308397,11 +308404,21 @@ var init_worlds4 = __esm(() => {
           return await serving2(call, async (service, user) => {
             const world = text34(args.world);
             const chat = text34(args.chat);
-            const chats = await service.chats.chatsOf(user, { ...world === "" ? {} : { world }, ...chat === "" ? {} : { chat } });
+            const { chats, unread } = await service.chats.chatsWithGaps(user, { ...world === "" ? {} : { world }, ...chat === "" ? {} : { chat } });
+            const counted = new Map;
+            for (const c of chats) {
+              const of = counted.get(c.world) ?? { world: c.world, name: c.worldName, chats: 0, behind: 0 };
+              counted.set(c.world, { ...of, chats: of.chats + 1, behind: of.behind + (c.behind ? 1 : 0) });
+            }
+            const worlds = [...counted.values()].sort((a, b) => a.name.localeCompare(b.name) || (a.world < b.world ? -1 : 1));
+            const behind = chats.filter((c) => c.behind).length;
+            const said = { world, chat, n: chats.length, one: chats.length === 1, worlds: worlds.length, behind, anyBehind: behind > 0, unreadable: unread.length, oneUnreadable: unread.length === 1, anyUnreadable: unread.length > 0 };
             const reply = call.reply();
+            const data = { chats: plain9(chats), worlds: plain9(worlds), unreadable: unread };
+            const asked = chat !== "" ? "chat" : world !== "" ? "world" : "all";
             if (chats.length === 0)
-              return reply.line("chats_none");
-            return reply.line("chats_listed", { n: chats.length, one: chats.length === 1, anyBehind: chats.some((c) => c.behind) }).data({ chats: plain9(chats) });
+              return unread.length > 0 ? reply.line(`chats_none_${asked}`, said).data(data) : reply.line(`chats_none_${asked}`, said);
+            return reply.line(`chats_of_${asked}`, { ...said, name: worlds[0]?.name ?? "", worldId: worlds[0]?.world ?? "" }).data(data);
           });
         }
       },
@@ -309961,42 +309978,63 @@ class Talks2 {
       out.set(r.call, [...out.get(r.call) ?? [], r.change]);
     return out;
   }
+  madeBy(user, talk) {
+    return new Map(this.#d.db.query("SELECT change, tool FROM talk_change WHERE user = ? AND talk = ?").all(user, talk).map((r) => [r.change, r.tool]));
+  }
   madeIn(user, talk, change) {
     return this.#d.db.query("SELECT count(*) AS n FROM talk_change WHERE user = ? AND talk = ? AND change = ?").get(user, talk, change)?.n === 1;
   }
-  undone(user, ids) {
+  together(user, ids) {
+    const withIt = new Map;
     if (ids.length === 0)
-      return new Set;
+      return withIt;
     const { db } = this.#d;
     const rows = db.query("SELECT id, json_extract(cite, '$.tap') AS edit, json_extract(value, '$.group') AS grp, turn, chat FROM change WHERE user = ? AND id IN (SELECT value FROM json_each(?))").all(user, JSON.stringify(ids));
-    const withIt = new Map;
     for (const r of rows) {
       const members = typeof r.edit === "string" && r.chat !== null ? db.query("SELECT id FROM change WHERE user = ? AND chat = ? AND json_extract(cite, '$.tap') = ?").all(user, r.chat, r.edit) : typeof r.grp === "string" ? db.query("SELECT id FROM change WHERE user = ? AND turn = ? AND json_extract(value, '$.group') = ?").all(user, r.turn, r.grp) : [{ id: r.id }];
       withIt.set(r.id, members.map((m) => m.id));
     }
+    return withIt;
+  }
+  undone(user, ids) {
+    if (ids.length === 0)
+      return new Set;
+    const withIt = this.together(user, ids);
     const all = [...new Set([...withIt.values()].flat())];
-    const cited = new Set(db.query("SELECT DISTINCT json_extract(cite, '$.undoes') AS u FROM change WHERE user = ? AND json_extract(cite, '$.undoes') IN (SELECT value FROM json_each(?))").all(user, JSON.stringify(all)).map((r) => r.u));
+    const cited = new Set(this.#d.db.query("SELECT DISTINCT json_extract(cite, '$.undoes') AS u FROM change WHERE user = ? AND json_extract(cite, '$.undoes') IN (SELECT value FROM json_each(?))").all(user, JSON.stringify(all)).map((r) => r.u));
     return new Set(ids.filter((id) => (withIt.get(id) ?? [id]).some((m) => cited.has(m))));
   }
   async undo(user, change) {
+    return await this.undoAll(user, [change]);
+  }
+  async undoAll(user, changes) {
     const s = this.#d.store.user(user);
     return await this.#d.writes.run(() => {
-      const made = s.change(change);
-      const cite = made?.cite;
-      const edit = typeof cite === "object" && cite !== null && !Array.isArray(cite) && typeof cite.tap === "string" ? cite.tap : null;
-      if (made === null || edit === null || made.chat === null)
-        return s.undo(change);
-      if (this.undone(user, [change]).size > 0)
-        return { changes: [], left: [] };
-      const all = s.ownerChanges(made.chat).filter((c) => typeof c.cite === "object" && c.cite !== null && !Array.isArray(c.cite) && c.cite.tap === edit);
-      const units = new Map;
-      for (const c of all) {
-        const group = typeof c.value === "object" && c.value !== null && !Array.isArray(c.value) && typeof c.value.group === "string" ? `group:${c.value.group}` : `change:${c.id}`;
-        if (!units.has(group))
-          units.set(group, c.id);
+      const recorded = [];
+      const left = [];
+      for (const change of changes) {
+        if (this.undone(user, [change]).size > 0)
+          continue;
+        const made = s.change(change);
+        const cite = made?.cite;
+        const edit = typeof cite === "object" && cite !== null && !Array.isArray(cite) && typeof cite.tap === "string" ? cite.tap : null;
+        let ids = [change];
+        if (made !== null && edit !== null && made.chat !== null) {
+          const all = s.ownerChanges(made.chat).filter((c) => typeof c.cite === "object" && c.cite !== null && !Array.isArray(c.cite) && c.cite.tap === edit);
+          const units = new Map;
+          for (const c of all) {
+            const group = typeof c.value === "object" && c.value !== null && !Array.isArray(c.value) && typeof c.value.group === "string" ? `group:${c.value.group}` : `change:${c.id}`;
+            if (!units.has(group))
+              units.set(group, c.id);
+          }
+          ids = [...units.values()].reverse();
+        }
+        const done = s.undo(ids);
+        recorded.push(...done.changes);
+        left.push(...done.left);
       }
-      return s.undo([...units.values()].reverse());
-    }, "undoing a change of the Assistant's thread");
+      return { changes: recorded, left };
+    }, "undoing changes an agent of his made");
   }
 }
 var T29, TALK_GATE = "talk:gate", TALK_GATE_PART = "talk-gate", TALK_KIND, CHAT_VIEWS;
@@ -316967,9 +317005,13 @@ class WorldChats {
       this.told(chat);
   }
   async chatsOf(user, of = {}) {
+    return (await this.chatsWithGaps(user, of)).chats;
+  }
+  async chatsWithGaps(user, of = {}) {
     const s = this.deps.store.user(user);
     const rows = of.chat !== undefined ? [s.chat(of.chat)] : s.chats();
     const out = [];
+    const unread = [];
     for (const row of rows) {
       if (row === null || row.deleted !== null || row.world === null || of.world !== undefined && row.world !== of.world)
         continue;
@@ -316977,10 +317019,13 @@ class WorldChats {
       try {
         revision = s.headState(row.id).state.world.revision;
       } catch {
+        unread.push(row.id);
         continue;
       }
-      if (revision === BLANK_REVISION)
+      if (revision === BLANK_REVISION) {
+        unread.push(row.id);
         continue;
+      }
       const index = await this.deps.worlds.index(row.world, user);
       out.push({
         chat: row.id,
@@ -316993,7 +317038,7 @@ class WorldChats {
         ...index === null ? { reason: "The world is gone from your worlds, so there is nothing to move this chat to." } : {}
       });
     }
-    return out.sort((a, b) => a.name.localeCompare(b.name));
+    return { chats: out.sort((a, b) => a.name.localeCompare(b.name)), unread };
   }
   async preview(user, chat, to, unmade) {
     const { world, state } = this.head(user, chat);
@@ -326353,5 +326398,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "90d6c088", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "742cf119", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }
