@@ -155,20 +155,26 @@ function failureOf(words, facts = {}) {
   const said = Number(STATUS.exec(words.trim())?.[1]);
   const status = facts.status !== undefined && facts.status >= 400 ? facts.status : said >= 400 && said <= 599 ? said : undefined;
   const asked = facts.asked ?? askedIn(words);
-  const kind = status !== undefined ? byStatus(status, words) : facts.unmade === true ? "unmade" : facts.silent === true ? "timeout" : TOO_LONG.test(words) ? "too-long" : CREDIT.test(words) ? "credit" : KEY.test(words) ? "key" : OVERLOADED.test(words) ? "overloaded" : facts.unreached === true || CONNECTION.test(words) ? "connection" : TIMEOUT.test(words) ? "timeout" : SERVER.test(words) ? "server" : "other";
-  return { kind, ...status !== undefined ? { status } : {}, ...asked !== undefined ? { asked } : {} };
+  const refused = facts.stop !== undefined && Object.hasOwn(REFUSING_STOPS, facts.stop) || (status === undefined || status === 400) && REFUSED.test(words);
+  const kind = refused ? "refused" : status !== undefined ? byStatus(status, words) : facts.unmade === true ? "unmade" : facts.silent === true ? "timeout" : TOO_LONG.test(words) ? "too-long" : CREDIT.test(words) ? "credit" : KEY.test(words) ? "key" : OVERLOADED.test(words) ? "overloaded" : facts.unreached === true || CONNECTION.test(words) ? "connection" : TIMEOUT.test(words) ? "timeout" : SERVER.test(words) ? "server" : "other";
+  return { kind, ...status !== undefined ? { status } : {}, ...asked !== undefined ? { asked } : {}, ...refused && facts.category !== undefined ? { category: facts.category } : {} };
 }
 function retryTermsOf(settings) {
-  return { retries: settings.retries, wait: settings.retryWait, growth: settings.retryGrowth, most: settings.retryMost, asked: settings.retryAsked, kinds: RETRIED_KINDS.filter((kind) => settings.retryOn[kind]) };
+  return { retries: settings.retries, wait: settings.retryWait, growth: settings.retryGrowth, most: settings.retryMost, asked: settings.retryAsked, kinds: RETRIED_KINDS.filter((kind) => settings.retryOn[kind]), refusals: settings.refusalRetries };
 }
-function retried(terms, failure, tried, retries = terms.retries) {
-  return tried < retries && RETRIED_KINDS.includes(failure.kind) && terms.kinds.includes(failure.kind);
+function retriesOf(terms, failure, own) {
+  return failure.kind === "refused" ? terms.refusals : own ?? terms.retries;
+}
+function retried(terms, failure, tried, retries = retriesOf(terms, failure)) {
+  if (tried >= retries)
+    return false;
+  return failure.kind === "refused" || RETRIED_KINDS.includes(failure.kind) && terms.kinds.includes(failure.kind);
 }
 function retryWait(terms, tried, asked) {
   const grown = terms.wait * terms.growth ** tried;
   return Math.min(terms.most, terms.asked && asked !== undefined ? Math.max(grown, asked) : grown);
 }
-var RETRIED_KINDS, STATUS, TOO_LONG, CREDIT, KEY, OVERLOADED, CONNECTION, TIMEOUT, SERVER, ASKED;
+var RETRIED_KINDS, STATUS, TOO_LONG, CREDIT, KEY, OVERLOADED, CONNECTION, TIMEOUT, SERVER, REFUSING_STOPS, REFUSED, ASKED;
 var init_failure = __esm(() => {
   RETRIED_KINDS = ["connection", "timeout", "overloaded", "server", "other"];
   STATUS = /^(\d{3}):/;
@@ -179,6 +185,8 @@ var init_failure = __esm(() => {
   CONNECTION = /closed or reset|connection was refused|was refused|could not be resolved|\bE(?:CONNRESET|CONNABORTED|CONNREFUSED|PIPE|NOTFOUND|AI_AGAIN)\b|socket|stream ended|ended before|premature|fetch failed|network|terminated/i;
   TIMEOUT = /timed out|timeout|went silent|gave no answer/i;
   SERVER = /internal server error|server error|bad gateway|service unavailable|\bapi_error\b/i;
+  REFUSING_STOPS = { refusal: true, sensitive: true, content_filter: true, SAFETY: true, PROHIBITED_CONTENT: true, BLOCKLIST: true, SPII: true, IMAGE_SAFETY: true, IMAGE_PROHIBITED_CONTENT: true };
+  REFUSED = /request was blocked|violat\w* (?:\S+ ){0,4}?(?:terms of service|usage polic|acceptable use)|refused to complete the request|content filtering policy|Provider stopped with: (?:sensitive|SAFETY|PROHIBITED_CONTENT|BLOCKLIST|SPII|IMAGE_SAFETY|IMAGE_PROHIBITED_CONTENT)\b|Provider finish_reason: content_filter|prompt blocked:/i;
   ASKED = /(?:try again|retry)(?: (?:in|after))? (\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)\b/i;
 });
 
@@ -578,7 +586,9 @@ var init_models_words = __esm(() => {
     "calls.retryOn.timeout": { name: "Retry when a call times out", about: "A call that timed out, or whose answer went silent for longer than a silent answer may, is made again." },
     "calls.retryOn.overloaded": { name: "Retry when the provider is busy", about: "A call the provider turned away as overloaded or asked to slow down is made again." },
     "calls.retryOn.server": { name: "Retry when the provider's server fails", about: "A call that met a fault of the provider's server is made again." },
-    "calls.retryOn.other": { name: "Retry on any other failure", about: "A call that failed in a way none of the kinds above names is made again. No credit, a key refused, a request the provider calls invalid or too long, and a call never sent are never made again." },
+    "calls.retryOn.other": { name: "Retry on any other failure", about: "A call that failed in a way none of the kinds above names is made again. No credit, a key refused, a request the provider calls invalid or too long, and a call never sent are never made again; a request the provider refused under its own policy is made again as the retries of a refused call say." },
+    "calls.refusalRetries": { name: "Retries of a refused call", about: "Times a call whose request the provider refused under its own policy is made again as it is, whatever the other retry settings say; each try counts as a call against every limit. Then the run goes on on the connection for refused calls, where one is named, or ends on the refusal." },
+    "calls.refusalFallback": { name: "Connection for refused calls", about: "The connection, by its name or id, a call is made on once the provider refused its request under its own policy and its retries are spent; the rest of that agent's run goes on there, with that connection's own model, and the thinking the first model wrote is not sent to it. None: the run ends on the refusal." },
     "calls.cacheRetention": { name: "Prompt cache retention", about: "How long a provider is asked to keep a prompt in its cache: none, short, long or auto. Auto asks the long lifetime of the front that turns share while the chat is in play (its last two turns began within that lifetime of each other) and the short one otherwise, and the short one of what changes each turn; on an API that takes one lifetime for the whole request, the long one while the chat is in play." },
     "connections.<connection>.cacheRetention": { name: "Prompt cache retention on a connection", about: "How long this connection's provider is asked to keep a prompt, in place of calls.cacheRetention; an agent's own setting stands over it. Without it, calls.cacheRetention holds." },
     "calls.cacheFront": { name: "Cache mark at the shared front", about: "A turn's request carries a cache mark at the end of what it shares with the request the session's previous turn sent, so that the next turn reads that front from the provider's cache and does not write it again. On the APIs that take such marks." },
@@ -622,6 +632,8 @@ var init_models = __esm(() => {
     retryOnOverloaded: { key: "calls.retryOn.overloaded", takes: { type: "yesNo" }, default: true, perConnection: false, levels: SHARED, at: "model.retryOn.overloaded" },
     retryOnServer: { key: "calls.retryOn.server", takes: { type: "yesNo" }, default: true, perConnection: false, levels: SHARED, at: "model.retryOn.server" },
     retryOnOther: { key: "calls.retryOn.other", takes: { type: "yesNo" }, default: true, perConnection: false, levels: SHARED, at: "model.retryOn.other" },
+    refusalRetries: { key: "calls.refusalRetries", takes: { type: "whole", least: 0 }, default: 1, perConnection: false, levels: SHARED, at: "model.refusalRetries" },
+    refusalFallback: { key: "calls.refusalFallback", takes: { type: "text" }, default: null, orNone: true, none: "none: the run ends on the refusal", perConnection: false, levels: SHARED, at: "model.refusalFallback" },
     cacheRetention: { key: "calls.cacheRetention", takes: { type: "oneOf", values: ["none", "short", "long", "auto"] }, default: "auto", perConnection: false, levels: SHARED, at: "model.cacheRetention" },
     connectionCache: { key: "connections.<connection>.cacheRetention", takes: { type: "oneOf", values: ["none", "short", "long", "auto"] }, default: null, orNone: true, none: "as calls.cacheRetention says", perConnection: true, levels: SHARED, at: "model.cacheRetentions.<connection>" },
     cacheFront: { key: "calls.cacheFront", takes: { type: "yesNo" }, default: true, perConnection: false, levels: SHARED, at: "model.cacheFront" },
@@ -667,6 +679,7 @@ var init_reply_words = __esm(() => {
     "reply.streamAnyway": { name: "Two-step connections that stream", about: "Two-step connections whose replies are shown as they are written, not when their message ends." },
     "reply.heldSentences": { name: "Sentences held back", about: "Sentences the reply is held back by while a rule that interrupts covers it, or while the writer of a live reply holds a tool, so a line it writes before calling one does not reach the chat." },
     "reply.tailSentences": { name: "Sentences shown again", about: "Sentences of what was already shown that go with the line an agent goes on under after a rule stopped it." },
+    "reply.partsJoin": { name: "Blank lines between parts", about: "Blank lines between two parts of a reply written a part at a time, when its draft is sent as one reply or handed to an agent whole (reply:*); 0 puts each part on the line after the last." },
     "reply.leadSampling": { name: "The lead's sampling", about: "Whether the lead samples as its own model does, or as the chat's preset says." },
     "progress.show": { name: "Progress lines", about: "All the progress lines in the chat's thinking block, or the least: only the line that keeps a silent turn alive." },
     "progress.silenceSeconds": { name: "Silence before a progress line", about: "Seconds of nothing shown before a progress line goes to the chat's thinking block.", above: "Lumiverse ends a generation that has shown nothing for ten minutes: past nine, a silent turn may be cut off before its progress line comes." },
@@ -687,6 +700,7 @@ var init_reply = __esm(() => {
     streamAnyway: { key: "reply.streamAnyway", takes: { type: "texts" }, default: [], perConnection: false, at: "streamAnyway" },
     heldSentences: { key: "reply.heldSentences", takes: { type: "whole", least: 0 }, default: 1, perConnection: false, at: "heldSentences" },
     tailSentences: { key: "reply.tailSentences", takes: { type: "whole", least: 0 }, default: 3, perConnection: false, at: "tailSentences" },
+    partsJoin: { key: "reply.partsJoin", takes: { type: "whole", least: 0 }, default: 1, perConnection: false, at: "partsJoin" },
     leadSampling: { key: "reply.leadSampling", takes: { type: "oneOf", values: ["own", "preset"] }, default: "own", perConnection: false, at: "leadSampling" },
     show: { key: "progress.show", takes: { type: "oneOf", values: ["all", "least"] }, default: "all", perConnection: false, at: "progress" },
     silence: { key: "progress.silenceSeconds", takes: { type: "whole", least: 1 }, advise: { above: 540 }, default: 60, perConnection: false, at: "silenceMs", ms: true },
@@ -761,6 +775,27 @@ var init_tools = __esm(() => {
   }, TOOLS_WORDS);
 });
 
+// node_modules/rp-harness/src/harness/settings/resume-words.ts
+var RESUME_WORDS;
+var init_resume_words = __esm(() => {
+  RESUME_WORDS = {
+    "resume.turns": { name: "Turns can be gone on with", about: "A turn's run that ended without finishing (its model call failed after its tries, it was stopped, it reached one of the turn's limits, or a restart cut it off) is kept so that it can be gone on with from where it stood, on your press: nothing it finished is done again. Off: such a turn can only be played again." },
+    "resume.keepHours": { name: "Keep a turn to go on with for", about: "Hours a turn's run that ended unfinished can still be gone on with. Without it, until the session's next run, or until the turn is swiped away or deleted. Letting it go deletes nothing." },
+    "resume.fromRebuilt": { name: "Go on without the thinking", about: "Where no session database holds a run's work, it can still be gone on with from the session file: its calls, their answers and its text as they were, its thinking lost. Off: such a run can only be played again." }
+  };
+});
+
+// node_modules/rp-harness/src/harness/settings/resume.ts
+var RESUME;
+var init_resume = __esm(() => {
+  init_resume_words();
+  RESUME = worded({
+    turns: { key: "resume.turns", takes: { type: "yesNo" }, default: true, perConnection: false, at: "resume.turns" },
+    keepHours: { key: "resume.keepHours", takes: { type: "whole", least: 1 }, default: null, orNone: true, none: "until the session's next run, or the turn leaves the path", perConnection: false, at: "resume.keepHours" },
+    fromRebuilt: { key: "resume.fromRebuilt", takes: { type: "yesNo" }, default: true, perConnection: false, at: "resume.fromRebuilt" }
+  }, RESUME_WORDS);
+});
+
 // node_modules/rp-harness/src/harness/settings/sessions-words.ts
 var SESSIONS_WORDS;
 var init_sessions_words = __esm(() => {
@@ -812,6 +847,7 @@ var TRACE_WORDS;
 var init_trace_words = __esm(() => {
   TRACE_WORDS = {
     "trace.requests": { name: "Requests kept", about: "Which model calls have what they were sent kept in the turn's folder: each agent's first, all of them, or none." },
+    "trace.keepRefused": { name: "Refused requests kept", about: "A request the provider refused under its own policy is kept whole in the turn's folder, beside the requests kept, under a name that says which call of which agent it was: its messages as sent, thinking and tool calls among them, and its tools as declared. The trace's record of the refusal names the file." },
     "live.backlog": { name: "Live view backlog", about: "Items of one run a page following it live may have yet to take; past that, the page is cut off and told so, and no run waits on a slow page." }
   };
 });
@@ -822,6 +858,7 @@ var init_trace = __esm(() => {
   init_trace_words();
   TRACE = worded({
     requests: { key: "trace.requests", takes: { type: "oneOf", values: ["first", "all", "none"] }, default: "first", perConnection: false, at: "requests" },
+    keepRefused: { key: "trace.keepRefused", takes: { type: "yesNo" }, default: true, perConnection: false, at: "keepRefused" },
     liveBacklog: { key: "live.backlog", takes: { type: "whole", least: 1 }, default: 5000, perConnection: false, at: "liveBacklog" }
   }, TRACE_WORDS);
   TRACE_GONE = {
@@ -1209,11 +1246,12 @@ var init_settings = __esm(() => {
   init_reply();
   init_rules();
   init_tools();
+  init_resume();
   init_sessions();
   init_talk();
   init_trace();
   init_usage();
-  GROUPS = [LIMITS, AGENTS, USAGE, JOBS, MODELS, CALLS, REPLY, TOOLS, MCP, HOOKS, RULES, TRACE, PROMPT, COMPACTION, SESSIONS, DURABLE, TALK];
+  GROUPS = [LIMITS, AGENTS, USAGE, JOBS, MODELS, CALLS, REPLY, TOOLS, MCP, HOOKS, RULES, TRACE, PROMPT, COMPACTION, SESSIONS, RESUME, DURABLE, TALK];
   GONE = { ...TRACE_GONE };
   SETTINGS = listOf2(GROUPS);
   DEFAULT_SETTINGS = settingsFrom(GROUPS, []);
@@ -118587,6 +118625,7 @@ var init_setting_list = __esm(() => {
     progress: ["The reply", "Turns and replies"],
     permissions: ["Write permissions", "Turns and replies"],
     trace: ["What is kept of a turn", "Turns and replies"],
+    resume: ["Going on with a turn that stopped", "Turns and replies"],
     prompt: ["What is kept of a turn", "Turns and replies"],
     live: ["What you see while a turn runs", "Turns and replies"],
     turns: ["Lists of turns", "Turns and replies"],
@@ -118599,6 +118638,8 @@ var init_setting_list = __esm(() => {
     "calls.maxRetryWaitSeconds": [RETRY_GROUP, "Connections and model calls"],
     "calls.retryWaitAsAsked": [RETRY_GROUP, "Connections and model calls"],
     "calls.retryOn": [RETRY_GROUP, "Connections and model calls"],
+    "calls.refusalRetries": [RETRY_GROUP, "Connections and model calls"],
+    "calls.refusalFallback": [RETRY_GROUP, "Connections and model calls"],
     "calls.cacheRetention": [CACHE_GROUP, "Connections and model calls"],
     "calls.cacheFront": [CACHE_GROUP, "Connections and model calls"],
     "calls.cacheWarm": [CACHE_GROUP, "Connections and model calls"],
@@ -120259,7 +120300,7 @@ function liveSockets(hub, options) {
     }
   };
 }
-var LIVE_PATH = "/api/v1/live", LIVE_PROTOCOL = "rpe.live", TOKEN_PROTOCOL_PREFIX = "rpe.token.", LIVE_TOKEN_ENDED = 4401, TOKEN_ENDED_WORDS = "The page's token has run out or was replaced: open the live socket again with a new one.", T5, N, opt2, scope, userSessionScope, runScope, hookEvent, agentRef, usage2, effort, sampling, toolCall, toolContent, toolResult, layerLevel, factValue, ruleThen, ruleFiring, presetRef, promptNotice, limitHit, release, approvalAnswer, callPermission, switchThing, callRefusal, jobLimits, jobState, jobStopper, jobView2, jobRow, jobRefusal, callFailureKind, callBreakPoint, replyError, runOutcome, agentOperation, sentItem, requestPartKind, requestPart, callCache, traceEvent, traceRecord, traceDelta, LIVE_KINDS, LIVE_JOBS = "~jobs", LIVE_USER = "~user", LIVE_ADDRESS_PREFIX = "~to:", missedRange, LIVE_SOCKET, LONGEST_TIMER_MS = 2147483647, TOO_MANY_SOCKETS = 1013, liveRoute;
+var LIVE_PATH = "/api/v1/live", LIVE_PROTOCOL = "rpe.live", TOKEN_PROTOCOL_PREFIX = "rpe.token.", LIVE_TOKEN_ENDED = 4401, TOKEN_ENDED_WORDS = "The page's token has run out or was replaced: open the live socket again with a new one.", T5, N, opt2, scope, userSessionScope, runScope, hookEvent, agentRef, usage2, effort, sampling, toolCall, toolContent, toolResult, layerLevel, factValue, ruleThen, ruleFiring, presetRef, promptNotice, limitHit, release, approvalAnswer, callPermission, switchThing, callRefusal, jobLimits, jobState, jobStopper, jobView2, jobRow, jobRefusal, callFailureKind, callBreakPoint, resumeRefusal, replyError, runOutcome, agentOperation, sentItem, requestPartKind, requestPart, callCache, traceEvent, traceRecord, traceDelta, LIVE_KINDS, LIVE_JOBS = "~jobs", LIVE_USER = "~user", LIVE_ADDRESS_PREFIX = "~to:", missedRange, LIVE_SOCKET, LONGEST_TIMER_MS = 2147483647, TOO_MANY_SOCKETS = 1013, liveRoute;
 var init_live = __esm(() => {
   init_routes();
   T5 = shape.text();
@@ -120307,7 +120348,7 @@ var init_live = __esm(() => {
     connection: opt2(T5),
     floor: opt2(N, "Set where what was left under the limit, max less value (value counting the next call's prompt, for tokens), was under the least room an answer is given (limits.minAnswerTokens), so the next call was not made: that least room, in tokens.")
   }));
-  release = shape.named("Release", "The reply's release: whose text, in which form, the file for a file released, and its length.", shape.object({ by: agentRef, form: shape.oneOf("tags", "message", "narrator", "narrator-live", "file"), path: opt2(T5), length: N }));
+  release = shape.named("Release", "The reply's release: whose text, in which form, the file for a file released, its length, and for the reply draft released its parts' names in the order they were sent.", shape.object({ by: agentRef, form: shape.oneOf("tags", "message", "narrator", "narrator-live", "file"), path: opt2(T5), length: N, parts: opt2(shape.list(T5)) }));
   approvalAnswer = shape.union(shape.object({ go: shape.literal(true) }), shape.object({ go: shape.literal(false), reason: opt2(T5) }));
   callPermission = shape.named("CallPermission", "The permission a write or external tool's call ran under: the lane its tier puts it under (external for a tool of the external tier), the user's setting for that lane, and under Confirm the user's word on the call.", shape.object({ lane: T5, setting: shape.oneOf("auto", "confirm", "never"), answer: opt2(approvalAnswer) }));
   switchThing = shape.object({ kind: shape.oneOf("hook", "rule-command", "command-tool", "mcp-server", "http-tool", "connection"), name: T5, target: T5 });
@@ -120356,17 +120397,19 @@ var init_live = __esm(() => {
     attach: opt2(shape.list(T5)),
     limits: opt2(jobLimits)
   }));
-  jobRefusal = shape.named("JobRefusal", "Why a job was not started or a control did not apply: jobs switched off; the day's count or tokens reached; a limit that is no whole number above 0; no such agent or no model for it; no such job; a job not in a state the control applies to, or not stopped at one of its own limits; his job-start hook, with its reason; a tag check of none of his connections, or whose part is missing or not as it needs.", shape.union(shape.object({ refused: shape.literal("off") }), shape.object({ refused: shape.literal("day-count"), max: N, value: N, connection: opt2(T5) }), shape.object({ refused: shape.literal("day-tokens"), max: N, value: N }), shape.object({ refused: shape.literal("limit"), limit: shape.oneOf("calls", "tokensIn", "tokensOut", "tokens", "time", "askAt"), value: N }), shape.object({ refused: shape.literal("agent"), agent: T5 }), shape.object({ refused: shape.literal("no-job"), id: T5 }), shape.object({ refused: shape.literal("state"), id: T5, state: jobState, applies: shape.list(jobState) }), shape.object({ refused: shape.literal("not-at-limit"), id: T5 }), shape.object({ refused: shape.literal("hook"), hook: T5, reason: T5 }), shape.object({ refused: shape.literal("connection"), connection: T5 }), shape.object({ refused: shape.literal("part"), part: shape.oneOf("tag-check", "reply-contract") })));
-  callFailureKind = shape.named("CallFailureKind", "What broke a model call that failed. Made again as the settings say: connection (refused, reset, cut, or the stream ended early), timeout (timed out, or went silent too long), overloaded (the provider is busy or asks to slow down), server (a fault of the provider's server), other. Never made again: credit, key, invalid, too-long, unmade (never sent).", shape.oneOf("connection", "timeout", "overloaded", "server", "other", "credit", "key", "invalid", "too-long", "unmade"));
+  jobRefusal = shape.named("JobRefusal", "Why a job was not started or a control did not apply: jobs switched off; the day's count or tokens reached; a limit that is no whole number above 0; no such agent or no model for it; no such job; a job not in a state the control applies to, or not stopped at one of its own limits; his job-start hook, with its reason; a tag check of none of his connections, or whose part is missing or not as it needs.", shape.union(shape.object({ refused: shape.literal("off") }), shape.object({ refused: shape.literal("day-count"), max: N, value: N, connection: opt2(T5) }), shape.object({ refused: shape.literal("day-tokens"), max: N, value: N }), shape.object({ refused: shape.literal("limit"), limit: shape.oneOf("calls", "tokensIn", "tokensOut", "tokens", "time", "askAt"), value: N }), shape.object({ refused: shape.literal("agent"), agent: T5 }), shape.object({ refused: shape.literal("no-job"), id: T5 }), shape.object({ refused: shape.literal("state"), id: T5, state: jobState, applies: shape.list(jobState) }), shape.object({ refused: shape.literal("not-at-limit"), id: T5 }), shape.object({ refused: shape.literal("hook"), hook: T5, reason: T5 }), shape.object({ refused: shape.literal("connection"), connection: T5 }), shape.object({ refused: shape.literal("part"), part: shape.oneOf("tag-check", "reply-contract") }), shape.object({ refused: shape.literal("point"), id: T5, call: N })));
+  callFailureKind = shape.named("CallFailureKind", "What broke a model call that failed. Made again as the settings say: connection (refused, reset, cut, or the stream ended early), timeout (timed out, or went silent too long), overloaded (the provider is busy or asks to slow down), server (a fault of the provider's server), other. Never made again: credit, key, invalid, too-long, unmade (never sent). refused (the provider refused the request under its own policy) is made again as its own settings say, then goes on on the connection named for refused calls, where one is.", shape.oneOf("connection", "timeout", "overloaded", "server", "other", "credit", "key", "invalid", "too-long", "unmade", "refused"));
   callBreakPoint = shape.named("CallBreakPoint", "Where in a model call it broke: before any answer came, while it thought, while it wrote a tool call, while it wrote text none of which was shown, or after some of the reply was shown.", shape.oneOf("before", "thinking", "tool-call", "text", "shown"));
+  resumeRefusal = shape.named("ResumeRefusal", "Why going on with a turn did not go on: nothing of the turn can be gone on with; it left the chat's path or a later run let it go; a run of its session is under way; no such point; a connection that names none of his.", shape.union(shape.object({ refused: shape.literal("none") }), shape.object({ refused: shape.literal("left") }), shape.object({ refused: shape.literal("running") }), shape.object({ refused: shape.literal("point"), call: N }), shape.object({ refused: shape.literal("connection"), connection: T5 })));
   replyError = shape.object({
-    code: shape.oneOf("no-reply", "limit", "provider", "stopped", "failed", "no-definition", "no-tags", "hook"),
+    code: shape.oneOf("no-reply", "limit", "provider", "stopped", "failed", "no-definition", "no-tags", "hook", "resume"),
+    resume: opt2(resumeRefusal, "For resume: why the request's going on with its turn did not go on; nothing of the turn ran."),
     hook: opt2(T5, "For hook: the turn-start hook that blocked the turn; detail is its reason."),
     limit: opt2(limitHit),
     detail: opt2(T5),
     agent: opt2(T5, "For no-definition and no-tags: the agent definition the turn named as its lead."),
     text: opt2(T5),
-    broke: opt2(shape.object({ failure: callFailureKind, tries: N }), "For provider: what broke the lead's last call, and how many times that call was made, its retries among them.")
+    broke: opt2(shape.object({ failure: callFailureKind, tries: N, category: opt2(T5), connection: opt2(T5) }), "For provider: what broke the lead's last call, and how many times that call was made, its retries among them; for refused, the category the provider gave where one came, and the connection the last try was made on.")
   });
   runOutcome = shape.named("RunOutcome", "How a run ended, whether a reply was released, the limit or the failure, and what every agent of it spent.", shape.object({ status: shape.oneOf("released", "no-reply", "stopped", "limit", "failed"), released: shape.yesNo(), limit: opt2(limitHit), error: opt2(replyError), usage: usage2 }));
   agentOperation = shape.named("AgentOperation", "What an agent's calls are for: a lead's turn, a sub-agent's work, an instance of a task, the reply's writer, a job's agent, a compaction's summary, the save before one, a judging model's question, a tag check's turn, a reader's answer about what it read, a read that keeps the provider's cache warm.", shape.oneOf("lead", "sub", "task", "writer", "job", "compaction", "save", "judge", "tag-check", "reader", "warm"));
@@ -120379,7 +120422,15 @@ var init_live = __esm(() => {
     cold: opt2(shape.literal(true)),
     cause: opt2(shape.oneOf("lapsed", "changed"))
   }));
-  traceEvent = shape.named("TraceEvent", "What RPH did; each kind's fields are the facts of it.", shape.union(shape.object({ kind: shape.literal("run_started"), run: shape.oneOf("turn", "job", "talk"), turn: opt2(shape.named("TurnKind", "What a generation asks for.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate"))), lead: T5 }), shape.object({ kind: shape.literal("resumed"), run: shape.oneOf("turn", "job", "talk"), agents: shape.list(T5), after: shape.literal("restart") }), shape.object({
+  traceEvent = shape.named("TraceEvent", "What RPH did; each kind's fields are the facts of it.", shape.union(shape.object({ kind: shape.literal("run_started"), run: shape.oneOf("turn", "job", "talk"), turn: opt2(shape.named("TurnKind", "What a generation asks for.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate"))), lead: T5 }), shape.object({
+    kind: shape.literal("resumed"),
+    run: shape.oneOf("turn", "job", "talk"),
+    agents: shape.list(T5),
+    after: shape.oneOf("restart", "failed", "stopped", "limit", "cancelled"),
+    changed: opt2(shape.object({ connection: opt2(T5), model: opt2(T5), effort: opt2(effort) }), "What the press changed for the run's main agent."),
+    back: opt2(shape.object({ call: N, writes: N }), "The point of its work it went back to, and how many writes of tools after it stand."),
+    whole: opt2(shape.literal(false), "The work was rebuilt without its thinking.")
+  }), shape.object({
     kind: shape.literal("agent_started"),
     definition: T5,
     connection: T5,
@@ -120409,7 +120460,14 @@ var init_live = __esm(() => {
     openingTokens: opt2(N),
     parts: opt2(shape.list(requestPart), "The request by part, whose characters add up to the whole request."),
     sinceLast: opt2(N, "Milliseconds since this agent's last request ended; absent on its first.")
-  }), shape.object({ kind: shape.literal("call_ended"), call: N, model: T5, text: T5, thinking: opt2(T5), toolCalls: shape.list(toolCall), stop: T5, usage: usage2, ms: N, error: opt2(T5), cache: opt2(callCache) }), shape.object({ kind: shape.literal("call_failed"), call: N, failure: callFailureKind, words: T5, at: callBreakPoint, status: opt2(N), tries: N, retries: N, retried: shape.yesNo(), wait: opt2(N), asked: opt2(N) }), shape.object({ kind: shape.literal("connection_wait"), connection: T5, for: shape.oneOf("minute", "place"), ms: opt2(N) }), shape.object({ kind: shape.literal("waiting"), for: shape.oneOf("tool", "agent"), callId: T5, tool: T5, ms: opt2(N) }), shape.object({ kind: shape.literal("connection_stand_in"), named: T5, used: T5 }), shape.object({ kind: shape.literal("effort_lowered"), connection: T5, model: T5, asked: effort, sent: effort }), shape.object({ kind: shape.literal("warm_unmade"), why: shape.oneOf("unreplayable") }), shape.object({ kind: shape.literal("tool_started"), callId: T5, tool: T5, args: shape.json(), via: opt2(shape.literal("tool_use")) }), shape.object({ kind: shape.literal("tool_update"), callId: T5, tool: T5, partial: toolResult }), shape.object({ kind: shape.literal("tool_ended"), callId: T5, tool: T5, result: toolResult, clean: shape.yesNo(), endedRun: shape.yesNo(), ms: N, permission: opt2(callPermission), refused: opt2(callRefusal) }), shape.object({ kind: shape.literal("rule_fired"), firing: ruleFiring }), shape.object({ kind: shape.literal("rule_failed"), rule: T5, path: T5, why: shape.literal("time"), length: N }), shape.object({ kind: shape.literal("rule_failed"), rule: T5, path: T5, why: shape.literal("command"), detail: T5 }), shape.object({ kind: shape.literal("rule_failed"), rule: T5, path: T5, why: shape.literal("judge"), detail: T5 }), shape.object({ kind: shape.literal("rule_waiting"), rule: T5, path: T5, thing: switchThing, state: shape.oneOf("waiting", "off") }), shape.object({
+  }), shape.object({ kind: shape.literal("call_ended"), call: N, model: T5, text: T5, thinking: opt2(T5), toolCalls: shape.list(toolCall), stop: T5, usage: usage2, ms: N, error: opt2(T5), cache: opt2(callCache) }), shape.object({ kind: shape.literal("call_failed"), call: N, failure: callFailureKind, words: T5, at: callBreakPoint, status: opt2(N), tries: N, retries: N, retried: shape.yesNo(), wait: opt2(N), asked: opt2(N), category: opt2(T5), kept: opt2(T5) }), shape.object({
+    kind: shape.literal("call_fallback"),
+    call: N,
+    failure: callFailureKind,
+    from: shape.object({ connection: T5, model: T5 }),
+    to: opt2(shape.object({ connection: T5, model: T5 })),
+    error: opt2(T5, "Why the connection named for it could not be had; the work ended on the failure.")
+  }), shape.object({ kind: shape.literal("connection_wait"), connection: T5, for: shape.oneOf("minute", "place"), ms: opt2(N) }), shape.object({ kind: shape.literal("waiting"), for: shape.oneOf("tool", "agent"), callId: T5, tool: T5, ms: opt2(N) }), shape.object({ kind: shape.literal("connection_stand_in"), named: T5, used: T5 }), shape.object({ kind: shape.literal("effort_lowered"), connection: T5, model: T5, asked: effort, sent: effort }), shape.object({ kind: shape.literal("warm_unmade"), why: shape.oneOf("unreplayable") }), shape.object({ kind: shape.literal("tool_started"), callId: T5, tool: T5, args: shape.json(), via: opt2(shape.literal("tool_use")) }), shape.object({ kind: shape.literal("tool_update"), callId: T5, tool: T5, partial: toolResult }), shape.object({ kind: shape.literal("tool_ended"), callId: T5, tool: T5, result: toolResult, clean: shape.yesNo(), endedRun: shape.yesNo(), ms: N, permission: opt2(callPermission), refused: opt2(callRefusal) }), shape.object({ kind: shape.literal("rule_fired"), firing: ruleFiring }), shape.object({ kind: shape.literal("rule_failed"), rule: T5, path: T5, why: shape.literal("time"), length: N }), shape.object({ kind: shape.literal("rule_failed"), rule: T5, path: T5, why: shape.literal("command"), detail: T5 }), shape.object({ kind: shape.literal("rule_failed"), rule: T5, path: T5, why: shape.literal("judge"), detail: T5 }), shape.object({ kind: shape.literal("rule_waiting"), rule: T5, path: T5, thing: switchThing, state: shape.oneOf("waiting", "off") }), shape.object({
     kind: shape.literal("hook"),
     hook: T5,
     on: hookEvent,
@@ -120417,7 +120475,16 @@ var init_live = __esm(() => {
     ms: N,
     callId: opt2(T5),
     text: opt2(T5)
-  }), shape.object({ kind: shape.literal("approval_asked"), callId: T5, tool: T5, lane: T5 }), shape.object({ kind: shape.literal("approval_answered"), callId: T5, tool: T5, lane: T5, answer: approvalAnswer }), shape.object({ kind: shape.literal("prompt_notices"), notices: shape.list(promptNotice), pictures: opt2(shape.list(shape.object({ message: N, count: N }))) }), shape.object({ kind: shape.literal("todo"), items: shape.list(shape.object({ text: T5, done: shape.yesNo() })) }), shape.object({ kind: shape.literal("limit"), hit: limitHit }), shape.object({ kind: shape.literal("paused"), call: N }), shape.object({ kind: shape.literal("resumed"), call: N, ms: N }), shape.object({ kind: shape.literal("said"), call: N, text: T5 }), shape.object({ kind: shape.literal("released"), release }), shape.object({ kind: shape.literal("progress_missing"), time: N }), shape.object({
+  }), shape.object({ kind: shape.literal("approval_asked"), callId: T5, tool: T5, lane: T5 }), shape.object({ kind: shape.literal("approval_answered"), callId: T5, tool: T5, lane: T5, answer: approvalAnswer }), shape.object({ kind: shape.literal("prompt_notices"), notices: shape.list(promptNotice), pictures: opt2(shape.list(shape.object({ message: N, count: N }))) }), shape.object({ kind: shape.literal("todo"), items: shape.list(shape.object({ text: T5, done: shape.yesNo() })) }), shape.object({ kind: shape.literal("limit"), hit: limitHit }), shape.object({ kind: shape.literal("paused"), call: N }), shape.object({ kind: shape.literal("resumed"), call: N, ms: N }), shape.object({ kind: shape.literal("said"), call: N, text: T5 }), shape.object({ kind: shape.literal("released"), release }), shape.object({
+    kind: shape.literal("reply_part"),
+    part: T5,
+    order: shape.whole({ least: 1 }),
+    op: shape.oneOf("written", "rewritten", "edited"),
+    by: agentRef,
+    callId: T5,
+    length: N,
+    file: opt2(T5, "The file of the turn's folder that holds the part whole, in the agents' view.")
+  }), shape.object({ kind: shape.literal("progress_missing"), time: N }), shape.object({
     kind: shape.literal("compacted"),
     session: T5,
     reason: shape.oneOf("would-not-fit", "refused", "asked", "fold"),
@@ -162631,7 +162698,8 @@ function recordOf3(user, r) {
     settled: r.settled,
     held: r.held,
     mark: r.mark,
-    intentRecord: r.intent_record
+    intentRecord: r.intent_record,
+    lvConnection: r.lv_connection
   };
 }
 function keepCarriedRun(db, run) {
@@ -162666,13 +162734,13 @@ class Runs {
     return this.#running.size;
   }
   put(into, r) {
-    into.run(`INSERT INTO turn_run (user, id, trace_run, turn, chat, session, generation, target, swipe, kind, status, received, started, first_word, released, finished, ended, intent_time, thinking, without_intent, intake, wait, folder, reply, progress, error, stopped_by, last_text, not_given, base, saved, settled, held, mark, intent_record)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    into.run(`INSERT INTO turn_run (user, id, trace_run, turn, chat, session, generation, target, swipe, kind, status, received, started, first_word, released, finished, ended, intent_time, thinking, without_intent, intake, wait, folder, reply, progress, error, stopped_by, last_text, not_given, base, saved, settled, held, mark, intent_record, lv_connection)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (user, id) DO UPDATE SET trace_run = excluded.trace_run, session = excluded.session, generation = excluded.generation, target = excluded.target, swipe = excluded.swipe, kind = excluded.kind,
          status = excluded.status, received = excluded.received, started = excluded.started, first_word = excluded.first_word, released = excluded.released, finished = excluded.finished, ended = excluded.ended,
          intent_time = excluded.intent_time, thinking = excluded.thinking, without_intent = excluded.without_intent, intake = excluded.intake, wait = excluded.wait, folder = excluded.folder,
          reply = excluded.reply, progress = excluded.progress, error = excluded.error, stopped_by = excluded.stopped_by, last_text = excluded.last_text, not_given = excluded.not_given, base = excluded.base, saved = excluded.saved,
-         settled = COALESCE(turn_run.settled, excluded.settled), mark = excluded.mark, intent_record = COALESCE(excluded.intent_record, turn_run.intent_record)`, [
+         settled = COALESCE(turn_run.settled, excluded.settled), mark = excluded.mark, intent_record = COALESCE(excluded.intent_record, turn_run.intent_record), lv_connection = COALESCE(excluded.lv_connection, turn_run.lv_connection)`, [
       r.user,
       r.id,
       r.traceRun,
@@ -162707,7 +162775,8 @@ class Runs {
       r.settled,
       r.held,
       r.mark,
-      r.intentRecord
+      r.intentRecord,
+      r.lvConnection ?? null
     ]);
     const { usage } = r;
     if (usage === null)
@@ -168546,11 +168615,12 @@ function usageWeights(read, connections) {
   return { general, connections: own };
 }
 async function turnSettings(files, scope, log) {
-  const read = readConfig(await portTexts(files, scope), log, [...TURN_SETTINGS, LEAD2]);
+  const read = readConfig(await portTexts(files, scope), log, [...TURN_SETTINGS, LEAD2, RESUME_TURNS]);
   read.retired(STORY_SETTINGS_RETIRED);
   const previousRun = read.value(DEFS2.previousRun);
   return {
     lead: read.value(LEAD2),
+    resumeTurns: read.value(RESUME_TURNS) === true,
     carry: read.value(DEFS2.carry),
     previousRunMs: previousRun === null ? null : previousRun * 1000,
     hiddenReadable: read.value(DEFS2.hiddenReadable),
@@ -168606,7 +168676,7 @@ function globalConfig(files, log) {
 function passConnection(files, log) {
   return globalConfig(files, log).value(DEFS2.passConnection);
 }
-var RESERVE, LEAD2, CHARS_PER_TOKEN2, STORY_FROM, STORY_NEWEST, LANE_PERMISSIONS, TURN_DEFAULTS, CARRIES3, DEFS2, WEIGHT_DEFS, weightsFrom = (value) => ({ cacheRead: value("cacheRead"), cacheWrite: value("cacheWrite"), cacheWriteLong: value("cacheWriteLong"), output: value("output") }), TURN_SETTINGS, USAGE_ROWS_KEPT;
+var RESERVE, LEAD2, RESUME_TURNS, CHARS_PER_TOKEN2, STORY_FROM, STORY_NEWEST, LANE_PERMISSIONS, TURN_DEFAULTS, CARRIES3, DEFS2, WEIGHT_DEFS, weightsFrom = (value) => ({ cacheRead: value("cacheRead"), cacheWrite: value("cacheWrite"), cacheWriteLong: value("cacheWriteLong"), output: value("output") }), TURN_SETTINGS, USAGE_ROWS_KEPT;
 var init_settings13 = __esm(() => {
   init_config_read();
   init_cast();
@@ -168628,6 +168698,9 @@ var init_settings13 = __esm(() => {
   LEAD2 = SETTINGS.find((s) => s.key === "turn.lead") ?? (() => {
     throw new Error("rp-harness declares no turn.lead setting.");
   })();
+  RESUME_TURNS = SETTINGS.find((s) => s.key === "resume.turns") ?? (() => {
+    throw new Error("rp-harness declares no resume.turns setting.");
+  })();
   CHARS_PER_TOKEN2 = SETTINGS.find((s) => s.key === "tokens.charsPerToken") ?? (() => {
     throw new Error("rp-harness declares no tokens.charsPerToken setting.");
   })();
@@ -168636,6 +168709,7 @@ var init_settings13 = __esm(() => {
   LANE_PERMISSIONS = ["auto", "confirm", "never"];
   TURN_DEFAULTS = Object.freeze({
     lead: null,
+    resumeTurns: true,
     carry: "continuing",
     previousRunMs: null,
     hiddenReadable: false,
@@ -172547,18 +172621,21 @@ async function turnErrorWords(files, at, name, fields = {}) {
 function limitFields(hit) {
   return { limit: hit.limit, is: { [hit.limit]: true }, per: hit.per, max: hit.max, value: hit.value, ...hit.floor !== undefined ? { floor: hit.floor, left: hit.max - hit.value } : {} };
 }
-function replyErrorWords(e, errors, after = false) {
-  const broke = e.broke !== undefined && e.broke.tries > 1 ? { tries: e.broke.tries, is: { [e.broke.failure === "too-long" ? "tooLong" : e.broke.failure]: true } } : {};
-  const fields = { ...e.detail !== undefined ? { detail: e.detail } : {}, ...e.limit !== undefined ? limitFields(e.limit) : {}, ...broke };
+function replyErrorWords(e, errors, after = false, resumable = false) {
+  const said = e.broke;
+  const refused = said?.failure === "refused";
+  const broke = said !== undefined && (said.tries > 1 || refused) ? { ...said.tries > 1 ? { tries: said.tries } : {}, is: { [said.failure === "too-long" ? "tooLong" : said.failure]: true }, ...said.category !== undefined ? { category: said.category } : {}, ...said.connection !== undefined ? { connection: said.connection } : {} } : {};
+  const resume = e.resume === undefined ? {} : { is: { [e.resume.refused]: true }, ..."call" in e.resume ? { call: e.resume.call } : {}, ..."connection" in e.resume ? { connection: e.resume.connection } : {} };
+  const fields = { ...e.detail !== undefined ? { detail: e.detail } : {}, ...e.limit !== undefined ? limitFields(e.limit) : {}, ...broke, ...resume, ...resumable ? { resumable: true } : {} };
   const code = e.code === "limit" && e.limit?.floor !== undefined ? "limit-floor" : e.code;
   return errors?.line(after ? `${code}-after` : code, fields) ?? "";
 }
-function holdWords2(run, errors) {
+function holdWords2(run, errors, resumable = false) {
   if (run.stoppedBy === null || !("hold" in run.stoppedBy))
     return "";
   const { failed, open } = run.leadCall;
   const broke = failed === null ? {} : { tries: failed.tries + (open !== null ? 1 : 0), is: { [failed.failure === "too-long" ? "tooLong" : failed.failure]: true } };
-  return errors?.line("hold", { seconds: Math.round(run.stoppedBy.hold / 1000), ...broke, ...open !== null && !open.heard ? { waiting: true } : {} }) ?? "";
+  return errors?.line("hold", { seconds: Math.round(run.stoppedBy.hold / 1000), ...broke, ...open !== null && !open.heard ? { waiting: true } : {}, ...resumable ? { resumable: true } : {} }) ?? "";
 }
 async function leadConnection(definitions, scope, lead) {
   if (lead === null)
@@ -172645,6 +172722,7 @@ class TurnLane {
   #deletedTold = new Map;
   #generating = new Map;
   #lateLore = new Map;
+  #asks = new Map;
   #stopping = false;
   constructor(deps) {
     this.#d = deps;
@@ -172660,16 +172738,20 @@ class TurnLane {
     const left = this.#d.runs.leftGoing();
     if (left.length > 0) {
       const ended = await Promise.all(left.map(async (r) => ({ ...r, status: "failed", ended: r.ended ?? this.#d.clock.now(), error: { code: "failed", detail: await turnErrorWords(this.#d.files, r, "stopped_mid_run") } })));
-      await this.#d.writes.run((db) => ended.forEach((r) => this.#interrupt(db, r)), "ending the runs RPE stopped during");
+      const kept = new Set;
+      for (const r of ended)
+        if (await this.#resumableOf(r) !== undefined)
+          kept.add(r.id);
+      await this.#d.writes.run((db) => ended.forEach((r) => this.#interrupt(db, r, kept.has(r.id))), "ending the runs RPE stopped during");
     }
   }
-  #interrupt(db, r) {
+  #interrupt(db, r, keep = false) {
     this.#d.runs.put(db, r);
     const turn = r.held ?? r.turn;
     this.#d.marks.set(db, r.user, [turn], "interrupted", this.#d.clock.now());
     const store = this.#d.store.user(r.user);
     const row = store.turn(turn);
-    if (row === null || row.status === "dropped" || row.joined !== null)
+    if (row === null || row.status === "dropped" || row.joined !== null || keep)
       return;
     const own = r.held !== null;
     store.takeBack(turn, own ? -1 : r.mark ?? -1);
@@ -172724,6 +172806,7 @@ class TurnLane {
       lap("queue");
       if (!await waited(unlessAborted(intake.turn, signal), intake.waiting))
         return;
+      const resuming = await this.#askFor(user, chat, tag.generation);
       const introduced = firstLines.then((part) => {
         const reading = part?.line("intake");
         if (reading !== undefined)
@@ -172740,7 +172823,9 @@ class TurnLane {
         throw new Error(await turnErrorWords(this.#d.files, tag, "no_chat", { chat }));
       lap("path");
       const replaced = tag.kind === "swipe" || tag.kind === "regenerate" ? tag.target.message : null;
-      await this.#compare(user, chat, steps, tag.kind === "new" ? tag.target.message : null, replaced, heardUpTo);
+      if (resuming === null)
+        await this.#letGoChat(user, chat);
+      await this.#compare(user, chat, steps, tag.kind === "new" ? tag.target.message : null, replaced, heardUpTo, resuming?.turn ?? null);
       lap("compare");
       const base = { user, chat, session: NO_SESSION };
       const guidance = loadGuidance(this.#d.files, base);
@@ -172751,37 +172836,47 @@ class TurnLane {
         return;
       const last = this.#d.runs.ofChatKept(user, chat, 1)[0] ?? null;
       lap("previous");
-      const start = generationStart(store, chat, seenOf2(steps), { kind: tag.kind, target: tag.target });
-      const { goesOn } = start;
+      const start = resuming === null ? generationStart(store, chat, seenOf2(steps), { kind: tag.kind, target: tag.target }) : null;
+      const goesOn = start?.goesOn ?? null;
       const target = tag.kind === "impersonate" ? null : tag.target.message;
       const tied = goesOn === null ? null : this.#tiedTo(user, chat, goesOn);
       const named = tied !== null && tied.turn.chat === chat ? tied.turn : null;
-      const begun = await this.#d.writes.run(() => store.beginTurn({ chat, kind: tag.kind, generation: tag.generation, on: start.node }), "beginning a turn");
+      const begun = start === null ? await this.#resumedTurn(user, chat, resuming?.turn, lines(errors)) : await this.#d.writes.run(() => store.beginTurn({ chat, kind: tag.kind, generation: tag.generation, on: start.node }), "beginning a turn");
       if (stopped.length > 0)
         this.#stoppedAt.set(`${user}
 ${begun.id}`, stopped.length);
-      const startWorld = (await this.#d.store.offThread(() => store.stateFor(begun.id, null))).state.world;
-      const knowledge = knowledgeChange(startWorld, await this.#d.secretSettings({ user, chat, world: this.#d.store.env.worlds(startWorld.revision) ?? null }));
-      if (knowledge.length > 0)
-        await this.#d.writes.run(() => store.record(store.writeTarget({ chat, turn: begun.id }), knowledge), "recording the knowledge settings");
+      if (resuming === null) {
+        const startWorld = (await this.#d.store.offThread(() => store.stateFor(begun.id, null))).state.world;
+        const knowledge = knowledgeChange(startWorld, await this.#d.secretSettings({ user, chat, world: this.#d.store.env.worlds(startWorld.revision) ?? null }));
+        if (knowledge.length > 0)
+          await this.#d.writes.run(() => store.record(store.writeTarget({ chat, turn: begun.id }), knowledge), "recording the knowledge settings");
+      }
       const earlierAttempts = replaced === null ? [] : store.swipes(chat, replaced).flatMap((t) => t.id === begun.id ? [] : [t.id]);
-      const inForce = named !== null ? this.#goingOn(user, chat, named.id) : this.#sessionAt(user, chat, begun.id, [begun.id, begun.parent, ...earlierAttempts]);
-      const session = inForce.session ?? await this.#d.writes.run(() => store.openSession({ chat, scene: inForce.scene, turn: begun.id }), "opening a session");
+      let session;
+      if (resuming !== null)
+        session = { id: resuming.session };
+      else {
+        const inForce = named !== null ? this.#goingOn(user, chat, named.id) : this.#sessionAt(user, chat, begun.id, [begun.id, begun.parent, ...earlierAttempts]);
+        const opened = inForce.session ?? await this.#d.writes.run(() => store.openSession({ chat, scene: inForce.scene, turn: begun.id }), "opening a session");
+        session = opened;
+        const at = { user, chat, session: opened.id, turn: begun.id };
+        if (inForce.session === null)
+          await this.#begin(at, begun, inForce);
+        else
+          await this.#d.harness().sessions.opensWith(at, inForce.summary ?? "");
+      }
       const scope = { user, chat, session: session.id, turn: begun.id };
-      if (inForce.session === null)
-        await this.#begin(scope, begun, inForce);
-      else
-        await this.#d.harness().sessions.opensWith(scope, inForce.summary ?? "");
       const cutAt = replaced === null ? -1 : store.path(chat).findIndex((e) => e.message === replaced);
       const earlier = store.line(chat).flatMap((l) => cutAt >= 0 && l.at >= cutAt || l.turn === begun.id ? [] : [l.turn]);
       await this.#d.notes.follow(user, chat, { turns: [...earlier, begun.id], branchOf: store.chat(chat)?.sourceChat ?? null }).catch((error) => this.#d.log.error("The chat's notes could not be put as they stand at this turn's start.", { turn: begun.id, error: words13(error) }));
       let leadLimits;
       const limits = () => leadLimits ??= this.#leadLimits(scope, settings.lead);
-      const pictured = tagged.prompt.some((m) => typeof m.content !== "string" && m.content.some((part) => isRecord(part) && part.type === "image_url"));
-      const { messages, left } = promptOf(tagged.prompt, pictured && (await limits())?.pictures?.takes === true);
-      const prefill = prefillOf(tagged, messages);
+      const promptIn = resuming?.as === "continue" && tagged.prompt.at(-1)?.role === "assistant" ? tagged.prompt.slice(0, -1) : tagged.prompt;
+      const pictured = promptIn.some((m) => typeof m.content !== "string" && m.content.some((part) => isRecord(part) && part.type === "image_url"));
+      const { messages, left } = promptOf(promptIn, pictured && (await limits())?.pictures?.takes === true);
+      const prefill = resuming?.as === "continue" ? undefined : prefillOf(tagged, messages);
       const goneOn = goesOn === null ? undefined : (await reads.messagesById(chat, [goesOn]))[0];
-      const front = tag.kind === "continue" ? (tag.target.swipe === null ? undefined : goneOn?.saves[tag.target.swipe]?.text) ?? goneOn?.text ?? "" : prefill ?? "";
+      const front = resuming?.as === "continue" ? resuming.base : tag.kind === "continue" ? (tag.target.swipe === null ? undefined : goneOn?.saves[tag.target.swipe]?.text) ?? goneOn?.text ?? "" : prefill ?? "";
       const over = Promise.withResolvers();
       const run = {
         id: crypto.randomUUID(),
@@ -172793,7 +172888,7 @@ ${begun.id}`, stopped.length);
         generation: tag.generation,
         target,
         swipe: target === null && tag.kind !== "continue" ? null : tag.target.swipe,
-        kind: tag.kind,
+        kind: resuming !== null ? "resume" : tag.kind,
         status: "running",
         received,
         started: null,
@@ -172818,9 +172913,10 @@ ${begun.id}`, stopped.length);
         base: front,
         saved: null,
         settled: null,
-        held: tag.kind === "continue" ? begun.id : null,
+        held: tag.kind === "continue" && resuming === null ? begun.id : null,
         mark: null,
         intentRecord: null,
+        lvConnection: tag.connection,
         stop: new AbortController,
         over: over.promise,
         firstCall: null,
@@ -172830,7 +172926,8 @@ ${begun.id}`, stopped.length);
         const late = this.#lateLore.get(chatKey);
         if (late?.generation === tag.generation)
           this.#lateLore.delete(chatKey);
-        this.#d.prompts.keep(db, { user, turn: begun.id, chat, layout: tagged.layout, prompt: tagged.prompt.map(({ role, content }) => ({ role, content })), lore: [...tagged.lore, ...late?.generation === tag.generation ? late.lore : []], cut: tagged.cut, summarized: summarizedOf(tag, steps), speaker: tag.speaker.id, persona: tag.persona, at: received });
+        if (resuming === null)
+          this.#d.prompts.keep(db, { user, turn: begun.id, chat, layout: tagged.layout, prompt: tagged.prompt.map(({ role, content }) => ({ role, content })), lore: [...tagged.lore, ...late?.generation === tag.generation ? late.lore : []], cut: tagged.cut, summarized: summarizedOf(tag, steps), speaker: tag.speaker.id, persona: tag.persona, at: received });
         this.#d.runs.put(db, run);
         this.#d.runs.hold(run);
       }, "keeping the turn's request").catch((error) => {
@@ -172846,12 +172943,13 @@ ${begun.id}`, stopped.length);
       try {
         if (settings.lead === null)
           throw new Error(await turnErrorWords(this.#d.files, { user, chat }, "no_lead"));
-        const found = { steps, notices: lines(notices), guidance, last, again: named !== null, replaced, hiddenReadable: settings.hiddenReadable, editedBudget: settings.editedBudget, deleted: { budget: settings.deletedBudget, words: settings.deletedWords }, notAppliedBudget: settings.notAppliedBudget, jobBudget: settings.jobBudget, jobReport: settings.jobReport, tokens: tokenCount2(settings.charsPerToken), tell: settings.taps.tell };
+        const found = { steps, notices: lines(notices), guidance, last, again: named !== null || resuming !== null, replaced, hiddenReadable: settings.hiddenReadable, editedBudget: settings.editedBudget, deleted: { budget: settings.deletedBudget, words: settings.deletedWords }, notAppliedBudget: settings.notAppliedBudget, jobBudget: settings.jobBudget, jobReport: settings.jobReport, tokens: tokenCount2(settings.charsPerToken), tell: settings.taps.tell };
         const writes = tag.target.message !== null && (tag.kind === "new" || tag.kind === "swipe" || tag.kind === "regenerate");
-        const at = { kind: tag.kind, speaker: tag.speaker.name, message: target, writing: writes ? tag.target.message : null, keep: tagged.cut.keep?.id ?? null, limits, notGiven: left, cut: tagged.cut, held: { texts: tagged.lore.map((l) => l.text), parent: begun.parent } };
+        const kind = resuming !== null ? begun.kind : tag.kind;
+        const at = { kind, speaker: tag.speaker.name, message: target, writing: writes ? tag.target.message : null, keep: tagged.cut.keep?.id ?? null, limits, notGiven: left, cut: tagged.cut, held: { texts: tagged.lore.map((l) => l.text), parent: begun.parent } };
         const [{ blocks: briefing, loreMap, activated, scene, storyTime, notGiven }, { items: since, told }] = await Promise.all([this.#briefing(reads, guidance, scope, at, steps, settings), this.#since(reads, user, named ?? begun, found)]);
         run.notGiven = notGiven;
-        const asking = tag.kind === "continue" ? [] : this.#d.requests.forTurn(user, chat, replaced === null ? null : earlierAttempts);
+        const asking = tag.kind === "continue" || resuming !== null ? [] : this.#d.requests.forTurn(user, chat, replaced === null ? null : earlierAttempts);
         const said = (line) => line === undefined || line.trim() === "" ? [] : [line];
         const asked = asking.flatMap((r) => {
           if (r.kind !== "panel") {
@@ -172877,7 +172975,7 @@ ${begun.id}`, stopped.length);
         request = {
           scope,
           parent: begun.parent,
-          kind: tag.kind,
+          kind,
           ...tag.speaker.name !== null ? { speaker: tag.speaker.name } : {},
           lead: settings.lead,
           prompt: messages,
@@ -172955,7 +173053,7 @@ ${begun.id}`, stopped.length);
       const characterOf = characterName(this.#d.store, user, chat);
       const heading = (agent) => thinkingHeading(progressLines, agent, characterOf);
       await introduced;
-      await this.#run(run, request, out, signal, { errors: lines(errors), lastText: settings.lastText, hold: tagged.whole === true ? tagged.hold ?? null : null, heading }, afterFolder);
+      await this.#run(run, request, out, signal, { errors: lines(errors), lastText: settings.lastText, hold: tagged.whole === true ? tagged.hold ?? null : null, heading, resumes: settings.resumeTurns }, afterFolder, resuming?.options);
       const early = this.#early.get(tag.generation);
       if (early !== undefined) {
         this.#early.delete(tag.generation);
@@ -173270,7 +173368,7 @@ ${turn}`) ?? 0;
         throw error;
       }
       over.promise.then(() => this.#project(user, chat));
-      this.#run(run, request, NO_CHAT2, new AbortController().signal, { errors: lines(errors), lastText: false, hold: null, heading: null }, over).catch((error) => this.#d.log.error("A Settle now run failed.", { turn: run.turn, error: words13(error) }));
+      this.#run(run, request, NO_CHAT2, new AbortController().signal, { errors: lines(errors), lastText: false, hold: null, heading: null, resumes: false }, over).catch((error) => this.#d.log.error("A Settle now run failed.", { turn: run.turn, error: words13(error) }));
       return { turn: turn.id, run: run.id };
     } finally {
       intake.done();
@@ -173392,7 +173490,7 @@ ${turn}`) ?? 0;
     }
     return null;
   }
-  async#left(user, chat, report, replaced, replacing) {
+  async#left(user, chat, report, replaced, replacing, keep = null) {
     const gone = new Set;
     for (const g of report.gone)
       if (g.turn !== null)
@@ -173409,6 +173507,8 @@ ${turn}`) ?? 0;
         if (r.target === replaced)
           gone.add(r.turn);
     }
+    if (keep !== null)
+      gone.delete(keep);
     const chatKey = `${user}\x00${chat}`;
     const told = this.#deletedTold.get(chatKey);
     this.#deletedTold.delete(chatKey);
@@ -173420,7 +173520,7 @@ ${turn}`) ?? 0;
         await this.#d.harness().turnShown({ user, chat, session, turn });
     }
   }
-  async#compare(user, chat, steps, writing, replaced, heardUpTo) {
+  async#compare(user, chat, steps, writing, replaced, heardUpTo, keep = null) {
     const store = this.#d.store.user(user);
     const was = store.path(chat);
     const before = replaced === null ? undefined : was.find((e) => e.message === replaced);
@@ -173447,7 +173547,7 @@ ${turn}`) ?? 0;
         this.#d.marks.set(db, user, [e.turn], "edited-reply", this.#d.clock.now(), e.message);
       return compared;
     }, "comparing the chat's path with its turns");
-    await this.#left(user, chat, report, replaced, before?.turn ?? null);
+    await this.#left(user, chat, report, replaced, before?.turn ?? null, keep);
   }
   async#cancel(user, chat, turn) {
     if (this.#d.store.user(user).turn(turn)?.chat !== chat)
@@ -173459,6 +173559,7 @@ ${turn}`) ?? 0;
     if (session !== undefined && session !== CARRIED_SESSION)
       await this.#d.harness().turnLeft({ user, chat, session, turn });
     await run?.over;
+    await this.#unhalt(user, chat, turn);
   }
   async#previous(user, chat, settings, progress, out, signal) {
     const before = this.#d.runs.ofChat(user, chat);
@@ -173919,7 +174020,7 @@ ${parent}`);
       return [{ turn: started, line, fields }];
     });
   }
-  async#run(run, request, out, signal, ending, over) {
+  async#run(run, request, out, signal, ending, over, resume) {
     const { live, clock } = this.#d;
     const replied = Promise.withResolvers();
     let answered = false;
@@ -173997,9 +174098,10 @@ ${parent}`);
           replied.resolve();
           return;
         }
-        const held = holdWords2(run, ending.errors);
+        const resumable = ending.resumes && HALTABLE[run.kind] === true && e.code !== "no-reply" && e.code !== "resume";
+        const held = holdWords2(run, ending.errors, resumable);
         const { detail: _detail, ...plain } = e;
-        out.error(held || replyErrorWords(e, ending.errors), held || replyErrorWords(plain, ending.errors));
+        out.error(held || replyErrorWords(e, ending.errors, false, resumable), held || replyErrorWords(plain, ending.errors, false, resumable));
         replied.resolve();
       }
     };
@@ -174011,7 +174113,7 @@ ${parent}`);
       run.stop.abort();
     }, Math.max(0, run.received + hold - clock.now()));
     run.started = clock.now();
-    this.#d.harness().answer(request, sink, run.stop.signal).then((outcome) => {
+    (resume === undefined ? this.#d.harness().answer(request, sink, run.stop.signal) : this.#d.resumes.answer(request, resume, sink, run.stop.signal)).then((outcome) => {
       run.status = outcome.status;
       run.usage = outcome.usage;
       run.error = endedError(outcome, run.error);
@@ -174117,9 +174219,15 @@ ${parent}`);
     if (saved === undefined || written === undefined || cut && written.text === run.base) {
       if (run.kind === "impersonate" && !cut)
         await held?.over;
+      const halt = cut ? await this.#resumableOf(run, held) : undefined;
+      if (halt !== undefined) {
+        await this.#halt(settle(), halt, saved?.id ?? run.target);
+        return;
+      }
       const record = settle();
       const dropped = await this.#d.writes.run((db) => {
         this.#d.runs.put(db, record);
+        this.#d.halted.drop(db, user, run.turn);
         if (store.turn(run.turn)?.status !== "open")
           return false;
         store.dropTurn(run.turn);
@@ -174132,16 +174240,146 @@ ${parent}`);
         await this.#dropEmpty(user, run, saved, written);
       return;
     }
-    const record = settle({ saved: written.text === run.base + run.reply ? null : written.text });
+    const joined = run.kind === "resume" && run.base !== "" ? joinOf(written.text, run.base, run.reply) : null;
+    const record = settle(joined !== null ? { saved: null, base: run.base + joined } : { saved: written.text === run.base + run.reply ? null : written.text });
+    const halt = cut ? await this.#resumableOf(record, held) : undefined;
     await this.#d.writes.run((db) => {
       store.tieTurn(run.turn, { message: saved.id, hash: textHash(written.text), date: written.date, status: cut ? "cut" : "done" });
       this.#d.runs.put(db, record);
+      if (halt === undefined)
+        this.#d.halted.drop(db, user, run.turn);
       if (record.saved !== null)
         this.#d.marks.set(db, user, [run.turn], "saved-otherwise", this.#d.clock.now());
     }, "tying a turn to its saved message");
     this.#stateChanged(run.chat);
     await this.#recordMessage(record, record.turn, { id: saved.id, hash: textHash(written.text), date: written.date });
     await this.#keepRecord(record);
+    if (halt !== undefined)
+      await this.#halt(record, halt, saved.id);
+    else if (run.kind === "resume")
+      TURN_HALTED_KIND.publish(this.#d.live, run.chat, { turn: run.turn, gone: true });
+  }
+  async#resumableOf(run, held) {
+    if (HALTABLE[run.kind] !== true || run.held !== null || run.session === CARRIED_SESSION)
+      return;
+    await held?.over;
+    const found = await this.#d.resumes.resumable({ user: run.user, chat: run.chat, session: run.session }).catch((error) => {
+      this.#d.log.warn("RPH could not be asked whether a stopped turn's work can be gone on with; it is let go as before.", { turn: run.turn, error: words13(error) });
+      return;
+    });
+    return found?.scope.turn === run.turn ? found : undefined;
+  }
+  async#halt(record, halt, message) {
+    const row = { user: record.user, turn: record.turn, chat: record.chat, run: record.id, session: record.session, message, cause: halt.cause, at: halt.at };
+    await this.#d.writes.run((db) => {
+      this.#d.runs.put(db, record);
+      this.#d.halted.put(db, row);
+    }, "keeping a stopped turn to go on with");
+    this.#stateChanged(record.chat);
+    TURN_HALTED_KIND.publish(this.#d.live, record.chat, { turn: record.turn, message, cause: halt.cause });
+    const kept = this.#d.halted.of(record.user, record.turn);
+    if (kept !== null && kept.tried === null && halt.cause === "failed")
+      this.#d.tryFirst?.(kept, halt);
+  }
+  async#unhalt(user, chat, turn) {
+    if (this.#d.halted.of(user, turn) === null)
+      return;
+    await this.#d.writes.run((db) => this.#d.halted.drop(db, user, turn), "letting a stopped turn go");
+    TURN_HALTED_KIND.publish(this.#d.live, chat, { turn, gone: true });
+  }
+  async#resumedTurn(user, chat, turn, errors) {
+    const row = turn === undefined ? null : this.#d.store.user(user).turn(turn);
+    if (row === null || row.chat !== chat || row.status === "dropped" || row.joined !== null)
+      throw new Error(replyErrorWords({ code: "resume", resume: { refused: "left" } }, errors) || "This turn can no longer be gone on with.");
+    return row;
+  }
+  async#askFor(user, chat, generation) {
+    const key = `${user}\x00${chat}`;
+    const ask = this.#asks.get(key);
+    if (ask === undefined)
+      return null;
+    const began = await ask.started;
+    if (this.#asks.get(key) === ask)
+      this.#asks.delete(key);
+    return began === generation ? ask : null;
+  }
+  async#letGoChat(user, chat) {
+    for (const row of this.#d.halted.ofChat(user, chat))
+      await this.letGo(user, chat, row.turn);
+  }
+  async letGo(user, chat, turn) {
+    const row = this.#d.halted.of(user, turn);
+    if (row === null || row.chat !== chat)
+      return false;
+    const store = this.#d.store.user(user);
+    const dropped = await this.#d.writes.run((db) => {
+      this.#d.halted.drop(db, user, turn);
+      if (store.turn(turn)?.status !== "open")
+        return false;
+      store.dropTurn(turn);
+      return true;
+    }, "letting a stopped turn go");
+    this.#stateChanged(chat);
+    TURN_HALTED_KIND.publish(this.#d.live, chat, { turn, gone: true });
+    if (!dropped)
+      return true;
+    await this.#d.harness().turnLeft({ user, chat, session: row.session, turn });
+    const run = this.#d.runs.reply(user, turn);
+    const reads = this.#d.reads();
+    if (run === null || row.message === null || reads === null)
+      return true;
+    const saved = (await reads.messagesById(chat, [row.message]).catch(() => []))[0];
+    const written = saved === undefined ? null : writtenOf(run, saved);
+    if (saved !== undefined && written !== null && written.text === "")
+      await this.#dropEmpty(user, run, saved, written);
+    return true;
+  }
+  async halted(user, chat, turn) {
+    const rows = turn === undefined ? this.#d.halted.ofChat(user, chat) : [this.#d.halted.of(user, turn)].filter((r) => r !== null && r.chat === chat);
+    const out = [];
+    for (const row of rows) {
+      if (this.#d.runs.running(user, row.turn) !== undefined)
+        continue;
+      const found = await this.#d.resumes.resumable({ user, chat, session: row.session }).catch(() => {
+        return;
+      });
+      if (found?.scope.turn === row.turn)
+        out.push({ row, resumable: found });
+      else
+        await this.letGo(user, chat, row.turn);
+    }
+    return out;
+  }
+  async goOn(user, chat, turn, options) {
+    const key = `${user}\x00${chat}`;
+    if (this.#asks.has(key))
+      return { refused: "asked" };
+    if (this.#d.runs.ofChat(user, chat).length > 0 || this.#intakes.has(key))
+      return { refused: "running" };
+    const [kept] = await this.halted(user, chat, turn);
+    if (kept === undefined)
+      return { refused: this.#d.store.user(user).turn(turn)?.chat === chat ? "none" : "left" };
+    const { row, resumable } = kept;
+    if (options.from !== undefined && !resumable.points.some((p) => p.call === options.from))
+      return { refused: "point", call: options.from };
+    const run = this.#d.runs.record(user, turn);
+    const reads = this.#d.reads();
+    const message = row.message === null || reads === null ? undefined : (await reads.messagesById(chat, [row.message]).catch(() => []))[0];
+    const tied = this.#d.store.user(user).turn(turn);
+    const text = message === undefined ? null : shownText(message);
+    const keep = resumable.shown !== "" && message !== undefined && text !== null && tied?.hash !== null && tied?.hash === textHash(text);
+    const as = keep ? "continue" : message !== undefined ? "regenerate" : "new";
+    const shown = keep ? "keep" : "drop";
+    const started = this.#d.startGeneration(user, chat, { type: as === "new" ? "normal" : as, message: message?.id ?? null, connection: run?.lvConnection ?? null });
+    const ask = { turn, run: row.run, session: row.session, options: { ...options, shown }, as, message: message?.id ?? null, base: keep && text !== null ? text : "", started: started.then((id) => id, () => null) };
+    this.#asks.set(key, ask);
+    try {
+      return { started: { generation: await started, as, shown } };
+    } catch (error) {
+      if (this.#asks.get(key) === ask)
+        this.#asks.delete(key);
+      return { refused: "not-started", words: words13(error) };
+    }
   }
   async#dropEmpty(user, run, saved, written) {
     const swipe = saved.saves.length === 1 ? null : saved.saves.indexOf(written);
@@ -174281,9 +174519,12 @@ ${parent}`);
       told.add(turn);
     this.#deletedTold.set(chatKey, told);
     await Promise.all([forgotten, ...[...turns].map((turn) => this.#cancel(user, chat, turn))]);
+    const halted = this.#d.halted.byMessage(user, chat, message);
+    if (halted !== null)
+      await this.letGo(user, chat, halted.turn);
   }
 }
-var EMPTY_REPLY_KIND, PARTS4, BLOCKS2, ON_STAGE_VIEWS = "on_stage_views", FEEDBACK_TOLD = "feedback", FEEDBACK_CORRECTED = "feedback-corrected", FEEDBACK_CONFIRMED = "feedback-confirmed", DRAWN_MAP = "map:drawn", NO_SESSION = "none", THINKERS, JOB_ENDS, NOT_GIVEN_LINES, CUT_LINES, NO_CHAT2;
+var EMPTY_REPLY_KIND, TURN_HALTED_KIND, HALTABLE, PARTS4, BLOCKS2, ON_STAGE_VIEWS = "on_stage_views", FEEDBACK_TOLD = "feedback", FEEDBACK_CORRECTED = "feedback-corrected", FEEDBACK_CONFIRMED = "feedback-confirmed", DRAWN_MAP = "map:drawn", NO_SESSION = "none", THINKERS, JOB_ENDS, NOT_GIVEN_LINES, CUT_LINES, NO_CHAT2;
 var init_turns = __esm(() => {
   init_guidance();
   init_helpers();
@@ -174321,6 +174562,11 @@ var init_turns = __esm(() => {
     data: shape.object({ turn: shape.text(), message: shape.text(), off: shape.yesNo() }),
     does: "A turn ended before a word of its reply went out, and the empty reply Lumiverse kept for it stays in the chat, by its turn and message; `off` says the setting lumiverse.reply.removeEmpty is off (false: it is on, and taking the reply away failed). The page says what to do with it."
   });
+  TURN_HALTED_KIND = liveKind("turn_halted", {
+    data: shape.union(shape.object({ turn: shape.text(), message: shape.nullable(shape.text()), cause: shape.oneOf("failed", "stopped", "limit", "restart") }), shape.object({ turn: shape.text(), gone: shape.literal(true) })),
+    does: "A turn of the chat stopped before it finished and its work can be gone on with, by its turn, the message its reply went to (null where Lumiverse kept none) and why it stopped; or such a turn was gone on with to its end or let go (`gone`). The line under its reply, the HUD and the drawer offer Resume while it stands."
+  });
+  HALTABLE = { new: true, swipe: true, regenerate: true, resume: true };
   PARTS4 = {
     progress: "progress",
     notices: "notices",
@@ -174366,6 +174612,181 @@ var init_turns = __esm(() => {
   }, error: () => {
     return;
   } };
+});
+
+// src/assistant/settings.ts
+var ASSISTANT_DEFAULTS, ASSISTANT_AGENT, ASSISTANT_TRY_FIRST, ASSISTANT_TRY_FIRST_EVENTS, SERVICE_SETTING_DEFS, DOCS_LUMIVERSE_FOLDER, DOCS_SETTING_DEFS, ASSISTANT_ENTER, ASSISTANT_SETTINGS;
+var init_settings14 = __esm(() => {
+  init_kit();
+  ASSISTANT_DEFAULTS = Object.freeze({
+    agent: "assistant",
+    logLines: 100,
+    lumiverseFolder: "",
+    searchHits: 8,
+    readLines: 400,
+    lumiverseRecheckMinutes: 10,
+    worldChars: IFACE_DEFAULTS.worldChars,
+    worldListed: IFACE_DEFAULTS.worldListed
+  });
+  ASSISTANT_AGENT = {
+    key: "assistant.agent",
+    default: ASSISTANT_DEFAULTS.agent,
+    takes: { type: "text" },
+    perConnection: false,
+    name: "The Assistant's definition",
+    about: "The agent definition the Assistant page talks with, by its name: the shipped assistant, or a definition of your own.",
+    effect: "use"
+  };
+  ASSISTANT_TRY_FIRST = {
+    key: "assistant.tryFirst",
+    default: false,
+    takes: { type: "yesNo" },
+    perConnection: false,
+    name: "Let the Assistant try first",
+    about: "When a turn stops on a failure before it finished (a model call that failed after its tries, a request the provider refused) and its work is kept, the Assistant is started in a job of the chat to find why and to go on with the turn once, as Resume does, on another connection, model or effort where that is the cause. It changes none of your settings or files, and says in its report what it found and what would help. Never for a turn you stopped, one at a limit or one a restart cut off. A turn is tried once.",
+    effect: "use"
+  };
+  ASSISTANT_TRY_FIRST_EVENTS = {
+    key: "assistant.tryFirstEvents",
+    default: 20,
+    takes: { type: "whole", least: 0 },
+    perConnection: false,
+    name: "Trace records the Assistant is handed when it tries first",
+    about: "How many of the stopped turn's last trace records, as facts, the Assistant is given when it tries first (Let the Assistant try first). The whole trace is on the turn's page, and in its folder.",
+    effect: "use"
+  };
+  SERVICE_SETTING_DEFS = {
+    logLines: { key: "assistant.logLines", default: ASSISTANT_DEFAULTS.logLines, takes: { type: "whole", least: 1 }, perConnection: false, name: "Log lines one read gives", about: "The most lines of RPE's own log one service_log answers with, the newest first, when the call names no number; RPE keeps service.logLines of them.", effect: "use" }
+  };
+  DOCS_LUMIVERSE_FOLDER = {
+    key: "docs.lumiverseFolder",
+    default: ASSISTANT_DEFAULTS.lumiverseFolder,
+    takes: { type: "text" },
+    levels: ["shipped", "global"],
+    perConnection: false,
+    name: "Lumiverse's folder, for its docs",
+    about: "The folder Lumiverse's code is in, the one that holds user-docs and developer-docs. Set, the Assistant's docs tools search Lumiverse's own docs from the files there, beside RPE's; left empty, they search RPE's alone and say so. Nothing is read from the network.",
+    effect: "use"
+  };
+  DOCS_SETTING_DEFS = {
+    searchHits: { key: "docs.searchHits", default: ASSISTANT_DEFAULTS.searchHits, takes: { type: "whole", least: 1 }, perConnection: false, name: "Sections a docs search gives", about: "The most sections one docs_search answers with, best first; how many more matched is said.", effect: "use" },
+    readLines: { key: "docs.readLines", default: ASSISTANT_DEFAULTS.readLines, takes: { type: "whole", least: 1 }, perConnection: false, name: "Lines of a doc read at once", about: "The most lines of a doc one docs_read answers with; the rest is read on from where it stops.", effect: "use" },
+    lumiverseRecheckMinutes: {
+      key: "docs.lumiverseRecheckMinutes",
+      default: ASSISTANT_DEFAULTS.lumiverseRecheckMinutes,
+      takes: { type: "whole", least: 0 },
+      perConnection: false,
+      name: "Minutes Lumiverse's docs are kept",
+      about: "How long Lumiverse's docs, read from its folder (docs.lumiverseFolder), are kept before the folder is read again; at 0 it is read at every search.",
+      effect: "use"
+    }
+  };
+  ASSISTANT_ENTER = {
+    key: "assistant.enter",
+    default: "device",
+    takes: { type: "oneOf", values: ["device", "send", "newline"] },
+    levels: ["shipped", "global"],
+    perConnection: false,
+    name: "What Enter does in the Assistant's message box",
+    about: "device: as the device suits, so on a phone or a tablet typed on by touch Enter makes a new line and only Send sends, and with a keyboard Enter sends. send: Enter sends wherever you type. newline: Enter makes a new line wherever you type. Shift-Enter always makes a new line, Ctrl-Enter or Cmd-Enter always sends, and Enter while an input method composes a word only ends the word. The message box has a control beside it that sets this.",
+    effect: "use"
+  };
+  ASSISTANT_SETTINGS = [ASSISTANT_AGENT, ASSISTANT_ENTER, ASSISTANT_TRY_FIRST, ASSISTANT_TRY_FIRST_EVENTS, ...Object.values(SERVICE_SETTING_DEFS), DOCS_LUMIVERSE_FOLDER, ...Object.values(DOCS_SETTING_DEFS)];
+});
+
+// src/turn/try-first.ts
+function tryFirstStarter(deps) {
+  return (row) => {
+    start2(deps, row).catch((error) => deps.log.warn("The Assistant could not be started to try a stopped turn first; the turn is offered to go on with as ever.", { chat: row.chat, turn: row.turn, error: error instanceof Error ? error.message : String(error) }));
+  };
+}
+async function start2(deps, row) {
+  const at = { user: row.user, chat: row.chat };
+  const read = readConfig(await portTexts(deps.files, at), deps.log, [ASSISTANT_TRY_FIRST, ASSISTANT_AGENT]);
+  if (read.value(ASSISTANT_TRY_FIRST) !== true)
+    return;
+  const part = await loadGuidance(deps.files, { ...at, session: NO_SESSION }).part(TURN_MEND_PART);
+  const brief = part?.format === "lines" ? part.line("mend", { turn: row.turn }) : undefined;
+  if (brief === undefined || brief.trim() === "") {
+    deps.log.warn(`The Assistant was not started to try a stopped turn first: the part ${TURN_MEND_PART} is switched off or has no line mend, which briefs it.`, { chat: row.chat, turn: row.turn });
+    return;
+  }
+  const agent = String(read.value(ASSISTANT_AGENT));
+  const expected = deps.ownJobs.expect({ user: row.user, chat: row.chat, agent, gate: false });
+  try {
+    const job = await deps.harness().jobs.start({ user: row.user, chat: row.chat, session: NO_SESSION }, { agent, brief, for: MEND_PURPOSE, attach: [`turn:halted(${row.turn})`] });
+    if ("refused" in job) {
+      deps.log.warn("The Assistant was not started to try a stopped turn first: jobs refused it.", { chat: row.chat, turn: row.turn, refused: JSON.stringify(job) });
+      return;
+    }
+    await deps.halted.tried(row.user, row.turn, job.id);
+    deps.told(row);
+  } finally {
+    deps.ownJobs.forget(expected);
+  }
+}
+function factsOf3(record) {
+  const event = record.event;
+  const { kind: _kind, text: _text, thinking: _thinking, result: _result, args: _args, partial: _partial, messages: _messages, ...facts } = event;
+  return JSON.stringify(facts);
+}
+async function haltedFacts(deps, row, halt) {
+  const at = { user: row.user, chat: row.chat };
+  const read = readConfig(await portTexts(deps.files, at), deps.log, [ASSISTANT_TRY_FIRST_EVENTS, ...SETTINGS.filter((def) => def.key === "calls.refusalFallback")]);
+  const most = Number(read.value(ASSISTANT_TRY_FIRST_EVENTS));
+  const fallbackDef = SETTINGS.find((def) => def.key === "calls.refusalFallback");
+  const fallback = fallbackDef === undefined ? null : read.value(fallbackDef);
+  const run = deps.runs.record(row.user, row.turn);
+  const records = await deps.kept({ user: row.user, chat: row.chat, session: row.session, turn: row.turn }).catch(() => []);
+  const own = run?.traceRun === null || run === null ? records : records.filter((r) => r.run === run.traceRun);
+  const lead = own.find((r) => r.event.kind === "run_started")?.agent?.id;
+  const failed = own.findLast((r) => r.event.kind === "call_failed");
+  const kept = failed !== undefined && "kept" in failed.event && typeof failed.event.kept === "string" ? failed.event.kept : undefined;
+  const lastCall = own.findLast((r) => r.event.kind === "call_started" && r.agent?.id === lead);
+  const parts = lastCall !== undefined && lastCall.event.kind === "call_started" ? lastCall.event.parts ?? [] : [];
+  const connections = await deps.harness().models.list(row.user).then((list) => list.connections.map((c) => ({ name: c.name, id: c.id }))).catch(() => []);
+  const error = halt.error;
+  return {
+    turn: row.turn,
+    cause: halt.cause,
+    is: { [halt.cause]: true },
+    at: new Date(halt.at).toISOString(),
+    ...error === undefined ? {} : {
+      error: {
+        code: error.code,
+        ...error.detail !== undefined ? { detail: error.detail } : {},
+        ...error.broke !== undefined ? { failure: error.broke.failure, tries: error.broke.tries, ...error.broke.category !== undefined ? { category: error.broke.category } : {}, ...error.broke.connection !== undefined ? { connection: error.broke.connection } : {} } : {}
+      },
+      ...error.broke?.failure === "refused" ? { refused: true } : {}
+    },
+    ...halt.limit !== undefined ? { limit: { limit: halt.limit.limit, per: halt.limit.per, max: halt.limit.max, value: halt.limit.value } } : {},
+    work: { calls: halt.calls, minutes: Math.round(halt.ms / 60000), tokensIn: halt.usage.input, tokensOut: halt.usage.output, shown: halt.shown.length },
+    lead: { definition: halt.lead.definition, connection: halt.lead.connection, model: halt.lead.model, ...halt.lead.effort !== undefined ? { effort: halt.lead.effort } : {} },
+    points: halt.points.map((p) => ({ call: p.call, at: new Date(p.at).toISOString(), tools: p.tools.join(", ") })),
+    ...halt.whole ? {} : { rebuilt: true },
+    ...kept !== undefined ? { kept } : {},
+    events: own.slice(-Math.max(0, most)).map((r) => ({ seq: r.seq, kind: r.event.kind, ...r.agent !== undefined ? { agent: r.agent.definition } : {}, facts: factsOf3(r) })),
+    window: parts.map((p) => ({ part: p.part, ...p.name !== undefined ? { name: p.name } : {}, tokens: p.tokens })),
+    connections,
+    ...typeof fallback === "string" && fallback.trim() !== "" ? { fallback } : {}
+  };
+}
+async function haltedView(deps, scope, found) {
+  const layout = await loadGuidance(deps.files, { user: scope.user, chat: scope.chat ?? "", session: NO_SESSION }).part(TURN_HALTED_PART);
+  if (layout?.format !== "template")
+    return null;
+  if (found === undefined)
+    return layout.render({ none: true }).text.trim();
+  return layout.render(await haltedFacts(deps, found.row, found.resumable)).text.trim();
+}
+var TURN_MEND_PART = "turn-mend", MEND_PURPOSE = "mend-turn", TURN_HALTED_PART = "turn-halted", TURN_HALTED_ITEM;
+var init_try_first = __esm(() => {
+  init_helpers();
+  init_guidance();
+  init_config_read();
+  init_settings14();
+  init_turns();
+  TURN_HALTED_ITEM = /^turn:halted\(([^)]+)\)$/;
 });
 
 // src/turn/world-overview.ts
@@ -174503,6 +174924,9 @@ async function turnView(r, ref) {
     case VIEWS.mapDrawn:
       return await drawnMap(r.deps, r.scope);
   }
+  const halted = TURN_HALTED_ITEM.exec(ref)?.[1];
+  if (halted !== undefined)
+    return await r.deps.haltedItem?.(r.scope, halted) ?? null;
   const scene = sceneOf4(ref);
   return scene === null ? undefined : sectionOf2(await r.world(scene.maps), "horizon");
 }
@@ -174755,6 +175179,7 @@ var init_events4 = __esm(() => {
   init_stage2();
   init_texts2();
   init_turns();
+  init_try_first();
   init_world_overview();
   VIEWS = { storyBrief: "story:brief", sceneDigest: "story:scene-digest", due: "world:due", ruleset: "ruleset", rulesetIndex: "ruleset:index", reply: "turn:reply(saved)", result: "turn:result", mapDrawn: DRAWN_MAP };
   SECTION_NONE = { horizon: "horizon_none", due: "due_none" };
@@ -175241,6 +175666,7 @@ var init_facts5 = __esm(() => {
     { name: "todo.open", counts: "Items the agent's todo list holds open." },
     { name: "reply.released", counts: "Whether this turn's reply has been released: 1 once it has, 0 until then." },
     { name: "reply.owed", counts: "Whether this run still owes the player a reply: 1 while the request asks for one and none has been released, 0 once one is, and for a run that asks for none." },
+    { name: "reply.parts", counts: "The parts of this turn's reply draft, by name in their order: how many the draft holds, 0 while it holds none." },
     { name: "prompt.notices", counts: "Notices this turn about the prompt's shape." },
     { name: "session.turns", counts: "Turns the open session holds, the one being played among them." },
     { name: "window.tokens", counts: "The tokens the agent's next request carries, by RPH's own estimate: its opening instructions, its tools and everything its window holds." },
@@ -175677,6 +176103,7 @@ class Run2 {
   #stops = new Map;
   #thisRun = new Set;
   #inCall = new Set;
+  #skillsGiven = new Map;
   #asked = new Map;
   #questions = 0;
   #reading;
@@ -175758,6 +176185,17 @@ ${rule.text.text}`;
     if (!this.#memory.session.fired.includes(key))
       this.#memory.session.fired.push(key);
   }
+  #gave(rule, agent) {
+    if (rule === undefined || rule.loaded === undefined || rule.loaded === "" || rule.skills.length === 0)
+      return;
+    const given = this.#skillsGiven.get(agent.id) ?? new Set;
+    for (const name of rule.skills)
+      given.add(name);
+    this.#skillsGiven.set(agent.id, given);
+  }
+  skillsGiven(agent) {
+    return [...this.#skillsGiven.get(agent.id) ?? []];
+  }
   async#read(agent, names, rules) {
     if (names.length === 0)
       return {};
@@ -175808,6 +176246,7 @@ ${rule.text.text}`;
       if (!this.#may(rule, agent))
         continue;
       this.#mark(rule, agent);
+      this.#gave(rule, agent);
       out.push({
         firing: { ...firedRule(rule), moment, ...test !== undefined && value !== undefined ? { fact: { name: test.name, value } } : {}, ...command !== undefined ? { matched: "yes" } : {} },
         text: withSkills(rule.text.render(factFields2(values, test)).text, rule.loaded)
@@ -175852,6 +176291,8 @@ ${rule.text.text}`;
         return "interval";
       return;
     });
+    for (const h of held)
+      this.#gave(this.#rules.find((rule) => rule.name === h.firing.rule), agent);
     return [...held.map((h) => ({ firing: h.firing, text: h.text, carried: true })), ...due];
   }
   stream(agent) {
@@ -175893,6 +176334,7 @@ ${rule.text.text}`;
           continue;
         this.#inCall.add(callKey);
         this.#mark(rule, agent);
+        this.#gave(rule, agent);
         const reminded = rule.when.interrupt && !stops;
         return {
           firing: { ...firedRule(rule), moment: "stream", watched: scope.watch, matched, ...reminded ? { reminded: "connection" } : {} },
@@ -175919,8 +176361,10 @@ ${rule.text.text}`;
   async toolCall(agent, call) {
     await this.#now();
     const matches = this.#toolMatches(agent, "arguments", call.tool, JSON.stringify(call.args) ?? "");
-    for (const { rule } of matches)
+    for (const { rule } of matches) {
       this.#mark(rule, agent);
+      this.#gave(rule, agent);
+    }
     const fired = [];
     for (const { rule, matched, hold } of matches) {
       const text = await this.#fill(rule, agent, { matched, tool: call.tool });
@@ -175932,8 +176376,10 @@ ${rule.text.text}`;
   async toolResult(agent, call, result) {
     await this.#now();
     const matches = this.#toolMatches(agent, "result", call.tool, resultText(result));
-    for (const { rule } of matches)
+    for (const { rule } of matches) {
       this.#mark(rule, agent);
+      this.#gave(rule, agent);
+    }
     const out = [];
     for (const { rule, matched } of matches) {
       const text = await this.#fill(rule, agent, { matched, tool: call.tool });
@@ -175977,8 +176423,10 @@ ${rule.text.text}`;
     this.#mark(rule, question.agent);
     const text = await this.#fill(rule, question.agent, {});
     const fired = { firing: { ...firedRule(rule), moment: "after-message", watched: question.watched, matched: "yes" }, text };
-    if (question.watched !== "reply")
+    if (question.watched !== "reply") {
+      this.#gave(rule, question.agent);
       return { fired, deliver: "now" };
+    }
     this.#memory.held.push({ agent: question.agent.definition, firing: fired.firing, text });
     return { fired, deliver: "briefing" };
   }
@@ -265139,7 +265587,7 @@ function silenceWatch(deps, ms, first, silent) {
     }
   };
 }
-function callFetch(fetch2, wire, alive, now) {
+function callFetch(fetch2, wire, alive, now, held = false) {
   const watched = async (input, init) => {
     let response;
     try {
@@ -265158,15 +265606,49 @@ function callFetch(fetch2, wire, alive, now) {
       wire.asked = asked;
     if (response.body === null)
       return response;
+    const pieces = held && response.ok ? [] : undefined;
+    if (pieces !== undefined)
+      wire.pieces = pieces;
     const body = response.body.pipeThrough(new TransformStream({
       transform(piece, out) {
         alive();
+        pieces?.push(piece);
         out.enqueue(piece);
       }
     }));
     return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
   };
   return Object.assign(watched, { preconnect: fetch2.preconnect });
+}
+function refusalCategory(pieces) {
+  const decoder = new TextDecoder;
+  let tail = "";
+  for (let i = pieces.length - 1;i >= 0; i -= 1) {
+    const piece = pieces[i];
+    if (piece !== undefined)
+      tail = decoder.decode(piece) + tail;
+    const at = tail.lastIndexOf(STOP_DETAILS);
+    if (at < 0) {
+      if (tail.includes(STOP_EVENT))
+        return;
+      continue;
+    }
+    const start = tail.lastIndexOf(`
+`, at);
+    if (start < 0 && i > 0)
+      continue;
+    const end = tail.indexOf(`
+`, at);
+    const line = tail.slice(start + 1, end < 0 ? undefined : end).replace(/^data:\s*/, "");
+    try {
+      const event = JSON.parse(line);
+      const details = isRecord3(event) && isRecord3(event.delta) ? event.delta.stop_details : undefined;
+      return isRecord3(details) && typeof details.category === "string" && details.category !== "" ? details.category : undefined;
+    } catch {
+      return;
+    }
+  }
+  return;
 }
 function emptyAnswer(model, stopReason, words, at) {
   return { role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason, errorMessage: words, timestamp: at };
@@ -265200,17 +265682,23 @@ async function makeCall(deps, shape, context, ask, terms, signal, out) {
   };
   const wire = {};
   let sending = false;
-  const factsOf = () => ({
-    ...wire.status !== undefined ? { status: wire.status } : {},
-    ...wire.unreached === true ? { unreached: true } : {},
-    ...quiet.signal.aborted ? { silent: true } : {},
-    ...!sending || wire.redirected === true ? { unmade: true } : {},
-    ...wire.asked !== undefined ? { asked: wire.asked } : {},
-    ...connection.retries !== undefined ? { retries: connection.retries } : {}
-  });
+  const factsOf = (ending) => {
+    const stop = ending?.rawStopReason;
+    const category = stop === "refusal" && wire.pieces !== undefined ? refusalCategory(wire.pieces) : undefined;
+    return {
+      ...wire.status !== undefined ? { status: wire.status } : {},
+      ...wire.unreached === true ? { unreached: true } : {},
+      ...quiet.signal.aborted ? { silent: true } : {},
+      ...!sending || wire.redirected === true ? { unmade: true } : {},
+      ...wire.asked !== undefined ? { asked: wire.asked } : {},
+      ...connection.retries !== undefined ? { retries: connection.retries } : {},
+      ...stop !== undefined ? { stop } : {},
+      ...category !== undefined ? { category } : {}
+    };
+  };
   const report = (ending) => {
     if (ending.stopReason === "error")
-      ask.heard?.({ kind: "call_facts", facts: factsOf() });
+      ask.heard?.({ kind: "call_facts", facts: factsOf(ending) });
   };
   try {
     if (signal?.aborted === true)
@@ -265279,7 +265767,7 @@ async function makeCall(deps, shape, context, ask, terms, signal, out) {
     const options = {
       ...ask.carried,
       signal: ended,
-      ...model.api === "google-generative-ai" ? {} : { fetch: callFetch(deps.fetch, wire, watching.alive, deps.now) },
+      ...model.api === "google-generative-ai" ? {} : { fetch: callFetch(deps.fetch, wire, watching.alive, deps.now, model.api === "anthropic-messages") },
       ...budget,
       ...reasoning !== undefined ? { reasoning } : {},
       ...typeof temperature === "number" ? { temperature } : {},
@@ -265435,7 +265923,6 @@ async function makeCall(deps, shape, context, ask, terms, signal, out) {
       out.end(toolsAsText ? withWrittenCalls(result, context.messages, deps.id) : result);
       return;
     };
-    const retries = ask.retries ?? connection.retries ?? settings.retries;
     const again = retryTermsOf(settings);
     sending = true;
     for (let tried = 0;; tried += 1) {
@@ -265443,6 +265930,7 @@ async function makeCall(deps, shape, context, ask, terms, signal, out) {
       delete wire.unreached;
       delete wire.asked;
       delete wire.redirected;
+      delete wire.pieces;
       const failed = await attempt();
       if (failed === undefined)
         return;
@@ -265461,8 +265949,8 @@ async function makeCall(deps, shape, context, ask, terms, signal, out) {
         tried -= 1;
         continue;
       }
-      const broke = failureOf(failureWords2(failed.errorMessage ?? ""), factsOf());
-      if (ended.aborted || !retried(again, broke, tried, retries)) {
+      const broke = failureOf(failureWords2(failed.errorMessage ?? ""), factsOf(failed));
+      if (ended.aborted || !retried(again, broke, tried, ask.retries ?? retriesOf(again, broke, connection.retries))) {
         const ending = await failure(failed);
         report(ending);
         return endWith(out, ending);
@@ -265482,6 +265970,7 @@ async function makeCall(deps, shape, context, ask, terms, signal, out) {
     endWith(out, ending);
   } finally {
     watch?.stop();
+    delete wire.pieces;
     unhook?.();
     hold?.settle(spent);
     if (!sending)
@@ -265553,7 +266042,7 @@ function streamFunction(deps, choiceOf) {
     return out;
   };
 }
-var NO_KEY = "none", MINUTE_MS = 60000, DEEPSEEK_HOST = "api.deepseek.com", LONGEST_TIMER = 2147483647, STOPPED;
+var NO_KEY = "none", MINUTE_MS = 60000, DEEPSEEK_HOST = "api.deepseek.com", LONGEST_TIMER = 2147483647, STOP_EVENT = '"message_delta"', STOP_DETAILS = '"stop_details"', STOPPED;
 var init_call = __esm(() => {
   init_dist3();
   init_simple_options();
@@ -265707,7 +266196,6 @@ async function embed(deps, texts, signal) {
     }
   };
   const vectors = [];
-  const retries = connection.retries ?? settings.retries;
   const terms = retryTermsOf(settings);
   const forever = new AbortController().signal;
   for (let from = 0;from < texts.length; from += set.batch) {
@@ -265728,7 +266216,7 @@ async function embed(deps, texts, signal) {
           break;
         }
         const failure = sent.again !== undefined ? failureOf(sent.failed, sent.again) : undefined;
-        if (failure === undefined || !retried(terms, failure, tried, retries))
+        if (failure === undefined || !retried(terms, failure, tried, retriesOf(terms, failure, connection.retries)))
           return failed(`The connection "${connection.name}" made no embeddings: ${sent.failed}`);
         if (!await pause(deps, retryWait(terms, tried, failure.asked), signal))
           return failed(STOPPED2);
@@ -268562,6 +269050,8 @@ function kindOf6(ref) {
     return { kind: "lore", id: ref.slice("lore:".length) };
   if (ref.startsWith("prompt:"))
     return { kind: "prompt" };
+  if (ref.startsWith("reply:") && ref.length > "reply:".length)
+    return { kind: "reply" };
   if (WINDOW.test(ref))
     return { kind: "window" };
   const inner = HISTORY3.exec(ref)?.[1]?.trim();
@@ -268693,6 +269183,8 @@ async function attach(deps, reader, wanted) {
           return { own: true, text: scope.chat === undefined ? undefined : await loreText(scope, kind.id) };
         case "prompt":
           return { own: true, text: await deps.slice?.(ref, reader) };
+        case "reply":
+          return { own: true, text: deps.draft?.(ref) };
         case "window": {
           const text = deps.window?.(ref);
           return text !== undefined ? { own: true, text } : { own: false };
@@ -269072,6 +269564,40 @@ async function worded2(tools, guidance) {
 }
 var init_registry = () => {};
 
+// node_modules/rp-harness/src/tools/base/deps.ts
+async function linesOf9(guidance, name) {
+  const part = await guidance.part(name);
+  const lines = part?.format === "lines" ? part : undefined;
+  return (line, fields) => lines?.line(line, fields);
+}
+function wordsOf12(guidance) {
+  return linesOf9(guidance, BASE_PART);
+}
+function noticesOf2(guidance) {
+  return linesOf9(guidance, NOTICES_PART2);
+}
+async function inChat(guidance, ctx, tool) {
+  const scope = ctx.scope;
+  if (scope.chat !== undefined)
+    return { scope };
+  return { answer: answer2((await noticesOf2(guidance))("no_chat", { tool }), true) };
+}
+function shown5(lines) {
+  return lines.filter((line) => line !== undefined && line !== "");
+}
+function linesAnswer(lines, between, error = false) {
+  const kept = shown5(lines);
+  return answer2(kept.length === 0 ? undefined : kept.join(between), error);
+}
+function heldLimit(named, most) {
+  return named === undefined ? undefined : Math.min(named, most);
+}
+function textsOf2(value) {
+  return Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
+}
+var BASE_PART = "base-tools", NOTICES_PART2 = "tool-notices";
+var init_deps = () => {};
+
 // node_modules/rp-harness/src/tools/reply.ts
 function writeReply(work, own) {
   return {
@@ -269079,11 +269605,27 @@ function writeReply(work, own) {
     family: REPLY_FAMILY,
     tier: "read",
     description: own?.description ?? "",
-    parameters: argumentsOf({ brief: { type: "string" }, live: { type: "boolean" } }, ["brief"], own),
+    parameters: argumentsOf({ brief: { type: "string" }, part: { type: "string" }, attach: { type: "array", items: { type: "string" } }, live: { type: "boolean" } }, ["brief"], own),
     sequential: true,
     run: (args, ctx) => {
       const given = fieldsOf7(args);
-      return work.write(text15(given, "brief") ?? "", given["live"] === true, ctx);
+      const part = text15(given, "part")?.trim();
+      return work.write({ brief: text15(given, "brief") ?? "", ...part !== undefined && part !== "" ? { part } : {}, attach: textsOf2(given["attach"]).map((name) => name.trim()).filter((name) => name !== ""), live: given["live"] === true }, ctx);
+    }
+  };
+}
+function replyEdit(work, own) {
+  return {
+    name: "reply_edit",
+    family: REPLY_FAMILY,
+    tier: "read",
+    description: own?.description ?? "",
+    parameters: argumentsOf({ part: { type: "string" }, old: { type: "string" }, new: { type: "string" }, all: { type: "boolean" }, text: { type: "string" } }, ["part"], own),
+    sequential: true,
+    run: (args, ctx) => {
+      const given = fieldsOf7(args);
+      const [old, now, whole] = [text15(given, "old"), text15(given, "new"), text15(given, "text")];
+      return work.edit({ part: (text15(given, "part") ?? "").trim(), ...old !== undefined ? { old } : {}, ...now !== undefined ? { new: now } : {}, ...whole !== undefined ? { text: whole } : {}, all: given["all"] === true }, ctx);
     }
   };
 }
@@ -269099,7 +269641,9 @@ function replyRelease(work, own) {
   };
 }
 var REPLY_FAMILY = "reply";
-var init_reply2 = () => {};
+var init_reply2 = __esm(() => {
+  init_deps();
+});
 
 // node_modules/rp-harness/src/tools/todo.ts
 class TodoLists {
@@ -269192,8 +269736,22 @@ async function connectionOf2(connections, scope, definition, log, settings) {
     label: name ?? "default"
   };
 }
+function refusalFallback(named, definition, connect, models) {
+  if (named === null || named === undefined || named.trim() === "")
+    return;
+  return async () => {
+    try {
+      const connection = await connect({ ...definition, model: named });
+      const model = await models.agentModel({ ...connection.choice, model: null });
+      return { model: model.model, streamFn: model.streamFn, connection: connection.label, thinkingLevel: model.thinkingLevel, ...model.asked !== undefined ? { effortSet: model.asked } : {} };
+    } catch (error) {
+      return { error: errorWords(error) };
+    }
+  };
+}
 var init_means = __esm(() => {
   init_attachments();
+  init_words4();
   init_tools7();
   init_settings();
 });
@@ -270416,9 +270974,12 @@ class AgentRunner {
   #fronts = new Set;
   #lastSent;
   #lastEnded;
+  #on;
+  #fellBack = false;
   constructor(options) {
     this.agent = options.agent;
     this.#o = options;
+    this.#on = { model: options.model, streamFn: options.streamFn, connection: options.connection, ...options.thinkingLevel !== undefined ? { thinkingLevel: options.thinkingLevel } : {}, ...options.effortSet !== undefined ? { effortSet: options.effortSet } : {} };
     this.#clock = options.trace.clock;
     this.#budget = this.#ownBudget();
     const atOnce = options.limits?.toolsAtOnce ?? options.terms.toolsAtOnce;
@@ -270471,7 +271032,8 @@ class AgentRunner {
     const answer = work[at];
     if (answer?.role !== "assistant")
       return;
-    return { options: this.#o, context: [...this.#context], work: work.slice(0, at + 1), calls: answer.content.flatMap((part) => part.type === "toolCall" ? [{ id: part.id, tool: part.name }] : []) };
+    const { thinkingLevel: _thinkingLevel, effortSet: _effortSet, ...made } = this.#o;
+    return { options: { ...made, ...this.#on }, context: [...this.#context], work: work.slice(0, at + 1), calls: answer.content.flatMap((part) => part.type === "toolCall" ? [{ id: part.id, tool: part.name }] : []) };
   }
   get idle() {
     return !this.#pi.state.isStreaming && this.#pi.state.pendingToolCalls.size === 0;
@@ -270536,21 +271098,22 @@ class AgentRunner {
       stopped: new AbortController,
       resent: 0,
       retried: 0,
+      before: 0,
       shownAt: 0,
       unmade: false,
       hooked: false
     };
     this.#stint = stint;
-    const effort = this.#pi.state.thinkingLevel;
-    const model = this.#pi.state.model;
+    const effort = this.#on.thinkingLevel ?? this.#pi.state.thinkingLevel;
+    const model = this.#on.model;
     const purpose = options.for ?? this.#o.purpose;
     this.#emit(stint, {
       kind: "agent_started",
       definition: this.agent.definition,
-      connection: this.#o.connection,
+      connection: this.#on.connection,
       model: model.id,
       effort,
-      ...this.#o.effortSet !== undefined ? { set: this.#o.effortSet } : {},
+      ...this.#on.effortSet !== undefined ? { set: this.#on.effortSet } : {},
       session: this.#o.session,
       given: options.given ?? [],
       ...this.#o.listSize !== undefined ? { tools: this.#o.listSize } : {},
@@ -270559,7 +271122,7 @@ class AgentRunner {
       ...purpose !== undefined ? { for: purpose } : {},
       ...options.sent !== undefined ? { sent: options.sent } : {},
       api: model.api,
-      ..."resume" in input ? { resumed: true } : {}
+      ..."resume" in input || options.resumed === true ? { resumed: true } : {}
     });
     const time = this.#o.limits?.time;
     if (time !== undefined) {
@@ -270700,9 +271263,9 @@ class AgentRunner {
       if (stint !== undefined && point !== undefined && stint.halt === undefined)
         await this.#atPoint(stint, point, undefined);
       await this.#o.stream?.fresh?.();
-      const settings = this.#o.settings?.({ agent: this.agent, call: this.#calls + 1, model: this.#o.model.id }) ?? {};
+      const settings = this.#o.settings?.({ agent: this.agent, call: this.#calls + 1, model: this.#on.model.id }) ?? {};
       this.#settings = settings;
-      return { context: { messages: this.#request(), tools: [...this.#tools.values()] }, model: settings.model ?? this.#o.model, thinkingLevel: settings.effort ?? this.#o.thinkingLevel ?? "off" };
+      return { context: { messages: this.#request(), tools: [...this.#tools.values()] }, model: settings.model ?? this.#on.model, thinkingLevel: settings.effort ?? this.#on.thinkingLevel ?? "off" };
     } catch (error) {
       if (stint !== undefined)
         stint.failure = error instanceof Error ? error.message : String(error);
@@ -270798,31 +271361,45 @@ class AgentRunner {
     stint.facts = undefined;
     if (terms === undefined || last?.stopReason !== "error" || isContextOverflow(last))
       return;
-    const failure = failureOf(last.errorMessage ?? "", facts);
-    const retries = facts.retries ?? terms.retries;
+    const words = last.errorMessage ?? "";
+    const failure = failureOf(words, last.rawStopReason !== undefined ? { ...facts, stop: last.rawStopReason } : facts);
+    const retries = retriesOf(terms, failure, facts.retries);
     const wait = retried(terms, failure, stint.retried, retries) ? retryWait(terms, stint.retried, failure.asked) : undefined;
     const tries = stint.retried + 1;
+    const refused = failure.kind === "refused" ? { words, ...failure.category !== undefined ? { category: failure.category } : {}, connection: this.#on.connection, model: last.model } : undefined;
+    const kept = refused !== undefined ? this.#o.keep?.(this.#calls, stint.callSent, this.#opening, [...this.#tools.keys()], refused) : undefined;
     this.#emit(stint, {
       kind: "call_failed",
       call: this.#calls,
       failure: failure.kind,
-      words: last.errorMessage ?? "",
+      words,
       at: this.#brokeAt(stint, last),
       ...failure.status !== undefined ? { status: failure.status } : {},
       tries,
       retries,
       retried: wait !== undefined,
       ...wait !== undefined ? { wait } : {},
-      ...failure.asked !== undefined ? { asked: failure.asked } : {}
+      ...failure.asked !== undefined ? { asked: failure.asked } : {},
+      ...failure.category !== undefined ? { category: failure.category } : {},
+      ...kept !== undefined ? { kept } : {}
     });
     if (wait === undefined) {
-      stint.broke = { failure: failure.kind, tries };
+      if (refused !== undefined && await this.#fallBack(stint, failure)) {
+        stint.before += tries;
+        stint.retried = 0;
+        this.#pi.state.messages = this.#pi.state.messages.slice(0, stint.callFrom);
+        return this.#again();
+      }
+      stint.broke = { failure: failure.kind, tries: stint.before + tries, ...failure.category !== undefined ? { category: failure.category } : {}, ...refused !== undefined ? { connection: refused.connection } : {} };
       return;
     }
     stint.retried = tries;
     this.#pi.state.messages = this.#pi.state.messages.slice(0, stint.callFrom);
     if (!await this.#pause(stint, wait))
       return;
+    return this.#again();
+  }
+  #again() {
     const shown = this.#o.channel?.tail() ?? "";
     const goOn = shown === "" ? "" : this.#o.texts.continueAfterBreak?.({ shown, ...this.#o.channel?.marks }) ?? "";
     if (goOn !== "") {
@@ -270830,6 +271407,28 @@ class AgentRunner {
       return () => this.#pi.prompt(message);
     }
     return this.#pi.state.messages.length === 0 ? () => this.#pi.prompt([]) : () => this.#pi.continue();
+  }
+  async#fallBack(stint, failure) {
+    const fallback = this.#o.fallback;
+    if (fallback === undefined || this.#fellBack)
+      return false;
+    this.#fellBack = true;
+    const from = { connection: this.#on.connection, model: (this.#settings.model ?? this.#on.model).id };
+    let found;
+    try {
+      found = await untilAborted(fallback(), stint.stopped.signal);
+    } catch (error) {
+      found = { error: error instanceof Error ? error.message : String(error) };
+    }
+    if (found === undefined || stint.halt !== undefined)
+      return false;
+    if ("error" in found) {
+      this.#emit(stint, { kind: "call_fallback", call: this.#calls, failure: failure.kind, from, error: found.error });
+      return false;
+    }
+    this.#on = found;
+    this.#emit(stint, { kind: "call_fallback", call: this.#calls, failure: failure.kind, from, to: { connection: found.connection, model: found.model.id } });
+    return true;
   }
   #brokeAt(stint, message) {
     if ((this.#o.channel?.shown.length ?? 0) > stint.shownAt)
@@ -270914,7 +271513,7 @@ ${this.#fixed}`;
     this.#emit(stint, {
       kind: "call_started",
       call: this.#calls,
-      connection: this.#o.connection,
+      connection: this.#on.connection,
       model: model.id,
       ...settings.sampling !== undefined ? { sampling: settings.sampling } : {},
       ...settings.maxTokens !== undefined ? { maxTokens: settings.maxTokens } : {},
@@ -270948,7 +271547,7 @@ ${this.#fixed}`;
         ...this.#o.terms.retry !== undefined ? { retries: 0 } : {},
         cache: { ...this.#o.cache?.(), working: () => this.#stint === stint && stint.halt === undefined, by: this.agent.id }
       };
-      source = Promise.resolve(this.#o.streamFn(model, context, layered));
+      source = Promise.resolve(this.#on.streamFn(model, context, layered));
     } catch (error) {
       source = Promise.reject(error);
     }
@@ -271061,6 +271660,7 @@ ${this.#fixed}`;
           if (message.stopReason !== "error") {
             stint.resent = 0;
             stint.retried = 0;
+            stint.before = 0;
           }
           if (message.stopReason === "error" || message.stopReason === "aborted")
             this.#o.channel?.cut();
@@ -271624,8 +272224,8 @@ ${this.#fixed}`;
     const usage = { ...emptyUsage(), calls: 1, input: input + cacheRead + cacheWrite, cacheRead, cacheWrite, output };
     this.#budget.count({ ...usage, calls: 0 });
     const tell = (record) => this.#o.trace.event(ref, stint.parent, record);
-    tell({ kind: "agent_started", definition: this.agent.definition, connection: this.#o.connection, model: event.model, session: this.#o.session, given: [], operation: "warm" });
-    tell({ kind: "call_started", call: this.#warms, connection: this.#o.connection, model: event.model, messages: 0, tools: this.#tools.size, sinceLast: event.after });
+    tell({ kind: "agent_started", definition: this.agent.definition, connection: this.#on.connection, model: event.model, session: this.#o.session, given: [], operation: "warm" });
+    tell({ kind: "call_started", call: this.#warms, connection: this.#on.connection, model: event.model, messages: 0, tools: this.#tools.size, sinceLast: event.after });
     tell({ kind: "call_ended", call: this.#warms, model: event.model, text: "", toolCalls: [], stop: event.error !== undefined ? "error" : "stop", usage, ms: event.ms, ...event.error !== undefined ? { error: event.error } : {} });
     tell({ kind: "agent_ended", status: event.error !== undefined ? "failed" : "done", usage });
   }
@@ -271872,6 +272472,12 @@ function sentMessages(messages, opening) {
 }
 function requestPath(turn, agent, call, kind = "call") {
   return `${turn}${TRANSCRIPTS}${agentFileName(agent)}.${kind}-${call}.json`;
+}
+function refusedPath(turn, agent, call, kind = "call") {
+  return `${turn}${TRANSCRIPTS}${agentFileName(agent)}.${kind === "save" ? "save-refused" : "refused"}-${call}.json`;
+}
+function refusedForm(messages, refused) {
+  return JSON.stringify({ refused, messages });
 }
 function hashOf7(messages) {
   return createHash19("sha256").update(JSON.stringify(messages.map(({ role, text, block }) => ({ role, text, ...block !== undefined ? { block } : {} })))).digest("hex");
@@ -272423,40 +273029,6 @@ var init_compact = __esm(() => {
   init_carry3();
 });
 
-// node_modules/rp-harness/src/tools/base/deps.ts
-async function linesOf9(guidance, name) {
-  const part = await guidance.part(name);
-  const lines = part?.format === "lines" ? part : undefined;
-  return (line, fields) => lines?.line(line, fields);
-}
-function wordsOf12(guidance) {
-  return linesOf9(guidance, BASE_PART);
-}
-function noticesOf2(guidance) {
-  return linesOf9(guidance, NOTICES_PART2);
-}
-async function inChat(guidance, ctx, tool) {
-  const scope = ctx.scope;
-  if (scope.chat !== undefined)
-    return { scope };
-  return { answer: answer2((await noticesOf2(guidance))("no_chat", { tool }), true) };
-}
-function shown5(lines) {
-  return lines.filter((line) => line !== undefined && line !== "");
-}
-function linesAnswer(lines, between, error = false) {
-  const kept = shown5(lines);
-  return answer2(kept.length === 0 ? undefined : kept.join(between), error);
-}
-function heldLimit(named, most) {
-  return named === undefined ? undefined : Math.min(named, most);
-}
-function textsOf2(value) {
-  return Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
-}
-var BASE_PART = "base-tools", NOTICES_PART2 = "tool-notices";
-var init_deps = () => {};
-
 // node_modules/rp-harness/src/tools/base/other.ts
 async function skillsIndex(guidance, canLoad, standing) {
   const skills = await guidance.skills();
@@ -272479,8 +273051,12 @@ function skillLoad(deps) {
       const [words, skill, definition] = await Promise.all([wordsOf12(deps.guidance), name === "" ? undefined : deps.guidance.skill(name), deps.guidance.definition(ctx.agent.definition)]);
       if (skill === undefined)
         return answer2(words("no_skill", { name }), true);
-      if (skillStanding(skill.name, definition?.skills, deps.skills(ctx.agent.definition)).mode === "off")
+      const mode = skillStanding(skill.name, definition?.skills, deps.skills(ctx.agent.definition)).mode;
+      if (mode === "off")
         return answer2((await noticesOf2(deps.guidance))("skill_off", { name: skill.name }), true);
+      const before = mode === "always" && (await deps.guidance.part(SKILLS_PART))?.format === "template" || deps.skillsGiven?.(ctx.agent).includes(skill.name) === true;
+      if (before)
+        return answer2((await noticesOf2(deps.guidance))("skill_before", { name: skill.name }));
       return answer2(skill.body);
     }
   };
@@ -273095,15 +273671,25 @@ class Window {
   #last;
   #inner;
   #handedAfter;
+  #aliases = new Map;
+  #named = new Map;
   constructor(deps, homes, things, kept) {
     this.#d = deps;
-    for (const placed of homes)
-      this.#homes.push({ placed: placed.message, current: placed.message, part: placed.part, ...placed.name !== undefined ? { partName: placed.name } : {}, things: [] });
+    this.#placeAll(homes, things, 0, false);
+    if (kept !== undefined)
+      this.#restore(kept);
+  }
+  place(homes, things) {
+    this.#placeAll(homes, things, this.#last?.call ?? 0, true);
+  }
+  #placeAll(homes, things, since, later) {
+    const added = homes.map((placed) => ({ placed: placed.message, current: placed.message, part: placed.part, ...placed.name !== undefined ? { partName: placed.name } : {}, things: [], ...later ? { later: true } : {} }));
+    this.#homes.push(...added);
     for (const declared of things) {
       if (this.#things.has(declared.name))
         continue;
       const places = declared.places.flatMap((place) => {
-        const home = this.#homes.find((candidate) => candidate.placed === place.message);
+        const home = added.find((candidate) => candidate.placed === place.message);
         return home === undefined || place.ranges.length === 0 ? [] : [{ home, ranges: place.ranges }];
       });
       if (places.length === 0)
@@ -273111,20 +273697,33 @@ class Window {
       const text = places.flatMap((place) => place.ranges.map(([start, end]) => textOf10(place.home.placed).slice(start, end))).join(`
 
 `);
-      const thing = { name: declared.name, kind: declared.kind, what: declared.what ?? {}, since: 0, text, tokens: tokensOf(text, deps.ratio), state: "carried", places, ...declared.piece !== undefined ? { piece: declared.piece } : {} };
+      const thing = { name: declared.name, kind: declared.kind, what: declared.what ?? {}, since, text, tokens: tokensOf(text, this.#d.ratio), state: "carried", places, ...declared.piece !== undefined ? { piece: declared.piece } : {} };
       this.#things.set(thing.name, thing);
       for (const place of places)
         place.home.things.push(thing);
     }
-    for (const home of this.#homes) {
+    for (const home of added) {
       home.things.forEach((thing, index) => {
         const own = this.#rangesIn(thing, home);
         const same = (start, end) => own.every(([s, e]) => s === start && e === end);
         thing.outer ??= home.things.find((other, at) => other !== thing && this.#rangesIn(other, home).some(([start, end]) => own.every(([s, e]) => start <= s && e <= end) && (at < index || !same(start, end))));
       });
     }
-    if (kept !== undefined)
-      this.#restore(kept);
+  }
+  name(alias, target, what, earlier) {
+    const before = this.#aliases.get(alias);
+    if (before !== undefined && before !== target)
+      this.#named.set(before, { what: () => earlier });
+    this.#aliases.set(alias, target);
+    this.#named.set(target, { alias, what });
+  }
+  #resolve(name) {
+    const trimmed = name.trim();
+    return this.#aliases.get(trimmed) ?? trimmed;
+  }
+  #whatOf(thing) {
+    const named = this.#named.get(thing.name);
+    return named === undefined ? thing.what : { ...thing.what, ...named.what() };
   }
   #rangesIn(thing, home) {
     return (thing.places ?? []).filter((place) => place.home === home).flatMap((place) => place.ranges);
@@ -273132,7 +273731,7 @@ class Window {
   #ownFrom(work) {
     let from = 0;
     for (const home of this.#homes) {
-      if (home.made !== undefined)
+      if (home.made !== undefined || home.later === true)
         continue;
       const at = work.indexOf(home.current);
       if (at >= from)
@@ -273266,9 +273865,9 @@ class Window {
     for (const thing of this.#things.values()) {
       const inside = within.get(thing) ?? this.#letGoAround(thing);
       rows.push({
-        name: thing.name,
+        name: this.#named.get(thing.name)?.alias ?? thing.name,
         kind: thing.kind,
-        what: thing.what,
+        what: this.#whatOf(thing),
         tokens: thing.tokens,
         age: Math.max(0, calls - thing.since),
         state: inside !== undefined ? "inside" : thing.state,
@@ -273296,7 +273895,7 @@ class Window {
     return within;
   }
   text(name) {
-    const thing = this.#things.get(name.trim());
+    const thing = this.#things.get(this.#resolve(name));
     if (thing !== undefined)
       return thing.text;
     const stretch = stretchOf(name);
@@ -273307,12 +273906,12 @@ class Window {
     return span === undefined || span === "reversed" ? undefined : stretchText(work.slice(span[0], span[1]));
   }
   carried(name) {
-    const thing = this.#things.get(name);
+    const thing = this.#things.get(this.#resolve(name));
     const home = thing?.places?.[0]?.home;
     return thing?.state === "carried" && home !== undefined && home.made === undefined && home.current === home.placed ? home.current : undefined;
   }
   keeps(name) {
-    const thing = this.#things.get(name.trim());
+    const thing = this.#things.get(this.#resolve(name));
     if (thing === undefined) {
       const slices = [...this.#things.values()].filter((other) => other.kind === "prompt");
       return name.trim().startsWith("lore:") && slices.length > 0 && slices.every((slice) => this.keeps(slice.name) === false) ? false : undefined;
@@ -273405,8 +274004,9 @@ class Window {
         return done;
       };
       for (const { name: written, note } of asked.letGo) {
-        const name = written.trim();
-        const refused = (why, within) => void changes.push({ op: "let_go", name, ok: false, why, ...within !== undefined ? { within } : {} });
+        const shown = written.trim();
+        const name = this.#resolve(shown);
+        const refused = (why, within) => void changes.push({ op: "let_go", name: shown, ok: false, why, ...within !== undefined ? { within } : {} });
         if (pending.has(name)) {
           refused("twice");
           continue;
@@ -273444,11 +274044,12 @@ class Window {
           refused("unknown");
           continue;
         }
-        changes.push({ op: "let_go", name, ok: true, tokens: done.spared + lineTokens(letGo, note), spared: done.spared, ...note !== undefined ? { note: true } : {} });
+        changes.push({ op: "let_go", name: shown, ok: true, tokens: done.spared + lineTokens(letGo, note), spared: done.spared, ...note !== undefined ? { note: true } : {} });
       }
       for (const written of asked.bringBack) {
-        const name = written.trim();
-        const refused = (why, within) => void changes.push({ op: "bring_back", name, ok: false, why, ...within !== undefined ? { within } : {} });
+        const shown = written.trim();
+        const name = this.#resolve(shown);
+        const refused = (why, within) => void changes.push({ op: "bring_back", name: shown, ok: false, why, ...within !== undefined ? { within } : {} });
         const thing = this.#things.get(name);
         if (pending.has(name)) {
           refused("twice");
@@ -273476,13 +274077,13 @@ class Window {
           refused("unknown");
           continue;
         }
-        changes.push({ op: "bring_back", name, ok: true, tokens: after ? tokens : line - done.spared, spared: done.spared, ...after ? { after: true } : {}, ...still.length > 0 ? { still } : {} });
+        changes.push({ op: "bring_back", name: shown, ok: true, tokens: after ? tokens : line - done.spared, spared: done.spared, ...after ? { after: true } : {}, ...still.length > 0 ? { still } : {} });
       }
       if (asked.handoff !== undefined) {
         const keep = [...new Set(asked.handoff.keep.map((name) => name.trim()))];
         const known = keep.filter((name) => this.text(name) !== undefined);
         handoff = { keep: known, unknown: keep.filter((name) => !known.includes(name)) };
-        tried({ op: "handoff", note: asked.handoff.note, keep: known, after: callId });
+        tried({ op: "handoff", note: asked.handoff.note, keep: known.map((name) => this.#resolve(name)), after: callId });
       }
     } finally {
       restore();
@@ -273590,7 +274191,7 @@ class Window {
     return { text, at };
   }
   #line(words, thing, note) {
-    const fields = { name: thing.name, tokens: thing.tokens, ...thing.what, [thing.kind]: true, ...note !== undefined ? { note } : {} };
+    const fields = { name: this.#named.get(thing.name)?.alias ?? thing.name, tokens: thing.tokens, ...this.#whatOf(thing), [thing.kind]: true, ...note !== undefined ? { note } : {} };
     return words.line(note !== undefined ? "note_line" : "line", fields) ?? "";
   }
   #put(change, scene, words, calls) {
@@ -274264,7 +274865,8 @@ class Team {
       return { ...one, outcome, result };
     })).finally(back));
     const answered = await this.#receipts(ended, ctx, folder, loaded, alone);
-    d.batches?.settled(ctx.callId);
+    if (!ctx.signal.aborted)
+      d.batches?.settled(ctx.callId);
     return answered;
   }
   async reader(question, sources, ctx) {
@@ -274371,9 +274973,9 @@ class Team {
       }
     };
   }
-  async first(call, by, parent, session, loop) {
+  async first(call, by, parent, session, loop, on) {
     const hands = by === undefined ? undefined : await this.#hands(by);
-    const made = await this.#make(call, { ...by !== undefined ? { agent: by.id } : {}, ...parent !== undefined ? { parent } : {}, session, operation: "job", purpose: call.for ?? call.agent, ...hands !== undefined ? { hands } : {}, ...loop !== undefined ? { loop } : {} }, await this.#load());
+    const made = await this.#make(call, { ...by !== undefined ? { agent: by.id } : {}, ...parent !== undefined ? { parent } : {}, session, operation: "job", purpose: call.for ?? call.agent, ...hands !== undefined ? { hands } : {}, ...loop !== undefined ? { loop } : {}, ...on !== undefined ? { on } : {} }, await this.#load());
     if (!("runner" in made))
       return made;
     this.#d.gauge?.(made.ref, made.limits);
@@ -274393,10 +274995,11 @@ class Team {
     const definition = await d.guidance.definition(call.agent);
     if (definition === undefined)
       return answer2(loaded.words("no_agent", { agent: call.agent }), true);
-    const connection = await d.connection(definition);
+    const on = origin.on;
+    const connection = await d.connection(on?.connection !== undefined ? { ...definition, model: on.connection } : definition);
     let model;
     try {
-      model = await d.models.agentModel(connection.choice);
+      model = await d.models.agentModel({ ...connection.choice, ...on?.model !== undefined ? { model: on.model } : {}, ...on?.effort !== undefined ? { effort: on.effort } : {} });
     } catch (error) {
       d.env.log.warn("A sub-agent has no model to run on.", { agent: definition.name, error: error instanceof Error ? error.message : String(error) });
       return answer2(loaded.words("no_model", { agent: definition.name, definition: definition.name }), true);
@@ -274418,7 +275021,7 @@ class Team {
     const wanted = await this.#wanted(definition, call);
     const slice = d.slice?.bind(d);
     const callers = origin.agent === undefined ? undefined : d.windows?.of({ id: origin.agent });
-    const given = await attach({ env: d.env, scope: d.trace.scope, lines: own.lines, most: d.perCall(), moment: momentOf2(call), ...slice !== undefined ? { slice } : {}, ...callers !== undefined ? { window: (name) => callers.text(name) } : {}, ...origin.hands !== undefined ? { hands: origin.hands } : {} }, ref, wanted.list);
+    const given = await attach({ env: d.env, scope: d.trace.scope, lines: own.lines, most: d.perCall(), moment: momentOf2(call), ...slice !== undefined ? { slice } : {}, ...this.#draft(), ...callers !== undefined ? { window: (name) => callers.text(name) } : {}, ...origin.hands !== undefined ? { hands: origin.hands } : {} }, ref, wanted.list);
     const sources = (call.sources ?? []).map(({ name, text }) => ({ name, text }));
     const attachments = [...given.blocks.map((block) => ({ name: block.name, text: block.text })), ...sources];
     const found = [...attachments];
@@ -274426,6 +275029,7 @@ class Team {
     const brief = frame?.render({ ...fields, ...ref.job !== undefined ? { job: true } : {}, task: call.brief, attachments, ...briefFields(call) }).text ?? joined5([call.shared ?? "", call.brief, ...attachments.map((block) => block.text)]);
     const rules = d.rules();
     const keep = d.keep?.(ref);
+    const fallback = d.fallback?.(definition);
     const questions = d.questions?.();
     const session = origin.session ?? d.ids();
     const briefMessage = placed2(userMessage(joined5([brief]), d.trace.clock.now()), "brief");
@@ -274453,6 +275057,7 @@ class Team {
       ...questions !== undefined ? { questions } : {},
       gate: d.gate(ref, origin.parent, tools),
       ...keep !== undefined ? { keep } : {},
+      ...fallback !== undefined ? { fallback } : {},
       ...d.atRunEnd !== undefined ? { atRunEnd: () => d.atRunEnd?.(ref, origin.parent) ?? Promise.resolve(undefined) } : {},
       changed: async () => {
         const now = loadGuidance2(d.env.files, d.trace.scope);
@@ -274548,7 +275153,7 @@ class Team {
     const slice = d.slice?.bind(d);
     const callers = d.windows?.of({ id: ctx.agent.id });
     const hands = await this.#hands(ctx.agent);
-    const given = await attach({ env: d.env, scope: d.trace.scope, lines: loaded.lines, most: d.perCall(), moment: momentOf2(start), ...slice !== undefined ? { slice } : {}, ...callers !== undefined ? { window: (name) => callers.text(name) } : {}, ...hands !== undefined ? { hands } : {} }, ref, wanted);
+    const given = await attach({ env: d.env, scope: d.trace.scope, lines: loaded.lines, most: d.perCall(), moment: momentOf2(start), ...slice !== undefined ? { slice } : {}, ...this.#draft(), ...callers !== undefined ? { window: (name) => callers.text(name) } : {}, ...hands !== undefined ? { hands } : {} }, ref, wanted);
     const attachments = given.blocks.map((block) => ({ name: block.name, text: block.text }));
     const found = [...attachments];
     const brief = loaded.brief?.render({ ...fields, fork: true, task: start.brief, attachments, ...briefFields(start) }).text ?? joined5([start.shared ?? "", start.brief, ...given.blocks.map((block) => block.text)]);
@@ -274688,7 +275293,7 @@ class Team {
     const slice = d.slice?.bind(d);
     const hands = await this.#hands(ctx.agent);
     const callers = d.windows?.of({ id: ctx.agent.id });
-    const given = await attach({ env: d.env, scope: d.trace.scope, lines: loaded.lines, most: d.perCall(), moment: { ...momentOf2(call), preview: true }, ...slice !== undefined ? { slice } : {}, ...callers !== undefined ? { window: (name) => callers.text(name) } : {}, ...hands !== undefined ? { hands } : {} }, ref, wanted.list);
+    const given = await attach({ env: d.env, scope: d.trace.scope, lines: loaded.lines, most: d.perCall(), moment: { ...momentOf2(call), preview: true }, ...slice !== undefined ? { slice } : {}, ...this.#draft(), ...callers !== undefined ? { window: (name) => callers.text(name) } : {}, ...hands !== undefined ? { hands } : {} }, ref, wanted.list);
     const ratio = d.terms(definition.name).charsPerToken;
     const seen = new Set;
     const items = wanted.list.flatMap((item) => {
@@ -274774,7 +275379,7 @@ class Team {
       member.messages -= 1;
       return said8("");
     }
-    const work = this.#begin(member, { message: joined5([again.text, call.message]) }, { parent, sent: again.sent, ...member.for !== undefined ? { for: member.for } : {} }, signal, free);
+    const work = this.#begin(member, { message: joined5([member.before?.() ?? "", again.text, call.message]) }, { parent, sent: again.sent, ...member.for !== undefined ? { for: member.for } : {} }, signal, free);
     if (call.consent !== undefined)
       await this.#consent(member, call.consent, ctx);
     return this.#end(member, work, signal, again.reports, loaded);
@@ -274798,7 +275403,7 @@ class Team {
     const slice = d.slice?.bind(d);
     const asked = names.map((ref) => ({ ref, from: member.again.has(ref) ? "again" : "definition" }));
     const moment = { task: member.task, message: call.message, ...member.for !== undefined ? { purpose: member.for } : {} };
-    const given = await attach({ env: d.env, scope: d.trace.scope, lines: own.lines, most: d.perCall(), moment, ...slice !== undefined ? { slice } : {} }, member.ref, asked);
+    const given = await attach({ env: d.env, scope: d.trace.scope, lines: own.lines, most: d.perCall(), moment, ...slice !== undefined ? { slice } : {}, ...this.#draft() }, member.ref, asked);
     const before = member.again;
     const handed = given.blocks.filter((block) => before.get(block.name) !== block.text).map((block) => ({ name: block.name, text: block.text, had: before.get(block.name) !== undefined }));
     member.again = new Map(names.map((name) => [name, given.blocks.find((block) => block.name === name)?.text ?? before.get(name)]));
@@ -274821,6 +275426,14 @@ class Team {
   }
   definitionOf(id) {
     return this.#definitions.get(id);
+  }
+  gone(id) {
+    return this.#members.get(id)?.over === true;
+  }
+  parented(id, parent) {
+    const member = this.#members.get(id);
+    if (member !== undefined)
+      member.parent = parent;
   }
   async over() {
     while (this.#going.size > 0)
@@ -274862,6 +275475,10 @@ class Team {
       return answer2(words("not_dropped", fieldsOf9(member.ref)), true);
     }
     return answer2(words("dropped", fieldsOf9(member.ref)));
+  }
+  #draft() {
+    const draft = this.#d.draft;
+    return draft === undefined ? {} : { draft: (name) => draft.call(this.#d, name) };
   }
   #load(definition) {
     const key = definition ?? "";
@@ -274920,7 +275537,7 @@ class Team {
       begun.untrack();
       signal.removeEventListener("abort", begun.stop);
     }
-    member.ended?.(outcome);
+    member.ended?.(outcome, member.parent);
     if (member.ending)
       this.#finish(member);
     if (outcome.status === "asked")
@@ -274929,14 +275546,14 @@ class Team {
       this.#d.env.log.warn("A sub-agent's work failed.", { agent: member.ref.id, failure: outcome.failure ?? "harness", error: outcome.error ?? "" });
     return outcome;
   }
-  async enlist(ref, runner, parent, ctx, ended) {
+  async enlist(ref, runner, parent, ctx, writer) {
     const level = (this.#members.get(ctx.agent.id)?.level ?? 0) + 1;
     const { depth, agents } = this.#d.settings();
     const per = this.#d.job !== undefined ? "job" : "turn";
     const hit = level > depth ? { limit: "depth", per, max: depth, value: level } : agents !== undefined && this.#started >= agents ? { limit: "agents", per, max: agents, value: this.#started } : undefined;
     if (hit === undefined) {
       this.#started += 1;
-      this.#members.set(ref.id, { ref, runner, level, parent, messages: 0, waiting: false, kept: false, ending: false, over: false, away: 0, owed: false, task: "", again: new Map, found: [], ...ended !== undefined ? { ended } : {} });
+      this.#members.set(ref.id, { ref, runner, level, parent, messages: 0, waiting: false, kept: false, ending: false, over: false, away: 0, owed: false, task: "", again: new Map, found: [], ...writer !== undefined ? { session: writer.session, ended: writer.ended, before: writer.before } : {} });
       return;
     }
     const { words } = await this.#load();
@@ -275506,6 +276123,10 @@ function isEntry(v) {
       const usage = v["usage"];
       return str32(v["turn"]) && isMapping2(usage) && USAGE_FIELDS.every((field) => typeof usage[field] === "number") && (v["rounds"] === undefined || typeof v["rounds"] === "number") && typeof v["ms"] === "number";
     }
+    case "halted": {
+      const lead = v["lead"];
+      return str32(v["turn"]) && (v["cause"] === "failed" || v["cause"] === "stopped" || v["cause"] === "limit") && str32(v["shown"]) && str32(v["from"]) && typeof v["whole"] === "boolean" && isMapping2(lead) && str32(lead["definition"]) && str32(lead["connection"]) && str32(lead["model"]) && optional2(v["error"], isMapping2) && optional2(v["limit"], isMapping2);
+    }
     default:
       return false;
   }
@@ -275550,6 +276171,8 @@ class SessionLog {
   #asked;
   #openings = new Map;
   #spent = new Map;
+  #worked = new Map;
+  #newest;
   #reopened = new Map;
   #undone = new Map;
   #opensWith;
@@ -275563,6 +276186,7 @@ class SessionLog {
     this.#places.set(entry.id, this.entries.length);
     this.entries.push(entry);
     this.#byId.set(entry.id, entry);
+    this.#work(entry);
     switch (entry.type) {
       case "opened":
         this.#opened ??= entry;
@@ -275617,6 +276241,8 @@ class SessionLog {
       case "spent":
         this.#spent.set(entry.turn, entry);
         return;
+      case "halted":
+        return;
       case "reopened":
         if (!this.#reopened.has(entry.closing))
           this.#reopened.set(entry.closing, entry);
@@ -275662,6 +276288,19 @@ class SessionLog {
   }
   spent(turn) {
     return this.#spent.get(turn);
+  }
+  get newestRun() {
+    const newest = this.#newest;
+    return newest !== undefined && "turn" in newest ? newest.turn : undefined;
+  }
+  lastWorked(turn) {
+    return this.#worked.get(turn);
+  }
+  #work(entry) {
+    if (!Object.hasOwn(WORKED, entry.type) || !("turn" in entry) || entry.turn === undefined)
+      return;
+    this.#worked.set(entry.turn, entry);
+    this.#newest = entry;
   }
   reopened(id) {
     return this.#reopened.get(id);
@@ -275736,9 +276375,10 @@ class SessionLog {
     return turn === undefined ? entry.id : this.#tips.get(turn) ?? entry.id;
   }
 }
-var USAGE_FIELDS, KINDS8;
+var WORKED, USAGE_FIELDS, KINDS8;
 var init_file = __esm(() => {
   init_header();
+  WORKED = { turn: true, intent: true, message: true, call: true, result: true, compacted: true, spent: true, halted: true };
   USAGE_FIELDS = ["calls", "input", "output", "cacheRead", "cacheWrite"];
   KINDS8 = { new: true, swipe: true, regenerate: true, continue: true, impersonate: true };
 });
@@ -276289,25 +276929,35 @@ class AgentRuns {
   }
   keep(agent, kind = "call") {
     const d = this.#d;
-    const which = d.settings().requests;
+    const { requests: which, keepRefused } = d.settings();
     const turn = d.places.turn;
-    if (which === "none" || turn === undefined)
+    if (which === "none" && !keepRefused || turn === undefined)
       return;
     const { env } = d;
-    return (call, messages, opening, declared) => {
-      if (which === "first" && call !== 1)
-        return;
-      const path = requestPath(turn, agent, call, kind);
-      const sent = sentMessages(messages, opening);
-      const kept = (async () => {
-        const own = new Set(d.tools().flatMap((tool) => tool.from === "rph" ? [tool.name] : []));
-        const [sources, tools] = await Promise.all([d.sources?.() ?? [], Promise.all(declared.map(async (name) => ({ name, ...own.has(name) ? await describedBy(d.guidance, name) : {} })))]);
-        return env.files.write(d.scope, path, { op: "write", text: pointerForm(sent, sources, tools) }, "harness");
-      })();
+    const write = (call, path, text) => {
+      const kept = (async () => env.files.write(d.scope, path, { op: "write", text: await text() }, "harness"))();
       d.tell(kept.then((done) => {
         if (done.status !== "written")
           env.log.warn("What a model call was sent could not be kept.", { agent: agent.id, call, path, status: done.status });
       }, (error) => env.log.warn("What a model call was sent could not be kept.", { agent: agent.id, call, path, error: error instanceof Error ? error.message : String(error) })));
+    };
+    return (call, messages, opening, declared, refused) => {
+      if (refused !== undefined) {
+        if (!keepRefused)
+          return;
+        const path = refusedPath(turn, agent, call, kind);
+        write(call, path, () => refusedForm(messages, refused));
+        return path;
+      }
+      if (which === "none" || which === "first" && call !== 1)
+        return;
+      const path = requestPath(turn, agent, call, kind);
+      const sent = sentMessages(messages, opening);
+      write(call, path, async () => {
+        const own = new Set(d.tools().flatMap((tool) => tool.from === "rph" ? [tool.name] : []));
+        const [sources, tools] = await Promise.all([d.sources?.() ?? [], Promise.all(declared.map(async (name) => ({ name, ...own.has(name) ? await describedBy(d.guidance, name) : {} })))]);
+        return pointerForm(sent, sources, tools);
+      });
       return path;
     };
   }
@@ -277157,6 +277807,7 @@ function ownTools(d) {
     fileWrite(fileDeps),
     todo({ lists: d.todos, words: d.words, text: texts.get("todo"), changed: d.todoChanged }),
     writeReply(d.reply, texts.get("write_reply")),
+    replyEdit(d.reply, texts.get("reply_edit")),
     replyRelease(d.reply, texts.get("reply_release")),
     delegate(d.team, texts.get("delegate")),
     task(d.team, texts.get("task")),
@@ -277165,7 +277816,7 @@ function ownTools(d) {
     agentDrop(d.team, texts.get("agent_drop")),
     jobStart(d.jobs, texts.get(JOB_START), settings.jobs.perRun, d.team),
     ...jobTools(d.jobs, texts, settings.perCall),
-    ...baseTools({ env, guidance, texts, skills: (definition) => settings.agents[definition]?.skills, ids: () => d.ids(), gapHits: settings.gapHits, perCall: settings.perCall, sizes, ...env.web !== undefined ? { web: env.web } : {}, ...d.keepLore !== undefined ? { keepLore: d.keepLore } : {}, ...d.keptSessions !== undefined ? { keptSessions: d.keptSessions } : {} }),
+    ...baseTools({ env, guidance, texts, skills: (definition) => settings.agents[definition]?.skills, ids: () => d.ids(), gapHits: settings.gapHits, perCall: settings.perCall, sizes, ...env.web !== undefined ? { web: env.web } : {}, ...d.keepLore !== undefined ? { keepLore: d.keepLore } : {}, ...d.keptSessions !== undefined ? { keptSessions: d.keptSessions } : {}, ...d.skillsGiven !== undefined ? { skillsGiven: d.skillsGiven } : {} }),
     promptTool({ prompt: () => d.prompt(), guidance, texts, env, reading }),
     promptMapWrite({ prompt: () => d.prompt(), guidance, texts, env, reading, signatureHead: settings.signatureHead, ...d.sceneMap !== undefined ? { sceneMap: d.sceneMap } : {} }),
     ...searchTools({
@@ -277208,7 +277859,7 @@ function listedTools(env, guidance, texts, settings, jobs) {
     written: async () => {
       return;
     },
-    reply: { write: never, release: never },
+    reply: { write: never, edit: never, release: never },
     team: { delegate: never, task: never, preview: never, ask: never, message: never, drop: never },
     jobs,
     ids: never,
@@ -277228,7 +277879,7 @@ var init_own2 = __esm(() => {
   init_base2();
   init_search4();
   init_window4();
-  OWN_TOOLS = ["file_read", "file_find", "file_write", "todo", "write_reply", "reply_release", ...AGENT_TOOLS, ...BASE_TOOLS, ...SEARCH_TOOLS, JOB_START, ...JOB_SEARCHED, ...PROMPT_TOOLS, WINDOW2];
+  OWN_TOOLS = ["file_read", "file_find", "file_write", "todo", "write_reply", "reply_edit", "reply_release", ...AGENT_TOOLS, ...BASE_TOOLS, ...SEARCH_TOOLS, JOB_START, ...JOB_SEARCHED, ...PROMPT_TOOLS, WINDOW2];
 });
 
 // node_modules/rp-harness/src/sessions/work.ts
@@ -277238,13 +277889,22 @@ function argumentsOf2(entry) {
 function resultOf3(entry) {
   return { role: "toolResult", toolCallId: entry.callId, toolName: entry.tool, content: [entry.text, ...entry.reports ?? []].map((text) => ({ type: "text", text })), isError: entry.error === true, timestamp: entry.at };
 }
-function keptWork(log, turn, model, unfinished) {
+function workEntries(log, turn, after) {
   const tip = log.tip(turn);
   if (tip === undefined)
-    return [];
-  const entries = log.path(tip).filter((entry) => ("turn" in entry) && entry.turn === turn);
+    return;
+  const from = after === undefined ? -1 : log.place(after);
+  const entries = log.path(tip).filter((entry) => ("turn" in entry) && entry.turn === turn && log.place(entry.id) > from);
   const summary = entries.findLast((entry) => entry.type === "compacted" && entry.of === "run");
-  const messages = summary?.type === "compacted" ? [userMessage(summary.summary, summary.at)] : [];
+  return summary === undefined ? entries : entries.slice(entries.indexOf(summary));
+}
+function keptWork(log, turn, model, unfinished, after) {
+  const found = workEntries(log, turn, after);
+  if (found === undefined)
+    return [];
+  const summary = found[0]?.type === "compacted" ? found[0] : undefined;
+  const entries = summary === undefined ? found : found.slice(1);
+  const messages = summary !== undefined ? [userMessage(summary.summary, summary.at)] : [];
   let open;
   const close = () => {
     if (open === undefined)
@@ -277258,7 +277918,7 @@ function keptWork(log, turn, model, unfinished) {
     }
     open = undefined;
   };
-  for (const entry of entries.slice(summary === undefined ? 0 : entries.indexOf(summary) + 1)) {
+  for (const entry of entries) {
     if (entry.type === "message") {
       close();
       if (entry.stop === "error" || entry.stop === "aborted" || entry.stop === "cut")
@@ -277274,8 +277934,251 @@ function keptWork(log, turn, model, unfinished) {
   close();
   return messages;
 }
+function workPoints(log, turn, after) {
+  const points = [];
+  let calls = 0;
+  let open;
+  for (const entry of workEntries(log, turn, after) ?? []) {
+    if (entry.type === "message") {
+      calls += 1;
+      open = undefined;
+      if (entry.stop === "error" || entry.stop === "aborted" || entry.stop === "cut")
+        continue;
+      open = { call: points.length + 1, at: entry.at, tools: [] };
+      points.push(open);
+    } else if (entry.type === "call" && open !== undefined)
+      open.tools.push(entry.tool);
+  }
+  return { points, calls };
+}
 var init_work4 = __esm(() => {
   init_prompt2();
+});
+
+// node_modules/rp-harness/src/durable/view.ts
+async function entriesOf4(conversation, context, after) {
+  const all = [];
+  let cursor;
+  for (;; ) {
+    const page = await conversation.entries({ order: "ascending", ...after !== undefined ? { minEntryId: after + 1 } : {} }, PAGE2, cursor, context);
+    all.push(...page.items);
+    if (page.next === undefined)
+      return all;
+    cursor = page.next;
+  }
+}
+function isItems(value) {
+  return Array.isArray(value);
+}
+function resultOf4(entry) {
+  const message = entry.model?.[0];
+  if (message?.role !== "toolResult")
+    return;
+  const data = entry.data;
+  const diagnostics = typeof data === "object" && data !== null && !Array.isArray(data) && Array.isArray(data.diagnostics) ? data.diagnostics : [];
+  if (diagnostics.length === 0)
+    return message;
+  const last = message.content.at(-1);
+  const own = last?.type === "text" && last.text.startsWith(`<harness>
+`) && last.text.endsWith(`
+</harness>`) ? message.content.slice(0, -1) : message.content;
+  const read = { ...message, content: own };
+  if (diagnostics.some((diagnostic) => typeof diagnostic.code === "string" && CUT_CODES[diagnostic.code] === true))
+    CUT_RESULTS.add(read);
+  return read;
+}
+function messageOf2(entry, i) {
+  return entry.kind === "pi.tool-result" && i === 0 ? resultOf4(entry) : entry.model?.[i];
+}
+function natural2(entries) {
+  const out = [];
+  const results = new Map;
+  for (const entry of entries) {
+    if (entry.kind !== "pi.tool-result")
+      continue;
+    const message = resultOf4(entry);
+    if (message !== undefined)
+      results.set(message.toolCallId, { message, item: { e: entry.id, i: 0 } });
+  }
+  for (const entry of entries) {
+    const model = entry.model ?? [];
+    if (entry.kind === INPUT) {
+      model.forEach((message, i) => out.push({ message, item: { e: entry.id, i } }));
+    } else if (entry.kind === "pi.assistant") {
+      const message = model[0];
+      if (message?.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted")
+        continue;
+      out.push({ message, item: { e: entry.id, i: 0 } });
+      for (const part of message.content) {
+        if (part.type !== "toolCall")
+          continue;
+        const result = results.get(part.id);
+        if (result !== undefined)
+          out.push(result);
+      }
+    }
+  }
+  return out;
+}
+function placedOf(entries) {
+  const data = entries.findLast((entry) => entry.kind === VIEW)?.data;
+  const placed = typeof data === "object" && data !== null && !Array.isArray(data) ? data.placed : undefined;
+  return Array.isArray(placed) ? placed.filter((id) => typeof id === "string") : [];
+}
+function unplaced(entries) {
+  const placed = new Set(placedOf(entries));
+  const from = entries.findLastIndex((entry) => entry.kind === VIEW && typeof entry.data === "object" && entry.data !== null && !Array.isArray(entry.data) && entry.data.fresh === true);
+  return entries.slice(from + 1).flatMap((entry) => {
+    const data = entry.data;
+    if (entry.kind !== QUEUED || typeof data !== "object" || data === null || Array.isArray(data))
+      return [];
+    const { id, message } = data;
+    if (typeof id !== "string" || placed.has(id))
+      return [];
+    return typeof message === "object" && message !== null && "role" in message ? [{ id, message }] : [];
+  });
+}
+function rebuilt(entries) {
+  let from = -1;
+  for (let at = entries.length - 1;at >= 0; at -= 1) {
+    if (entries[at]?.kind === VIEW) {
+      from = at;
+      break;
+    }
+  }
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const recorded = from >= 0 ? entries[from]?.data : undefined;
+  const items = recorded !== undefined && typeof recorded === "object" && recorded !== null && "items" in recorded && isItems(recorded.items) ? recorded.items : [];
+  const work = [];
+  for (const item of items) {
+    if ("m" in item)
+      work.push(item.m);
+    else {
+      const entry = byId.get(item.e);
+      const message = entry !== undefined ? messageOf2(entry, item.i) : undefined;
+      if (message !== undefined)
+        work.push(message);
+    }
+  }
+  for (const { message } of natural2(entries.slice(from + 1)))
+    work.push(message);
+  return work;
+}
+var INPUT = "rph.input", VIEW = "rph.view", START2 = "rph.start", QUEUED = "rph.queued", PAGE2 = 500, CUT_CODES, CUT_RESULTS;
+var init_view12 = __esm(() => {
+  CUT_CODES = { interrupted: true, restart_limit: true, aborted: true, abandoned: true };
+  CUT_RESULTS = new WeakSet;
+});
+
+// node_modules/rp-harness/src/harness/resume.ts
+function haltedRun(log, turn) {
+  const newest = log.newestRun;
+  const want = turn ?? newest;
+  const begun = want === undefined ? undefined : log.turn(want);
+  if (want === undefined || begun === undefined)
+    return { refused: "none" };
+  if (log.left(want) || newest !== want)
+    return { refused: "left" };
+  const last = log.lastWorked(want);
+  if (last?.type === "halted")
+    return { turn: want, cause: last.cause, halted: last, from: last.from, at: last.at };
+  if (last === undefined || last.type === "spent")
+    return { refused: "none" };
+  let from = begun.id;
+  for (let at = log.entries.length - 1;at >= 0; at -= 1) {
+    const entry = log.entries[at];
+    if (entry === undefined || !("turn" in entry) || entry.turn !== want || entry.type !== "spent" && entry.type !== "halted")
+      continue;
+    from = entry.type === "halted" ? entry.from : entry.id;
+    break;
+  }
+  return { turn: want, cause: "restart", from, at: last.at };
+}
+function tooOld(at, keepHours, now) {
+  return keepHours !== undefined && now - at > keepHours * HOUR_MS2;
+}
+function resumableOf(log, scope, run, lead, whole) {
+  const { points, calls } = workPoints(log, run.turn, run.from);
+  const spent = log.spent(run.turn);
+  const { halted } = run;
+  return {
+    scope: { ...scope, turn: run.turn },
+    cause: run.cause,
+    ...halted?.error !== undefined ? { error: halted.error } : {},
+    ...halted?.limit !== undefined ? { limit: halted.limit } : {},
+    at: run.at,
+    calls,
+    usage: spent?.usage ?? { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    ms: spent?.ms ?? 0,
+    shown: halted?.shown ?? "",
+    lead,
+    points,
+    whole
+  };
+}
+function cutAt(work, call) {
+  let seen = 0;
+  for (let at = 0;at < work.length; at += 1) {
+    const message = work[at];
+    if (message?.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted")
+      continue;
+    seen += 1;
+    if (seen !== call)
+      continue;
+    let end = at + 1;
+    while (work[end]?.role === "toolResult")
+      end += 1;
+    return { kept: work.slice(0, end), dropped: work.slice(end) };
+  }
+  return;
+}
+function writesIn(dropped, writes) {
+  const failed = new Set(dropped.flatMap((message) => message.role === "toolResult" && message.isError ? [message.toolCallId] : []));
+  let count = 0;
+  for (const message of dropped) {
+    if (message.role !== "assistant")
+      continue;
+    for (const part of message.content)
+      if (part.type === "toolCall" && writes(part.name) && !failed.has(part.id))
+        count += 1;
+  }
+  return count;
+}
+function holdsCutOff(work, unfinished) {
+  return work.some((message) => {
+    if (message.role !== "toolResult")
+      return false;
+    if (CUT_RESULTS.has(message))
+      return true;
+    const line = unfinished(message.toolName);
+    return message.isError && line !== undefined && line !== "" && message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("") === line;
+  });
+}
+function answerUnanswered(work) {
+  const answered = new Set(work.flatMap((message) => message.role === "toolResult" ? [message.toolCallId] : []));
+  const out = [];
+  let at = 0;
+  while (at < work.length) {
+    const message = work[at++];
+    out.push(message);
+    if (message.role !== "assistant")
+      continue;
+    while (at < work.length && work[at].role === "toolResult")
+      out.push(work[at++]);
+    for (const part of message.content) {
+      if (part.type !== "toolCall" || answered.has(part.id))
+        continue;
+      const cut = { role: "toolResult", toolCallId: part.id, toolName: part.name, content: [], isError: true, timestamp: message.timestamp };
+      CUT_RESULTS.add(cut);
+      out.push(cut);
+    }
+  }
+  return out;
+}
+var HOUR_MS2 = 3600000;
+var init_resume2 = __esm(() => {
+  init_work4();
+  init_view12();
 });
 
 // node_modules/@earendil-works/chord/dist/context/index.js
@@ -290712,7 +291615,7 @@ function prefixed(op, prefix) {
   }
 }
 var DEFAULT_WINDOW_MIN = 50, MOUNTED, MOUNTED_KINDS, SCAN_PAGE_SIZE5 = 256, VIEWS2;
-var init_view12 = __esm(() => {
+var init_view13 = __esm(() => {
   init_context();
   init_delta();
   init_watch();
@@ -290904,7 +291807,7 @@ var init_harness = __esm(() => {
   init_tool2();
   init_usage3();
   init_util();
-  init_view12();
+  init_view13();
   SCHEDULER_INDEX_SIZES = Symbol.for("pi-durable.schedulerIndexSizes");
   SCHEDULER_IDLE_STATE = Symbol.for("pi-durable.schedulerIdleState");
   DEFAULT_HARNESS_IDENTITY = { attribution: PI_ATTRIBUTION };
@@ -291371,7 +292274,7 @@ async function endJob2(seats, port, owner, settings, job, log) {
     found.release();
   }
 }
-async function seatJob(seats, port, owner, settings, job, log, found) {
+async function seatJob(seats, port, owner, settings, job, log, found, goesOn = false) {
   const held = found?.held ?? await seats.hold(owner, settings);
   const key = keyOf9(owner);
   const working = WORKING.get(port) ?? new Set;
@@ -291384,11 +292287,15 @@ async function seatJob(seats, port, owner, settings, job, log, found) {
     let task;
     let conversation;
     let loop;
+    let priorWork;
     if (found !== undefined) {
       ({ task, conversation } = found);
       loop = await seat.loop(conversation, { fresh: false });
     } else {
       const earlier = await harness.snapshot(JOBS3, job, context3);
+      const before = goesOn && earlier !== undefined ? await seat.work(earlier.conversation).catch((error) => void log.warn("A job's earlier work could not be read from its database; it goes on from its session file.", { job, error: error instanceof Error ? error.message : String(error) })) : undefined;
+      if (before !== undefined)
+        priorWork = before;
       if (earlier !== undefined)
         await stop2(seat, earlier.task, log);
       const anchor = await harness.conversation(await seat.conversation(`job:${job}`), context3);
@@ -291413,6 +292320,7 @@ async function seatJob(seats, port, owner, settings, job, log, found) {
       loops: { ...seat.teamLoops(), kept: () => keptLoop(seat) },
       batches,
       resumed: found !== undefined,
+      ...priorWork !== undefined ? { earlier: priorWork } : {},
       begin: () => {
         begun = true;
         anchors.register(task, anchor);
@@ -291617,6 +292525,7 @@ async function prepareJob(core, ask) {
     ids: () => core.ids(),
     models: core.models,
     connection: (definition) => connectionOf2(core.connections, scope, definition, env.log, settings),
+    fallback: (definition) => refusalFallback(settings.model.refusalFallback, definition, (named) => connectionOf2(core.connections, scope, named, env.log, settings), core.models),
     hold: (names) => registry?.hold(names) ?? { tools: [], missing: [...names] },
     unregistered: (name, tools) => void unheldTools(env.tools, env.log, tools).then(({ unknown, absent }) => {
       if (unknown.length > 0)
@@ -291695,7 +292604,7 @@ async function prepareJob(core, ask) {
     ...jobTools(core.jobs, own, settings.perCall),
     promptTool({ prompt, guidance, texts: own, env, reading: { sizes } }),
     promptMapWrite({ prompt, guidance, texts: own, env, reading: { sizes }, signatureHead: settings.signatureHead }),
-    ...baseTools({ env, guidance, texts: own, skills: (definition) => settings.agents[definition]?.skills, ids: () => core.ids(), gapHits: settings.gapHits, perCall: settings.perCall, sizes, ...env.web !== undefined ? { web: env.web } : {} }),
+    ...baseTools({ env, guidance, texts: own, skills: (definition) => settings.agents[definition]?.skills, skillsGiven: (agent) => rules.skillsGiven(agent), ids: () => core.ids(), gapHits: settings.gapHits, perCall: settings.perCall, sizes, ...env.web !== undefined ? { web: env.web } : {} }),
     ...searchTools({
       reach: {
         of: async (agent) => {
@@ -291724,7 +292633,7 @@ async function prepareJob(core, ask) {
   const call = starting.added.length > 0 ? { ...ask.call, brief: joined5([ask.call.brief, ...starting.added]) } : ask.call;
   if (ask.talk === undefined && core.seats !== undefined && env.durable !== undefined) {
     const owner = { user: scope.user, ...scope.chat !== undefined ? { chat: scope.chat } : {}, session: scope.session };
-    seated = await seatJob(core.seats, env.durable, owner, settings.durable, ask.id, env.log, ask.resume).catch((error) => {
+    seated = await seatJob(core.seats, env.durable, owner, settings.durable, ask.id, env.log, ask.resume, ask.goOn?.resume !== undefined).catch((error) => {
       env.log.error("The job's database could not be opened; its agents run in memory.", { job: ask.id, error: error instanceof Error ? error.message : String(error) });
       return;
     });
@@ -291732,7 +292641,8 @@ async function prepareJob(core, ask) {
   let made;
   let connection;
   try {
-    made = ask.talk !== undefined ? await team.talker(ask.call.agent, scope.session, ask.talk.loop) : await team.first(call, ask.by, ask.parent, scope.session, seated?.loop);
+    const on = ask.goOn?.resume?.options;
+    made = ask.talk !== undefined ? await team.talker(ask.call.agent, scope.session, ask.talk.loop) : await team.first(call, ask.by, ask.parent, scope.session, seated?.loop, on !== undefined && (on.connection !== undefined || on.model !== undefined || on.effort !== undefined) ? { ...on.connection !== undefined ? { connection: on.connection } : {}, ...on.model !== undefined ? { model: on.model } : {}, ...on.effort !== undefined ? { effort: on.effort } : {} } : undefined);
     if (!("runner" in made)) {
       await seated?.end();
       return made;
@@ -291840,18 +292750,41 @@ async function prepareJob(core, ask) {
       const resumed = seated?.resumed === true;
       let messages = [];
       if (ask.goOn !== undefined && !resumed) {
-        try {
-          messages = await core.book.with(sessionScope(scope, scope.session), (file) => keptWork(file.log, scope.turn ?? ask.id, first.model, (tool) => texts.unfinished?.({ tool })));
-        } catch (error) {
-          env.log.warn("A job's own session could not be read back; it goes on from its brief.", { job: ask.id, error: error instanceof Error ? error.message : String(error) });
+        const going = ask.goOn.resume;
+        const unfinished = (tool) => texts.unfinished?.({ tool });
+        const whole = going !== undefined && seated?.earlier !== undefined;
+        if (whole && seated?.earlier !== undefined)
+          messages = [...seated.earlier];
+        else {
+          try {
+            messages = await core.book.with(sessionScope(scope, scope.session), (file) => keptWork(file.log, scope.turn ?? ask.id, first.model, unfinished));
+          } catch (error) {
+            env.log.warn("A job's own session could not be read back; it goes on from its brief.", { job: ask.id, error: error instanceof Error ? error.message : String(error) });
+          }
         }
-        if (ask.goOn.line !== undefined)
+        if (going !== undefined) {
+          const { options } = going;
+          let back;
+          const cut = options.from === undefined ? undefined : cutAt(messages, options.from);
+          if (cut !== undefined && options.from !== undefined) {
+            const writing = new Set((registry?.all() ?? []).flatMap((tool) => tool.tier === "write" ? [tool.name] : []));
+            messages = cut.kept;
+            back = { call: options.from, writes: writesIn(cut.dropped, (tool) => writing.has(tool)) };
+          }
+          messages = answerUnanswered(messages);
+          const cutOff = holdsCutOff(messages, unfinished);
+          const changed = options.connection !== undefined || options.model !== undefined || options.effort !== undefined ? { connection: options.connection ?? connection.name ?? "default", ...options.model !== undefined ? { model: options.model } : {}, ...options.effort !== undefined ? { effort: options.effort } : {} } : undefined;
+          const line = lines3(await guidance.part("jobs"))?.line("resumed_after", { is: { [going.cause]: true }, ...changed !== undefined ? { changed } : {}, ...back !== undefined ? { back } : {}, ...cutOff ? { cutOff: true } : {}, ...whole ? {} : { lossy: true } });
+          if (line !== undefined && line.trim() !== "")
+            messages.push(userMessage(line.trimEnd(), env.clock.now()));
+          trace.event(ref, ask.parent, { kind: "resumed", run: "job", agents: [ref.id], after: going.cause, ...changed !== undefined ? { changed } : {}, ...back !== undefined ? { back } : {}, ...whole ? {} : { whole: false } });
+        } else if (ask.goOn.line !== undefined)
           messages.push(userMessage(ask.goOn.line.trimEnd(), env.clock.now()));
       }
       seated?.begin();
       if (resumed)
         trace.event(ref, ask.parent, { kind: "resumed", run: "job", agents: [ref.id], after: "restart" });
-      const work = runner.start(resumed ? { resume: true } : { messages }, { ...ask.parent !== undefined ? { parent: ask.parent } : {}, given: first.given, sent: first.sent });
+      const work = runner.start(resumed ? { resume: true } : { messages }, { ...ask.parent !== undefined ? { parent: ask.parent } : {}, given: first.given, sent: first.sent, ...ask.goOn?.resume !== undefined ? { resumed: true } : {} });
       const entry = { runner, work };
       working.add(entry);
       signal.addEventListener("abort", stop, { once: true });
@@ -291906,6 +292839,7 @@ var init_run5 = __esm(() => {
   init_attachments();
   init_book2();
   init_work4();
+  init_resume2();
   init_prompt2();
   init_loop();
   init_tools7();
@@ -292491,15 +293425,47 @@ class Jobs2 {
       return { refused: "not-at-limit", id };
     return this.#goOn({ ...old, more: added(old.more, more) }, "carried_on", { limit: old.limit.limit, ...more });
   }
-  async resume(user, id) {
+  async resume(user, id, options = {}) {
     const old = await this.get(user, id);
     if (old === undefined)
       return { refused: "no-job", id };
-    if (old.state !== "interrupted")
-      return { refused: "state", id, state: old.state, applies: ["interrupted"] };
-    return this.#goOn(old, "resumed", {});
+    if (!AGAIN.includes(old.state))
+      return { refused: "state", id, state: old.state, applies: [...AGAIN] };
+    const bad = badLimit(options.more);
+    if (bad !== undefined)
+      return bad;
+    const plain = options.connection === undefined && options.model === undefined && options.effort === undefined && options.from === undefined && options.more === undefined;
+    if (old.state === "interrupted" && plain)
+      return this.#goOn(old, "resumed", {});
+    if (options.from !== undefined) {
+      const { points } = await this.#pointsOf(old);
+      if (!Number.isInteger(options.from) || options.from < 1 || options.from > points.length)
+        return { refused: "point", id, call: options.from };
+    }
+    if (options.connection !== undefined) {
+      const list = await this.#core.connections.list(user).catch(() => {
+        return;
+      });
+      if (list === undefined || connectionNamed(list, options.connection) === undefined)
+        return { refused: "connection", connection: options.connection };
+    }
+    const cause = old.state === "failed" ? "failed" : old.state === "cancelled" ? "cancelled" : "restart";
+    return this.#goOn(options.more !== undefined ? { ...old, more: added(old.more, options.more) } : old, "", {}, { cause, options });
   }
-  async#goOn(view, line, fields) {
+  async resumable(user, id) {
+    const view = await this.get(user, id);
+    if (view === undefined)
+      return { refused: "no-job", id };
+    if (!AGAIN.includes(view.state))
+      return { refused: "state", id, state: view.state, applies: [...AGAIN] };
+    const { points } = await this.#pointsOf(view);
+    return { points, whole: this.#core.seats !== undefined && this.#core.env.durable !== undefined && view.check === undefined };
+  }
+  #pointsOf(view) {
+    const { scope } = view;
+    return this.#core.book.with(sessionScope(scope, scope.session), (file) => workPoints(file.log, scope.turn ?? view.id));
+  }
+  async#goOn(view, line, fields, resume) {
     const core = this.#core;
     const { scope } = view;
     if (this.#switchesOf(scope.user).off)
@@ -292513,7 +293479,7 @@ class Jobs2 {
       prepared = check;
     } else {
       const part = lines3(await loadGuidance2(core.env.files, scope).part(LINES_PART3));
-      const said = part?.line(line, fields);
+      const said = resume === undefined ? part?.line(line, fields) : undefined;
       prepared = await prepareJob({ ...core, jobs: this }, {
         id: view.id,
         scope,
@@ -292521,7 +293487,7 @@ class Jobs2 {
         ...view.startedBy !== "user" ? { by: view.startedBy } : {},
         spend,
         ...view.limits !== undefined ? { limits: view.limits } : {},
-        goOn: { used: view.usage, ...view.more !== undefined ? { more: view.more } : {}, ...said !== undefined ? { line: said } : {} }
+        goOn: { used: view.usage, ...view.more !== undefined ? { more: view.more } : {}, ...said !== undefined ? { line: said } : {}, ...resume !== undefined ? { resume } : {} }
       });
     }
     if ("blocked" in prepared)
@@ -292929,6 +293895,8 @@ var init_jobs5 = __esm(() => {
   init_tools7();
   init_attachments();
   init_run5();
+  init_book2();
+  init_work4();
   init_tagcheck();
   init_jobs4();
   DAY_MS4 = 24 * 60 * 60 * 1000;
@@ -295397,121 +296365,6 @@ var init_loop2 = __esm(() => {
   init_dist3();
 });
 
-// node_modules/rp-harness/src/durable/view.ts
-async function entriesOf4(conversation, context, after) {
-  const all = [];
-  let cursor;
-  for (;; ) {
-    const page = await conversation.entries({ order: "ascending", ...after !== undefined ? { minEntryId: after + 1 } : {} }, PAGE2, cursor, context);
-    all.push(...page.items);
-    if (page.next === undefined)
-      return all;
-    cursor = page.next;
-  }
-}
-function isItems(value) {
-  return Array.isArray(value);
-}
-function resultOf4(entry) {
-  const message = entry.model?.[0];
-  if (message?.role !== "toolResult")
-    return;
-  const data = entry.data;
-  const diagnostics = typeof data === "object" && data !== null && !Array.isArray(data) && Array.isArray(data.diagnostics) ? data.diagnostics : [];
-  if (diagnostics.length === 0)
-    return message;
-  const last = message.content.at(-1);
-  const own = last?.type === "text" && last.text.startsWith(`<harness>
-`) && last.text.endsWith(`
-</harness>`) ? message.content.slice(0, -1) : message.content;
-  const read = { ...message, content: own };
-  if (diagnostics.some((diagnostic) => typeof diagnostic.code === "string" && CUT_CODES[diagnostic.code] === true))
-    CUT_RESULTS.add(read);
-  return read;
-}
-function messageOf2(entry, i) {
-  return entry.kind === "pi.tool-result" && i === 0 ? resultOf4(entry) : entry.model?.[i];
-}
-function natural2(entries) {
-  const out = [];
-  const results = new Map;
-  for (const entry of entries) {
-    if (entry.kind !== "pi.tool-result")
-      continue;
-    const message = resultOf4(entry);
-    if (message !== undefined)
-      results.set(message.toolCallId, { message, item: { e: entry.id, i: 0 } });
-  }
-  for (const entry of entries) {
-    const model = entry.model ?? [];
-    if (entry.kind === INPUT) {
-      model.forEach((message, i) => out.push({ message, item: { e: entry.id, i } }));
-    } else if (entry.kind === "pi.assistant") {
-      const message = model[0];
-      if (message?.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted")
-        continue;
-      out.push({ message, item: { e: entry.id, i: 0 } });
-      for (const part of message.content) {
-        if (part.type !== "toolCall")
-          continue;
-        const result = results.get(part.id);
-        if (result !== undefined)
-          out.push(result);
-      }
-    }
-  }
-  return out;
-}
-function placedOf(entries) {
-  const data = entries.findLast((entry) => entry.kind === VIEW)?.data;
-  const placed = typeof data === "object" && data !== null && !Array.isArray(data) ? data.placed : undefined;
-  return Array.isArray(placed) ? placed.filter((id) => typeof id === "string") : [];
-}
-function unplaced(entries) {
-  const placed = new Set(placedOf(entries));
-  const from = entries.findLastIndex((entry) => entry.kind === VIEW && typeof entry.data === "object" && entry.data !== null && !Array.isArray(entry.data) && entry.data.fresh === true);
-  return entries.slice(from + 1).flatMap((entry) => {
-    const data = entry.data;
-    if (entry.kind !== QUEUED || typeof data !== "object" || data === null || Array.isArray(data))
-      return [];
-    const { id, message } = data;
-    if (typeof id !== "string" || placed.has(id))
-      return [];
-    return typeof message === "object" && message !== null && "role" in message ? [{ id, message }] : [];
-  });
-}
-function rebuilt(entries) {
-  let from = -1;
-  for (let at = entries.length - 1;at >= 0; at -= 1) {
-    if (entries[at]?.kind === VIEW) {
-      from = at;
-      break;
-    }
-  }
-  const byId = new Map(entries.map((entry) => [entry.id, entry]));
-  const recorded = from >= 0 ? entries[from]?.data : undefined;
-  const items = recorded !== undefined && typeof recorded === "object" && recorded !== null && "items" in recorded && isItems(recorded.items) ? recorded.items : [];
-  const work = [];
-  for (const item of items) {
-    if ("m" in item)
-      work.push(item.m);
-    else {
-      const entry = byId.get(item.e);
-      const message = entry !== undefined ? messageOf2(entry, item.i) : undefined;
-      if (message !== undefined)
-        work.push(message);
-    }
-  }
-  for (const { message } of natural2(entries.slice(from + 1)))
-    work.push(message);
-  return work;
-}
-var INPUT = "rph.input", VIEW = "rph.view", START2 = "rph.start", QUEUED = "rph.queued", PAGE2 = 500, CUT_CODES, CUT_RESULTS;
-var init_view13 = __esm(() => {
-  CUT_CODES = { interrupted: true, restart_limit: true, aborted: true, abandoned: true };
-  CUT_RESULTS = new WeakSet;
-});
-
 // node_modules/rp-harness/src/durable/seat.ts
 import { AsyncLocalStorage as AsyncLocalStorage2 } from "async_hooks";
 function isMessage2(message) {
@@ -295643,29 +296496,8 @@ class Seat {
     if (start.fresh) {
       view = [...start.view ?? []];
       record = { at: 0, base: [], scanned: 0, placed: [] };
-    } else {
-      const entries = await entriesOf4(await this.#conversation(conversation), context4);
-      view = rebuilt(entries);
-      const waiting = unplaced(entries);
-      for (const { id, message } of waiting)
-        this.#given.set(message, id);
-      queued = waiting.map(({ message }) => message);
-      const last = entries.findLast((entry) => entry.kind === VIEW);
-      const items = itemsOf3(last);
-      record = { at: last?.id ?? 0, base: items, scanned: entries.at(-1)?.id ?? 0, placed: placedOf(entries) };
-      const after = natural2(entries.filter((entry) => entry.id > record.at));
-      const from = view.length - after.length;
-      after.forEach(({ item }, at) => {
-        const message = view[from + at];
-        if (message !== undefined)
-          this.#items.set(message, item);
-      });
-      items.forEach((item, at) => {
-        const message = view[at];
-        if (message !== undefined && "e" in item)
-          this.#items.set(message, item);
-      });
-    }
+    } else
+      ({ view, record, queued } = await this.#rebuild(conversation));
     const initial = [...view];
     return (options, tools, unfinished) => {
       for (const message of view) {
@@ -295682,6 +296514,32 @@ class Seat {
       this.#ready.set(loop, this.#prepare(loop, start.fresh ? initial : undefined));
       return loop;
     };
+  }
+  async work(conversation) {
+    return (await this.#rebuild(conversation)).view.filter((message) => message.role !== "assistant" || message.stopReason !== "error" && message.stopReason !== "aborted");
+  }
+  async#rebuild(conversation) {
+    const entries = await entriesOf4(await this.#conversation(conversation), context4);
+    const view = rebuilt(entries);
+    const waiting = unplaced(entries);
+    for (const { id, message } of waiting)
+      this.#given.set(message, id);
+    const last = entries.findLast((entry) => entry.kind === VIEW);
+    const items = itemsOf3(last);
+    const record = { at: last?.id ?? 0, base: items, scanned: entries.at(-1)?.id ?? 0, placed: placedOf(entries) };
+    const after = natural2(entries.filter((entry) => entry.id > record.at));
+    const from = view.length - after.length;
+    after.forEach(({ item }, at) => {
+      const message = view[from + at];
+      if (message !== undefined)
+        this.#items.set(message, item);
+    });
+    items.forEach((item, at) => {
+      const message = view[at];
+      if (message !== undefined && "e" in item)
+        this.#items.set(message, item);
+    });
+    return { view, record, queued: waiting.map(({ message }) => message) };
   }
   queue(loop, message, as) {
     const id = crypto.randomUUID();
@@ -296004,7 +296862,7 @@ var init_seat = __esm(() => {
   init_loop2();
   init_sqlite();
   init_kept();
-  init_view13();
+  init_view12();
   SEAT_MODEL = {
     id: "seat",
     name: "seat",
@@ -296310,7 +297168,7 @@ async function conversationOf2(seat, session, make) {
 var SESSION_LINES = "rph.session", ROOTS = "durable/roots";
 var init_sessions9 = __esm(() => {
   init_context();
-  init_view13();
+  init_view12();
   init_keys2();
 });
 
@@ -296784,6 +297642,11 @@ class Release {
     this.#joining = this.#shown !== "";
     return dropped;
   }
+  goOnFrom(shown) {
+    this.#shown = shown;
+    this.#held = "";
+    this.#joining = shown !== "";
+  }
   #join(all) {
     const repeat = repeatOf(this.#shown, this.#held) ?? (all ? this.#held.length : undefined);
     if (repeat === undefined)
@@ -296855,6 +297718,12 @@ class MessageReply {
       this.#state = "none";
     }
     return this.#o.stream ? this.#release.drop() : written;
+  }
+  goOn(shown) {
+    if (shown === "" || !this.#o.stream || !this.#claim())
+      return;
+    this.#release.goOnFrom(shown);
+    this.#state = "open";
   }
   calling() {
     if (this.#state === "released" || this.#state === "checking")
@@ -297153,6 +298022,12 @@ class TagReply {
     }
     return this.#release.drop();
   }
+  goOn(shown) {
+    if (shown === "" || !this.#claim())
+      return;
+    this.#release.goOnFrom(shown);
+    this.#state = "open";
+  }
   end(_message) {
     const inIntent = this.#parser.inside === "intent";
     for (const part of this.#parser.end())
@@ -297301,7 +298176,220 @@ class SilentReply {
   }
 }
 
+// node_modules/rp-harness/src/reply/draft.ts
+function isPartName(name) {
+  return PART_NAME.test(name);
+}
+function lineAt(text, at) {
+  const start = text.lastIndexOf(`
+`, at - 1) + 1;
+  const end = text.indexOf(`
+`, at);
+  return text.slice(start, end < 0 ? text.length : end).trim();
+}
+function count2(text, sought) {
+  let times = 0;
+  for (let at = text.indexOf(sought);at >= 0; at = text.indexOf(sought, at + sought.length))
+    times += 1;
+  return times;
+}
+
+class ReplyDraft {
+  #d;
+  #parts = [];
+  #writes = new Map;
+  constructor(deps, read = []) {
+    this.#d = deps;
+    for (const part of [...read].sort((a, b) => a.order - b.order))
+      this.#parts.push({ name: part.name, order: part.order, text: part.text, since: [], edits: 0 });
+  }
+  parts() {
+    return this.#parts;
+  }
+  part(name) {
+    return this.#parts.find((part) => part.name === name);
+  }
+  file(part) {
+    return this.#d.turn === undefined ? undefined : `${this.#d.turn}${DRAFT_FOLDER}${String(part.order).padStart(2, "0")}-${part.name}.md`;
+  }
+  write(name, text, by) {
+    const had = this.part(name);
+    const part = had ?? { name, order: (this.#parts.at(-1)?.order ?? 0) + 1, text, since: [], edits: 0 };
+    part.text = text;
+    part.by = by;
+    part.since = [];
+    if (had === undefined)
+      this.#parts.push(part);
+    this.#keep(part);
+    return { part, again: had !== undefined };
+  }
+  edit(name, edit) {
+    const part = this.part(name);
+    if (part === undefined)
+      return { ok: false, why: "no_part" };
+    let at;
+    let times = 1;
+    if ("text" in edit)
+      part.text = edit.text;
+    else {
+      times = count2(part.text, edit.old);
+      if (edit.old === "" || times === 0)
+        return { ok: false, why: "unmatched" };
+      if (times > 1 && !edit.all)
+        return { ok: false, why: "ambiguous", times };
+      at = part.text.indexOf(edit.old);
+      part.text = edit.all ? part.text.split(edit.old).join(edit.new) : `${part.text.slice(0, at)}${edit.new}${part.text.slice(at + edit.old.length)}`;
+    }
+    part.since.push(edit);
+    part.edits += 1;
+    this.#keep(part);
+    return { ok: true, part, times, ...at !== undefined ? { at: lineAt(part.text, at) } : {} };
+  }
+  seen() {
+    const changed = this.#parts.filter((part) => part.since.length > 0).map((part) => ({ part: part.name, edits: [...part.since] }));
+    for (const part of this.#parts)
+      part.since = [];
+    return changed;
+  }
+  joined(between) {
+    return this.#parts.map((part) => part.text.replace(/^\s*\n/, "").trimEnd()).filter((text) => text.trim() !== "").join(between);
+  }
+  #keep(part) {
+    const path = this.file(part);
+    if (path === undefined)
+      return;
+    const { files, scope, log } = this.#d;
+    const failed = "A part of the reply's draft could not be written to the turn's folder; the turn holds it while it runs.";
+    const write = (this.#writes.get(path) ?? Promise.resolve()).then(() => files.write(scope, path, { op: "write", text: part.text }, "harness").then((written) => {
+      if (written.status !== "written")
+        log.warn(failed, { path, status: written.status });
+    }, (error) => log.warn(failed, { path, error: error instanceof Error ? error.message : String(error) })));
+    this.#writes.set(path, write);
+    this.#d.track(write);
+  }
+}
+async function readDraft(files, scope, turn) {
+  const folder = `${turn}${DRAFT_FOLDER}`;
+  const found = await files.find(scope, { by: "glob", pattern: "*.md", path: folder }).catch(() => {
+    return;
+  });
+  if (found?.status !== "found")
+    return [];
+  const parts = [];
+  for (const hit of found.hits) {
+    const named = PART_FILE.exec(hit.path.slice(hit.path.lastIndexOf("/") + 1));
+    if (named?.[1] === undefined || named[2] === undefined)
+      continue;
+    const read = await files.read(scope, hit.path).catch(() => {
+      return;
+    });
+    if (read?.status === "read")
+      parts.push({ order: Number(named[1]), name: named[2], text: read.text });
+  }
+  return parts.sort((a, b) => a.order - b.order);
+}
+var WHOLE_PART = "reply", DRAFT_FOLDER = "output/draft/", PART_NAME, PART_FILE;
+var init_draft = __esm(() => {
+  PART_NAME = /^[A-Za-z0-9_-]+$/;
+  PART_FILE = /^(\d+)-([A-Za-z0-9_-]+)\.md$/;
+});
+
+// node_modules/rp-harness/src/reply/switched.ts
+class SwitchedReply {
+  #to;
+  constructor(to) {
+    this.#to = to;
+  }
+  set to(channel) {
+    this.#to = channel;
+  }
+  get marks() {
+    return this.#to.marks;
+  }
+  get reply() {
+    return this.#to.reply;
+  }
+  get shown() {
+    return this.#to.shown;
+  }
+  begin() {
+    this.#to.begin();
+  }
+  write(piece) {
+    this.#to.write(piece);
+  }
+  release() {
+    this.#to.release();
+  }
+  cut() {
+    return this.#to.cut();
+  }
+  end(message) {
+    this.#to.end(message);
+  }
+  tail() {
+    return this.#to.tail();
+  }
+  calling() {
+    this.#to.calling?.();
+  }
+  answers() {
+    return this.#to.answers?.() ?? [];
+  }
+  async settled() {
+    await this.#to.settled?.();
+  }
+}
+
+// node_modules/rp-harness/src/durable/turns.ts
+async function turnBatches(seat, turn, goesOn, log) {
+  const kept = goesOn ? batchesOf(await seat.harness.snapshot(TURNS, turn, context5)) : [];
+  let chain = Promise.resolve();
+  const write = (batches) => {
+    chain = chain.then(() => seat.harness.commit(async (tx) => {
+      const doc = await tx.doc(TURNS, turn, null);
+      doc.batches = JSON.parse(JSON.stringify(batches));
+    }, context5)).catch((error) => log.warn("A turn's batches could not be kept in its session's database; going on with the turn may run them again.", { turn, error: error instanceof Error ? error.message : String(error) }));
+  };
+  if (!goesOn)
+    write([]);
+  return { batches: new JobBatches(kept, { checkpoint: write }), settled: () => chain };
+}
+var context5, TURNS;
+var init_turns4 = __esm(() => {
+  init_context();
+  init_dist5();
+  init_jobs4();
+  context5 = BACKGROUND_CONTEXT;
+  TURNS = defineDocFamily({
+    kind: "rph.turn",
+    version: 1,
+    scope: "session",
+    family: true,
+    initial: () => ({ batches: [] }),
+    checkpointWhen: () => true
+  });
+});
+
 // node_modules/rp-harness/src/harness/turn.ts
+function changeFields(changed) {
+  return changed.flatMap(({ part, edits }) => edits.map((edit) => ("text" in edit) ? { part, whole: true, text: edit.text } : { part, old: edit.old, new: edit.new, ...edit.all ? { all: true } : {} }));
+}
+function partBrief(layout, fields) {
+  if (layout === undefined)
+    return fields.brief;
+  const edits = changeFields(fields.changed);
+  return layout.render({
+    brief: fields.brief,
+    ...fields.part !== undefined ? { part: fields.part, ...fields.again === true ? { again: true } : {} } : {},
+    ...edits.length > 0 ? { changed: true, edits } : {},
+    ...fields.written.length > 0 ? { draft: true, parts: fields.written.map(({ name, text }) => ({ name, text })) } : {}
+  }).text.trim();
+}
+function changesText2(layout, changed) {
+  const edits = changeFields(changed);
+  return layout === undefined || edits.length === 0 ? "" : layout.render({ brief: "", changed: true, edits }).text.trim();
+}
 function errorWords3(error) {
   return error instanceof Error ? error.message : String(error);
 }
@@ -297319,6 +298407,19 @@ function plainPath(path) {
       parts.push(part);
   }
   return parts.join("/");
+}
+function haltCauseOf(outcome) {
+  if (outcome.status === "failed")
+    return outcome.error?.code === "provider" || outcome.error?.code === "failed" ? "failed" : undefined;
+  if (outcome.status === "stopped")
+    return "stopped";
+  return outcome.status === "limit" ? "limit" : undefined;
+}
+function withMore(turn, more) {
+  if (more === undefined)
+    return turn;
+  const add = (limit, by) => limit === undefined || by === undefined ? limit : limit + by;
+  return { ...turn, calls: add(turn.calls, more.calls), tokensIn: add(turn.tokensIn, more.tokensIn), tokensOut: add(turn.tokensOut, more.tokensOut), toolRounds: add(turn.toolRounds, more.toolRounds), time: add(turn.time, more.seconds === undefined ? undefined : more.seconds * 1000) };
 }
 function replyError2(outcome, lastText) {
   if (outcome.status === "failed")
@@ -297357,6 +298458,7 @@ class Turn {
   #toolLines = Promise.resolve();
   #toolPending = 0;
   #nths = new Map;
+  #fellBack = new Set;
   #words = () => {
     return;
   };
@@ -297381,6 +298483,9 @@ class Turn {
   #unreadable;
   #full;
   #draft;
+  #writer;
+  #parted = false;
+  #owed;
   #released;
   #judges;
   #facts;
@@ -297388,6 +298493,13 @@ class Turn {
   #hooked = "";
   #leadRunner;
   #seat;
+  #resuming;
+  #refusedResume = false;
+  #resumed;
+  #workFrom;
+  #leadOn;
+  #channels = [];
+  #batches;
   #intentWritten = false;
   #windows;
   #loreKeeping = Promise.resolve();
@@ -297457,8 +298569,14 @@ class Turn {
     if (this.#timer !== undefined)
       env.clock.clearTimeout(this.#timer);
     const begun = this.#file?.log.turn(this.scope.turn);
-    if (begun !== undefined)
+    if (begun !== undefined && !this.#refusedResume)
       this.#file?.add({ type: "spent", parent: begun.id, turn: begun.turn, usage: { ...this.#budget.used }, rounds: this.#budget.rounds, ms: (this.#earlier?.ms ?? 0) + env.clock.now() - this.#startedAt });
+    const cause = this.#desk.released ? undefined : haltCauseOf(outcome);
+    if (begun !== undefined && !this.#refusedResume && cause !== undefined && this.#settings.resume.turns && this.#workFrom !== undefined && this.#leadOn !== undefined) {
+      const shown = this.#channels.map((channel) => channel.shown).find((text) => text !== "") ?? "";
+      this.#file?.add({ type: "halted", parent: begun.id, turn: begun.turn, cause, ...outcome.error !== undefined ? { error: outcome.error } : {}, ...outcome.limit !== undefined ? { limit: outcome.limit } : {}, shown, lead: { definition: this.#req.lead, ...this.#leadOn }, from: this.#workFrom, whole: this.#seat !== undefined });
+    }
+    await this.#batches?.settled();
     await this.#runs?.close();
     this.#seat?.release();
     await this.#keepScratch().catch((error) => env.log.error("The session's cache could not keep the turn's scratch files.", { turn: this.scope.turn, run: this.run, error: errorWords3(error) }));
@@ -297468,7 +298586,7 @@ class Turn {
     await this.#tell(env.events.ended(this.scope, outcome));
     usage.end(this.run);
     hub.ended(this.run);
-    return { ...outcome, reply: this.#released?.text ?? "", ...this.#released !== undefined ? { form: this.#released.form } : {} };
+    return { ...outcome, reply: this.#released?.text ?? "", ...this.#released !== undefined ? { form: this.#released.form } : {}, ...this.#resumed !== undefined ? { resumed: this.#resumed } : {} };
   }
   stop() {
     this.#stopped = true;
@@ -297512,6 +298630,7 @@ class Turn {
     this.#c.book.heldMost = settings.sessions.unwrittenMost * MIB;
     this.#roleMark = roleMark(roleNote);
     this.#places = places;
+    this.#draft = new ReplyDraft({ files: env.files, scope, turn: places.turn, log: env.log, track: (write) => void this.#tell(write) }, places.turn === undefined ? [] : await readDraft(env.files, scope, places.turn));
     const hooks = new Hooks({ hooks: () => guidance.hooks(), switches: env.switches, user: scope.user, settings: hookSettings(settings), trace: this.#trace, log: env.log });
     const windows = new Windows({ files: env.files, scope, places: async () => places, guidance, trace: this.#trace, weights: () => ({ cached: this.#settings.cachedWeight, write: this.#settings.cacheWriteWeight }), track: (write) => void this.#tell(write), log: env.log });
     this.#windows = windows;
@@ -297536,16 +298655,25 @@ class Turn {
       this.#unreadable = file.unreadable;
       this.#trace.event(this.#lead, undefined, { kind: "session", session: scope.session, change: "unreadable", turn: scope.turn, reason: "reason" in file.unreadable ? file.unreadable.reason : `lines ${file.unreadable.lines.join(", ")}` });
     }
-    const continued = req.kind === "continue" ? file.log.turn(scope.turn) : undefined;
+    if (req.resume !== undefined) {
+      const refusal = await this.#resumeRefusal(file, req.resume, settings);
+      if (refusal !== undefined) {
+        this.#refusedResume = true;
+        return this.#outcome({ status: "failed", error: { code: "resume", resume: refusal } });
+      }
+    }
+    const resuming = this.#resuming;
+    const continued = req.kind === "continue" || resuming !== undefined ? file.log.turn(scope.turn) : undefined;
     const begun = continued ?? file.add({ type: "turn", parent: file.log.anchor(req.parent), turn: scope.turn, kind: req.kind, lead: req.lead, ...typeof req.parent === "string" ? { follows: req.parent } : {} });
     const from = continued === undefined ? begun.parent : file.log.tip(scope.turn) ?? continued.id;
+    this.#workFrom = resuming?.from ?? (continued === undefined ? begun.id : from ?? continued.id);
     this.#sessionTurns = pathTurns3(file.log, file.log.tip(scope.turn) ?? begun.id).length;
     if (continued === undefined)
       await this.#carryIn(file, from, places, settings.sessions.carried);
     this.#progress = lines3(progress);
     const answers = lines3(toolNotices);
     this.#words = (name, fields) => answers?.line(name, fields);
-    const { time: setTime, ...counted } = settings.turn;
+    const { time: setTime, ...counted } = withMore(settings.turn, this.#resuming !== undefined ? req.resume?.more : undefined);
     const quiet = (this.#progress?.line("still", { elapsed: "0:00" }) ?? "").trim() === "";
     const kept = quiet ? Math.min(setTime ?? SILENCE_MOST_MS, SILENCE_MOST_MS) : undefined;
     const time = kept ?? setTime;
@@ -297610,6 +298738,8 @@ class Turn {
     for (const [name, text] of texts)
       this.#doing.set(name, text.doing);
     const slice = promptSlice(async () => this.#prompt, guidance, this.#reading());
+    if (this.#seat !== undefined)
+      this.#batches = await turnBatches(this.#seat.seat, scope.turn, this.#resuming !== undefined, env.log);
     const team = new Team({
       env: this.#env,
       trace: this.#trace,
@@ -297617,6 +298747,7 @@ class Turn {
       ids: () => this.#c.ids(),
       models: this.#c.models,
       connection: (definition) => this.#connection(definition),
+      fallback: (definition) => this.#fallbackOf(definition).fallback,
       hold: (names) => this.#registry?.hold(names) ?? { tools: [], missing: [...names] },
       unregistered: (name, tools) => void this.#unregistered(name, tools, "Tools a sub-agent's definition lists are registered by nobody; it holds the rest."),
       gate: (agent, parent) => this.#agentRuns().gate(agent, parent),
@@ -297642,6 +298773,7 @@ class Turn {
       atRunEnd: (agent, parent) => hooks.atRunEnd(scope, { agent, ...parent !== undefined ? { parent } : {} }),
       hooks,
       slice,
+      draft: (name) => this.#draftText(name),
       numbers: session.handles,
       end: (agent) => this.#agentRuns().end(agent),
       windows,
@@ -297649,7 +298781,8 @@ class Turn {
       receiptTokens: () => this.#settings.taskReceiptTokens,
       reader: () => this.#settings.reader ?? undefined,
       cache: () => ({ inPlay: this.#inPlay }),
-      ...this.#seat !== undefined ? { loops: this.#seat.seat.teamLoops() } : {}
+      ...this.#seat !== undefined ? { loops: this.#seat.seat.teamLoops() } : {},
+      ...this.#batches !== undefined ? { batches: this.#batches.batches } : {}
     });
     this.#team = team;
     const registry = new Registry(this.#ownTools(texts, team, guidance), await env.tools.all(scope), await this.#c.external.tools(guidance, settings, this.#words));
@@ -297688,12 +298821,17 @@ class Turn {
     this.#opening = opening;
     this.#texts = await this.#textsOf(req.lead);
     let model;
+    let leadOn = connection;
     try {
-      model = await this.#c.models.agentModel(connection.choice);
+      const on = this.#resuming !== undefined ? req.resume : undefined;
+      const leadConnection = on !== undefined && on.connection !== undefined ? await this.#connection({ ...definition, model: on.connection }) : connection;
+      leadOn = leadConnection;
+      model = await this.#c.models.agentModel({ ...leadConnection.choice, ...on?.model !== undefined ? { model: on.model } : {}, ...on?.effort !== undefined ? { effort: on.effort } : {} });
     } catch (error) {
       return this.#outcome({ status: "failed", error: { code: "failed", detail: errorWords3(error) } });
     }
     this.#c.usage.gauge(scope, this.run, this.#lead.id, model.limits.contextWindow?.tokens ?? 0, model.limits.maxTokens?.tokens ?? 0);
+    this.#leadOn = { connection: leadOn.label, model: model.model.id, ...model.asked !== undefined ? { effort: model.asked } : {} };
     this.#inPlay = turnBefore !== undefined && model.cacheLong !== undefined && turnAt - turnBefore <= model.cacheLong;
     await this.#unregistered(req.lead, opening.tools.filter((name) => !Object.hasOwn(opening.declared, name)), "Tools the lead's definition lists are registered by nobody; it holds the rest.");
     const held = registry.opened(opening.tools, opening.declared, async (tool) => answer2(this.#words("withdrawn", { tool }), true));
@@ -297887,12 +299025,13 @@ class Turn {
       onReleased: (text) => this.#release(text, "message", this.#lead),
       ...check !== undefined ? { beforeRelease: check } : {}
     });
+    this.#channels.push(channel);
     const leadOptions = {
       agent: this.#lead,
       trace: this.#trace,
       model: model.model,
       streamFn: model.streamFn,
-      connection: connection.label,
+      connection: leadOn.label,
       session: scope.session,
       thinkingLevel: model.thinkingLevel,
       ...model.asked !== undefined ? { effortSet: model.asked } : {},
@@ -297912,6 +299051,7 @@ class Turn {
       gate: this.#agentRuns().gate(this.#lead, undefined),
       channel,
       ...this.#keeper(this.#lead),
+      ...this.#fallbackOf(definition),
       listSize,
       atRunEnd: () => hooks.atRunEnd(scope, { agent: this.#lead }),
       operation: "lead",
@@ -297930,12 +299070,18 @@ class Turn {
     if (places.turn !== undefined)
       await this.#writeBriefing(places.turn, sentMessages(messages));
     const seat = this.#seat?.seat;
-    const loop = seat !== undefined ? await seat.loop(await seat.conversation(scope.session), { fresh: true }) : undefined;
+    const conversation = seat !== undefined ? await seat.conversation(scope.session) : undefined;
+    let loop;
+    let first = [];
+    if (resuming === undefined || req.resume === undefined)
+      loop = seat !== undefined && conversation !== undefined ? await seat.loop(conversation, { fresh: true }) : undefined;
+    else
+      ({ loop, messages: first } = await this.#goingOn(resuming, req.resume, { seat, conversation, log: file.log, model: model.model, notices: lines3(notices), connection: leadOn.label, channel }));
     const runner = new AgentRunner({ ...leadOptions, point, ...loop !== undefined ? { loop } : {} });
     this.#leadRunner = runner;
     let outcome;
     if (!this.#ended()) {
-      const work = runner.start({ messages: [] }, { given: handed, sent });
+      const work = runner.start({ messages: first }, { given: handed, sent, ...resuming !== undefined ? { resumed: true } : {} });
       const entry = { runner, work };
       this.#working.add(entry);
       outcome = await work.done;
@@ -298013,6 +299159,74 @@ class Turn {
   #connection(definition) {
     return connectionOf2(this.#c.connections, this.scope, definition, this.#c.env.log, this.#settings);
   }
+  #fallbackOf(definition) {
+    const fallback = refusalFallback(this.#settings.model.refusalFallback, definition, (named) => this.#connection(named), this.#c.models);
+    return fallback === undefined ? {} : { fallback };
+  }
+  async#resumeRefusal(file, options, settings) {
+    if (!settings.resume.turns)
+      return { refused: "none" };
+    const run = haltedRun(file.log, this.scope.turn);
+    if ("refused" in run)
+      return run;
+    if (tooOld(run.at, settings.resume.keepHours, this.#c.env.clock.now()))
+      return { refused: "left" };
+    if (!((run.halted?.whole ?? true) && this.#seat !== undefined) && !settings.resume.fromRebuilt)
+      return { refused: "none" };
+    if (options.from !== undefined) {
+      const { points } = workPoints(file.log, run.turn, run.from);
+      if (!Number.isInteger(options.from) || options.from < 1 || options.from > points.length)
+        return { refused: "point", call: options.from };
+    }
+    if (options.connection !== undefined) {
+      const list = await this.#c.connections.list(this.scope.user).catch(() => {
+        return;
+      });
+      if (list === undefined || connectionNamed(list, options.connection) === undefined)
+        return { refused: "connection", connection: options.connection };
+    }
+    this.#resuming = run;
+    return;
+  }
+  async#goingOn(run, options, d) {
+    const unfinished = (tool) => this.#texts.unfinished?.({ tool });
+    const { seat, conversation } = d;
+    const onSeat = seat !== undefined && conversation !== undefined ? { seat, conversation } : undefined;
+    const whole = (run.halted?.whole ?? true) && onSeat !== undefined;
+    const work = whole && onSeat !== undefined ? await onSeat.seat.work(onSeat.conversation) : keptWork(d.log, run.turn, d.model, unfinished, run.from);
+    let kept = work;
+    let back;
+    if (options.from !== undefined) {
+      const cut = cutAt(work, options.from);
+      if (cut === undefined)
+        this.#c.env.log.warn("A turn that went back to one of its lead's calls could not find it in the lead's work; it goes on from where it stood.", { turn: this.scope.turn, call: options.from });
+      else {
+        const writing = new Set((this.#registry?.all() ?? []).flatMap((tool) => tool.tier === "write" ? [tool.name] : []));
+        kept = cut.kept;
+        back = { call: options.from, writes: writesIn(cut.dropped, (tool) => writing.has(tool)) };
+      }
+    }
+    kept = answerUnanswered(kept);
+    const cutOff = holdsCutOff(kept, unfinished);
+    const changed = options.connection !== undefined || options.model !== undefined || options.effort !== undefined ? { connection: d.connection, ...options.model !== undefined ? { model: options.model } : {}, ...options.effort !== undefined ? { effort: options.effort } : {} } : undefined;
+    const line = d.notices?.line("resumed_turn", { is: { [run.cause]: true }, ...changed !== undefined ? { changed } : {}, ...back !== undefined ? { back } : {}, ...cutOff ? { cutOff: true } : {}, ...whole ? {} : { lossy: true } });
+    const now = this.#c.env.clock.now();
+    const going = line !== undefined && line.trim() !== "" ? [userMessage(line.trimEnd(), now)] : [];
+    const shown = run.halted?.shown ?? "";
+    if (options.shown === "keep" && shown !== "" && d.channel.goOn !== undefined) {
+      d.channel.goOn(shown);
+      const goOn = this.#texts.continueAfterBreak?.({ shown: d.channel.tail(), ...d.channel.marks }) ?? "";
+      if (goOn !== "")
+        going.push(userMessage(goOn, now));
+    }
+    this.#trace.event(this.#lead, undefined, { kind: "resumed", run: "turn", agents: [this.#lead.id], after: run.cause, ...changed !== undefined ? { changed } : {}, ...back !== undefined ? { back } : {}, ...whole ? {} : { whole: false } });
+    this.#say("resuming", changed !== undefined ? { changed: { connection: d.connection } } : {});
+    this.#resumed = { after: run.cause, ...back !== undefined ? { back } : {} };
+    if (whole && onSeat !== undefined)
+      return { loop: await onSeat.seat.loop(onSeat.conversation, { fresh: true, view: kept }), messages: going };
+    const loop = onSeat !== undefined ? await onSeat.seat.loop(onSeat.conversation, { fresh: true }) : undefined;
+    return { ...loop !== undefined ? { loop } : {}, messages: [...kept, ...going] };
+  }
   #textsOf(definition) {
     let texts = this.#textsBy.get(definition);
     if (texts === undefined) {
@@ -298032,7 +299246,7 @@ class Turn {
       todos: this.#todos,
       todoChanged: (agent, items) => this.#trace.event(agent, this.#parents.get(agent.id), { kind: "todo", items: [...items] }),
       written: (_scope, by, done) => this.#written(by, done.path),
-      reply: { write: (brief, live, ctx) => this.#write(brief, live, ctx), release: (path, ctx) => this.#releaseReply(path, ctx) },
+      reply: { write: (call, ctx) => this.#write(call, ctx), edit: (call, ctx) => this.#editPart(call, ctx), release: (path, ctx) => this.#releaseReply(path, ctx) },
       team,
       jobs: this.#c.jobs,
       ids: () => this.#c.ids(),
@@ -298042,7 +299256,8 @@ class Turn {
       sceneMap: this.#sceneMap(),
       guidesGiven: this.#guidesGiven(),
       ...this.#windows !== undefined ? { windows: this.#windows } : {},
-      loreKept: (id) => this.#loreKept(id)
+      loreKept: (id) => this.#loreKept(id),
+      skillsGiven: (agent) => this.#rules?.skillsGiven(agent) ?? []
     });
   }
   #loreKept(id) {
@@ -298108,6 +299323,7 @@ class Turn {
     return {
       "reply.released": { count: this.#desk.released ? 1 : 0 },
       "reply.owed": { count: this.#req.owesReply !== false && !this.#desk.released ? 1 : 0 },
+      "reply.parts": { count: this.#draft?.parts().length ?? 0, names: this.#draft?.parts().map((part) => part.name) ?? [] },
       "todo.open": { count: open.length, names: open.map((item) => item.text) },
       "prompt.notices": { count: this.#notices },
       "session.turns": { count: this.#sessionTurns },
@@ -298308,12 +299524,12 @@ ${text}` } : { op: "write", text };
     this.#trace.event(this.#lead, undefined, { kind: "intent", text: read.text });
     this.#tell(this.#c.env.events.intent(this.scope, read.text));
   }
-  #release(text, form, by, path) {
+  #release(text, form, by, path, parts) {
     const { env } = this.#c;
     this.#desk.out();
     this.#released = { text, form };
     this.#keep?.sink.finish({ ...this.#budget.used });
-    const release = { by, form, ...path !== undefined ? { path } : {}, length: text.length };
+    const release = { by, form, ...path !== undefined ? { path } : {}, ...parts !== undefined ? { parts } : {}, length: text.length };
     this.#trace.event(by, this.#parents.get(by.id), { kind: "released", release });
     this.#tell(env.events.released(this.scope, release));
     const turn = this.#places?.turn;
@@ -298343,37 +299559,149 @@ ${text}` } : { op: "write", text };
     }
     this.#trace.event(agent, this.#parents.get(agent.id), { kind: "rule_fired", firing: { ...judged.fired.firing, agent, action: "briefing" } });
   }
-  async#write(brief, live, ctx) {
+  async#write(call, ctx) {
     const { env } = this.#c;
-    const req = this.#req;
     const words = this.#words;
     if (this.#desk.taken)
       return answer2(words("second_reply"), true);
+    if (call.part !== undefined && !isPartName(call.part))
+      return answer2(words("part_name", { part: call.part }), true);
     const guidance = this.#guidance;
-    const writer = guidance === undefined ? undefined : (await guidance.definition(ctx.agent.definition))?.writer;
-    const definition = writer === undefined || guidance === undefined ? undefined : await guidance.definition(writer);
-    if (writer === undefined || guidance === undefined || definition === undefined) {
-      const left = writer === undefined || guidance === undefined ? undefined : (await guidance.stack(writer)).entries.find((entry) => entry.kind === "definition")?.left;
-      return answer2(words("no_writer", { ...writer !== undefined ? { writer } : {}, ...left !== undefined ? { [left]: true } : {} }), true);
+    const draft = this.#draft;
+    const part = call.part ?? WHOLE_PART;
+    const kept = this.#writer !== undefined && this.#team?.gone(this.#writer.ref.id) !== true ? this.#writer : undefined;
+    if (kept?.runner.working === true)
+      return answer2(words("writer_busy", { writer: kept.ref.definition }), true);
+    let ref;
+    let fresh;
+    if (kept !== undefined)
+      ref = kept.ref;
+    else {
+      const writer = guidance === undefined ? undefined : (await guidance.definition(ctx.agent.definition))?.writer;
+      const definition = writer === undefined || guidance === undefined ? undefined : await guidance.definition(writer);
+      if (writer === undefined || guidance === undefined || definition === undefined) {
+        const left = writer === undefined || guidance === undefined ? undefined : (await guidance.stack(writer)).entries.find((entry) => entry.kind === "definition")?.left;
+        return answer2(words("no_writer", { ...writer !== undefined ? { writer } : {}, ...left !== undefined ? { [left]: true } : {} }), true);
+      }
+      ref = { id: this.#c.ids(), definition: writer, parent: ctx.agent.id };
+      fresh = definition;
     }
-    const ref = { id: this.#c.ids(), definition: writer, parent: ctx.agent.id };
-    const session = this.#c.ids();
-    const held = this.#registry?.hold(definition.tools) ?? { tools: [], missing: [] };
-    const tools = await worded2(held.tools, guidance.as(writer));
-    const own = await ownFolderOf(this.#env.files, this.scope, ref, tools);
-    const block = await openingOf({ guidance, agent: writer, definition, tools, isTool: (name) => this.#registry?.has(name) ?? false, skills: this.#settings.agents[writer]?.skills, fields: fieldsOf9(ref), log: env.log, ...own !== undefined ? { own } : {} });
-    const connection = await this.#connection(definition);
-    const model = await this.#c.models.agentModel(connection.choice);
+    if (call.part !== undefined && !call.live)
+      this.#parted = true;
+    const layout = kept?.layout ?? template(await guidance?.part(REPLY_PART));
+    const handed = kept?.handed ?? new Map;
+    const attached = await this.#attached(ref, handed, call, ctx);
+    const changed = draft?.seen() ?? [];
+    const written = kept === undefined ? draft?.parts().map(({ name, text }) => ({ name, text })) ?? [] : [];
+    const brief = partBrief(layout, { brief: call.brief, ...call.part !== undefined ? { part: call.part, again: draft?.part(part) !== undefined } : {}, changed: kept === undefined ? [] : changed, written });
+    const text = joined6([brief, attached.text]);
+    const message = placed2(userMessage(text, env.clock.now()), WRITER_BRIEF);
+    const things = briefPlaced(message, attached.found);
     const parent = { agent: ctx.agent.id, run: this.run, call: ctx.callId };
     this.#parents.set(ref.id, parent);
+    let writer;
+    let input;
+    const given = [];
+    const sent = [];
+    if (kept === undefined && fresh !== undefined && guidance !== undefined) {
+      const made = await this.#makeWriter(ref, fresh, guidance, parent, { brief: message, things, attached: attached.found, layout, handed });
+      writer = made.writer;
+      input = { messages: made.messages };
+      given.push(...made.given);
+      sent.push(...made.sent);
+    } else if (kept !== undefined) {
+      writer = kept;
+      this.#team?.parented(ref.id, parent);
+      if (kept.runner.asking)
+        input = { message: text };
+      else {
+        kept.window?.place(things.homes, things.things);
+        input = { messages: [message] };
+      }
+    } else
+      throw new Error("write_reply found neither the turn's writer nor a definition to make one from.");
+    given.push(...attached.found.map((item) => item.name));
+    sent.push(...attached.sent);
+    if (writer.briefGiven) {
+      given.push(WRITER_BRIEF);
+      sent.push({ name: WRITER_BRIEF, tokens: tokensOf(call.brief, this.#settings.tokens.charsPerToken), from: "definition" });
+    }
+    const check = call.live ? await this.#releaseCheck(ref, "narrator-live") : undefined;
+    const shown = call.live ? new MessageReply({
+      sink: this.#keep?.sink ?? this.#sink,
+      stream: true,
+      heldSentences: heldSentences(writer.stream, this.#settings.heldSentences, writer.tools > 0),
+      tailSentences: this.#settings.tailSentences,
+      claim: () => this.#desk.claim("narrator-live"),
+      onBegin: () => this.#say("writing"),
+      onReleased: (text) => this.#release(text, "narrator-live", ref),
+      ...check !== undefined ? { beforeRelease: check } : {}
+    }) : undefined;
+    writer.channel.to = shown ?? new SilentReply;
+    if (shown !== undefined)
+      this.#channels.push(shown);
+    writer.live = call.live;
+    if (!call.live)
+      this.#say("writing");
+    if (kept === undefined) {
+      const refused = await this.#team?.enlist(ref, writer.runner, parent, ctx, { session: writer.session, ended: (outcome, by) => this.#stretchEnded(writer, outcome, by), before: () => changesText2(writer.layout, this.#draft?.seen() ?? []) });
+      if (refused !== undefined)
+        return refused;
+      this.#writer = writer;
+    }
+    if (ctx.signal.aborted || this.#stopped)
+      return { content: [] };
+    this.#owed = undefined;
+    const work = writer.runner.start(input, { parent, given, sent });
+    const entry = { runner: writer.runner, work };
+    this.#working.add(entry);
+    const stop = () => work.stop();
+    ctx.signal.addEventListener("abort", stop, { once: true });
+    let outcome;
+    try {
+      outcome = await work.done;
+    } finally {
+      this.#working.delete(entry);
+      ctx.signal.removeEventListener("abort", stop);
+    }
+    if (outcome.status === "asked" && this.#team !== undefined) {
+      if (!call.live)
+        this.#owed = part;
+      return this.#team.asked(ref, outcome);
+    }
+    if (outcome.error !== undefined && outcome.error !== "")
+      env.log.warn("The writer's work ended in an error.", { writer: ref.definition, status: outcome.status, error: outcome.error });
+    const hit = outcome.limit;
+    const floor = hit?.floor !== undefined ? { floor: hit.floor, left: hit.max - hit.value } : {};
+    const failedWords = { writer: ref.definition, ...outcome.status === "failed" || outcome.status === "limit" || outcome.status === "stopped" ? { [outcome.status]: true } : {}, ...hit !== undefined ? { hit: { limit: hit.limit, is: { [hit.limit]: true }, per: hit.per, max: hit.max, value: hit.value, ...floor } } : {} };
+    const unwritten = outcome.status === "limit" && hit?.floor !== undefined ? "not_written_floor" : "not_written";
+    if (shown !== undefined)
+      return shown.released ? { content: [{ type: "text", text: shown.shown }] } : answer2(words(unwritten, failedWords), true);
+    if (outcome.status !== "done" || outcome.text.trim() === "")
+      return answer2(words(unwritten, failedWords), true);
+    const stood = this.#keepPart(part, outcome.text, ref, parent);
+    const head = words("part_written", { writer: ref.definition, agent: ref.id, part, order: stood.order, count: stood.count, ...stood.file !== undefined ? { file: stood.file } : {}, ...stood.again ? { again: true } : {} });
+    return { content: [{ type: "text", text: joined6([head ?? "", outcome.text, ...attached.reports]) }] };
+  }
+  async#makeWriter(ref, definition, guidance, parent, start) {
+    const { env } = this.#c;
+    const req = this.#req;
+    const name = definition.name;
+    const session = this.#c.ids();
+    const held = this.#registry?.hold(definition.tools) ?? { tools: [], missing: [] };
+    const tools = await worded2(held.tools, guidance.as(name));
+    const own = await ownFolderOf(this.#env.files, this.scope, ref, tools);
+    const block = await openingOf({ guidance, agent: name, definition, tools, isTool: (tool) => this.#registry?.has(tool) ?? false, skills: this.#settings.agents[name]?.skills, fields: fieldsOf9(ref), log: env.log, ...own !== undefined ? { own } : {} });
+    const connection = await this.#connection(definition);
+    const model = await this.#c.models.agentModel(connection.choice);
     this.#c.usage.gauge(this.scope, this.run, ref.id, model.limits.contextWindow?.tokens ?? 0, model.limits.maxTokens?.tokens ?? 0);
     const at = env.clock.now();
     const messages = [];
-    const handed = [];
+    const given = [];
     const sent = [];
     const ratio = this.#settings.tokens.charsPerToken;
     const promptAt = new Map;
-    const givesPrompt = definition.given.some((given) => given.startsWith("prompt:*"));
+    const givesPrompt = definition.given.some((item) => item.startsWith("prompt:*"));
     const prefilled = givesPrompt && req.prefill !== undefined && req.prefill !== "";
     if (givesPrompt) {
       const last = req.prompt.at(-1);
@@ -298383,53 +299711,37 @@ ${text}` } : { op: "write", text };
       converted.messages.forEach((message, index) => promptAt.set(message, index));
       messages.push(...converted.messages.map((message) => placed2(message, "prompt")));
       if (req.prompt.length > 0) {
-        const refs = definition.given.filter((given) => given.startsWith("prompt:*"));
-        handed.push(...refs);
+        const refs = definition.given.filter((item) => item.startsWith("prompt:*"));
+        given.push(...refs);
         const tokens = promptTokens(converted.messages, ratio) + (prefilled ? tokensOf(req.prefill ?? "", ratio) : 0);
-        sent.push(...refs.map((name) => ({ name, tokens, from: "definition" })));
+        sent.push(...refs.map((ref_) => ({ name: ref_, tokens, from: "definition" })));
       }
     }
     if (block.text !== "")
       messages.push(placed2(systemMessage(block.text, at), "opening"));
-    const wanted = [...definition.given.filter((given) => !given.startsWith("prompt:*") && given !== WRITER_BRIEF).map((given) => ({ ref: given, from: "definition" })), ...await pinsOf(guidance, writer, env.log)];
+    const wanted = [...definition.given.filter((item) => !item.startsWith("prompt:*") && item !== WRITER_BRIEF).map((item) => ({ ref: item, from: "definition" })), ...await pinsOf(guidance, name, env.log)];
     let givenFound = [];
     if (wanted.length > 0) {
-      const given = await this.#given(guidance, ref, wanted, promptSlice(async () => this.#prompt, guidance, this.#reading()));
-      if (given.text !== "")
-        messages.push(placed2(systemMessage(given.text, at), wanted.map((item) => item.ref).join(", ")));
-      handed.push(...given.handed);
-      givenFound = given.found;
-      sent.push(...sentOf(given.found, wanted, ratio));
+      const found = await this.#given(guidance, ref, wanted, promptSlice(async () => this.#prompt, guidance, this.#reading()));
+      if (found.text !== "")
+        messages.push(placed2(systemMessage(found.text, at), wanted.map((item) => item.ref).join(", ")));
+      given.push(...found.handed);
+      givenFound = found.found;
+      sent.push(...sentOf(found.found, wanted, ratio));
     }
-    messages.push(placed2(userMessage(brief, at), WRITER_BRIEF));
-    if (definition.given.includes(WRITER_BRIEF)) {
-      handed.push(WRITER_BRIEF);
-      sent.push({ name: WRITER_BRIEF, tokens: tokensOf(brief, ratio), from: "definition" });
-    }
+    messages.push(start.brief);
     if (prefilled) {
-      const start = placed2(assistantMessage(req.prefill ?? "", model.model, at), "prompt");
+      const prefill = placed2(assistantMessage(req.prefill ?? "", model.model, at), "prompt");
       if (promptAt.size < req.prompt.length)
-        promptAt.set(start, req.prompt.length - 1);
-      messages.push(start);
+        promptAt.set(prefill, req.prompt.length - 1);
+      messages.push(prefill);
     }
     const rules = this.#rulesRun();
-    const streamRules = rules.stream(ref);
-    const check = live ? await this.#releaseCheck(ref, "narrator-live") : undefined;
-    const shown = live ? new MessageReply({
-      sink: this.#keep?.sink ?? this.#sink,
-      stream: true,
-      heldSentences: heldSentences(streamRules, this.#settings.heldSentences, tools.length > 0),
-      tailSentences: this.#settings.tailSentences,
-      claim: () => this.#desk.claim("narrator-live"),
-      onBegin: () => this.#say("writing"),
-      onReleased: (text) => this.#release(text, "narrator-live", ref),
-      ...check !== undefined ? { beforeRelease: check } : {}
-    }) : undefined;
-    const channel = shown ?? new SilentReply;
-    if (!live)
-      this.#say("writing");
-    await this.#unregistered(writer, held.missing, "Tools the writer's definition lists are registered by nobody; it holds the rest.");
-    const window2 = await this.#windows?.open(ref, { session, placed: { homes: [], things: [] }, ratio });
+    const stream = rules.stream(ref);
+    const channel = new SwitchedReply(new SilentReply);
+    await this.#unregistered(name, held.missing, "Tools the writer's definition lists are registered by nobody; it holds the rest.");
+    const window2 = await this.#windows?.open(ref, { session, placed: start.things, ratio });
+    const parts = partsOf6({ prompt: { at: promptAt, turn: this.#prompt }, given: [...givenFound, ...start.attached] });
     const runner = new AgentRunner({
       agent: ref,
       trace: this.#trace,
@@ -298441,65 +299753,106 @@ ${text}` } : { op: "write", text };
       ...model.asked !== undefined ? { effortSet: model.asked } : {},
       terms: callTerms(this.#settings),
       tools,
-      texts: await this.#textsOf(writer),
+      texts: await this.#textsOf(name),
       settings: () => ({ ...req.presetSampling !== undefined ? { sampling: req.presetSampling } : {}, ...req.replyMaxTokens !== undefined ? { maxTokens: req.replyMaxTokens } : {} }),
       limits: agentLimits(this.#settings, definition),
       turn: this.#budget,
-      stream: streamRules,
+      stream,
       runEnd: rules.runEnd,
       afterMessage: rules.afterMessage,
       runStart: rules.runStart,
       ...this.#judges !== undefined ? { questions: this.#judges } : {},
       gate: this.#agentRuns().gate(ref, parent),
+      ...this.#fallbackOf(definition),
       channel,
       ...this.#keeper(ref),
-      ...this.#hooks !== undefined ? { atRunEnd: () => this.#hooks?.atRunEnd(this.scope, { agent: ref, parent }) ?? Promise.resolve(undefined) } : {},
+      ...this.#hooks !== undefined ? { atRunEnd: () => this.#hooks?.atRunEnd(this.scope, { agent: ref, parent: this.#parents.get(ref.id) ?? parent }) ?? Promise.resolve(undefined) } : {},
       operation: "writer",
       reader: async (ctx, question, sources) => await this.#team?.reader(question, sources, ctx) ?? { content: [] },
-      describe: partsOf6({ prompt: { at: promptAt, turn: this.#prompt }, given: givenFound }),
+      describe: window2 !== undefined ? windowed(window2, parts) : parts,
       ...window2 !== undefined ? { point: window2.point() } : {}
     });
-    const stretchEnded = (ended) => {
-      if (!live)
-        this.#drafted(ref, ended);
-      this.#c.models.ended?.(this.scope.user, session);
-    };
-    const refused = await this.#team?.enlist(ref, runner, parent, ctx, stretchEnded);
-    if (refused !== undefined)
-      return refused;
-    if (ctx.signal.aborted || this.#stopped)
-      return { content: [] };
-    const work = runner.start({ messages }, { parent, given: handed, sent });
-    const entry = { runner, work };
-    this.#working.add(entry);
-    const stop = () => work.stop();
-    ctx.signal.addEventListener("abort", stop, { once: true });
-    let outcome;
-    try {
-      outcome = await work.done;
-    } finally {
-      this.#working.delete(entry);
-      ctx.signal.removeEventListener("abort", stop);
-      this.#c.models.ended?.(this.scope.user, session);
-    }
-    if (outcome.status === "asked" && this.#team !== undefined)
-      return this.#team.asked(ref, outcome);
-    if (outcome.error !== undefined && outcome.error !== "")
-      env.log.warn("The writer's work ended in an error.", { writer, status: outcome.status, error: outcome.error });
-    const hit = outcome.limit;
-    const floor = hit?.floor !== undefined ? { floor: hit.floor, left: hit.max - hit.value } : {};
-    const failedWords = { writer, ...outcome.status === "failed" || outcome.status === "limit" || outcome.status === "stopped" ? { [outcome.status]: true } : {}, ...hit !== undefined ? { hit: { limit: hit.limit, is: { [hit.limit]: true }, per: hit.per, max: hit.max, value: hit.value, ...floor } } : {} };
-    const unwritten = outcome.status === "limit" && hit?.floor !== undefined ? "not_written_floor" : "not_written";
-    if (shown !== undefined)
-      return shown.released ? { content: [{ type: "text", text: shown.shown }] } : answer2(words(unwritten, failedWords), true);
-    if (outcome.status !== "done" || outcome.text.trim() === "")
-      return answer2(words(unwritten, failedWords), true);
-    this.#drafted(ref, outcome);
-    return { content: [{ type: "text", text: outcome.text }] };
+    const writer = { ref, runner, channel, stream, session, window: window2, tools: tools.length, layout: start.layout, handed: start.handed, briefGiven: definition.given.includes(WRITER_BRIEF), live: false };
+    return { writer, messages, given, sent };
   }
-  #drafted(ref, outcome) {
-    if (outcome.status === "done" && outcome.text.trim() !== "")
-      this.#draft = { text: outcome.text, by: ref };
+  async#attached(ref, handed, call, ctx) {
+    const guidance = this.#guidance;
+    if (call.attach.length === 0 || guidance === undefined)
+      return { text: "", found: [], sent: [], reports: [] };
+    const [layout, delegation] = await Promise.all([guidance.part(GIVEN_PART), guidance.part(DELEGATION_PART)]);
+    const said = lines3(delegation);
+    const wanted = call.attach.map((name) => ({ ref: name, from: "delegate" }));
+    const callers = this.#windows?.of(ctx.agent);
+    const slice = promptSlice(async () => this.#prompt, guidance, this.#reading());
+    const given = await attach({ env: this.#env, scope: this.scope, lines: said, most: this.#settings.perCall, moment: { task: call.brief }, slice, draft: (name) => this.#draftText(name), ...callers !== undefined ? { window: (name) => callers.text(name) } : {} }, ref, wanted);
+    const fresh = given.blocks.filter((block) => handed.get(block.name) !== block.text).map((block) => ({ name: block.name, text: block.text, had: handed.has(block.name) }));
+    for (const block of fresh)
+      handed.set(block.name, block.text);
+    const found = fresh.map(({ name, text }) => ({ name, text }));
+    const part = template(layout);
+    const text = fresh.length === 0 ? "" : part?.render({ attachments: fresh.map(({ name, text: body, had }) => ({ name, text: body, ...had ? { changed: true } : {} })) }).text ?? joined6(found.map((item) => item.text));
+    const reports = given.missing.flatMap((name) => said?.line("missing", { ...fieldsOf9(ref), ref: name }) ?? []);
+    return { text: joined6([text]), found, sent: sentOf(found, wanted, this.#settings.tokens.charsPerToken), reports };
+  }
+  #draftText(name) {
+    const draft = this.#draft;
+    const part = name.slice("reply:".length);
+    if (part !== "*")
+      return draft?.part(part)?.text;
+    return draft === undefined || draft.parts().length === 0 ? undefined : draft.joined(`
+`.repeat(this.#settings.partsJoin + 1));
+  }
+  #stretchEnded(writer, outcome, parent) {
+    if (writer.live || outcome.status !== "done" || outcome.text.trim() === "")
+      return;
+    const part = this.#parted ? this.#owed : WHOLE_PART;
+    if (part === undefined)
+      return;
+    this.#owed = undefined;
+    this.#keepPart(part, outcome.text, writer.ref, parent);
+  }
+  #keepPart(name, text, by, parent) {
+    const draft = this.#draft;
+    if (draft === undefined)
+      return { order: 0, count: 0, again: false };
+    const { part, again } = draft.write(name, text, by);
+    const file = draft.file(part);
+    this.#trace.event(by, this.#parents.get(by.id), { kind: "reply_part", part: name, order: part.order, op: again ? "rewritten" : "written", by, callId: parent.call, length: text.length, ...file !== undefined ? { file } : {} });
+    this.#wholeIn(parent.agent, name, `call:${parent.call}`);
+    return { order: part.order, count: draft.parts().length, ...file !== undefined ? { file } : {}, again };
+  }
+  #wholeIn(agent, part, thing) {
+    const since = this.#draft?.part(part)?.edits ?? 0;
+    this.#windows?.of({ id: agent })?.name(`reply:${part}`, thing, () => {
+      const edits = (this.#draft?.part(part)?.edits ?? since) - since;
+      return { part, ...edits > 0 ? { edits } : {} };
+    }, { part, earlier: true });
+  }
+  async#editPart(call, ctx) {
+    const words = this.#words;
+    if (this.#desk.taken)
+      return answer2(words("second_reply"), true);
+    if (!isPartName(call.part))
+      return answer2(words("part_name", { part: call.part }), true);
+    const draft = this.#draft;
+    const names = draft?.parts().map((part) => part.name) ?? [];
+    if (draft === undefined || draft.part(call.part) === undefined)
+      return answer2(words("no_part", { part: call.part, ...names.length > 0 ? { parts: names } : {} }), true);
+    const edit = call.text !== undefined ? { text: call.text } : call.old !== undefined && call.new !== undefined ? { old: call.old, new: call.new, all: call.all } : undefined;
+    if (edit === undefined)
+      return answer2(words("part_unasked", { part: call.part }), true);
+    const edited = draft.edit(call.part, edit);
+    if (!edited.ok)
+      return answer2(words(edited.why === "ambiguous" ? "part_several" : "part_unmatched", { part: call.part, ...edited.times !== undefined ? { times: edited.times } : {} }), true);
+    const { part } = edited;
+    const file = draft.file(part);
+    this.#trace.event(ctx.agent, this.#parents.get(ctx.agent.id), { kind: "reply_part", part: part.name, order: part.order, op: "edited", by: ctx.agent, callId: ctx.callId, length: part.text.length, ...file !== undefined ? { file } : {} });
+    const fields = { part: part.name, chars: part.text.length, ...file !== undefined ? { file } : {} };
+    if ("text" in edit) {
+      this.#wholeIn(ctx.agent.id, part.name, `work:${ctx.callId}..${ctx.callId}`);
+      return answer2(words("part_replaced", fields));
+    }
+    return answer2(words("part_edited", { ...fields, ...edited.times > 1 ? { times: edited.times } : {}, at: edited.at ?? "" }));
   }
   async#releaseReply(path, ctx) {
     const words = this.#words;
@@ -298524,18 +299877,21 @@ ${text}` } : { op: "write", text };
       this.#release(read.text, "file", ctx.agent, read.path);
       return answer2(words("released"));
     }
-    const draft = this.#draft;
-    if (draft === undefined)
+    const parts = this.#draft?.parts() ?? [];
+    const text = this.#draft?.joined(`
+`.repeat(this.#settings.partsJoin + 1)) ?? "";
+    if (parts.length === 0 || text.trim() === "")
       return answer2(words("no_draft"), true);
-    const kept = await this.#heldBack(draft.text, "narrator", draft.by);
+    const by = parts.findLast((part) => part.by !== undefined)?.by ?? this.#writer?.ref ?? ctx.agent;
+    const kept = await this.#heldBack(text, "narrator", by);
     if (ctx.signal.aborted || this.#stopped)
       return { content: [] };
     if (kept !== undefined)
       return answer2(kept, true);
     if (!this.#desk.claim("narrator"))
       return answer2(words("second_reply"), true);
-    this.#keep?.sink.content(draft.text);
-    this.#release(draft.text, "narrator", draft.by);
+    this.#keep?.sink.content(text);
+    this.#release(text, "narrator", by, undefined, parts.map((part) => part.name));
     return answer2(words("released"));
   }
   async#releaseCheck(by, form) {
@@ -298616,6 +299972,13 @@ ${text}` } : { op: "write", text };
         this.#thinking?.ended(record.agent, event.call);
         if (event.retried)
           this.#say("retrying", { failure: event.failure, is: { [event.failure]: true }, ...(event.wait ?? 0) > 0 ? { wait: durationWords(event.wait ?? 0) } : {}, next: event.tries + 1, most: event.retries + 1 });
+        else if (event.failure === "refused" && ((this.#settings.model.refusalFallback ?? "").trim() === "" || this.#fellBack.has(agent)))
+          this.#say("refused", this.#named(record.agent));
+        return;
+      case "call_fallback":
+        if (event.to !== undefined)
+          this.#fellBack.add(agent);
+        this.#say("refused", { ...this.#named(record.agent), ...event.to !== undefined ? { fallback: event.to.connection } : {} });
         return;
       case "call_ended": {
         this.#thinking?.ended(record.agent, event.call);
@@ -298720,7 +300083,7 @@ ${text}` } : { op: "write", text };
     return this.#outcome({ status: this.#desk.released ? "released" : "no-reply" });
   }
 }
-var RELEASED_FILE = "output/reply.md", BRIEFING_FILE = "briefing.md", WRITER_BRIEF = "brief";
+var RELEASED_FILE = "output/reply.md", BRIEFING_FILE = "briefing.md", WRITER_BRIEF = "brief", REPLY_PART = "reply-part";
 var init_turn2 = __esm(() => {
   init_agents4();
   init_cache();
@@ -298731,6 +300094,7 @@ var init_turn2 = __esm(() => {
   init_words4();
   init_reply4();
   init_progress();
+  init_draft();
   init_book2();
   init_carry3();
   init_compact();
@@ -298752,6 +300116,9 @@ var init_turn2 = __esm(() => {
   init_settings();
   init_window3();
   init_sqlite();
+  init_turns4();
+  init_work4();
+  init_resume2();
 });
 
 // node_modules/rp-harness/src/harness/ruletest.ts
@@ -299483,7 +300850,7 @@ function told2(sink, lead, outcome, usage) {
 }
 var RECORDS2 = "talks";
 var init_talk2 = __esm(() => {
-  init_view13();
+  init_view12();
   init_files3();
   init_run5();
   init_api2();
@@ -299565,7 +300932,7 @@ function startedValue(started) {
   return { at: started.at, all: started.all, connections: started.connections };
 }
 function hourOf(at) {
-  return Math.floor(at / HOUR_MS2) * HOUR_MS2;
+  return Math.floor(at / HOUR_MS3) * HOUR_MS3;
 }
 function hourKey(hour) {
   return `${HOURS}${new Date(hour).toISOString().slice(0, 13)}`;
@@ -299777,7 +301144,7 @@ class UsageBook {
     const since = now - DAY_MS5;
     await this.#readOlder(user, since);
     const hours = [];
-    for (let hour = hourOf(since);hour <= now; hour += HOUR_MS2)
+    for (let hour = hourOf(since);hour <= now; hour += HOUR_MS3)
       hours.push(hour);
     const docs = await Promise.all(hours.map((hour) => store.get({ user }, hourKey(hour))));
     const spends = docs.flatMap((doc) => hourSpends(doc)).filter((spent) => spent.at > since);
@@ -299812,7 +301179,7 @@ class UsageBook {
     const since = this.#d.clock.now() - DAY_MS5;
     const gone = (await this.#d.store.list({ user }, HOURS)).filter((key) => {
       const start = Date.parse(`${key.slice(HOURS.length)}:00:00Z`);
-      return !Number.isNaN(start) && start + HOUR_MS2 <= since;
+      return !Number.isNaN(start) && start + HOUR_MS3 <= since;
     });
     await Promise.all(gone.map((key) => this.#d.store.delete({ user }, key)));
   }
@@ -299835,17 +301202,20 @@ class UsageBook {
     kept.finally(() => this.#writing.delete(kept));
   }
 }
-var HOUR_MS2 = 3600000, DAY_MS5, HOURS = "usage/hours/", RUNS = "usage/runs/", KEPT7 = "usage/kept", OLD_DAYS = "usage/days/", OLD_JOB_DAYS = "jobs/days/";
+var HOUR_MS3 = 3600000, DAY_MS5, HOURS = "usage/hours/", RUNS = "usage/runs/", KEPT7 = "usage/kept", OLD_DAYS = "usage/days/", OLD_JOB_DAYS = "jobs/days/";
 var init_usage4 = __esm(() => {
   init_settings();
   init_usage();
   init_keys2();
-  DAY_MS5 = 24 * HOUR_MS2;
+  DAY_MS5 = 24 * HOUR_MS3;
 });
 
 // node_modules/rp-harness/src/harness/index.ts
 function turnKey2(scope) {
   return JSON.stringify([scope.user, scope.chat, scope.turn ?? null]);
+}
+function sameSession(a, b) {
+  return a.user === b.user && a.chat === b.chat && a.session === b.session;
 }
 function createHarness(env, options = {}) {
   const ids = options.ids ?? (() => crypto.randomUUID());
@@ -299924,6 +301294,11 @@ function createHarness(env, options = {}) {
     parts: partsApi(env),
     ...talks !== undefined ? { talk: (scope, agent, message, sink, signal) => talks.talk(scope, agent, message, sink, signal), talks: talks.api } : {},
     async answer(req, sink, signal) {
+      if (req.resume !== undefined && [...turns.values()].some((turn) => sameSession(turn.scope, req.scope))) {
+        const error = { code: "resume", resume: { refused: "running" } };
+        sink.error(error);
+        return { status: "failed", released: false, error, usage: { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, reply: "" };
+      }
       const turn = new Turn(core, req, sink);
       const key = turnKey2(req.scope);
       turns.set(key, turn);
@@ -299936,6 +301311,31 @@ function createHarness(env, options = {}) {
         if (turns.get(key) === turn)
           turns.delete(key);
       }
+    },
+    async resumable(scope) {
+      const guidance = loadGuidance2(env.files, scope);
+      const settings = await readSettings(guidance, env, scope);
+      if (!settings.resume.turns || [...turns.values()].some((turn) => sameSession(turn.scope, scope)))
+        return;
+      return book.with(scope, async (file) => {
+        const run = haltedRun(file.log);
+        if ("refused" in run || tooOld(run.at, settings.resume.keepHours, env.clock.now()))
+          return;
+        const whole = (run.halted?.whole ?? true) && seats !== undefined;
+        if (!whole && !settings.resume.fromRebuilt)
+          return;
+        let lead = run.halted?.lead;
+        if (lead === undefined) {
+          const name = file.log.turn(run.turn)?.lead ?? "";
+          const definition = await guidance.definition(name);
+          const list = await layer.api.list(scope.user).catch(() => {
+            return;
+          });
+          const view = list === undefined ? undefined : connectionNamed(list, definition?.model);
+          lead = { definition: name, connection: view?.name ?? definition?.model ?? "default", model: view?.model ?? "" };
+        }
+        return resumableOf(file.log, scope, run, lead, whole);
+      });
     },
     async turnLeft(scope) {
       turns.get(turnKey2(scope))?.stop();
@@ -300135,6 +301535,7 @@ var init_harness2 = __esm(() => {
   init_settings();
   init_skills6();
   init_turn2();
+  init_resume2();
   init_talk2();
   init_tools7();
   init_registry();
@@ -300215,68 +301616,6 @@ var init_kit4 = __esm(() => {
   init_kit();
   init_texts();
   LEVELS8 = ["shipped", "global", "character", "chat"];
-});
-
-// src/assistant/settings.ts
-var ASSISTANT_DEFAULTS, ASSISTANT_AGENT, SERVICE_SETTING_DEFS, DOCS_LUMIVERSE_FOLDER, DOCS_SETTING_DEFS, ASSISTANT_ENTER, ASSISTANT_SETTINGS;
-var init_settings14 = __esm(() => {
-  init_kit();
-  ASSISTANT_DEFAULTS = Object.freeze({
-    agent: "assistant",
-    logLines: 100,
-    lumiverseFolder: "",
-    searchHits: 8,
-    readLines: 400,
-    lumiverseRecheckMinutes: 10,
-    worldChars: IFACE_DEFAULTS.worldChars,
-    worldListed: IFACE_DEFAULTS.worldListed
-  });
-  ASSISTANT_AGENT = {
-    key: "assistant.agent",
-    default: ASSISTANT_DEFAULTS.agent,
-    takes: { type: "text" },
-    perConnection: false,
-    name: "The Assistant's definition",
-    about: "The agent definition the Assistant page talks with, by its name: the shipped assistant, or a definition of your own.",
-    effect: "use"
-  };
-  SERVICE_SETTING_DEFS = {
-    logLines: { key: "assistant.logLines", default: ASSISTANT_DEFAULTS.logLines, takes: { type: "whole", least: 1 }, perConnection: false, name: "Log lines one read gives", about: "The most lines of RPE's own log one service_log answers with, the newest first, when the call names no number; RPE keeps service.logLines of them.", effect: "use" }
-  };
-  DOCS_LUMIVERSE_FOLDER = {
-    key: "docs.lumiverseFolder",
-    default: ASSISTANT_DEFAULTS.lumiverseFolder,
-    takes: { type: "text" },
-    levels: ["shipped", "global"],
-    perConnection: false,
-    name: "Lumiverse's folder, for its docs",
-    about: "The folder Lumiverse's code is in, the one that holds user-docs and developer-docs. Set, the Assistant's docs tools search Lumiverse's own docs from the files there, beside RPE's; left empty, they search RPE's alone and say so. Nothing is read from the network.",
-    effect: "use"
-  };
-  DOCS_SETTING_DEFS = {
-    searchHits: { key: "docs.searchHits", default: ASSISTANT_DEFAULTS.searchHits, takes: { type: "whole", least: 1 }, perConnection: false, name: "Sections a docs search gives", about: "The most sections one docs_search answers with, best first; how many more matched is said.", effect: "use" },
-    readLines: { key: "docs.readLines", default: ASSISTANT_DEFAULTS.readLines, takes: { type: "whole", least: 1 }, perConnection: false, name: "Lines of a doc read at once", about: "The most lines of a doc one docs_read answers with; the rest is read on from where it stops.", effect: "use" },
-    lumiverseRecheckMinutes: {
-      key: "docs.lumiverseRecheckMinutes",
-      default: ASSISTANT_DEFAULTS.lumiverseRecheckMinutes,
-      takes: { type: "whole", least: 0 },
-      perConnection: false,
-      name: "Minutes Lumiverse's docs are kept",
-      about: "How long Lumiverse's docs, read from its folder (docs.lumiverseFolder), are kept before the folder is read again; at 0 it is read at every search.",
-      effect: "use"
-    }
-  };
-  ASSISTANT_ENTER = {
-    key: "assistant.enter",
-    default: "device",
-    takes: { type: "oneOf", values: ["device", "send", "newline"] },
-    levels: ["shipped", "global"],
-    perConnection: false,
-    name: "What Enter does in the Assistant's message box",
-    about: "device: as the device suits, so on a phone or a tablet typed on by touch Enter makes a new line and only Send sends, and with a keyboard Enter sends. send: Enter sends wherever you type. newline: Enter makes a new line wherever you type. Shift-Enter always makes a new line, Ctrl-Enter or Cmd-Enter always sends, and Enter while an input method composes a word only ends the word. The message box has a control beside it that sets this.",
-    effect: "use"
-  };
-  ASSISTANT_SETTINGS = [ASSISTANT_AGENT, ASSISTANT_ENTER, ...Object.values(SERVICE_SETTING_DEFS), DOCS_LUMIVERSE_FOLDER, ...Object.values(DOCS_SETTING_DEFS)];
 });
 
 // src/assistant/outline.ts
@@ -300694,7 +302033,7 @@ var init_requests2 = __esm(() => {
 });
 
 // src/turn/shapes.ts
-var T16, N8, opt6, field7, nullable7, runKind, runState, span, stoppedBy2, moments, replySoFar, turnMark2, rowFields3, chatsReply, turnRunRow, turnRow, turnsReply, notGiven, runShown, precision2, standing6, source2, panelAsk, composerAsk, feedbackAsked, requestShown, requestsReply, requestAsk, requestHeldReply, requestWithdrawnReply, requestDroppedReply, sliceAt, sliceKind, promptFront, locatedSlices, shownSlice, promptClipped, promptShownReply, promptTurnShown, promptEditAsk, reportShown, changeShown, searchHit, gapCheck2, consentGrant, toldShown, jobToldReply, turnReply, stopReply, folderEntry, findStopped, folderReply, fileReply, rebuiltMessage, requestReply, settleReply, levelKind, levelMark, levelValue, levelReflection, levelFact, levelNode, worldReply, valuesShown;
+var T16, N8, opt6, field7, nullable7, runKind, runState, span, stoppedBy2, moments, replySoFar, turnMark2, rowFields3, chatsReply, turnRunRow, turnRow, turnsReply, notGiven, runShown, precision2, standing6, source2, panelAsk, composerAsk, feedbackAsked, requestShown, requestsReply, requestAsk, requestHeldReply, requestWithdrawnReply, requestDroppedReply, sliceAt, sliceKind, promptFront, locatedSlices, shownSlice, promptClipped, promptShownReply, promptTurnShown, promptEditAsk, reportShown, changeShown, searchHit, gapCheck2, consentGrant, toldShown, jobToldReply, turnReply, stopReply, folderEntry, findStopped, folderReply, fileReply, rebuiltMessage, requestReply, settleReply, haltCause, resumePoint, haltedShown, haltedReply, turnMore, goOnAsk, goOnReply, letGoReply, levelKind, levelMark, levelValue, levelReflection, levelFact, levelNode, worldReply, valuesShown;
 var init_shapes5 = __esm(() => {
   init_app2();
   T16 = shape.text();
@@ -300702,7 +302041,7 @@ var init_shapes5 = __esm(() => {
   opt6 = shape.optional;
   field7 = shape.field;
   nullable7 = shape.nullable;
-  runKind = shape.named("TurnRunKind", "A run's kind: the kind of turn Lumiverse asked for, or a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate", "settle"));
+  runKind = shape.named("TurnRunKind", "A run's kind: the kind of turn Lumiverse asked for; a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat; or a resume, which went on with its turn's work where an earlier run of it stopped before it finished.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate", "settle", "resume"));
   runState = shape.named("TurnState", "Where a turn or a run stands: running, or how it ended. A Settle now run owes no reply, so its ending with none (`no-reply`, and no error) is it settled.", shape.oneOf("running", "released", "no-reply", "stopped", "limit", "failed"));
   span = shape.named("Span", "A stretch of a model's own writing, in milliseconds since 1970: from its first token to its last; `to` null while it began and has not ended (a run stopped inside it).", shape.object({ from: N8, to: nullable7(N8) }));
   stoppedBy2 = shape.named("StoppedBy", "What stopped a run where it stood, its reply going out with what it had: one of RPH's limits (calls, tokens, time), or the hold of a reply asked for whole, in milliseconds from the request's arrival.", shape.union(shape.object({ limit: limitHit }), shape.object({ hold: N8 })));
@@ -300922,6 +302261,29 @@ var init_shapes5 = __esm(() => {
     tools: field7(shape.list(shape.object({ name: T16, file: opt6(T16, "The file its description came from; absent for a host's own tool.") })), "Each tool declared, in order; none where `same` is false.")
   }));
   settleReply = shape.named("SettleReply", "The newest turn, and the Settle now run begun on it.", shape.object({ turn: shape.turnId(), run: T16 }));
+  haltCause = shape.named("HaltCause", "Why a turn's run ended without finishing its work: a failure after its tries (a provider's refusal among them), a stop, one of the turn's limits, a restart that cut it off.", shape.oneOf("failed", "stopped", "limit", "restart"));
+  resumePoint = shape.named("ResumePoint", "A whole answer of the lead's in the work, a point the work can go back to: its call (the lead's whole answers counted from 1), when it ended, and the tools it called.", shape.object({ call: N8, at: N8, tools: shape.list(T16) }));
+  haltedShown = shape.named("HaltedTurn", "A turn that stopped before it finished and whose work can be gone on with, as RPH keeps it: the turn, the message its reply went to (null where Lumiverse kept none), why it stopped, the error as it was given (for a refusal, broke.failure is refused, detail the provider's words), the limit it reached, when, the lead's calls in the work, what all its runs spent and their time, the reply shown before it stopped, its lead's definition, connection, model and effort, its points, whether its work is whole (false: rebuilt without the lead's thinking), and the Assistant's job that tried it first.", shape.object({
+    turn: T16,
+    message: nullable7(T16),
+    cause: haltCause,
+    error: opt6(replyError),
+    limit: opt6(limitHit),
+    at: N8,
+    calls: N8,
+    usage: usage2,
+    ms: N8,
+    shown: T16,
+    lead: shape.object({ definition: T16, connection: T16, model: T16, effort: opt6(effort) }),
+    points: shape.list(resumePoint),
+    whole: shape.yesNo(),
+    tried: nullable7(T16)
+  }));
+  haltedReply = shape.named("HaltedReply", "The chat's turns that stopped before they finished and can be gone on with, the newest first; one where the route names it.", shape.object({ halted: shape.list(haltedShown) }));
+  turnMore = shape.named("TurnMore", "More of the turn's own limits for the run that goes on, added to what they are: model calls, tokens sent, tokens written, rounds of tool calls, seconds.", shape.object({ calls: opt6(shape.whole({ least: 1 })), tokensIn: opt6(shape.whole({ least: 1 })), tokensOut: opt6(shape.whole({ least: 1 })), toolRounds: opt6(shape.whole({ least: 1 })), seconds: opt6(shape.whole({ least: 1 })) }));
+  goOnAsk = shape.named("GoOnAsk", "How a stopped turn goes on, each left out as it stood: the connection (by its name or id) and the model and effort of the lead's calls from here on, a point's call to go back to (what tools wrote after it stands), and more of the turn's limits.", shape.object({ connection: opt6(shape.text({ blank: false })), model: opt6(shape.text({ blank: false })), effort: opt6(effort), from: opt6(shape.whole({ least: 1 })), more: opt6(turnMore) }));
+  goOnReply = shape.named("GoOnReply", "What a press to go on with a stopped turn did: the generation Lumiverse began for it, how the reply was asked for (continue the message that holds what went out, regenerate it, or a reply after the player's message) and whether the reply shown is kept and written after (keep) or written whole again (drop); or why nothing began: nothing of the turn can be gone on with, it left the chat's path, a run of the chat goes on, a press of the chat waits already, no such point, or Lumiverse would not begin the reply (with its words).", shape.union(shape.object({ started: shape.object({ generation: T16, as: shape.oneOf("continue", "regenerate", "new"), shown: shape.oneOf("keep", "drop") }) }), shape.object({ refused: shape.oneOf("none", "left", "running", "asked") }), shape.object({ refused: shape.literal("point"), call: N8 }), shape.object({ refused: shape.literal("not-started"), words: T16 })));
+  letGoReply = shape.named("LetGoReply", "Whether the turn was kept to go on with and is let go now: an attempt that saved nothing is dropped with its changes, and one whose reply went out in part keeps that reply.", shape.object({ let: shape.yesNo() }));
   levelKind = shape.named("LevelKind", "What a level of the world's tree is: the world, a place, an entity, or one of the two levels the tree adds (the groups, and what is elsewhere).", shape.oneOf("world", "place", "entity", "groups", "elsewhere"));
   levelMark = shape.named("LevelMark", "The change that last wrote a value: its turn, by id and by its number on the chat's path, and how exact, how sure and from where.", shape.object({ turn: shape.turnId(), n: N8, precision: nullable7(precision2), standing: nullable7(standing6), source: nullable7(source2) }));
   levelValue = shape.named("LevelValue", "One value of a level: its key, its value as text (null: none), where it comes from when it is not the level's own (a game system that keeps it, or the level above that sets it), and the change that last wrote it.", shape.object({ key: T16, value: nullable7(T16), from: opt6(shape.object({ system: opt6(T16), ref: opt6(T16), name: opt6(T16) })), mark: opt6(levelMark) }));
@@ -303693,9 +305055,11 @@ function refusalWords(refusal) {
     case "hook":
       return `your hook ${refusal.hook} kept it from starting: ${refusal.reason}`;
     case "connection":
-      return `there is no connection ${refusal.connection} of yours to check.`;
+      return `there is no connection ${refusal.connection} of yours.`;
     case "part":
       return `the part ${refusal.part} is missing, switched off, or not as a tag check needs it.`;
+    case "point":
+      return `job ${refusal.id}'s work holds no call ${refusal.call} to go back to.`;
   }
 }
 function refusalStatus(refusal) {
@@ -303843,7 +305207,13 @@ function jobOps(deps) {
       return { jobs: started, refused };
     },
     carryOn: (user, id, limits) => control(jobs.carryOn(user, id, limits)),
-    resume: (user, id) => control(jobs.resume(user, id)),
+    resume: (user, id, options = {}) => control(turns.resumes.jobResume(user, id, options)),
+    async resumable(user, id) {
+      const answer = await turns.resumes.jobResumable(user, id);
+      if ("refused" in answer)
+        throw new RouteError(refusalStatus(answer), `Nothing can be gone on with: ${refusalWords(answer)}`);
+      return answer;
+    },
     hold: (user, id) => control(jobs.hold(user, id)),
     async release(user, id) {
       const job = await jobOf(user, id);
@@ -304011,13 +305381,29 @@ function jobRoutes(deps) {
       handle: ({ user, params, body }) => ops.carryOn(user, params.job, body.limits ?? {})
     }),
     route({
+      method: "GET",
+      path: "/api/v1/jobs/:job/resumable",
+      access: "page",
+      group: "jobs",
+      does: "What of a job that was interrupted by a restart, failed or was cancelled can be gone on with: its first agent's whole answers as points to go back to, and whether its work is whole (false: rebuilt without its thinking); or why it cannot be.",
+      reply: shape.named("JobResumable", "A job's points to go back to, and whether its work is whole.", shape.object({ points: shape.list(resumePoint), whole: shape.yesNo() })),
+      handle: ({ user, params }) => ops.resumable(user, params.job)
+    }),
+    route({
       method: "POST",
       path: "/api/v1/jobs/:job/resume",
       access: "page",
       group: "jobs",
-      does: "Resumes an interrupted job from the last call its own session holds, with what it had done and spent.",
+      does: "Goes on with a job that was interrupted by a restart, failed or was cancelled, the same job, from the last call its own session holds, with what it had done and spent: as it stood, or on another connection, model or effort for its first agent, from an earlier point of its work (what its tools wrote after it stands), or with more of its limits, as the body says.",
+      body: shape.object({
+        connection: opt8(shape.text({ blank: false }), "The connection, by its name or id, its first agent's calls go on for the rest of its run."),
+        model: opt8(shape.text({ blank: false }), "A model on that connection."),
+        effort: opt8(effort),
+        from: opt8(shape.whole({ least: 1 }), "A point's call, as its resumable read lists them: its work goes back to just after it."),
+        more: opt8(jobLimitsAsk, "More of its limits, added to what it had.")
+      }),
       reply: jobReply,
-      handle: ({ user, params }) => ops.resume(user, params.job)
+      handle: ({ user, params, body }) => ops.resume(user, params.job, body)
     }),
     route({
       method: "POST",
@@ -304352,7 +305738,18 @@ var init_owner_jobs2 = __esm(() => {
         }
       },
       jobControl("owner_job_carry_on", { job: TEXT2, limits: LIMITS3 }, ["job"], { job: "a-job-id", limits: { tokens: 200000 } }, "job_carried_on", (ops, user, args) => ops.carryOn(user, text22(args.job), limitsOf4(args.limits) ?? {})),
-      jobControl("owner_job_resume", { job: TEXT2 }, ["job"], { job: "a-job-id" }, "job_resumed", (ops, user, args) => ops.resume(user, text22(args.job))),
+      jobControl("owner_job_resume", { job: TEXT2, connection: TEXT2, model: TEXT2, effort: oneOf3(["off", "minimal", "low", "medium", "high", "xhigh", "max"]), from: WHOLE, more: LIMITS3 }, ["job"], { job: "a-job-id" }, "job_resumed", (ops, user, args) => {
+        const more = limitsOf4(args.more);
+        const from = whole14(args.from);
+        const effort = text22(args.effort);
+        return ops.resume(user, text22(args.job), {
+          ...text22(args.connection) === "" ? {} : { connection: text22(args.connection) },
+          ...text22(args.model) === "" ? {} : { model: text22(args.model) },
+          ...effort === "" ? {} : { effort },
+          ...from === undefined ? {} : { from },
+          ...more === undefined ? {} : { more }
+        });
+      }),
       jobControl("owner_job_hold", { job: TEXT2 }, ["job"], { job: "a-job-id" }, "job_held", (ops, user, args) => ops.hold(user, text22(args.job))),
       jobControl("owner_job_release", { job: TEXT2 }, ["job"], { job: "a-job-id" }, "job_released", (ops, user, args) => ops.release(user, text22(args.job))),
       jobControl("owner_job_pause", { job: TEXT2 }, ["job"], { job: "a-job-id" }, "job_paused", (ops, user, args) => ops.pause(user, text22(args.job))),
@@ -305514,6 +306911,17 @@ var init_live_routes = __esm(() => {
 });
 
 // src/assistant/tools/runs.ts
+function moreOf(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return;
+  const out = {};
+  for (const key of ["calls", "tokensIn", "tokensOut", "toolRounds", "seconds"]) {
+    const n = value[key];
+    if (typeof n === "number" && Number.isInteger(n) && n > 0)
+      out[key] = n;
+  }
+  return Object.keys(out).length === 0 ? undefined : out;
+}
 function text28(value) {
   return typeof value === "string" ? value.trim() : "";
 }
@@ -305531,7 +306939,7 @@ async function acting5(call, work) {
     throw error;
   }
 }
-var family18;
+var EFFORTS5, MORE, family18;
 var init_runs4 = __esm(() => {
   init_kit();
   init_store2();
@@ -305539,6 +306947,8 @@ var init_runs4 = __esm(() => {
   init_review();
   init_kit4();
   init_refused();
+  EFFORTS5 = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  MORE = { type: "object", properties: { calls: WHOLE, tokensIn: WHOLE, tokensOut: WHOLE, toolRounds: WHOLE, seconds: WHOLE } };
   family18 = {
     name: "runs",
     tools: [
@@ -305655,6 +307065,59 @@ var init_runs4 = __esm(() => {
               return call.reply().line("not_given").fail();
             const settling = await turns.settle(call.scope.user, chat);
             return receipt(call.reply().line("settle_begun", { turn: settling.turn, run: settling.run }).data({ chat, turn: settling.turn, run: settling.run }), { changed: [`turn:${settling.turn}`], changes: [] });
+          });
+        }
+      },
+      {
+        name: "turn_halted",
+        tier: "read",
+        at: "chat",
+        properties: { turn: TEXT2 },
+        required: [],
+        example: {},
+        async run(args, call) {
+          const chat = chatOf14(call);
+          return await acting5(call, async () => {
+            const turns = call.deps.services.turnReads?.().turns;
+            if (turns === undefined)
+              return call.reply().line("not_given").fail();
+            const turn = text28(args.turn);
+            const { halted } = await turns.halted(call.scope.user, chat, turn === "" ? undefined : turn);
+            if (halted.length === 0)
+              return call.reply().line("turn_halted_none", turn === "" ? {} : { turn }).data({ chat, halted: [] });
+            return call.reply().line("turn_halted_listed", { n: halted.length, one: halted.length === 1 }).data({ chat, halted: plain9(halted) });
+          });
+        }
+      },
+      {
+        name: "turn_go_on",
+        tier: "write",
+        at: "chat",
+        properties: { turn: TEXT2, connection: TEXT2, model: TEXT2, effort: oneOf3(EFFORTS5), from: WHOLE, more: MORE },
+        required: ["turn"],
+        example: { turn: "a-turn-id", connection: "Spare" },
+        async run(args, call) {
+          const chat = chatOf14(call);
+          return await acting5(call, async () => {
+            const turns = call.deps.services.turnReads?.().turns;
+            if (turns === undefined)
+              return call.reply().line("not_given").fail();
+            const turn = text28(args.turn);
+            const connection = text28(args.connection);
+            const model = text28(args.model);
+            const effort = text28(args.effort);
+            const from = typeof args.from === "number" && Number.isInteger(args.from) ? args.from : undefined;
+            const more = moreOf(args.more);
+            const answer = await turns.goOn(call.scope.user, chat, turn, {
+              ...connection === "" ? {} : { connection },
+              ...model === "" ? {} : { model },
+              ...effort === "" ? {} : { effort },
+              ...from === undefined ? {} : { from },
+              ...more === undefined ? {} : { more }
+            });
+            if (!("started" in answer))
+              return call.reply().line("turn_go_on_refused", { turn, is: { [answer.refused.replace("-", "_")]: true }, ..."call" in answer ? { call: answer.call } : {}, ..."words" in answer ? { words: answer.words } : {} }).data({ chat, turn, answer: plain9(answer) }).fail();
+            return receipt(call.reply().line("turn_go_on_started", { turn, ...connection === "" ? {} : { connection }, ...from === undefined ? {} : { from }, keep: answer.started.shown === "keep" }).data({ chat, turn, started: plain9(answer.started) }), { changed: [`turn:${turn}`], changes: [] });
           });
         }
       }
@@ -307122,7 +308585,7 @@ async function reading2(call, work) {
   }
 }
 var family24;
-var init_turns4 = __esm(() => {
+var init_turns5 = __esm(() => {
   init_kit();
   init_store2();
   init_review();
@@ -310018,7 +311481,7 @@ var init_list = __esm(() => {
   init_settings15();
   init_storage3();
   init_story_desk();
-  init_turns4();
+  init_turns5();
   init_world_pages();
   init_worlds4();
   init_yourfiles();
@@ -310773,7 +312236,7 @@ class OwnJobs {
     const jobs = this.#d.jobs();
     let cursor;
     for (;; ) {
-      const page = await jobs.list({ user: scope.user, ...scope.chat !== undefined ? { chat: scope.chat } : {}, limit: LOOK_PAGE, ...cursor !== undefined ? { cursor } : {} });
+      const page = await jobs.list({ user: scope.user }, { ...scope.chat !== undefined ? { chat: scope.chat } : {}, limit: LOOK_PAGE, ...cursor !== undefined ? { cursor } : {} });
       const found = page.jobs.find((j) => j.scope.session === scope.session);
       if (found !== undefined) {
         const own = found.startedBy === "user" && found.scope.turn === undefined;
@@ -311210,6 +312673,65 @@ var init_trace2 = __esm(() => {
   NO_LINES = new Map;
 });
 
+// src/turn/resume.ts
+function harnessResumes(harness) {
+  return {
+    resumable: (scope) => harness().resumable(scope),
+    answer: (request, resume, sink, signal) => harness().answer({ ...request, resume }, sink, signal),
+    jobResume: (user, id, options) => harness().jobs.resume(user, id, options),
+    jobResumable: (user, id) => harness().jobs.resumable(user, id)
+  };
+}
+
+class HaltedTurns {
+  db;
+  writes;
+  constructor(db, writes) {
+    this.db = db;
+    this.writes = writes;
+  }
+  of(user, turn) {
+    const r = this.db.query("SELECT turn, chat, run, session, message, cause, at, tried FROM turn_halted WHERE user = ? AND turn = ?").get(user, turn);
+    return r === null ? null : rowOf7(user, r);
+  }
+  ofChat(user, chat) {
+    return this.db.query("SELECT turn, chat, run, session, message, cause, at, tried FROM turn_halted WHERE user = ? AND chat = ? ORDER BY at DESC, turn").all(user, chat).map((r) => rowOf7(user, r));
+  }
+  byMessage(user, chat, message) {
+    const r = this.db.query("SELECT turn, chat, run, session, message, cause, at, tried FROM turn_halted WHERE user = ? AND chat = ? AND message = ? ORDER BY at DESC LIMIT 1").get(user, chat, message);
+    return r === null ? null : rowOf7(user, r);
+  }
+  put(into, row) {
+    into.run(`INSERT INTO turn_halted (user, turn, chat, run, session, message, cause, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (user, turn) DO UPDATE SET run = excluded.run, session = excluded.session, message = excluded.message, cause = excluded.cause, at = excluded.at`, [row.user, row.turn, row.chat, row.run, row.session, row.message, row.cause, row.at]);
+  }
+  async tried(user, turn, job) {
+    await this.writes.run((db) => db.run("UPDATE turn_halted SET tried = ? WHERE user = ? AND turn = ?", [job, user, turn]), "keeping the job that tries a turn first");
+  }
+  drop(into, user, turn) {
+    into.run("DELETE FROM turn_halted WHERE user = ? AND turn = ?", [user, turn]);
+  }
+}
+function haltedShownOf(row, r) {
+  return {
+    turn: row.turn,
+    message: row.message,
+    cause: r.cause,
+    ...r.error !== undefined ? { error: r.error } : {},
+    ...r.limit !== undefined ? { limit: r.limit } : {},
+    at: r.at,
+    calls: r.calls,
+    usage: r.usage,
+    ms: r.ms,
+    shown: r.shown,
+    lead: r.lead,
+    points: r.points,
+    whole: r.whole,
+    tried: row.tried
+  };
+}
+var rowOf7 = (user, r) => ({ user, turn: r.turn, chat: r.chat, run: r.run, session: r.session, message: r.message, cause: r.cause, at: r.at, tried: r.tried });
+
 // src/turn/usage.ts
 function weightsOf(weights, connection) {
   return weights.connections.get(connection) ?? weights.general;
@@ -311585,7 +313107,8 @@ function placingJobs(harness, place) {
       letGo: (user, id) => jobs.letGo(user, id),
       again: (user, id) => jobs.again(user, id),
       carryOn: (user, id, more) => jobs.carryOn(user, id, more),
-      resume: (user, id) => jobs.resume(user, id),
+      resume: (user, id, options) => jobs.resume(user, id, options),
+      resumable: (user, id) => jobs.resumable(user, id),
       answer: (user, id, answer) => jobs.answer(user, id, answer),
       tagCheck: (user, connection) => jobs.tagCheck(user, connection),
       tagChecks: (user) => jobs.tagChecks(user)
@@ -311773,7 +313296,7 @@ function buildTurns(app, options) {
     paused: (user, chat) => store.user(user).editsHeard(chat)
   });
   const web = webSearcher({ secrets: app.secrets, config: () => globalConfig(app.paths.files, app.log) });
-  const ownJobs = new OwnJobs({ db: app.db, writes: app.writes, log: app.log, now: () => clock.now(), jobs: () => harness.jobs });
+  const ownJobs = new OwnJobs({ db: app.db, writes: app.writes, log: app.log, now: () => clock.now(), jobs: () => durable.jobs });
   const reaches = async (scope) => isTalk(scope) || await ownJobs.reaches(scope);
   const jobAsked = (user, job) => {
     harness.jobs.get(user, job).then((view) => {
@@ -311966,7 +313489,28 @@ ${e.text}` })))
   const lorePorts = lorePort(lore, loreIndex);
   const talks = new Talks2({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place, jobs: ownJobs });
   const views = async (scope, agent, ref) => await options.views?.(scope, agent, ref) ?? await talks.view(scope, ref) ?? null;
-  const eventsDeps = { db: app.db, writes: app.writes, store, runs, files, sources, search: memorySearch, loreIndex, notes, suggestions, tools: async (scope, definition) => (await harness.definitions.list(scope)).find((d) => d.name === definition)?.tools ?? [], proposals: options.proposals, due, views, now: () => clock.now(), jobEnded: (user, chat, turn) => lane.sessionsAfter(user, chat, turn), jobTold: (job) => JOB_KIND2.publish(app.live, LIVE_JOBS, { job: jobRowOf(job, globalConfig(app.paths.files, app.log)) }), kept: (user, chat, turn) => prompts.keptAt(user, chat, turn), log: app.log };
+  const eventsDeps = {
+    db: app.db,
+    writes: app.writes,
+    store,
+    runs,
+    haltedItem: async (scope, turn) => scope.chat === undefined ? null : await haltedView(haltedDeps, scope, (await lane.halted(scope.user, scope.chat, turn))[0]),
+    files,
+    sources,
+    search: memorySearch,
+    loreIndex,
+    notes,
+    suggestions,
+    tools: async (scope, definition) => (await harness.definitions.list(scope)).find((d) => d.name === definition)?.tools ?? [],
+    proposals: options.proposals,
+    due,
+    views,
+    now: () => clock.now(),
+    jobEnded: (user, chat, turn) => lane.sessionsAfter(user, chat, turn),
+    jobTold: (job) => JOB_KIND2.publish(app.live, LIVE_JOBS, { job: jobRowOf(job, globalConfig(app.paths.files, app.log)) }),
+    kept: (user, chat, turn) => prompts.keptAt(user, chat, turn),
+    log: app.log
+  };
   const events = turnEvents(eventsDeps);
   const env = {
     id: "rpe",
@@ -312038,6 +313582,9 @@ ${e.text}` })))
     log: app.log
   };
   const harness = placingJobs(createHarness(env, { appName: "RPE", ...options.harness }), place);
+  const resumes = (options.resumes ?? harnessResumes)(() => harness);
+  const halted = new HaltedTurns(app.db, app.writes);
+  const haltedDeps = { files, runs, kept: (scope) => trace.kept(scope), harness: () => harness, log: app.log };
   app.kept.addAll(() => harness.kept());
   const tidy = new Tidy({ files: app.paths.files, chats, backups: app.paths.backups, writes: app.writes, now: () => clock.now(), turning: (user, chat) => runs.ofChat(user, chat).length > 0, ...harnessReads(harness), db: app.db, suggestions, log: app.log });
   const lane = new TurnLane({
@@ -312089,6 +313636,15 @@ ${e.text}` })))
     hide,
     tidy: (user) => void tidy.afterTurn(user),
     harness: () => harness,
+    resumes,
+    halted,
+    startGeneration: async (user, chat, how) => {
+      const writes = options.lumiverse()?.writes;
+      if (writes === undefined)
+        throw new Error("RPE cannot reach Lumiverse to ask for the reply.");
+      return await writes.startGeneration(user, chat, how);
+    },
+    tryFirst: tryFirstStarter({ files, harness: () => harness, ownJobs, halted, told: (row) => TURN_HALTED_KIND.publish(app.live, row.chat, { turn: row.turn, message: row.message, cause: row.cause }), log: app.log }),
     owner,
     clock,
     log: app.log
@@ -312121,7 +313677,7 @@ ${e.text}` })))
       return new Map(here.map((e) => [e.id, { tokens: e.hash === null ? null : Math.ceil(e.chars / settings.charsPerToken), status: e.status === "gone" ? null : e.status, lead: did?.get(e.id) ?? null }]));
     }
   };
-  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches };
+  built = { lane, store, harness, env, facts, files, chats, take, place, prompts, loreTurns, runs, requests, approvals, writes: app.writes, marks, trace, calls, lore, secretSettings, secretMarks, loreIndex, notes, suggestions, projection, meaning, stateIndex, given, sources, placeSources, castKnowledge, castJobs, hide, talks, ownJobs, reaches, halted, resumes };
   return built;
 }
 var MACHINE_CLOCK;
@@ -312169,6 +313725,7 @@ var init_lane = __esm(() => {
   init_talk3();
   init_trace2();
   init_turns();
+  init_try_first();
   MACHINE_CLOCK = {
     now: () => Date.now(),
     setTimeout: (run, ms) => setTimeout(run, ms),
@@ -312202,13 +313759,13 @@ function lineKey2(s, turn, words, wording) {
   const mark = turnMark(s, turn);
   return { mark, held: `${mark}\x00${worded}`, worded };
 }
-function lineAt(s, turn, words, wording) {
+function lineAt2(s, turn, words, wording) {
   try {
     return { turn, ...lineKey2(s, turn, words, wording) };
   } catch (error) {
     if (!(error instanceof JoinedTurnError))
       throw error;
-    return lineAt(s, error.joined, words, wording);
+    return lineAt2(s, error.joined, words, wording);
   }
 }
 function keptLanes(store, s, turn, words, wording, made, all = false) {
@@ -312227,7 +313784,7 @@ async function storeEndedLines(store, user, chat, words, keep) {
   if (s.chat(chat) === null)
     return;
   const wording = wordingOf3(store);
-  const newest = s.path(chat).filter((e) => !e.user && e.turn !== null).slice(-ENDED_MOST).map((e) => lineAt(s, e.turn ?? "", words.key, wording));
+  const newest = s.path(chat).filter((e) => !e.user && e.turn !== null).slice(-ENDED_MOST).map((e) => lineAt2(s, e.turn ?? "", words.key, wording));
   const rowless = [...new Set(endedRowless(store, user, "line", newest.map((at) => ({ turn: at.turn, key: at.worded }))))];
   const first = rowless[0];
   if (first === undefined)
@@ -312285,7 +313842,7 @@ async function replyLines(turns, user, chat, ids, errors, words, keep) {
   const lineOf = (message) => {
     const entry = path.get(message)?.entry;
     if (entry === undefined || entry.turn === null) {
-      return { message, played: false, empty: entry?.hash === textHash(""), engine: null, turn: null, joined: null, time: null, place: null, lanes: [], marks: [], unfinished: null };
+      return { message, played: false, empty: entry?.hash === textHash(""), engine: null, turn: null, joined: null, time: null, place: null, lanes: [], marks: [], unfinished: null, halted: null };
     }
     let turn = entry.turn;
     let joined = null;
@@ -312310,7 +313867,8 @@ async function replyLines(turns, user, chat, ids, errors, words, keep) {
       joined,
       ...lines,
       marks: turns.marks.ofTurn(user, turn).map((m) => ({ kind: m.kind })),
-      unfinished: why === null ? null : { why, settle: settles === turn }
+      unfinished: why === null ? null : { why, settle: settles === turn },
+      halted: null
     };
   };
   const replies = [...new Set(ids)].filter((id) => path.get(id)?.entry.user === false).sort((a, b) => (path.get(a)?.at ?? 0) - (path.get(b)?.at ?? 0));
@@ -312320,7 +313878,7 @@ async function replyLines(turns, user, chat, ids, errors, words, keep) {
     const turn = path.get(id)?.entry.turn;
     if (turn == null)
       continue;
-    const at = lineAt(store, turn, words.key, wording);
+    const at = lineAt2(store, turn, words.key, wording);
     const node = store.turn(at.turn)?.node;
     if (node !== undefined && !kept.has(at.held))
       missing.set(at.turn, { node, held: at.held, worded: at.worded });
@@ -312363,12 +313921,19 @@ function replyRoutes(turns) {
         const scope = { user, chat: params.chat, session: NO_SESSION };
         const part = await loadGuidance(turns.files, scope).part(PARTS4.errors);
         const errors = part?.format === "lines" ? part : undefined;
-        return { replies: await replyLines(turns, user, params.chat, query.ids.split(",").filter((id) => id !== ""), errors, await lineWords(turns, user, params.chat), keep) };
+        const lines = await replyLines(turns, user, params.chat, query.ids.split(",").filter((id) => id !== ""), errors, await lineWords(turns, user, params.chat), keep);
+        const halted = await turns.lane.halted(user, params.chat);
+        return {
+          replies: lines.map((line) => {
+            const found = halted.find((h) => h.row.message === line.message);
+            return found === undefined ? line : { ...line, unfinished: null, halted: haltedShownOf(found.row, found.resumable) };
+          })
+        };
       }
     })
   ];
 }
-var T30, laneShown, replyLine, repliesReply, LINE_WORDING = 1, keptBy2, KEPT8 = 4096;
+var field11, T30, laneShown, replyLine, repliesReply, LINE_WORDING = 1, keptBy2, KEPT8 = 4096;
 var init_replies = __esm(() => {
   init_wire();
   init_app2();
@@ -312382,6 +313947,8 @@ var init_replies = __esm(() => {
   init_fold4();
   init_texts2();
   init_turns();
+  init_shapes5();
+  field11 = shape.field;
   T30 = shape.text();
   laneShown = shape.named("LaneShown", "What a lane of a turn did: how many of its changes took effect, and the lines a person reads of them (the engine's worded as his character knows them; the story's, each beat the turn wrote).", shape.object({ lane: shape.oneOf("story", "engine"), count: shape.number(), lines: shape.list(T30) }));
   replyLine = shape.named("ReplyLine", "The line under one reply, by the swipe shown: whether RPE played it (false: made without RPE, no turn tied to it), whether it is an empty reply (nothing written in it, as Lumiverse keeps one when a generation fails or is stopped before its first word with thinking already shown; never played), the old engine that played a carried one, its turn, the joined form where that turn was a continue's held turn joined to another (the line is then the joined turn's), the world's date and time at the turn's end and the place his character was in (null where the clock was never set, or no place holds him), each lane's changes, the turn's marks, and, where the turn's record of the reply was not finished (its newest run failed, reached a limit or was stopped once the reply had begun to go out), why in the reply-errors part's words and whether Settle now settles it (the turn is the newest of the chat's own on its path and no run of the chat goes on).", shape.object({
@@ -312395,7 +313962,8 @@ var init_replies = __esm(() => {
     place: shape.nullable(T30),
     lanes: shape.list(laneShown),
     marks: shape.list(shape.object({ kind: T30 })),
-    unfinished: shape.nullable(shape.object({ why: T30, settle: shape.yesNo() }))
+    unfinished: shape.nullable(shape.object({ why: T30, settle: shape.yesNo() })),
+    halted: field11(shape.nullable(haltedShown), "Where the reply's turn stopped before it finished and its work can be gone on with: the turn as RPH keeps it, which the line offers to go on with in place of why its record was not finished.")
   }));
   repliesReply = shape.named("RepliesReply", "The line under each reply asked for that the chat's path holds; his own messages are left out.", shape.object({ replies: shape.list(replyLine) }));
   keptBy2 = new WeakMap;
@@ -313424,6 +314992,19 @@ function turnOps(deps) {
         throw new RouteError(409, settling.refused);
       return settling;
     },
+    async halted(user, chat, turn) {
+      if (turn !== undefined)
+        notJoined(user, chat, turn);
+      return { halted: (await turns.lane.halted(user, chat, turn)).map((found) => haltedShownOf(found.row, found.resumable)) };
+    },
+    async goOn(user, chat, turn, ask) {
+      notJoined(user, chat, turn);
+      return await turns.lane.goOn(user, chat, turn, ask);
+    },
+    async letGo(user, chat, turn) {
+      notJoined(user, chat, turn);
+      return { let: await turns.lane.letGo(user, chat, turn) };
+    },
     async file(user, chat, turn, path) {
       const { scope, folder } = await filesOf(user, chat, turn);
       const name = fileName3(path);
@@ -313520,6 +315101,46 @@ function turnRoutes(deps) {
       does: "Settle now: a run on the chat's newest turn that writes nothing into the chat; answers the turn and the run begun, or a refusal in the turn-errors part's words.",
       reply: settleReply,
       handle: ({ user, params }) => ops.settle(user, params.chat)
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/halted",
+      access: "page",
+      group: "turns",
+      does: "The chat's turns that stopped before they finished and whose work can be gone on with, the newest first, each as RPH keeps it: why it stopped, the error's own words, the work that stands, its lead, and the points it can go back to. One RPH no longer keeps is let go as it is read.",
+      reply: haltedReply,
+      handle: ({ user, params }) => ops.halted(user, params.chat)
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/turns/:turn/halted",
+      access: "page",
+      group: "turns",
+      does: "One turn of the chat that stopped before it finished, as the chat's list gives it; an empty list where it cannot be gone on with.",
+      reply: haltedReply,
+      joined: true,
+      handle: ({ user, params }) => ops.halted(user, params.chat, params.turn)
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/turns/:turn/go-on",
+      access: "page",
+      group: "turns",
+      does: "Goes on with a turn that stopped before it finished (Resume): Lumiverse is asked for the chat's reply again, as a continue of the message that holds what went out where it still shows it, else a regenerate of it, or a reply after the player's message where it is gone; the request it sends goes on with the turn's work, on another connection, model or effort, from an earlier point, or with more of its limits, as the body says. Answers the generation begun, or why nothing began.",
+      body: goOnAsk,
+      reply: goOnReply,
+      joined: true,
+      handle: ({ user, params, body }) => ops.goOn(user, params.chat, params.turn, body)
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/chats/:chat/turns/:turn/let-go",
+      access: "page",
+      group: "turns",
+      does: "Lets a turn that stopped before it finished go (Discard this attempt): an attempt that saved nothing is dropped with its changes that were not yet applied, and its empty reply taken away where lumiverse.reply.removeEmpty is on; one whose reply went out in part keeps that reply and its changes. Says whether the turn was kept to go on with.",
+      reply: letGoReply,
+      joined: true,
+      handle: ({ user, params }) => ops.letGo(user, params.chat, params.turn)
     }),
     route({
       method: "GET",
@@ -314256,6 +315877,26 @@ CREATE TABLE own_job (
   PRIMARY KEY (user, session)
 );
 CREATE INDEX own_job_job ON own_job (user, job);
+`
+    },
+    {
+      version: 29,
+      name: "the turns that stopped before they finished and can be gone on with",
+      sql: `
+ALTER TABLE turn_run ADD COLUMN lv_connection TEXT;
+CREATE TABLE turn_halted (
+  user TEXT NOT NULL,
+  turn TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  run TEXT NOT NULL,
+  session TEXT NOT NULL,
+  message TEXT,
+  cause TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  tried TEXT,
+  PRIMARY KEY (user, turn)
+);
+CREATE INDEX turn_halted_chat ON turn_halted (user, chat, at);
 `
     }
   ];
@@ -315684,7 +317325,7 @@ function pageOf5(body, asked) {
     throw new LumiverseError("protocol", `Lumiverse answered ${asked} with something that is not a page.`);
   return { data: body.data, total: body.total };
 }
-function rowOf7(value, asked) {
+function rowOf8(value, asked) {
   if (!isRecord(value))
     throw new LumiverseError("protocol", `Lumiverse answered ${asked} with something RPE does not read.`);
   return value;
@@ -315723,7 +317364,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
         }
         rows.push(...next.data);
       }
-      const messages = rows.map((r) => mapped(`a message of chat ${chat}`, () => messageFrom(rowOf7(r, asked))));
+      const messages = rows.map((r) => mapped(`a message of chat ${chat}`, () => messageFrom(rowOf8(r, asked))));
       if (agreed && messages.length === page.total && new Set(messages.map((m) => m.id)).size === messages.length)
         return messages;
       if (attempt >= rereads)
@@ -315742,7 +317383,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
       if (body === null)
         return out;
       const page = pageOf5(body, asked);
-      out.push(...page.data.map((r) => rowOf7(r, asked)));
+      out.push(...page.data.map((r) => rowOf8(r, asked)));
       if (page.data.length === 0 || offset + PAGE3 >= page.total)
         return out;
     }
@@ -315755,7 +317396,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
         if (body === null)
           return [];
         const page = pageOf5(body, `the messages of chat ${chat}`);
-        out.push(...page.data.map((r) => mapped(`a message of chat ${chat}`, () => messageFrom(rowOf7(r, `chat ${chat}`)))));
+        out.push(...page.data.map((r) => mapped(`a message of chat ${chat}`, () => messageFrom(rowOf8(r, `chat ${chat}`)))));
         if (page.data.length === 0 || offset + page.data.length >= page.total)
           break;
       }
@@ -315770,7 +317411,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
       if (body === null)
         return [];
       const page = pageOf5(body, asked);
-      out.push(...page.data.map((r) => rowOf7(r, asked)));
+      out.push(...page.data.map((r) => rowOf8(r, asked)));
       if (page.data.length === 0 || offset + PAGE3 >= page.total)
         break;
     }
@@ -315781,7 +317422,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
     async chat(chat) {
       return held(KEEP.chat(chat), "row", async () => {
         const body = await get(`/api/v1/chats/${enc(chat)}?messages=false`);
-        return body === null ? null : mapped(`chat ${chat}`, () => chatFrom(rowOf7(body, `chat ${chat}`)));
+        return body === null ? null : mapped(`chat ${chat}`, () => chatFrom(rowOf8(body, `chat ${chat}`)));
       });
     },
     async chats() {
@@ -315821,7 +317462,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
     async book(book) {
       return held(KEEP.book(book), "row", async () => {
         const body = await get(`/api/v1/world-books/${enc(book)}?limit=1&offset=0`);
-        return body === null ? null : mapped(`world book ${book}`, () => bookFrom(rowOf7(body, `world book ${book}`)));
+        return body === null ? null : mapped(`world book ${book}`, () => bookFrom(rowOf8(body, `world book ${book}`)));
       });
     },
     async books() {
@@ -315847,7 +317488,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
     async character(character) {
       return heldOther(`character ${character}`, async () => {
         const body = await get(`/api/v1/characters/${enc(character)}`);
-        return body === null ? null : mapped(`character ${character}`, () => characterFrom(rowOf7(body, `character ${character}`)));
+        return body === null ? null : mapped(`character ${character}`, () => characterFrom(rowOf8(body, `character ${character}`)));
       });
     },
     async characters() {
@@ -315857,7 +317498,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
     async persona(persona) {
       return heldOther(`persona ${persona}`, async () => {
         const body = await get(`/api/v1/personas/${enc(persona)}`);
-        return body === null ? null : mapped(`persona ${persona}`, () => personaFrom(rowOf7(body, `persona ${persona}`)));
+        return body === null ? null : mapped(`persona ${persona}`, () => personaFrom(rowOf8(body, `persona ${persona}`)));
       });
     },
     async defaultPersona() {
@@ -315869,7 +317510,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
     async preset(preset) {
       return held(KEEP.preset(preset), "row", async () => {
         const body = await get(`/api/v1/presets/${enc(preset)}`);
-        return body === null ? null : mapped(`preset ${preset}`, () => presetFrom(rowOf7(body, `preset ${preset}`)));
+        return body === null ? null : mapped(`preset ${preset}`, () => presetFrom(rowOf8(body, `preset ${preset}`)));
       });
     },
     async setting(key) {
@@ -315877,7 +317518,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
         const body = await get(`/api/v1/settings/${enc(key)}`);
         if (body === null)
           return null;
-        const row = rowOf7(body, `setting ${key}`);
+        const row = rowOf8(body, `setting ${key}`);
         return mapped(`setting ${key}`, () => settingFrom({ ...row, value: JSON.stringify(row.value ?? null) }));
       });
     },
@@ -315885,7 +317526,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
       const body = await get(`/api/v1/chats/${enc(chat)}/messages?tail=true&limit=${settings().breakdownReplies}`);
       if (body === null)
         return null;
-      const replies = pageOf5(body, `the newest messages of chat ${chat}`).data.map((r) => mapped(`a message of chat ${chat}`, () => messageFrom(rowOf7(r, `chat ${chat}`)))).filter((m) => m.role !== "user").reverse();
+      const replies = pageOf5(body, `the newest messages of chat ${chat}`).data.map((r) => mapped(`a message of chat ${chat}`, () => messageFrom(rowOf8(r, `chat ${chat}`)))).filter((m) => m.role !== "user").reverse();
       for (const reply of replies) {
         const found = await get(`/api/v1/generate/breakdown/${enc(reply.id)}`);
         if (found !== null)
@@ -318976,12 +320617,12 @@ function chatsRoutes(service) {
       access: "page",
       group: "worlds",
       does: "Attaches the world to a chat. A chat that plays no world takes the world's head revision from its next turn (a turn that runs now keeps the state it started with); so does one whose world was deleted, from the revision it played, which the deletion kept; one that plays an older revision of it is answered with where it stands, so the Upgrade is offered, and one that plays another world, with which. A chat that is not one of the user's chats in Lumiverse is refused (404). RPE writes nothing to Lumiverse for it.",
-      body: shape.object({ chat: field11(T36, "The chat to attach it to.") }),
+      body: shape.object({ chat: field12(T36, "The chat to attach it to.") }),
       reply: shape.named("WorldAttached", "What attaching came to: whether the chat plays the world's head from its next turn, the revision it plays, where it stood if it played a world already, and whether a turn runs now.", shape.object({
-        attached: field11(shape.yesNo(), "The chat takes the world's head revision from its next turn."),
-        revision: field11(T36, "The revision it plays, or will."),
-        plays: opt17(shape.object({ world: field11(T36, "The world it plays."), name: field11(T36, "That world's name."), revision: field11(T36, "The revision it plays."), behind: field11(shape.yesNo(), "That world has a newer revision.") }), "For a chat that plays a world already."),
-        waiting: field11(shape.yesNo(), "A turn runs now, so the next turn is the first to play it.")
+        attached: field12(shape.yesNo(), "The chat takes the world's head revision from its next turn."),
+        revision: field12(T36, "The revision it plays, or will."),
+        plays: opt17(shape.object({ world: field12(T36, "The world it plays."), name: field12(T36, "That world's name."), revision: field12(T36, "The revision it plays."), behind: field12(shape.yesNo(), "That world has a newer revision.") }), "For a chat that plays a world already."),
+        waiting: field12(shape.yesNo(), "A turn runs now, so the next turn is the first to play it.")
       })),
       handle: ({ params, body, user }) => guarded4(async () => await service.chats.attach(user, params.world, body.chat))
     }),
@@ -318991,7 +320632,7 @@ function chatsRoutes(service) {
       access: "page",
       group: "worlds",
       does: "What moving the chat to a revision of its world would bring in, entity by entity and part by part, each with the pick it defaults to and why; a secret row is marked behind the spoiler gate.",
-      query: { to: field11(T36, "The revision to move to.") },
+      query: { to: field12(T36, "The revision to move to.") },
       reply: shape.json(),
       handle: ({ params, query, user }) => guarded4(async () => await service.chats.preview(user, params.chat, query.to))
     }),
@@ -319001,8 +320642,8 @@ function chatsRoutes(service) {
       access: "page",
       group: "worlds",
       does: "Moves the chat to a revision of its world from its next turn, with his picks (a change not named takes its default): his own change, placed after the newest reply while a run goes on. The turn that runs now keeps the revision it started with; the next plays the new one and tells the Author.",
-      body: shape.object({ to: field11(T36, "The revision to move to."), merge: opt17(shape.json(), "His picks by entity; none takes every default.") }),
-      reply: shape.named("ChatUpgraded", "What the move came to: the revision the chat plays from its next turn, the id its Undo takes (null where it already plays that revision), whether it took effect, and whether a turn runs now.", shape.object({ revision: field11(T36, "The revision from the next turn."), edit: field11(shape.nullable(T36), "The id its Undo takes."), applied: field11(shape.yesNo(), "It took effect where it was recorded."), waiting: field11(shape.yesNo(), "A turn runs now.") })),
+      body: shape.object({ to: field12(T36, "The revision to move to."), merge: opt17(shape.json(), "His picks by entity; none takes every default.") }),
+      reply: shape.named("ChatUpgraded", "What the move came to: the revision the chat plays from its next turn, the id its Undo takes (null where it already plays that revision), whether it took effect, and whether a turn runs now.", shape.object({ revision: field12(T36, "The revision from the next turn."), edit: field12(shape.nullable(T36), "The id its Undo takes."), applied: field12(shape.yesNo(), "It took effect where it was recorded."), waiting: field12(shape.yesNo(), "A turn runs now.") })),
       handle: ({ params, body, user }) => guarded4(async () => await service.chats.upgrade(user, params.chat, body.to, body.merge ?? {}))
     }),
     route({
@@ -319011,27 +320652,27 @@ function chatsRoutes(service) {
       access: "page",
       group: "worlds",
       does: "Takes an Upgrade of the chat back, whole: the chat goes to the revision it came from, from its next turn; what play changed since stays as played.",
-      body: shape.object({ edit: field11(T36, "The id the Upgrade's answer gave.") }),
-      reply: shape.named("ChatUpgradeUndone", "Whether the Upgrade was taken back, and why not where it was not.", shape.object({ undone: field11(shape.yesNo(), "Something was recorded."), words: field11(T36, "Why not, in words; empty where it was.") })),
+      body: shape.object({ edit: field12(T36, "The id the Upgrade's answer gave.") }),
+      reply: shape.named("ChatUpgradeUndone", "Whether the Upgrade was taken back, and why not where it was not.", shape.object({ undone: field12(shape.yesNo(), "Something was recorded."), words: field12(T36, "Why not, in words; empty where it was.") })),
       handle: ({ params, body, user }) => guarded4(async () => await service.chats.undoUpgrade(user, params.chat, body.edit))
     })
   ];
 }
-var T36, field11, opt17, WORLD_CHATS_PATH = "/api/v1/worlds/chats", CHAT_UPGRADE_PATH = "/api/v1/chats/:chat/upgrade", worldChat;
+var T36, field12, opt17, WORLD_CHATS_PATH = "/api/v1/worlds/chats", CHAT_UPGRADE_PATH = "/api/v1/chats/:chat/upgrade", worldChat;
 var init_chats_routes = __esm(() => {
   init_app2();
   init_worlds_routes();
   T36 = shape.text();
-  field11 = shape.field;
+  field12 = shape.field;
   opt17 = shape.optional;
   worldChat = shape.named("WorldChat", "A chat that plays one of his worlds: its name, the world and the revision it plays now (a move that waits for its next turn counted), the world's head, and whether it is behind.", shape.object({
-    chat: field11(T36, "The chat's id."),
-    name: field11(T36, "Its name in Lumiverse; its id where Lumiverse gives none."),
-    world: field11(T36, "The world it plays."),
-    worldName: field11(T36, "The world's name."),
-    revision: field11(T36, "The revision it plays now."),
-    head: field11(shape.nullable(T36), "The world's head revision; null where the world is gone from his worlds."),
-    behind: field11(shape.yesNo(), "The world has a newer revision than the chat plays."),
+    chat: field12(T36, "The chat's id."),
+    name: field12(T36, "Its name in Lumiverse; its id where Lumiverse gives none."),
+    world: field12(T36, "The world it plays."),
+    worldName: field12(T36, "The world's name."),
+    revision: field12(T36, "The revision it plays now."),
+    head: field12(shape.nullable(T36), "The world's head revision; null where the world is gone from his worlds."),
+    behind: field12(shape.yesNo(), "The world has a newer revision than the chat plays."),
     reason: opt17(T36, "Why the chat cannot be moved on.")
   }));
 });
@@ -321630,8 +323271,8 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
     access: "page",
     group: "lore",
     does,
-    body: shape.object({ version: field12(T38, "The version the page read the book at (`SecrecyBookPlan.version`): a book or move that changed since is refused as a conflict.") }),
-    reply: shape.object({ book: field12(shape.json(), "The book's move as it stands after.") }),
+    body: shape.object({ version: field13(T38, "The version the page read the book at (`SecrecyBookPlan.version`): a book or move that changed since is refused as a conflict.") }),
+    reply: shape.object({ book: field13(shape.json(), "The book's move as it stands after.") }),
     handle: async ({ params, body, user }) => ({ book: await ops.secrecyStep(user, name, params.book, body.version) })
   });
   return [
@@ -321642,7 +323283,7 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       group: "lore",
       does: "His World Info books a pin may name an entry of, the engine's own left out: those the chat has first, then by name, each with whether a character brought it and when it was made, which tells books of one name apart.",
       query: { chat: opt18(T38, "The chat whose books come first.") },
-      reply: shape.object({ books: field12(shape.json(), "The books.") }),
+      reply: shape.object({ books: field13(shape.json(), "The books.") }),
       handle: async ({ query, user }) => ({ books: await owner.books(user, query.chat ?? null) })
     }),
     route({
@@ -321651,7 +323292,7 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       access: "page",
       group: "lore",
       does: "One of his books' entries, for the pin picker and the lore editor: in the book's order, each with its LRE fields, its secret marks and the revision a write must name.",
-      reply: shape.object({ entries: field12(entries5, "The entries.") }),
+      reply: shape.object({ entries: field13(entries5, "The entries.") }),
       handle: async ({ params, user }) => ({ entries: await owner.entries(user, params.book) })
     }),
     route({
@@ -321660,8 +323301,8 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       access: "page",
       group: "lore",
       does: "Sets one entry's own LRE fields (its visibility, links and aliases; null takes them off) on his press, checked against the revision the page read: the rest of its extension data and an earlier build's secrecy fields stay as they are, and nothing else of the entry is written. A write on an entry that changed since is refused as a conflict. Kept with the entry before and after, so it can be put back.",
-      body: shape.object({ fields: field12(shape.json(), "The fields as an object, or null to take them off."), revision: field12(shape.whole({ least: 0 }), "The revision the page read the entry at.") }),
-      reply: shape.object({ entries: field12(entries5, "The book's entries as read after.") }),
+      body: shape.object({ fields: field13(shape.json(), "The fields as an object, or null to take them off."), revision: field13(shape.whole({ least: 0 }), "The revision the page read the entry at.") }),
+      reply: shape.object({ entries: field13(entries5, "The book's entries as read after.") }),
       handle: async ({ params, body, user }) => ({ entries: await owner.fields(user, { book: params.book, entry: params.entry, fields: body.fields, revision: body.revision }) })
     }),
     route({
@@ -321670,8 +323311,8 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       access: "page",
       group: "lore",
       does: "Make secret and Make public on one entry, on his press, checked against the revision the page read: the change is written as secret marks into the entry's text and nothing else of it. A write on an entry that changed since is refused as a conflict. Kept with the entry before and after, so it can be put back.",
-      body: shape.object({ change: field12(shape.json(), "The change: secret, add, names or public, with the names it gives."), revision: field12(shape.whole({ least: 0 }), "The revision the page read the entry at.") }),
-      reply: shape.object({ entries: field12(entries5, "The book's entries as read after.") }),
+      body: shape.object({ change: field13(shape.json(), "The change: secret, add, names or public, with the names it gives."), revision: field13(shape.whole({ least: 0 }), "The revision the page read the entry at.") }),
+      reply: shape.object({ entries: field13(entries5, "The book's entries as read after.") }),
       handle: async ({ params, body, user }) => ({ entries: await ops.mark(user, params.book, params.entry, body.change, body.revision) })
     }),
     route({
@@ -321681,7 +323322,7 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       group: "lore",
       does: "Every pin of a world's draft (with `world`) or of the revision a chat plays (with `chat`), read now: by character, by place and by step, each with its entry's or book's title, where it comes from and whether it reads.",
       query: { world: opt18(T38, "A world: its draft's pins."), chat: opt18(T38, "A chat: the pins of the revision it plays.") },
-      reply: shape.object({ pins: field12(shape.json(), "The pins.") }),
+      reply: shape.object({ pins: field13(shape.json(), "The pins.") }),
       handle: async ({ query, user }) => ({ pins: await owner.pins(user, { ...query.world === undefined ? {} : { world: query.world }, ...query.chat === undefined ? {} : { chat: query.chat } }) })
     }),
     route({
@@ -321690,8 +323331,8 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       access: "page",
       group: "lore",
       does: "The lore index of the books a world reads, as its draft names them: the text an index entry holds, each book with how many entries it lists, and the entry written of it, if one is, with whether the index has changed since.",
-      query: { world: field12(T38, "The world.") },
-      reply: shape.object({ index: field12(shape.json(), "The index.") }),
+      query: { world: field13(T38, "The world.") },
+      reply: shape.object({ index: field13(shape.json(), "The index.") }),
       handle: async ({ query, user }) => ({ index: await owner.index(user, query.world) })
     }),
     route({
@@ -321700,8 +323341,8 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       access: "page",
       group: "lore",
       does: "Writes the world's lore index as an entry, on his press: the entry written before, where it is still at the revision Build left it at (one changed in Lumiverse since is refused as a conflict), else a new entry of the book named.",
-      body: shape.object({ world: field12(T38, "The world."), book: opt18(T38, "The book a new entry goes into.") }),
-      reply: shape.object({ index: field12(shape.json(), "The index as it stands after.") }),
+      body: shape.object({ world: field13(T38, "The world."), book: opt18(T38, "The book a new entry goes into.") }),
+      reply: shape.object({ index: field13(shape.json(), "The index as it stands after.") }),
       handle: async ({ body, user }) => ({ index: await ops.indexWrite(user, body.world, body.book) })
     }),
     route({
@@ -321711,7 +323352,7 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       group: "lore",
       does: "Saves the chat's latest reply, or an excerpt of its messages (found whatever its spacing and case; text it does not hold word for word is saved at its latest reply), as a draft lore entry of the world the chat plays, with the message it came from. The title is its first words; nothing is committed; the same title twice gets a fresh id. A chat that plays no world is refused.",
       body: shape.object({ text: opt18(T38, "An excerpt of the chat's messages; the latest reply when left out.") }),
-      reply: shape.object({ world: field12(T38, "The world whose draft took the entry."), id: field12(T38, "The entry's id in the world's lore.") }),
+      reply: shape.object({ world: field13(T38, "The world whose draft took the entry."), id: field13(T38, "The entry's id in the world's lore.") }),
       takesChat: false,
       handle: ({ params, body, user }) => owner.save(user, params.chat, body.text)
     }),
@@ -321721,7 +323362,7 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       access: "page",
       group: "lore",
       does: "His books (the engine's own left out) and where each one's move from LRE's old secrecy fields to secret marks stands: never moved or put back, moved and waiting for his check, confirmed, or put back in part.",
-      reply: shape.object({ books: field12(shape.json(), "The books.") }),
+      reply: shape.object({ books: field13(shape.json(), "The books.") }),
       handle: async ({ user }) => ({ books: await ops.secrecyBooks(user) })
     }),
     route({
@@ -321730,7 +323371,7 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       access: "page",
       group: "lore",
       does: "One book read now, with what moving it to secret marks would do, entry by entry, or what its move did; writes nothing.",
-      reply: shape.object({ book: field12(shape.json(), "The book's move.") }),
+      reply: shape.object({ book: field13(shape.json(), "The book's move.") }),
       handle: async ({ params, user }) => ({ book: await ops.secrecyBook(user, params.book) })
     }),
     step("apply", "Apply: the undo copy of every entry the move lists is kept first, then each secret and each twin of one is written as its mark, with the old fields left on; each write is checked against the revision read. Refused as a conflict once the book or its move changed since the page read it, and while a move is under way."),
@@ -321738,14 +323379,14 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
     step("restore", "Restore secrecy as it was: every entry in the undo copy goes back as it stood before the move, byte for byte, after what he changed since is kept in the copy.")
   ];
 }
-var T38, field12, opt18, LORE_BOOKS_PATH2 = "/api/v1/build/lore/books", LORE_PINS_PATH = "/api/v1/build/lore/pins", LORE_SAVE_PATH = "/api/v1/chats/:chat/lore/save", LORE_INDEX_PATH2 = "/api/v1/build/lore/index", SECRECY_BOOKS_PATH = "/api/v1/build/secrecy/books", entries5;
+var T38, field13, opt18, LORE_BOOKS_PATH2 = "/api/v1/build/lore/books", LORE_PINS_PATH = "/api/v1/build/lore/pins", LORE_SAVE_PATH = "/api/v1/chats/:chat/lore/save", LORE_INDEX_PATH2 = "/api/v1/build/lore/index", SECRECY_BOOKS_PATH = "/api/v1/build/secrecy/books", entries5;
 var init_routes10 = __esm(() => {
   init_app2();
   init_marks();
   init_owner2();
   init_service5();
   T38 = shape.text();
-  field12 = shape.field;
+  field13 = shape.field;
   opt18 = shape.optional;
   entries5 = shape.named("BookEntries", "A book's entries in its order: each with its title, whether it is switched off, its length, the revision a write must name, LRE's fields, its secret marks and what starts like one that can't be read.", shape.json());
 });
@@ -321891,7 +323532,7 @@ function loreRoutes2(deps) {
     })
   ];
 }
-var TURN_LORE_PATH = "/api/v1/chats/:chat/turns/:turn/lore", T39, field13, how, activatedRow, turnLoreReply;
+var TURN_LORE_PATH = "/api/v1/chats/:chat/turns/:turn/lore", T39, field14, how, activatedRow, turnLoreReply;
 var init_routes11 = __esm(() => {
   init_app2();
   init_store2();
@@ -321899,18 +323540,18 @@ var init_routes11 = __esm(() => {
   init_lore3();
   init_sources2();
   T39 = shape.text();
-  field13 = shape.field;
+  field14 = shape.field;
   how = shape.named("LoreActivation", "How Lumiverse activated an entry: always on, by one of its keys, by meaning, or still in force from an earlier turn.", shape.oneOf(...HOWS4));
   activatedRow = shape.named("TurnLoreRow", "An entry Lumiverse activated for a turn's prompt: its lore map id, its id and its book's id in Lumiverse, its title, how it activated where the turn's tag says, what RPE's check of the lore on receipt did to it, its size, how it stood against the turn before, and what the turn's lead did with it.", shape.object({
-    id: field13(T39, "The id the Author's lore map gives the entry: `e-` and its number."),
-    entry: field13(T39, "Lumiverse's id of the entry."),
-    book: field13(T39, "Lumiverse's id of its book; empty where the tag does not say."),
-    title: field13(T39, "Its title as Lumiverse gave it."),
-    how: field13(shape.nullable(how), "How it activated; null where the tag does not say."),
-    receipt: field13(shape.nullable(shape.oneOf(...LORE_RECEIPTS)), "Where the extension applied its own verdict on the secrets and RPE checked the lore on receipt: kept out of the prompt, worded otherwise, or its text not found in the prompt (so RPE's verdict was not applied to it); null where the check left it as it was, or nothing was checked."),
-    tokens: field13(shape.nullable(shape.whole({ least: 0 })), "The size of its text as the prompt carried it, in tokens as the chat counts them; null where its text was not found in the prompt, or the turn kept no list of what its prompt held."),
-    status: field13(shape.nullable(shape.oneOf("new", "changed", "same")), "Against the prompt of the turn before it on its path: new to the prompt, its text changed, or as it was; null where that turn kept nothing to compare with (the chat's first turn, or one played before RPE kept any)."),
-    lead: field13(shape.nullable(shape.oneOf("kept", "let_go")), "What the turn's lead did with it by the end of its run: kept it whole in its window, or let it go to one line; null where the turn's trace is not kept.")
+    id: field14(T39, "The id the Author's lore map gives the entry: `e-` and its number."),
+    entry: field14(T39, "Lumiverse's id of the entry."),
+    book: field14(T39, "Lumiverse's id of its book; empty where the tag does not say."),
+    title: field14(T39, "Its title as Lumiverse gave it."),
+    how: field14(shape.nullable(how), "How it activated; null where the tag does not say."),
+    receipt: field14(shape.nullable(shape.oneOf(...LORE_RECEIPTS)), "Where the extension applied its own verdict on the secrets and RPE checked the lore on receipt: kept out of the prompt, worded otherwise, or its text not found in the prompt (so RPE's verdict was not applied to it); null where the check left it as it was, or nothing was checked."),
+    tokens: field14(shape.nullable(shape.whole({ least: 0 })), "The size of its text as the prompt carried it, in tokens as the chat counts them; null where its text was not found in the prompt, or the turn kept no list of what its prompt held."),
+    status: field14(shape.nullable(shape.oneOf("new", "changed", "same")), "Against the prompt of the turn before it on its path: new to the prompt, its text changed, or as it was; null where that turn kept nothing to compare with (the chat's first turn, or one played before RPE kept any)."),
+    lead: field14(shape.nullable(shape.oneOf("kept", "let_go")), "What the turn's lead did with it by the end of its run: kept it whole in its window, or let it go to one line; null where the turn's trace is not kept.")
   }));
   turnLoreReply = shape.named("TurnLoreReply", "The lore Lumiverse activated for a turn's prompt, in the order the turn's tag lists it; none for a turn RPE holds no tag for.", shape.object({ entries: shape.list(activatedRow) }));
 });
@@ -322027,17 +323668,17 @@ function projectionRoutes(projection) {
     })
   ];
 }
-var T40, field14, LORE_PROJECTION_PATH = "/api/v1/chats/:chat/lore/projection", LORE_PROJECTION_REFRESH_PATH = "/api/v1/chats/:chat/lore/projection/refresh", stateReply, refreshedReply;
+var T40, field15, LORE_PROJECTION_PATH = "/api/v1/chats/:chat/lore/projection", LORE_PROJECTION_REFRESH_PATH = "/api/v1/chats/:chat/lore/projection/refresh", stateReply, refreshedReply;
 var init_projection_routes = __esm(() => {
   init_app2();
   T40 = shape.text();
-  field14 = shape.field;
-  stateReply = shape.named("LoreProjectionState", "Whether a chat has the projection book on, and the book RPE made for it where it has.", shape.object({ on: field14(shape.yesNo(), "Whether the chat's setting `lore.projection` has it on."), book: field14(shape.nullable(T40), "Lumiverse's id of the chat's book; null where none is made.") }));
+  field15 = shape.field;
+  stateReply = shape.named("LoreProjectionState", "Whether a chat has the projection book on, and the book RPE made for it where it has.", shape.object({ on: field15(shape.yesNo(), "Whether the chat's setting `lore.projection` has it on."), book: field15(shape.nullable(T40), "Lumiverse's id of the chat's book; null where none is made.") }));
   refreshedReply = shape.named("LoreProjectionRefreshed", "What applying the setting did: the book as it now stands and whether it was rewritten, or, with the setting off, the book that was taken away.", shape.object({
-    on: field14(shape.yesNo(), "Whether the chat's setting has it on."),
-    book: field14(shape.nullable(T40), "Lumiverse's id of the chat's book after the press; null where there is none."),
-    written: field14(shape.yesNo(), "Whether the book was rewritten (false where it already held what the path says)."),
-    removed: field14(shape.nullable(T40), "The book taken away because the setting is off; null where none was.")
+    on: field15(shape.yesNo(), "Whether the chat's setting has it on."),
+    book: field15(shape.nullable(T40), "Lumiverse's id of the chat's book after the press; null where there is none."),
+    written: field15(shape.yesNo(), "Whether the book was rewritten (false where it already held what the path says)."),
+    removed: field15(shape.nullable(T40), "The book taken away because the setting is off; null where none was.")
   }));
 });
 
@@ -322523,12 +324164,12 @@ var init_page2 = __esm(() => {
 });
 
 // src/migrate/shapes.ts
-var T41, N19, field15, nullable16, json10, outcome, difference, summary, rehearsalShown, done, waiting, offRpe, notCarried, migrationFailureReply, folders, migrationReply, ends, rowShown3, migrationRowsReply, chatShown, migrationChatsReply, migrationChatReply, migrationDifferencesReply, itemShown2, migrationItemsReply, migrationTextReply, migrationFileReply, rehearsalBody, rehearsalReply, switchOnBody, switchOnReply, pickBody, pickReply, answerBody2, answerReply2, oldText, oldEngine, carriedTurnReply, carriedTurnsReply;
+var T41, N19, field16, nullable16, json10, outcome, difference, summary, rehearsalShown, done, waiting, offRpe, notCarried, migrationFailureReply, folders, migrationReply, ends, rowShown3, migrationRowsReply, chatShown, migrationChatsReply, migrationChatReply, migrationDifferencesReply, itemShown2, migrationItemsReply, migrationTextReply, migrationFileReply, rehearsalBody, rehearsalReply, switchOnBody, switchOnReply, pickBody, pickReply, answerBody2, answerReply2, oldText, oldEngine, carriedTurnReply, carriedTurnsReply;
 var init_shapes7 = __esm(() => {
   init_app2();
   T41 = shape.text();
   N19 = shape.number();
-  field15 = shape.field;
+  field16 = shape.field;
   nullable16 = shape.nullable;
   json10 = shape.json();
   outcome = shape.named("ChatImportOutcome", "What came of a chat the last run looked at, in the run's own words.", shape.oneOf("imported", "replaced", "played on RPE: left alone", "a chat made from it was played on RPE: left alone", "gone from Lumiverse: removed", "gone from Lumiverse, played on RPE: left alone", "gone from Lumiverse, a chat made from it was played on RPE: left alone", "not imported", "not asked for"));
@@ -322543,7 +324184,7 @@ var init_shapes7 = __esm(() => {
     backup: nullable16(shape.object({ path: T41, bytes: N19, sha256: T41 }))
   }));
   rehearsalShown = shape.named("RehearsalShown", "The rehearsal started from the page, held in memory by the running RPE: none since it started, under way since a time (ms), read (in brief), or failed with why.", shape.union(shape.object({ state: shape.literal("none") }), shape.object({ state: shape.literal("running"), since: N19 }), shape.object({ state: shape.literal("ready"), summary }), shape.object({ state: shape.literal("failed"), why: T41 })));
-  done = field15(shape.yesNo(), "Whether it is done: its line is struck.");
+  done = field16(shape.yesNo(), "Whether it is done: its line is struck.");
   waiting = shape.named("WaitingOnUser", "One thing waiting on the user, by what it is, each with its press and whether it is done: his GUIDANCE.md, his own agents (with the pins carried for each and the tools it names that no longer exist) and skills, a model choice with no match, a paused chat's question, a staged change, a chat's chips and rollback, the filing, a file no row names, a pin carried for the Author, a text set apart.", shape.union(shape.object({ kind: shape.literal("guidance"), path: T41, done }), shape.object({ kind: shape.literal("agent"), id: T41, path: T41, done, pins: shape.list(T41), deadTools: shape.list(T41) }), shape.object({ kind: shape.literal("skill"), id: T41, path: T41, done }), shape.object({ kind: shape.literal("connection"), where: T41, connection: T41, agent: nullable16(T41), path: nullable16(T41), done }), shape.object({ kind: shape.literal("paused"), chat: T41, questions: N19, answered: nullable16(shape.oneOf("keep", "discard")), done }), shape.object({ kind: shape.literal("staged"), chat: T41, staged: N19, done }), shape.object({ kind: shape.literal("chat"), chat: T41, chips: N19, reviewCards: N19, rollback: shape.yesNo(), done }), shape.object({ kind: shape.literal("filing"), chat: T41, characters: N19, notes: shape.yesNo(), done }), shape.object({ kind: shape.literal("row"), path: T41, done }), shape.object({ kind: shape.literal("pin"), file: T41, role: T41, done }), shape.object({ kind: shape.literal("text"), id: T41, reason: T41, missing: shape.list(T41), path: T41, done })));
   offRpe = shape.named("OffRpeShown", "A chat that was on today and was on none of RPE's connections when the run read it, as it stands now: the connection it is pinned to in Lumiverse (null: none, so it follows the one active for you) and its name; where none, the connection active for you now with its name and whether it is one of RPE's; whether RPE has played it; and whether it is on RPE now (pinned to one of RPE's connections, or pinned to none while the one active for you is one of RPE's). Your step, in Lumiverse: choose one of RPE's connections for it.", shape.object({
     chat: T41,
@@ -322569,17 +324210,17 @@ var init_shapes7 = __esm(() => {
   }));
   folders = shape.object({ configDir: T41, dataDir: T41 });
   migrationReply = shape.named("MigrationReply", "The Migration page's summary: the last real run and the page's rehearsal in brief; the folders a rehearsal reads; the backup with its checksum and whether it is still there; what is waiting on the user; the swap's steps; going back's steps with the permissions the previous build asks for; and what today's build put in Lumiverse. Before any run as after.", shape.object({
-    run: field15(nullable16(summary), "Null before any real run."),
+    run: field16(nullable16(summary), "Null before any real run."),
     rehearsal: rehearsalShown,
-    sources: field15(shape.object({ lumiverse: nullable16(T41), runtime: nullable16(folders) }), "The folders a rehearsal from the page reads: the last run's, else Lumiverse's database's folder as RPE's config names it and today's runtime's own."),
-    backup: field15(nullable16(shape.object({ path: T41, bytes: N19, sha256: T41, present: field15(shape.yesNo(), "Whether a file of that size is still there.") })), "The backup the last run took before it wrote anything."),
-    notCarried: field15(nullable16(notCarried), "The chats a real run did not carry that hold records of the previous build, at the top of the page while each one's record of why is kept, and the chats the last real run carried that an earlier one could not; null where there is neither."),
-    offRpe: field15(shape.list(offRpe), "The chats still off RPE: a group of its own at the head of the page."),
-    waiting: field15(shape.list(waiting), "In the order the plan lists it: GUIDANCE.md first."),
-    given: field15(shape.list(shape.object({ path: T41, fate: shape.oneOf("archived", "attached"), line: T41 })), "The rows he has given (`migration.rows`)."),
+    sources: field16(shape.object({ lumiverse: nullable16(T41), runtime: nullable16(folders) }), "The folders a rehearsal from the page reads: the last run's, else Lumiverse's database's folder as RPE's config names it and today's runtime's own."),
+    backup: field16(nullable16(shape.object({ path: T41, bytes: N19, sha256: T41, present: field16(shape.yesNo(), "Whether a file of that size is still there.") })), "The backup the last run took before it wrote anything."),
+    notCarried: field16(nullable16(notCarried), "The chats a real run did not carry that hold records of the previous build, at the top of the page while each one's record of why is kept, and the chats the last real run carried that an earlier one could not; null where there is neither."),
+    offRpe: field16(shape.list(offRpe), "The chats still off RPE: a group of its own at the head of the page."),
+    waiting: field16(shape.list(waiting), "In the order the plan lists it: GUIDANCE.md first."),
+    given: field16(shape.list(shape.object({ path: T41, fate: shape.oneOf("archived", "attached"), line: T41 })), "The rows he has given (`migration.rows`)."),
     swap: shape.list(T41),
     goingBack: shape.object({ steps: shape.list(T41), permissions: shape.list(T41) }),
-    lumiverse: field15(nullable16(json10), "What today's build put in Lumiverse, left as it is until the user says they will not go back.")
+    lumiverse: field16(nullable16(json10), "What today's build put in Lumiverse, left as it is until the user says they will not go back.")
   }));
   ends = shape.object({ found: N19, carried: N19, attached: N19, archived: N19, backup: N19 });
   rowShown3 = shape.named("MigrationRowShown", "A row of the plan's table as a report counts it: what it holds, how it is found, its things' ends (found, carried, attached, archived, kept in the backup only), those with no place and why, their bytes and digest, what it counts inside other rows' things (a document the migration kept as JSON), and after a real run where its things now are.", shape.object({
@@ -322632,11 +324273,11 @@ var init_shapes7 = __esm(() => {
     chat: T41,
     message: T41,
     swipe: N19,
-    engine: field15(nullable16(oldEngine), "The engine that played the chat as today's build had it; null where it was not read."),
-    fields: field15(shape.list(shape.object({ name: T41, value: json10 })), "The record's parts that hold what an old engine recorded (session, agents, memoryNext, finalEdits, finalParts, prompts, diag, harness), by name, as they were."),
+    engine: field16(nullable16(oldEngine), "The engine that played the chat as today's build had it; null where it was not read."),
+    fields: field16(shape.list(shape.object({ name: T41, value: json10 })), "The record's parts that hold what an old engine recorded (session, agents, memoryNext, finalEdits, finalParts, prompts, diag, harness), by name, as they were."),
     texts: shape.list(oldText),
-    unplayed: field15(nullable16(T41), "Why the reply stood with no turn played (stopped, failed, restarted); null where a turn was played."),
-    departures: field15(shape.list(T41), "Each line where the reply says something against what its turn decided.")
+    unplayed: field16(nullable16(T41), "Why the reply stood with no turn played (stopped, failed, restarted); null where a turn was played."),
+    departures: field16(shape.list(T41), "Each line where the reply says something against what its turn decided.")
   }));
   carriedTurnsReply = shape.named("CarriedTurnsReply", "A page of a migrated chat's carried turns, in the order the run imported them: each tied to its message and swipe, with the engine that played it, why it stood unplayed, how many departures and texts it holds. `more` says whether turns follow.", shape.object({
     turns: shape.list(shape.object({ turn: shape.turnId(), message: T41, swipe: N19, engine: nullable16(oldEngine), unplayed: nullable16(T41), departures: N19, texts: N19 })),
@@ -323231,7 +324872,7 @@ function goingBackArea(takes) {
     }
   };
 }
-var isEngineBook = (book) => book.metadata.lumi_rp_engine === true, T42, N20, field16, nullable17, engineBook, goingBackReply, wordBody, wordReply, removedReply;
+var isEngineBook = (book) => book.metadata.lumi_rp_engine === true, T42, N20, field17, nullable17, engineBook, goingBackReply, wordBody, wordReply, removedReply;
 var init_engine_book = __esm(() => {
   init_app2();
   init_going_back();
@@ -323239,30 +324880,30 @@ var init_engine_book = __esm(() => {
   init_tables3();
   T42 = shape.text();
   N20 = shape.whole({ least: 0 });
-  field16 = shape.field;
+  field17 = shape.field;
   nullable17 = shape.nullable;
   engineBook = shape.named("EngineBookShown", "A book today's build made for its worlds, as the press beside it would remove it: its entries, and every chat it is attached to, by name.", shape.object({
     book: T42,
     name: T42,
-    entries: field16(N20, "How many entries the book holds, all removed with it."),
-    chats: field16(shape.list(shape.object({ chat: T42, name: T42 })), "The chats it is attached to: the press takes it out of each, and changes nothing else of them.")
+    entries: field17(N20, "How many entries the book holds, all removed with it."),
+    chats: field17(shape.list(shape.object({ chat: T42, name: T42 })), "The chats it is attached to: the press takes it out of each, and changes nothing else of them.")
   }));
   goingBackReply = shape.named("GoingBackShown", "Going back as it stands, and his word: the steps with the configured branch and what the swap recorded, the permissions by name, what today's build put in Lumiverse, and, only once he has said he will not go back, each engine book with a press.", shape.object({
-    branch: field16(T42, "The branch the previous build is kept on (`migration.previousBranch`)."),
-    steps: field16(shape.list(T42), "The steps of going back, as rpe down prints them."),
-    permissions: field16(shape.list(T42), "The permissions the previous build asks for, by name."),
-    said: field16(nullable17(T42), "When he said he will not go back; null where he has not."),
-    lumiverse: field16(nullable17(shape.json()), "What today's build put in Lumiverse, counted, as the last real run found it; null before any run."),
-    books: field16(nullable17(shape.list(engineBook)), "The engine books in Lumiverse now, each with a press: null until he has said he will not go back."),
-    booksWhy: field16(nullable17(T42), "Why no engine book is listed where he has said it: RPE is not set up for a Lumiverse, or Lumiverse could not be read.")
+    branch: field17(T42, "The branch the previous build is kept on (`migration.previousBranch`)."),
+    steps: field17(shape.list(T42), "The steps of going back, as rpe down prints them."),
+    permissions: field17(shape.list(T42), "The permissions the previous build asks for, by name."),
+    said: field17(nullable17(T42), "When he said he will not go back; null where he has not."),
+    lumiverse: field17(nullable17(shape.json()), "What today's build put in Lumiverse, counted, as the last real run found it; null before any run."),
+    books: field17(nullable17(shape.list(engineBook)), "The engine books in Lumiverse now, each with a press: null until he has said he will not go back."),
+    booksWhy: field17(nullable17(T42), "Why no engine book is listed where he has said it: RPE is not set up for a Lumiverse, or Lumiverse could not be read.")
   }));
-  wordBody = shape.named("NoGoingBackAsk", "His word that he will not go back, confirmed.", shape.object({ sure: field16(shape.yesNo(), "true: he confirmed he will not go back; kept once, and the first time stands.") }));
+  wordBody = shape.named("NoGoingBackAsk", "His word that he will not go back, confirmed.", shape.object({ sure: field17(shape.yesNo(), "true: he confirmed he will not go back; kept once, and the first time stands.") }));
   wordReply = shape.named("NoGoingBackSaid", "When he said he will not go back.", shape.object({ said: T42 }));
   removedReply = shape.named("EngineBookRemoved", "What the press removed: the book, the chats it was taken out of, whether the book itself was deleted, and what could not be done.", shape.object({
     book: T42,
-    detached: field16(shape.list(T42), "The chats the book was taken out of."),
-    removed: field16(shape.yesNo(), "The book was deleted; false where Lumiverse had it no longer, or the removal stopped."),
-    failed: field16(nullable17(T42), "Why the removal stopped part way, in Lumiverse's words; null where it went through.")
+    detached: field17(shape.list(T42), "The chats the book was taken out of."),
+    removed: field17(shape.yesNo(), "The book was deleted; false where Lumiverse had it no longer, or the removal stopped."),
+    failed: field17(nullable17(T42), "Why the removal stopped part way, in Lumiverse's words; null where it went through.")
   }));
 });
 
@@ -323872,11 +325513,11 @@ var init_journal4 = __esm(() => {
 });
 
 // src/quests/shapes.ts
-var T47, field17, nullable18, kind, call, stageRow, closedRow, record5, journalRow, journalReply, recordRow, questsReply, questReply;
+var T47, field18, nullable18, kind, call, stageRow, closedRow, record5, journalRow, journalReply, recordRow, questsReply, questReply;
 var init_shapes8 = __esm(() => {
   init_app2();
   T47 = shape.text();
-  field17 = shape.field;
+  field18 = shape.field;
   nullable18 = shape.nullable;
   kind = shape.oneOf("quest", "secret", "puzzle", "agenda");
   call = shape.oneOf("met", "failed", "open");
@@ -323884,35 +325525,35 @@ var init_shapes8 = __esm(() => {
     id: T47,
     label: T47,
     condition: T47,
-    state: field17(nullable18(call), "What the Author or the GM called on the stage; for a stage the world's quest was moved past and nothing was called on, how the move went (its outcome, or failed where it took the stage's failing way, else met); null where nothing was called and the quest has not moved on."),
-    why: field17(nullable18(T47), "The reason given with that call, or with the move."),
-    current: field17(nullable18(shape.yesNo()), "Whether the quest stands on this stage now; null for a quest the story opened, which has no single place to stand."),
-    objectives: field17(shape.list(shape.object({ label: T47, met: shape.yesNo() })), "A world's stage's objectives, each with whether it holds on the record now; none for a stage the story wrote."),
-    way: field17(nullable18(shape.object({ to: T47, fails: shape.yesNo() })), "For the stage a world's quest stands on, the way on that holds on the record now: the stage it leads to and whether it is how the stage fails. The Author moves the quest; null where no way holds.")
+    state: field18(nullable18(call), "What the Author or the GM called on the stage; for a stage the world's quest was moved past and nothing was called on, how the move went (its outcome, or failed where it took the stage's failing way, else met); null where nothing was called and the quest has not moved on."),
+    why: field18(nullable18(T47), "The reason given with that call, or with the move."),
+    current: field18(nullable18(shape.yesNo()), "Whether the quest stands on this stage now; null for a quest the story opened, which has no single place to stand."),
+    objectives: field18(shape.list(shape.object({ label: T47, met: shape.yesNo() })), "A world's stage's objectives, each with whether it holds on the record now; none for a stage the story wrote."),
+    way: field18(nullable18(shape.object({ to: T47, fails: shape.yesNo() })), "For the stage a world's quest stands on, the way on that holds on the record now: the stage it leads to and whether it is how the stage fails. The Author moves the quest; null where no way holds.")
   }));
   closedRow = shape.named("QuestClosedRow", "How a quest closed: its outcome and the reason given.", shape.object({ outcome: T47, why: nullable18(T47) }));
   record5 = {
     id: T47,
     kind,
     name: T47,
-    world: field17(shape.yesNo(), "The world defines the quest: its labels and conditions are as the world wrote them."),
-    objective: field17(nullable18(T47), "What it is."),
-    why: field17(nullable18(T47), "Why it matters."),
+    world: field18(shape.yesNo(), "The world defines the quest: its labels and conditions are as the world wrote them."),
+    objective: field18(nullable18(T47), "What it is."),
+    why: field18(nullable18(T47), "Why it matters."),
     stakes: nullable18(T47),
     rewards: nullable18(T47),
     stages: shape.list(stageRow),
-    who: field17(shape.list(T47), "Who it involves, as tree refs."),
-    where: field17(shape.list(T47), "Where it takes place, as tree refs."),
-    things: field17(shape.list(T47), "What it involves, as tree refs."),
-    closed: field17(nullable18(closedRow), "How it closed; null while it is open. A quest of the world's standing on an end stage the story never closed is closed as that stage ended it.")
+    who: field18(shape.list(T47), "Who it involves, as tree refs."),
+    where: field18(shape.list(T47), "Where it takes place, as tree refs."),
+    things: field18(shape.list(T47), "What it involves, as tree refs."),
+    closed: field18(nullable18(closedRow), "How it closed; null while it is open. A quest of the world's standing on an end stage the story never closed is closed as that stage ended it.")
   };
-  journalRow = shape.named("JournalQuestRow", "A quest the player may see, as his journal shows it: whole, with what it is and its stakes, or only its name and the stages the Author showed him.", shape.object({ ...record5, whole: field17(shape.yesNo(), "The player sees the whole quest; false: only its name and the stages named."), thread: field17(nullable18(T47), "The thread of the story it belongs to, for a quest seen whole; never given for one seen by stages.") }));
-  journalReply = shape.named("Journal", "The player's journal: each quest he may see, at the chat's newest turn or as it stood at one of its turns. A quest set to show him nothing is absent: no row, no count.", shape.object({ chat: T47, turn: field17(nullable18(shape.turnId()), "The turn read at; null: the chat's newest."), open: field17(shape.whole({ least: 0 }), "How many of the quests he may see are open."), quests: shape.list(journalRow) }));
+  journalRow = shape.named("JournalQuestRow", "A quest the player may see, as his journal shows it: whole, with what it is and its stakes, or only its name and the stages the Author showed him.", shape.object({ ...record5, whole: field18(shape.yesNo(), "The player sees the whole quest; false: only its name and the stages named."), thread: field18(nullable18(T47), "The thread of the story it belongs to, for a quest seen whole; never given for one seen by stages.") }));
+  journalReply = shape.named("Journal", "The player's journal: each quest he may see, at the chat's newest turn or as it stood at one of its turns. A quest set to show him nothing is absent: no row, no count.", shape.object({ chat: T47, turn: field18(nullable18(shape.turnId()), "The turn read at; null: the chat's newest."), open: field18(shape.whole({ least: 0 }), "How many of the quests he may see are open."), quests: shape.list(journalRow) }));
   recordRow = shape.named("QuestRecordRow", "A quest of the chat as the record holds it, whatever the player may see (the Quests page keeps it behind its spoiler gate): what it is, its stages with their calls, who and where, its stakes, how it was shown to the player and where it came from.", shape.object({
     ...record5,
     thread: nullable18(T47),
-    visibility: field17(nullable18(shape.oneOf("public", "known_by", "secret")), "The quest's own visibility; null where it was not said."),
-    shown: field17(nullable18(shape.union(shape.oneOf("all", "none"), shape.list(T47))), "What the Author set the player to be shown: all, none, the stages named; null: as the quest's own visibility says."),
+    visibility: field18(nullable18(shape.oneOf("public", "known_by", "secret")), "The quest's own visibility; null where it was not said."),
+    shown: field18(nullable18(shape.union(shape.oneOf("all", "none"), shape.list(T47))), "What the Author set the player to be shown: all, none, the stages named; null: as the quest's own visibility says."),
     open: shape.yesNo()
   }));
   questsReply = shape.named("QuestRecords", "A page of the chat's quests, the world's and those opened in play, in the order they are kept.", shape.page(recordRow));
@@ -324657,7 +326298,7 @@ function usageRoutes(deps) {
     })
   ];
 }
-var T49, N22, opt23, field18, nullable20, spent2, weights, weightsShown, callShown, windowChange, agentUse, jobUse, turnUseReply, usageReply, readInReply, agentKey = (run, agent) => `${run}\x00${agent}`;
+var T49, N22, opt23, field19, nullable20, spent2, weights, weightsShown, callShown, windowChange, agentUse, jobUse, turnUseReply, usageReply, readInReply, agentKey = (run, agent) => `${run}\x00${agent}`;
 var init_usage_routes = __esm(() => {
   init_app2();
   init_store2();
@@ -324666,7 +326307,7 @@ var init_usage_routes = __esm(() => {
   T49 = shape.text();
   N22 = shape.number();
   opt23 = shape.optional;
-  field18 = shape.field;
+  field19 = shape.field;
   nullable20 = shape.nullable;
   spent2 = shape.named("CallsSpent", "What a set of model calls spent together: how many; the tokens sent, those read from the provider's cache and written to it among them; of those, the tokens read from the cache and the tokens written to it, and of the written ones those of the calls that asked the cache's long lifetime; the tokens the model wrote, its reasoning among them; and its reasoning, where the provider reported it. No figure adds a cached token twice: input already holds them. And the same as one weighted figure.", shape.object({
     calls: N22,
@@ -324676,70 +326317,70 @@ var init_usage_routes = __esm(() => {
     cacheWriteLong: N22,
     output: N22,
     reasoning: N22,
-    weighted: field18(N22, "The weighted figure, a whole number: each token sent fresh counted 1, and each read from the cache, written to it (at its long lifetime, or not) and written by the model counted by its weight, each call by the weights of its connection as the settings stood when this was read. Tokens weighed, never money.")
+    weighted: field19(N22, "The weighted figure, a whole number: each token sent fresh counted 1, and each read from the cache, written to it (at its long lifetime, or not) and written by the model counted by its weight, each call by the weights of its connection as the settings stood when this was read. Tokens weighed, never money.")
   }));
-  weights = { cacheRead: field18(N22, "A token read from the provider's cache."), cacheWrite: field18(N22, "A token written to it by a call that did not ask the cache's long lifetime."), cacheWriteLong: field18(N22, "A token written to it by a call that asked the long lifetime."), output: field18(N22, "A token the model wrote, its reasoning among them.") };
-  weightsShown = shape.named("UsageWeightsShown", "What each kind of token counts in the weighted figure, a token sent fresh counting 1, as the settings stood when this was read: every connection's (`usage.weights.*`), and those of each connection that has its own (`connections.<connection>.usage.weights.*`), whose calls are weighed by them. They ship as the terms of one provider; another's differ.", shape.object({ ...weights, connections: field18(shape.list(shape.object({ connection: field18(T49, "The connection, by the name its calls carry."), ...weights })), "The connections that have weights of their own, by name.") }));
+  weights = { cacheRead: field19(N22, "A token read from the provider's cache."), cacheWrite: field19(N22, "A token written to it by a call that did not ask the cache's long lifetime."), cacheWriteLong: field19(N22, "A token written to it by a call that asked the long lifetime."), output: field19(N22, "A token the model wrote, its reasoning among them.") };
+  weightsShown = shape.named("UsageWeightsShown", "What each kind of token counts in the weighted figure, a token sent fresh counting 1, as the settings stood when this was read: every connection's (`usage.weights.*`), and those of each connection that has its own (`connections.<connection>.usage.weights.*`), whose calls are weighed by them. They ship as the terms of one provider; another's differ.", shape.object({ ...weights, connections: field19(shape.list(shape.object({ connection: field19(T49, "The connection, by the name its calls carry."), ...weights })), "The connections that have weights of their own, by name.") }));
   callShown = shape.named("CallShown", "One model call as its row keeps it: what it was for, on what, when, its tokens, its request by part, and what it asked of the provider's cache.", shape.object({
-    n: field18(N22, "Its number as its agent counted it, from 1; a save before a compaction counts from 1 again under the agent's own handle."),
-    operation: field18(nullable20(agentOperation), "What it was for; null for a call kept before RPH named it."),
-    purpose: field18(nullable20(T49), "The purpose its agent was started for, where one was known."),
+    n: field19(N22, "Its number as its agent counted it, from 1; a save before a compaction counts from 1 again under the agent's own handle."),
+    operation: field19(nullable20(agentOperation), "What it was for; null for a call kept before RPH named it."),
+    purpose: field19(nullable20(T49), "The purpose its agent was started for, where one was known."),
     model: T49,
     connection: T49,
-    api: field18(nullable20(T49), "The model layer's name for the API its connection's provider speaks."),
+    api: field19(nullable20(T49), "The model layer's name for the API its connection's provider speaks."),
     effort: nullable20(effort),
-    started: field18(N22, "When its request went out, in milliseconds since 1970."),
-    ended: field18(N22, "When its answer ended; for a call a stop or a limit cut off, when its agent ended."),
-    sinceLast: field18(nullable20(N22), "Milliseconds since its agent's last request ended; null on the agent's first."),
-    input: field18(N22, "Tokens sent, those read from and written to the cache among them."),
+    started: field19(N22, "When its request went out, in milliseconds since 1970."),
+    ended: field19(N22, "When its answer ended; for a call a stop or a limit cut off, when its agent ended."),
+    sinceLast: field19(nullable20(N22), "Milliseconds since its agent's last request ended; null on the agent's first."),
+    input: field19(N22, "Tokens sent, those read from and written to the cache among them."),
     cacheRead: N22,
     cacheWrite: N22,
-    output: field18(N22, "Tokens written, reasoning among them."),
+    output: field19(N22, "Tokens written, reasoning among them."),
     reasoning: nullable20(N22),
-    weighted: field18(N22, "What it weighs: its tokens as one figure, by the weights of its connection as the settings stood when this was read."),
-    parts: field18(nullable20(shape.list(requestPart)), "Its request by part; null for a call of a turn played before RPH told them, whose row carries its totals alone."),
-    cache: field18(nullable20(callCache), "What it asked of its provider's cache and what came of it; null where its record gave none."),
-    stop: field18(T49, "Why it stopped, in the provider's word; for a call a stop or a limit cut off, how its agent ended."),
+    weighted: field19(N22, "What it weighs: its tokens as one figure, by the weights of its connection as the settings stood when this was read."),
+    parts: field19(nullable20(shape.list(requestPart)), "Its request by part; null for a call of a turn played before RPH told them, whose row carries its totals alone."),
+    cache: field19(nullable20(callCache), "What it asked of its provider's cache and what came of it; null where its record gave none."),
+    stop: field19(T49, "Why it stopped, in the provider's word; for a call a stop or a limit cut off, how its agent ended."),
     error: nullable20(T49)
   }));
   windowChange = shape.named("WindowChange", "What an agent did to its own window once (plan 3.2 \xA77.2), as the trace its folder keeps tells it: when; whether it let things go, put a note of its own in their place, brought them back whole, or went on in a fresh window with what it kept; each thing by its name in the window with its size; and what the change spares on each later call and takes once, in tokens by RPH's own estimate.", shape.object({
-    at: field18(N22, "When, in milliseconds since 1970."),
+    at: field19(N22, "When, in milliseconds since 1970."),
     action: shape.oneOf("let_go", "note", "restore", "handoff"),
-    items: field18(shape.list(shape.object({ id: T49, tokens: N22 })), "Each thing by its name in the window's ledger, with its size in tokens."),
-    spared: field18(N22, "The tokens the change spares on each later call."),
-    once: field18(N22, "The tokens it takes once, on the next call.")
+    items: field19(shape.list(shape.object({ id: T49, tokens: N22 })), "Each thing by its name in the window's ledger, with its size in tokens."),
+    spared: field19(N22, "The tokens the change spares on each later call."),
+    once: field19(N22, "The tokens it takes once, on the next call.")
   }));
   agentUse = shape.named("AgentUse", "One agent of a run and what it used: what its calls add up to, what it was handed each time it was started, its calls in the order their requests went out, and what it did to its own window.", shape.object({
-    run: field18(T49, "RPH's own id for the run it worked in; a job's run is the job's id."),
-    agent: field18(T49, "Its handle."),
+    run: field19(T49, "RPH's own id for the run it worked in; a job's run is the job's id."),
+    agent: field19(T49, "Its handle."),
     definition: T49,
-    plays: field18(nullable20(T49), "The character it plays; null for an agent that plays none."),
+    plays: field19(nullable20(T49), "The character it plays; null for an agent that plays none."),
     spent: spent2,
-    sent: field18(shape.list(shape.object({ at: N22, items: shape.list(sentItem) })), "What it was handed, each time it was started (its own work, a message that continues it): when, and each item with its size and who chose it. None for an agent of a turn played before RPH told them."),
+    sent: field19(shape.list(shape.object({ at: N22, items: shape.list(sentItem) })), "What it was handed, each time it was started (its own work, a message that continues it): when, and each item with its size and who chose it. None for an agent of a turn played before RPH told them."),
     calls: shape.list(callShown),
-    window: field18(shape.list(windowChange), "What it did to its own window, in order, read from the trace its folder keeps: none where it did nothing to it, or the folder no longer keeps its trace.")
+    window: field19(shape.list(windowChange), "What it did to its own window, in order, read from the trace its folder keeps: none where it did nothing to it, or the folder no longer keeps its trace.")
   }));
   jobUse = shape.named("JobUse", "A job a turn's runs started and what it used: its row as a list of jobs shows it, with what it spent as RPH counts it (null where RPE no longer keeps its record), what the rows of its calls add up to, and its agents with their calls.", shape.object({ id: T49, job: nullable20(jobRow), spent: spent2, agents: shape.list(agentUse) }));
   turnUseReply = shape.named("TurnUseReply", "Where a turn's tokens went: what the calls of its own runs add up to, the agents of its runs with what each was handed and its calls, and the jobs its runs started, each with its own use.", shape.object({
     turn: shape.turnId(),
-    spent: field18(spent2, "What the calls of its own runs add up to; its jobs' calls are not among them."),
-    agents: field18(shape.list(agentUse), "The agents of its runs, in the order each first worked."),
-    jobs: field18(shape.list(jobUse), "The jobs its runs started, the first started first."),
-    weights: field18(weightsShown, "The weights every weighted figure here was worked out by.")
+    spent: field19(spent2, "What the calls of its own runs add up to; its jobs' calls are not among them."),
+    agents: field19(shape.list(agentUse), "The agents of its runs, in the order each first worked."),
+    jobs: field19(shape.list(jobUse), "The jobs its runs started, the first started first."),
+    weights: field19(weightsShown, "The weights every weighted figure here was worked out by.")
   }));
   usageReply = shape.named("UsageReply", "What a span of his model calls spent: in all, and by the definition that made them, by what they were for, by the parts of their requests, by chat and by day.", shape.object({
-    from: field18(nullable20(N22), "Where the span begins, in milliseconds since 1970: as asked, or for a span of turns when the oldest of its turns was received (ask the span before it with this as `to`); null for one that names no beginning, or holds no turn."),
-    to: field18(nullable20(N22), "Where the span ends, as asked; null for one that runs to now."),
-    turns: field18(nullable20(N22), "For a span of turns: how many turns it holds, fewer than asked where no more were played; null for a span of time."),
+    from: field19(nullable20(N22), "Where the span begins, in milliseconds since 1970: as asked, or for a span of turns when the oldest of its turns was received (ask the span before it with this as `to`); null for one that names no beginning, or holds no turn."),
+    to: field19(nullable20(N22), "Where the span ends, as asked; null for one that runs to now."),
+    turns: field19(nullable20(N22), "For a span of turns: how many turns it holds, fewer than asked where no more were played; null for a span of time."),
     total: spent2,
-    withParts: field18(N22, "How many of its calls carry their request by part: the sums by part are of those alone. A call of a turn read in from a trace kept before RPH told the parts carries none."),
-    byDefinition: field18(shape.list(shape.object({ definition: T49, spent: spent2 })), "By the agent definition that made the calls, the one that weighs most first."),
-    byOperation: field18(shape.list(shape.object({ operation: nullable20(agentOperation), spent: spent2 })), "By what the calls were for, the operation that weighs most first; null gathers the calls kept before RPH named it."),
-    byPart: field18(shape.list(shape.object({ part: requestPartKind, name: nullable20(T49), calls: N22, chars: N22, tokens: N22 })), "By the part of the requests, and its name where it has one, the largest first: the calls that carried it, and its characters and its tokens by RPH's own estimate, added up over them."),
-    byChat: field18(shape.list(shape.object({ chat: nullable20(T49), spent: spent2 })), "By chat, the one that weighs most first; null gathers the jobs of no chat."),
-    byDay: field18(shape.list(shape.object({ day: T49, spent: spent2 })), "By the day each call began, as YYYY-MM-DD, the earliest first, counted in the offset asked."),
-    weights: field18(weightsShown, "The weights every weighted figure here was worked out by."),
-    kept: field18(nullable20(shape.object({ setting: field18(T49, "The setting's key."), name: field18(T49, "What the Settings page calls it."), days: N22 })), "Where the rows of model calls are kept for a number of days alone (`usage.rowsKeptDays`): the setting and the days, so that a page can say that a reading in adds rows older than that, which the next turn's end removes. Null where they are kept for good.")
+    withParts: field19(N22, "How many of its calls carry their request by part: the sums by part are of those alone. A call of a turn read in from a trace kept before RPH told the parts carries none."),
+    byDefinition: field19(shape.list(shape.object({ definition: T49, spent: spent2 })), "By the agent definition that made the calls, the one that weighs most first."),
+    byOperation: field19(shape.list(shape.object({ operation: nullable20(agentOperation), spent: spent2 })), "By what the calls were for, the operation that weighs most first; null gathers the calls kept before RPH named it."),
+    byPart: field19(shape.list(shape.object({ part: requestPartKind, name: nullable20(T49), calls: N22, chars: N22, tokens: N22 })), "By the part of the requests, and its name where it has one, the largest first: the calls that carried it, and its characters and its tokens by RPH's own estimate, added up over them."),
+    byChat: field19(shape.list(shape.object({ chat: nullable20(T49), spent: spent2 })), "By chat, the one that weighs most first; null gathers the jobs of no chat."),
+    byDay: field19(shape.list(shape.object({ day: T49, spent: spent2 })), "By the day each call began, as YYYY-MM-DD, the earliest first, counted in the offset asked."),
+    weights: field19(weightsShown, "The weights every weighted figure here was worked out by."),
+    kept: field19(nullable20(shape.object({ setting: field19(T49, "The setting's key."), name: field19(T49, "What the Settings page calls it."), days: N22 })), "Where the rows of model calls are kept for a number of days alone (`usage.rowsKeptDays`): the setting and the days, so that a page can say that a reading in adds rows older than that, which the next turn's end removes. Null where they are kept for good.")
   }));
   readInReply = shape.named("UsageReadInReply", "What a reading in of past use found: the turn folders and the jobs' own traces it read, those it could not read, the rows of model calls and of items handed it added, and how many of the calls added carry no parts (their totals alone: a trace kept before RPH told a request by part holds no more).", shape.object({ turns: N22, jobs: N22, unread: N22, calls: N22, sent: N22, withoutParts: N22 }));
 });
@@ -324809,7 +326450,7 @@ function turnArea(takes) {
       { area: "harness", migrations: HARNESS_MIGRATIONS }
     ],
     settings: [...harnessSettings(), ...TURN_SETTINGS, ...Object.values(WEB_SETTING_DEFS)],
-    liveKinds: [REQUESTS_KIND, FOLDER_KIND, JOB_KIND2, EMPTY_REPLY_KIND, TALK_KIND],
+    liveKinds: [REQUESTS_KIND, FOLDER_KIND, JOB_KIND2, EMPTY_REPLY_KIND, TURN_HALTED_KIND, TALK_KIND],
     fills: {
       chatNamed: async (user, chat) => {
         await made().take(user, chat);
@@ -324946,6 +326587,7 @@ function turnArea(takes) {
         projectionBooks: takes.projectionBooks,
         ...takes.harness !== undefined ? { harness: takes.harness } : {},
         ...takes.seat === false ? { seat: false } : {},
+        ...takes.resumes !== undefined ? { resumes: takes.resumes } : {},
         ...takes.carried !== undefined ? { carried: takes.carried(at) } : {},
         ...takes.worlds !== undefined ? { worlds: takes.worlds(at) } : {}
       });
@@ -325691,7 +327333,8 @@ function compose(options = {}) {
     },
     ...options.clock !== undefined ? { clock: options.clock } : {},
     ...options.harness !== undefined ? { harness: options.harness } : {},
-    ...options.seat === false ? { seat: false } : {}
+    ...options.seat === false ? { seat: false } : {},
+    ...options.resumes !== undefined ? { resumes: options.resumes } : {}
   });
   const made = () => {
     const turns = turn.turns();
@@ -327393,5 +329036,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "d92c7735", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "0fd8a1a2", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }
