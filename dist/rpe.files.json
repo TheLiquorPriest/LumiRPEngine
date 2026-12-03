@@ -1,5 +1,5 @@
 {
-  "build": "8a060be9",
+  "build": "56860398",
   "files": {
     "guidance-harness/.hooks/examples/check-source.sh": "01d3b0b7afd186aaa7e50ae8d919df0b934253c7629fb16004de8638aded683f",
     "guidance-harness/.hooks/examples/hooks.yml": "1b1e09469e866c2e93498cb1262b4108bbd845c1a89492611cb66efef5e6791d",
@@ -713,7 +713,7 @@
     "guidance/chat-defaults/workflows/swipe.md": "c5822f1beffe1b5337a6ea2b4019d0779b58d7b4cb6b803ba125874ae1213310",
     "guidance/chat-defaults/workflows/unplayed.md": "ff2835b1a22acac809f9fe68dbc72d5dc21f7561fcb869bbdf7b8e5a46dfc642",
     "guidance/moves/rpe.yml": "4449aef058940b42f8aaee4c00617ba5b867e76b648add6c3084795127348d9b",
-    "rpe.js": "ca4d0775639269c7f1f1606704cc48afd58c4b8a174b6c8e0fd5ad7804009635",
+    "rpe.js": "d528b4177361c184c37709338f0f2ee7f3cf0e77e2058ee8030986b00d9d8f0f",
     "ui/_docs/rpe/AGENT-GUIDE.md": "15610a972581106d31be2d2ac139ffbbae11548c4f0167046c2a65226adac5ab",
     "ui/_docs/rpe/DESIGN.md": "47b23ac94dcaca206759c085110b729d1ab048c6f778678533a858c6c457c16e",
     "ui/_docs/rpe/EXPRESSIONS.md": "f42c432a0c00de84701dfacf348bb2181a4bd7d67055357a2083e6f0f0cfe708",
@@ -728,14 +728,14 @@
     "ui/_docs/rpe/operations.md": "28d23cd3799be2da4f47800bd408e0142afe1a6ee6187137e3e041b0bd49f1fa",
     "ui/_docs/rpe/security.md": "bd52d7839dfcb38bb719fa4a570e52b3ddc841fbb989b0fcb52936595c6aa2a8",
     "ui/_docs/rpe/settings.md": "103a4c44026276808f1ea927a5dc540ba9484c6ddb943ccaa4418ac4755ad3aa",
-    "ui/_docs/rpe/troubleshooting.md": "cae4cc294ccd99d4f64e12c42d166f110b3e5e027859012c8a7426200267f955",
+    "ui/_docs/rpe/troubleshooting.md": "121c95b3d2c42537ecd880df2c11f5cf2448ddb33a7515e3672422bd8ae44a79",
     "ui/_docs/rpe/world.md": "80d4bf0480bef889fed8926ed34ba9fdbb23526c4e22d0db18662adf8f5db8fe",
     "ui/_docs/rph/files.md": "a8163a2a1dcfbbb3a3c512a9f4076e08ea239c87c366d1201ec8f6e2916fda26",
     "ui/_docs/rph/folder-host.md": "5d35a8e215d339d4688b7d4b0f247aefd0c7d61a60c79e64d8c6ae2d8b6d04ca",
     "ui/_docs/rph/hosts.md": "014862dd9301991b5822f5fb442e1b43263399925d4bacb9a009e7595c34c285",
     "ui/_docs/rph/settings.md": "d0fa9dcba22e871e24e802fcb22e603f5c22af6abccc068a3fe82170aabf3e34",
-    "ui/chunk-10rvww81.js": "8fd53e5e32dffe2aa16fcbdb6ea5829b36d1e19010cdb172ca59e8dcb90030e3",
-    "ui/chunk-nr12r1mx.js": "5f200b6dbab3a5e9dfb83cf6892b2a97b6fc4f212abb485601355fcefb364935",
-    "ui/index.html": "c80819656198d623a667255e907c49a425d9c5c6c96b0da26ca724f8207f82ca"
+    "ui/chunk-qphn79s6.js": "6784764f173c281183878a391b650fe5a054a30f6b0cce16d21b9d08aca491d6",
+    "ui/chunk-w0qby5sm.js": "41dc6dbeed6b56e164a2dba5daf6317471e8aa2d058c950532ca51d4101bf2f7",
+    "ui/index.html": "086c1a072865f288dcb43433d3cf4933a9cfeebab6e20d143aa504e0c17f6c42"
   }
 }
