@@ -359,7 +359,7 @@ function startPipe(deps) {
         return;
       const answer = await call(road, ARRIVED_PATH, { hash });
       const said = isRecord(answer.body) && typeof answer.body.words === "string" ? answer.body.words : `RPE answered ${answer.status}.`;
-      deps.log(`RPE was told the app file this extension carries${isRecord(answer.body) && answer.body.taken === true ? ", and took it" : ""}: ${said}`);
+      deps.log(`RPE was told the app file this extension carries${isRecord(answer.body) && answer.body.taken === true ? ", and checks it" : ""}: ${said}`);
     })().catch((error) => {
       arrivedTold.delete(user);
       deps.log(`RPE was not told the app file this extension carries: ${words(error)}`);
@@ -1596,8 +1596,8 @@ async function startExtension(spindle2, options = {}) {
     spindle: spindle2,
     registrations,
     missing: lacking,
-    build: options.build ?? "0fd8a1a2" ?? "dev",
-    statedHash: options.statedHash !== undefined ? options.statedHash : "a46750106ae0634422c2c72f853e452f59b19a0b4c7db62a892646a7aa8929b0",
+    build: options.build ?? "65fd8c5b" ?? "dev",
+    statedHash: options.statedHash !== undefined ? options.statedHash : "ec4d0889523f134d1bd1ba671ef0f1fd6455364d525d286f730fa3b0a43db13d",
     log,
     registered: () => notice(),
     refused: (user) => {

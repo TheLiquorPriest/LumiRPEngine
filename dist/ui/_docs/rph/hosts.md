@@ -24,8 +24,9 @@ with its own file's header.
 
 ## The contract and how it changes
 
-The contract is frozen. It changes only with the lead's sign-off, recorded with its date and the
-plan's line, and with both hosts' suites passing the kit. Each member's own comment in `src/contract/`
+The contract is frozen. It changes only with the lead's sign-off and with both hosts' suites passing the
+kit; each change and its sign-off are recorded, with the date, in the project's build files, which are kept
+outside this repository. Each member's own comment in `src/contract/`
 is its exact duty; this page is the map.
 
 ## The ports
@@ -74,7 +75,12 @@ the user and its session.
   Show Resume on it, with the connection, model, effort, point and more of the turn's limits to
   choose; go on with `harness.answer` as for the turn, its request carrying `resume`
   (`ResumeOptions`; `shown: "keep"` goes on from the break of a reply already shown, where your
-  writer adds to its message). The outcome says `resumed`; a resume that cannot be gone on with
+  writer adds to its message: everything the run sends your sink follows what was shown, never
+  repeating it, and an unsent reply draft is not sent over it). The outcome says `resumed` (`from`:
+  `shown` under keep with something shown, `draft` where the run went on from an unsent draft; `draft`: the parts of a draft the run ended without
+  sending, kept in the turn's folder), and the run's first trace record,
+  `run_started`, says `resumes` (why the run it goes on with had stopped, and the call it goes back
+  to where one was named); a resume that cannot be gone on with
   ends `failed` with `code: "resume"` and why (`resume`). The session's next run, `turnLeft` and
   `turnShown` of its turn, and `resume.keepHours` let it go; nothing is deleted.
 - `harness.talk(scope, agent, message, sink, signal)`, there only where you give the `durable` port:

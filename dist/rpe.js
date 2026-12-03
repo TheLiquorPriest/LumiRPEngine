@@ -211,8 +211,10 @@ var init_api = __esm(() => {
 var AGENTS_WORDS;
 var init_agents_words = __esm(() => {
   AGENTS_WORDS = {
-    "agents.<definition>.effort": { name: "Effort", about: "How hard this agent's model reasons, in place of its definition's effort: off to max; a level its model does not have is the nearest it has." },
-    "connections.<connection>.effort": { name: "Effort on a connection", about: "How hard every agent on this connection reasons, in place of its definition's effort; an agent's own effort setting stands over it." },
+    "agents.<definition>.connection": { name: "Connection", about: "The connection this agent runs on, by its name or id, in place of the profile's and its definition's; default for your default connection." },
+    "agents.<definition>.model": { name: "Model", about: "The model this agent is sent on its connection, by the model's id, in place of the profile's and the connection's own." },
+    "agents.<definition>.effort": { name: "Effort", about: "How hard this agent's model reasons, in place of the profile's and its definition's effort: off to max; a level its model does not have is the nearest it has." },
+    "connections.<connection>.effort": { name: "Effort on a connection", about: "How hard every agent on this connection reasons, in place of its definition's effort; an agent's own effort setting and the profile in force stand over it." },
     "agents.<definition>.cacheRetention": { name: "Prompt cache retention of an agent", about: "How long a provider is asked to keep the prompts of this agent's calls (none, short, long or auto), in place of its connection's setting and calls.cacheRetention. Without it, those hold." },
     "agents.<definition>.skills": { name: "Skills", about: "How each skill stands before this agent, by the skill's name, * for every skill not named: off (not shown, not loaded), listed (in its list of skills), always (its whole text in the agent's opening) or when (loaded by name, or put before it by a rule). Each skill not set here is as its definition says." },
     "agents.<definition>.limits.calls": { name: "Calls", about: "Model calls this agent may make in one stretch of its work; past it its work ends at this limit.", below: "At 0 this agent makes no call: its work ends as it starts." },
@@ -231,7 +233,17 @@ var init_agents_words = __esm(() => {
 
 // node_modules/rp-harness/src/harness/settings/entry.ts
 function isNamed(part) {
-  return part === CONNECTION2 || part === DEFINITION;
+  return part === CONNECTION2 || part === DEFINITION || part === PROFILE || part === SELECTOR;
+}
+function keyParts(key, names) {
+  let at = 0;
+  return key.split(".").map((part) => {
+    if (!isNamed(part) || names === undefined)
+      return part;
+    const name = typeof names === "string" ? names : names[at];
+    at += 1;
+    return name ?? part;
+  });
 }
 function frozen(value) {
   if (typeof value === "object" && value !== null) {
@@ -264,7 +276,7 @@ function worded(entries, words) {
   }
   return frozen(out);
 }
-var CONNECTION2 = "<connection>", DEFINITION = "<definition>";
+var CONNECTION2 = "<connection>", DEFINITION = "<definition>", PROFILE = "<profile>", SELECTOR = "<selector>";
 
 // node_modules/rp-harness/src/harness/settings/agents.ts
 var EFFORTS, OWN, LIMIT, NO_LIMIT = "no limit", AS_ITS_DEFINITION = "as its definition says", AGENTS;
@@ -275,7 +287,9 @@ var init_agents = __esm(() => {
   OWN = `agents.${DEFINITION}`;
   LIMIT = `${OWN}.limits`;
   AGENTS = worded({
-    effort: { key: `${OWN}.effort`, takes: { type: "oneOf", values: Object.keys(EFFORTS) }, default: null, orNone: true, none: "its connection's", unset: AS_ITS_DEFINITION, perConnection: false, at: `${OWN}.effort`, noneKept: true },
+    runsOn: { key: `${OWN}.connection`, takes: { type: "text" }, default: null, orNone: true, none: "as the profile in force, else its definition, says", perConnection: false, at: `${OWN}.connection` },
+    model: { key: `${OWN}.model`, takes: { type: "text" }, default: null, orNone: true, none: "its connection's own", unset: "as the profile in force, else its connection's own", perConnection: false, at: `${OWN}.model`, noneKept: true },
+    effort: { key: `${OWN}.effort`, takes: { type: "oneOf", values: Object.keys(EFFORTS) }, default: null, orNone: true, none: "its connection's", unset: "as the profile in force, its connection's effort setting, else its definition, says", perConnection: false, at: `${OWN}.effort`, noneKept: true },
     connection: { key: `connections.${CONNECTION2}.effort`, takes: { type: "oneOf", values: Object.keys(EFFORTS) }, default: null, orNone: true, none: "as each agent's definition says", perConnection: true, at: `efforts.${CONNECTION2}` },
     cacheRetention: { key: `${OWN}.cacheRetention`, takes: { type: "oneOf", values: ["none", "short", "long", "auto"] }, default: null, orNone: true, none: "as its connection's, else calls.cacheRetention", perConnection: false, at: `${OWN}.cacheRetention` },
     skills: { key: `${OWN}.skills`, takes: { type: "choices", values: SKILL_MODES }, default: null, orNone: true, none: AS_ITS_DEFINITION, perConnection: false, at: `${OWN}.skills` },
@@ -302,8 +316,8 @@ function takesWords(def) {
   const what = t.type === "whole" ? t.most === undefined ? `a whole number, at least ${t.least}` : `a whole number from ${t.least} to ${t.most}` : t.type === "number" ? t.least === undefined ? t.most === undefined ? "a number" : `a number, at most ${t.most}` : t.most === undefined ? `a number, at least ${t.least}` : `a number from ${t.least} to ${t.most}` : t.type === "oneOf" ? `one of ${t.values.join(", ")}` : t.type === "yesNo" ? "true or false" : t.type === "text" ? "a line of text" : t.type === "texts" ? "a list of names" : `a mapping of names, each one of ${t.values.join(", ")}`;
   return def.orNone === true ? `${what}, or ~ for ${def.none ?? "none"}` : what;
 }
-function checkSettingValue(def, value, connection) {
-  const key = connection === undefined ? def.key : def.key.split(".").map((part) => isNamed(part) ? connection : part).join(".");
+function checkSettingValue(def, value, names) {
+  const key = keyParts(def.key, names).join(".");
   const refused = { ok: false, why: `${key} takes ${takesWords(def)}, not ${valueWords(value)}.` };
   if (value === null)
     return def.orNone === true ? { ok: true, value: null } : refused;
@@ -651,6 +665,85 @@ var init_models = __esm(() => {
   }, MODELS_WORDS);
 });
 
+// node_modules/rp-harness/src/harness/settings/profiles-words.ts
+var PROFILES_WORDS;
+var init_profiles_words = __esm(() => {
+  PROFILES_WORDS = {
+    profile: { name: "Profile", about: "The profile your agents run by: their connection, model and effort, as its table sets them. Set in your global file for every chat, or in a chat's for that chat alone; a name no profile has is no profile." },
+    "profiles.<profile>.<selector>.connection": { name: "Connection of a profile's row", about: "The connection, by its name or id, the agents this row is for run on while the profile is in force (default for your default connection); an agent's own setting stands over it. A row is for an agent definition by its name, lane:<lane>, tier:<tier> or * for every agent; the nearest row that sets it holds: the definition's, its lane's, its tier's, then *." },
+    "profiles.<profile>.<selector>.model": { name: "Model of a profile's row", about: "The model, by its id, the agents this row is for are sent on their connection while the profile is in force, in place of the connection's own; an agent's own setting stands over it." },
+    "profiles.<profile>.<selector>.effort": { name: "Effort of a profile's row", about: "How hard the agents this row is for reason while the profile is in force, off to max, over their connection's effort setting and their definition's effort; an agent's own setting stands over it." }
+  };
+});
+
+// node_modules/rp-harness/src/harness/settings/profiles.ts
+function profileInForce(settings) {
+  const name = settings.profile;
+  return name !== undefined && Object.hasOwn(settings.profiles, name) ? name : null;
+}
+function profiled(settings, definition, field) {
+  const profile = profileInForce(settings);
+  if (profile === null)
+    return;
+  const rows = settings.profiles[profile];
+  const selectors = [definition.name, definition.lane === undefined ? undefined : `lane:${definition.lane}`, definition.tier === undefined ? undefined : `tier:${definition.tier}`, "*"];
+  for (const selector of selectors) {
+    if (selector === undefined)
+      continue;
+    const value = Object.hasOwn(rows, selector) ? rows[selector][field] : undefined;
+    if (value !== undefined && value !== null)
+      return { value, from: { by: "profile", profile, selector } };
+  }
+  return;
+}
+function ownOf(settings, definition) {
+  return definition.name !== undefined && Object.hasOwn(settings.agents, definition.name) ? settings.agents[definition.name] : undefined;
+}
+function agentConnection(settings, definition) {
+  const own = ownOf(settings, definition)?.connection;
+  const named = own !== undefined ? { value: own, from: { by: "setting" } } : profiled(settings, definition, "connection") ?? (definition.model !== undefined ? { value: definition.model, from: { by: "definition" } } : undefined);
+  if (named === undefined)
+    return { value: null, from: { by: "default" } };
+  return { value: named.value === "default" ? null : named.value, from: named.from };
+}
+function agentModel(settings, definition, connection) {
+  const ownModel = { value: connection?.model ?? null, from: { by: "connection" } };
+  const own = ownOf(settings, definition);
+  if (own !== undefined && Object.hasOwn(own, "model"))
+    return own.model === null || own.model === undefined ? ownModel : { value: own.model, from: { by: "setting" } };
+  return profiled(settings, definition, "model") ?? ownModel;
+}
+function agentEffort(settings, definition, connection) {
+  const keys = connection === undefined ? [] : [connection.id, connection.name].filter((key) => key !== null);
+  const set = keys.map((key) => Object.hasOwn(settings.efforts, key) ? settings.efforts[key] : undefined).find((effort) => effort !== undefined);
+  const onConnection = () => set !== undefined ? { value: set, from: { by: "connection-setting" } } : connection?.effort !== undefined ? { value: connection.effort, from: { by: "connection" } } : { value: null, from: { by: "provider" } };
+  const own = ownOf(settings, definition);
+  if (own !== undefined && Object.hasOwn(own, "effort"))
+    return own.effort === null || own.effort === undefined ? onConnection() : { value: own.effort, from: { by: "setting" } };
+  const fromProfile = profiled(settings, definition, "effort");
+  if (fromProfile !== undefined)
+    return fromProfile;
+  if (set === undefined && definition.effort !== undefined)
+    return { value: definition.effort, from: { by: "definition" } };
+  return onConnection();
+}
+function isConnectionOwn(from) {
+  return from.by === "connection" || from.by === "provider";
+}
+var GLOBAL, ROW, OPEN = "as the profile's next row says", PROFILES;
+var init_profiles = __esm(() => {
+  init_agents();
+  init_profiles_words();
+  GLOBAL = ["global"];
+  ROW = `profiles.${PROFILE}.${SELECTOR}`;
+  PROFILES = worded({
+    profile: { key: "profile", takes: { type: "text" }, default: null, orNone: true, none: "no profile", perConnection: false, at: "profile" },
+    connection: { key: `${ROW}.connection`, takes: { type: "text" }, default: null, orNone: true, none: OPEN, perConnection: false, levels: GLOBAL, at: `${ROW}.connection` },
+    model: { key: `${ROW}.model`, takes: { type: "text" }, default: null, orNone: true, none: OPEN, perConnection: false, levels: GLOBAL, at: `${ROW}.model` },
+    effort: { key: `${ROW}.effort`, takes: { type: "oneOf", values: Object.keys(EFFORTS) }, default: null, orNone: true, none: OPEN, perConnection: false, levels: GLOBAL, at: `${ROW}.effort` }
+  }, PROFILES_WORDS);
+});
+
 // node_modules/rp-harness/src/harness/settings/prompt-words.ts
 var PROMPT_WORDS;
 var init_prompt_words = __esm(() => {
@@ -952,10 +1045,10 @@ class SettingsRead {
     this.#levels = levels;
     this.#log = log;
   }
-  taken(def, connection) {
+  taken(def, names) {
     this.#unread(def);
     const { levels, config } = this.#merged(def);
-    const path = def.key.split(".").map((part) => isNamed(part) && connection !== undefined ? connection : part);
+    const path = keyParts(def.key, names);
     let at = config;
     for (const [i, part] of path.entries()) {
       if (!isMapping(at)) {
@@ -967,7 +1060,7 @@ class SettingsRead {
         return;
       at = next;
     }
-    return this.#take(def, at, path, levels, connection);
+    return this.#take(def, at, path, levels, names);
   }
   value(def) {
     const taken = this.taken(def);
@@ -977,44 +1070,32 @@ class SettingsRead {
     this.#unread(def);
     const { levels, config } = this.#merged(def);
     const parts = def.key.split(".");
-    const before = parts.slice(0, parts.findIndex(isNamed));
-    const down = parts.slice(before.length + 1, -1);
-    const more = parts.length > before.length + 1;
-    let at = config;
-    for (const [i, part] of before.entries()) {
+    const out = [];
+    const walk = (at, i, path, names) => {
       if (!isMapping(at)) {
-        this.#notMapping(before.slice(0, i), at, levels);
-        return [];
+        this.#notMapping(path, at, levels);
+        return;
       }
-      const next = at[part];
-      if (next === undefined)
-        return [];
-      at = next;
-    }
-    if (!isMapping(at)) {
-      this.#notMapping(before, at, levels);
-      return [];
-    }
-    const named = at;
-    return Object.keys(named).filter((name) => {
-      if (!more)
-        return true;
-      let held = named[name];
-      const path = [...before, name];
-      for (const part of down) {
-        if (!isMapping(held))
-          break;
-        const next = held[part];
-        if (next === undefined)
-          return false;
-        held = next;
-        path.push(part);
+      const part = parts[i];
+      if (i === parts.length - 1 && !isNamed(part)) {
+        out.push([...names]);
+        return;
       }
-      if (isMapping(held))
-        return true;
-      this.#notMapping(path, held, levels);
-      return false;
-    });
+      if (!isNamed(part)) {
+        const next = at[part];
+        if (next !== undefined)
+          walk(next, i + 1, [...path, part], names);
+        return;
+      }
+      for (const [name, next] of Object.entries(at)) {
+        if (i === parts.length - 1)
+          out.push([...names, name]);
+        else
+          walk(next, i + 1, [...path, name], [...names, name]);
+      }
+    };
+    walk(config, 0, [], []);
+    return out;
   }
   #merged(def) {
     const set = def.levels?.join(",") ?? "";
@@ -1026,8 +1107,8 @@ class SettingsRead {
     }
     return merged;
   }
-  #take(def, value, path, levels, connection) {
-    const check = checkSettingValue(def, value, connection);
+  #take(def, value, path, levels, names) {
+    const check = checkSettingValue(def, value, names);
     if (check.ok)
       return check.value;
     const key = path.join(".");
@@ -1123,11 +1204,11 @@ function own(holder, field, value) {
 function settingsFrom(groups, levels, log, judged) {
   const read = new SettingsRead(levels, log);
   const out = {};
-  const holder = (path) => {
+  const holder = (path, shape) => {
     let at = out;
-    for (const field of path) {
+    for (const [i, field] of path.entries()) {
       if (!Object.hasOwn(at, field))
-        own(at, field, {});
+        own(at, field, isNamed(shape?.[i + 1]) ? Object.create(null) : {});
       at = at[field];
     }
     return at;
@@ -1148,10 +1229,11 @@ function settingsFrom(groups, levels, log, judged) {
       const parent = holder(connections.slice(0, -1));
       if (!Object.hasOwn(parent, connections.at(-1)))
         own(parent, connections.at(-1), Object.create(null));
-      for (const connection of read.named(entry)) {
-        const to = [...path.slice(0, named), connection, ...path.slice(named + 1)];
-        holder(to.slice(0, -1));
-        const value = read.taken(entry, connection);
+      for (const names of read.named(entry)) {
+        let at = 0;
+        const to = path.map((part) => isNamed(part) ? names[at++] : part);
+        holder(to.slice(0, -1), path);
+        const value = read.taken(entry, names);
         if (value !== undefined && (value !== null || entry.noneKept === true))
           land(to, value);
       }
@@ -1208,14 +1290,6 @@ function agentLimits(settings, definition) {
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
-function agentEffort(settings, definition, connection) {
-  const keys = connection === undefined ? [] : [connection.id, connection.name].filter((key) => key !== null);
-  const onConnection = keys.map((key) => Object.hasOwn(settings.efforts, key) ? settings.efforts[key] : undefined).find((effort) => effort !== undefined);
-  const own = definition.name !== undefined && Object.hasOwn(settings.agents, definition.name) ? settings.agents[definition.name] : undefined;
-  if (own !== undefined && Object.hasOwn(own, "effort"))
-    return own.effort ?? onConnection;
-  return onConnection ?? definition.effort;
-}
 function jobCountsFor(settings, connection) {
   return [...new Set([connection.id, connection.name].filter((key) => key !== null))].flatMap((key) => {
     const counts = Object.hasOwn(settings.jobs.byConnection, key) ? settings.jobs.byConnection[key] : undefined;
@@ -1242,6 +1316,7 @@ var init_settings = __esm(() => {
   init_limits();
   init_mcp();
   init_models();
+  init_profiles();
   init_prompt();
   init_reply();
   init_rules();
@@ -1251,7 +1326,8 @@ var init_settings = __esm(() => {
   init_talk();
   init_trace();
   init_usage();
-  GROUPS = [LIMITS, AGENTS, USAGE, JOBS, MODELS, CALLS, REPLY, TOOLS, MCP, HOOKS, RULES, TRACE, PROMPT, COMPACTION, SESSIONS, RESUME, DURABLE, TALK];
+  init_profiles();
+  GROUPS = [LIMITS, AGENTS, PROFILES, USAGE, JOBS, MODELS, CALLS, REPLY, TOOLS, MCP, HOOKS, RULES, TRACE, PROMPT, COMPACTION, SESSIONS, RESUME, DURABLE, TALK];
   GONE = { ...TRACE_GONE };
   SETTINGS = listOf2(GROUPS);
   DEFAULT_SETTINGS = settingsFrom(GROUPS, []);
@@ -102251,7 +102327,7 @@ var init_fifth = __esm(() => {
 // src/shared/profiles/index.ts
 function profileOf(id) {
   const found = PROFILE_IDS.find((p) => p === id);
-  return found ? PROFILES[found] : null;
+  return found ? PROFILES2[found] : null;
 }
 function profileChoices(raw) {
   const out = {};
@@ -102458,15 +102534,15 @@ function applyProfile(world, profile, packKinds, choices = {}) {
   rulesetIn(doc).profile = profile.id;
   return doc;
 }
-var PROFILES, PROFILE_IDS;
-var init_profiles = __esm(() => {
+var PROFILES2, PROFILE_IDS;
+var init_profiles2 = __esm(() => {
   init_json();
   init_classic();
   init_classic_revised();
   init_custom();
   init_fifth();
   init_modern();
-  PROFILES = { modern: MODERN, classic: CLASSIC, classic_revised: CLASSIC_REVISED, fifth: FIFTH, custom: CUSTOM };
+  PROFILES2 = { modern: MODERN, classic: CLASSIC, classic_revised: CLASSIC_REVISED, fifth: FIFTH, custom: CUSTOM };
   PROFILE_IDS = ["modern", "classic", "classic_revised", "fifth", "custom"];
 });
 
@@ -102497,7 +102573,7 @@ function withRules2(doc, rules) {
 }
 var LAYER = "d20", ON2 = 1;
 var init_rules3 = __esm(() => {
-  init_profiles();
+  init_profiles2();
 });
 
 // src/packs/starters/index.ts
@@ -111199,10 +111275,10 @@ var init_fold2 = __esm(() => {
 });
 
 // src/iface/receipt.ts
-function reached2(places, folder) {
-  if (places.unreached?.some((out) => folder.startsWith(out)) === true)
+function reached2(places, path) {
+  if (places.unreached?.some((out) => path.startsWith(out)) === true)
     return false;
-  return places.reads === undefined || places.reads.some((into) => folder.startsWith(into));
+  return places.reads === undefined || places.reads.some((into) => path.startsWith(into));
 }
 function receiptKeeper(files, chars, log) {
   const failed = "The whole of a tool's answer could not be kept in the turn's folder; the answer was given whole, with no receipt.";
@@ -111211,10 +111287,10 @@ function receiptKeeper(files, chars, log) {
     async keep(scope, callId, text, agent) {
       try {
         const places = await files.places(scope);
-        const folder = `${places.turn ?? places.session}${KEPT_ANSWERS}`;
-        if (!reached2(await files.places(scope, agent), folder))
+        const path = `${places.turn ?? places.session}${KEPT_ANSWERS}${callId.replace(/[^A-Za-z0-9._-]/g, "_")}.md`;
+        if (!reached2(await files.places(scope, agent), path))
           return;
-        const written = await files.write(scope, `${folder}${callId.replace(/[^A-Za-z0-9._-]/g, "_")}.md`, { op: "write", text }, "harness");
+        const written = await files.write(scope, path, { op: "write", text }, "harness");
         if (written.status === "written")
           return written.path;
         log.warn(failed, { callId, path: written.path, status: written.status, reason: written.reason });
@@ -111662,7 +111738,7 @@ function seenOf(view, knows) {
   const own = view.visibility ?? "public";
   return { whole: own === "public" || own === "known_by" && knows, stages: [] };
 }
-var QUEST_AREA_ID = "quest", QUEST_OPS, QUEST_KINDS, text8 = (v) => typeof v === "string" && v.trim() !== "", nameList2 = (v) => Array.isArray(v) && v.every(text8), OPEN, WHAT, STAKES, THREAD, STAGE, BIND_LISTS, BIND, RESTORE, CALLS2, CALL, CLOSE, SHOW, UNMARK, READS, QUEST_STORE_AREA;
+var QUEST_AREA_ID = "quest", QUEST_OPS, QUEST_KINDS, text8 = (v) => typeof v === "string" && v.trim() !== "", nameList2 = (v) => Array.isArray(v) && v.every(text8), OPEN2, WHAT, STAKES, THREAD, STAGE, BIND_LISTS, BIND, RESTORE, CALLS2, CALL, CLOSE, SHOW, UNMARK, READS, QUEST_STORE_AREA;
 var init_record = __esm(() => {
   init_json();
   init_world();
@@ -111680,7 +111756,7 @@ var init_record = __esm(() => {
     unmark: "quest.unmark"
   };
   QUEST_KINDS = ["quest", "secret", "puzzle", "agenda"];
-  OPEN = {
+  OPEN2 = {
     check(value) {
       const bad = named(value, "an opened quest");
       if (bad !== null)
@@ -112014,7 +112090,7 @@ var init_record = __esm(() => {
   QUEST_STORE_AREA = {
     id: QUEST_AREA_ID,
     initial: () => json2(emptyQuests()),
-    ops: { open: OPEN, what: WHAT, stakes: STAKES, thread: THREAD, stage: STAGE, bind: BIND, restore: RESTORE, call: CALL, close: CLOSE, show: SHOW, unmark: UNMARK },
+    ops: { open: OPEN2, what: WHAT, stakes: STAKES, thread: THREAD, stage: STAGE, bind: BIND, restore: RESTORE, call: CALL, close: CLOSE, show: SHOW, unmark: UNMARK },
     reads: READS
   };
 });
@@ -113581,26 +113657,26 @@ var init_search = __esm(() => {
 });
 
 // src/store/settings.ts
-var GLOBAL, STORE_SETTING_DEFS, WORLD_STATE_SETTING_DEFS, WORLD_DOCS_SETTING_DEFS, STATE_SEARCH_SETTING_DEFS, STORE_SETTINGS;
+var GLOBAL2, STORE_SETTING_DEFS, WORLD_STATE_SETTING_DEFS, WORLD_DOCS_SETTING_DEFS, STATE_SEARCH_SETTING_DEFS, STORE_SETTINGS;
 var init_settings2 = __esm(() => {
   init_store();
   init_world_state2();
   init_search();
   init_worlds();
-  GLOBAL = ["shipped", "global"];
+  GLOBAL2 = ["shipped", "global"];
   STORE_SETTING_DEFS = {
-    snapshotEvery: { key: "store.snapshotEvery", default: STORE_DEFAULTS.snapshotEvery, takes: { type: "whole", least: 1 }, levels: GLOBAL, perConnection: false, name: "Snapshot", about: "Turns between snapshots of a chat's world, from which its state is rebuilt.", effect: "start", row: "Snapshot" },
-    turnStatesKept: { key: "store.turnStatesKept", default: STORE_DEFAULTS.turnStatesKept, takes: { type: "whole", least: 0 }, levels: GLOBAL, perConnection: false, name: "World states kept for the newest turns", about: "Worked-out world states stored for each chat's newest turns when each turn ends, besides one every Snapshot turns, so after a restart the chat's head and the turns just before it are read whole and nothing is worked out again; older ones go as the chat moves on.", effect: "start" },
-    chatsHeld: { key: "store.chatsHeld", default: STORE_DEFAULTS.chatsHeld, takes: { type: "whole", least: 1 }, orNone: true, none: "every chat", levels: GLOBAL, perConnection: false, name: "Chats held in memory", about: "Chats whose world states are held in memory, the chat read least recently let go first and worked out again from its snapshot when next read.", effect: "start" },
-    statesPerChat: { key: "store.statesPerChat", default: STORE_DEFAULTS.statesPerChat, takes: { type: "whole", least: 1 }, levels: GLOBAL, perConnection: false, name: "World states held for each chat", about: "Worked-out world states held for each chat (its newest reply, a running turn, a swipe's point), the least recently read going first.", effect: "start" },
-    snapshotsHeld: { key: "store.snapshotsHeld", default: STORE_DEFAULTS.snapshotsHeld, takes: { type: "whole", least: 0 }, levels: GLOBAL, perConnection: false, name: "Snapshots waiting to be stored", about: "Snapshots a reading found worth keeping, held in memory until the next write stores them.", effect: "start" },
-    branchHops: { key: "store.maxBranchHops", default: STORE_DEFAULTS.branchHops, takes: { type: "whole", least: 1 }, levels: GLOBAL, perConnection: false, name: "Branches followed back", about: "How many branches back a chat's messages are followed to the turns they share; past it, the comparison and the log say where it stopped.", effect: "start" },
-    placeDepth: { key: "store.maxPlaceDepth", default: STORE_DEFAULTS.placeDepth, takes: { type: "whole", least: 1 }, levels: GLOBAL, perConnection: false, name: "Places a place inherits from", about: "How many places up the tree a place takes values from; past it, the tree says the chain stops there.", effect: "start" },
-    notable: { key: "store.notable", default: STORE_DEFAULTS.notable, takes: { type: "whole", least: 0 }, levels: GLOBAL, perConnection: false, name: "Names of note in a reflection", about: "Names of note each reflection of the world lists.", effect: "start" },
-    kindChain: { key: "engine.maxKindChain", default: STORE_DEFAULTS.kindChain, takes: { type: "whole", least: 1 }, levels: GLOBAL, perConnection: false, name: "Kinds followed up a kind's chain", about: "How many kinds up a kind's chain the engine follows to learn what something is; past it, it says where it stopped.", effect: "start" },
-    holderDepth: { key: "engine.maxHolderDepth", default: STORE_DEFAULTS.holderDepth, takes: { type: "whole", least: 1 }, levels: GLOBAL, perConnection: false, name: "Holders followed to find a thing's place", about: "How many holders up the engine looks for the place a thing is at; past it, it says where it stopped.", effect: "start" },
-    visitDepth: { key: "places.maxVisitDepth", default: STORE_DEFAULTS.visitDepth, takes: { type: "whole", least: 1 }, levels: GLOBAL, perConnection: false, name: "Places a visit counts for", about: "How many places up the place tree a visit of the point of view counts for; past it, it says where it stopped.", effect: "start" },
-    workerFoldAt: { key: "store.workerFoldAt", default: STORE_DEFAULTS.workerFoldAt, takes: { type: "whole", least: 1 }, levels: GLOBAL, perConnection: false, name: "Changes a fold runs over before it goes to a worker", about: "A fold over more changes than this does not run on RPE's own thread where what asked for it can wait for it (a page's read, a write, a walk over many turns, the preparing pass): it runs on a worker thread, so a long chat's fold (after an update, an edit of an early message, a swipe flipped far back) never stalls another chat's turn, the extension's question or a page. Anywhere else it runs where it is asked, and RPE's log says so. A few reads also hand over a fold that starts from a stored snapshot. Near this many changes, folding in place and taking a worker's state back hold RPE about alike.", effect: "start" }
+    snapshotEvery: { key: "store.snapshotEvery", default: STORE_DEFAULTS.snapshotEvery, takes: { type: "whole", least: 1 }, levels: GLOBAL2, perConnection: false, name: "Snapshot", about: "Turns between snapshots of a chat's world, from which its state is rebuilt.", effect: "start", row: "Snapshot" },
+    turnStatesKept: { key: "store.turnStatesKept", default: STORE_DEFAULTS.turnStatesKept, takes: { type: "whole", least: 0 }, levels: GLOBAL2, perConnection: false, name: "World states kept for the newest turns", about: "Worked-out world states stored for each chat's newest turns when each turn ends, besides one every Snapshot turns, so after a restart the chat's head and the turns just before it are read whole and nothing is worked out again; older ones go as the chat moves on.", effect: "start" },
+    chatsHeld: { key: "store.chatsHeld", default: STORE_DEFAULTS.chatsHeld, takes: { type: "whole", least: 1 }, orNone: true, none: "every chat", levels: GLOBAL2, perConnection: false, name: "Chats held in memory", about: "Chats whose world states are held in memory, the chat read least recently let go first and worked out again from its snapshot when next read.", effect: "start" },
+    statesPerChat: { key: "store.statesPerChat", default: STORE_DEFAULTS.statesPerChat, takes: { type: "whole", least: 1 }, levels: GLOBAL2, perConnection: false, name: "World states held for each chat", about: "Worked-out world states held for each chat (its newest reply, a running turn, a swipe's point), the least recently read going first.", effect: "start" },
+    snapshotsHeld: { key: "store.snapshotsHeld", default: STORE_DEFAULTS.snapshotsHeld, takes: { type: "whole", least: 0 }, levels: GLOBAL2, perConnection: false, name: "Snapshots waiting to be stored", about: "Snapshots a reading found worth keeping, held in memory until the next write stores them.", effect: "start" },
+    branchHops: { key: "store.maxBranchHops", default: STORE_DEFAULTS.branchHops, takes: { type: "whole", least: 1 }, levels: GLOBAL2, perConnection: false, name: "Branches followed back", about: "How many branches back a chat's messages are followed to the turns they share; past it, the comparison and the log say where it stopped.", effect: "start" },
+    placeDepth: { key: "store.maxPlaceDepth", default: STORE_DEFAULTS.placeDepth, takes: { type: "whole", least: 1 }, levels: GLOBAL2, perConnection: false, name: "Places a place inherits from", about: "How many places up the tree a place takes values from; past it, the tree says the chain stops there.", effect: "start" },
+    notable: { key: "store.notable", default: STORE_DEFAULTS.notable, takes: { type: "whole", least: 0 }, levels: GLOBAL2, perConnection: false, name: "Names of note in a reflection", about: "Names of note each reflection of the world lists.", effect: "start" },
+    kindChain: { key: "engine.maxKindChain", default: STORE_DEFAULTS.kindChain, takes: { type: "whole", least: 1 }, levels: GLOBAL2, perConnection: false, name: "Kinds followed up a kind's chain", about: "How many kinds up a kind's chain the engine follows to learn what something is; past it, it says where it stopped.", effect: "start" },
+    holderDepth: { key: "engine.maxHolderDepth", default: STORE_DEFAULTS.holderDepth, takes: { type: "whole", least: 1 }, levels: GLOBAL2, perConnection: false, name: "Holders followed to find a thing's place", about: "How many holders up the engine looks for the place a thing is at; past it, it says where it stopped.", effect: "start" },
+    visitDepth: { key: "places.maxVisitDepth", default: STORE_DEFAULTS.visitDepth, takes: { type: "whole", least: 1 }, levels: GLOBAL2, perConnection: false, name: "Places a visit counts for", about: "How many places up the place tree a visit of the point of view counts for; past it, it says where it stopped.", effect: "start" },
+    workerFoldAt: { key: "store.workerFoldAt", default: STORE_DEFAULTS.workerFoldAt, takes: { type: "whole", least: 1 }, levels: GLOBAL2, perConnection: false, name: "Changes a fold runs over before it goes to a worker", about: "A fold over more changes than this does not run on RPE's own thread where what asked for it can wait for it (a page's read, a write, a walk over many turns, the preparing pass): it runs on a worker thread, so a long chat's fold (after an update, an edit of an early message, a swipe flipped far back) never stalls another chat's turn, the extension's question or a page. Anywhere else it runs where it is asked, and RPE's log says so. A few reads also hand over a fold that starts from a stored snapshot. Near this many changes, folding in place and taking a worker's state back hold RPE about alike.", effect: "start" }
   };
   WORLD_STATE_SETTING_DEFS = {
     budget: { key: "worldState.tokens", default: WORLD_STATE_DEFAULTS.budget, takes: { type: "whole", least: 0 }, perConnection: false, name: "World state: everything else", about: "Tokens of the briefing's world state that everything but the horizon shares.", effect: "turn", row: "World state: everything else" },
@@ -113608,11 +113684,11 @@ var init_settings2 = __esm(() => {
     foldTokens: { key: "worldState.foldTokens", default: WORLD_STATE_DEFAULTS.foldTokens, takes: { type: "whole", least: 0 }, perConnection: false, name: "World state: what one thing holds", about: "Tokens the things inside one thing may take in the world state's horizon. A thing that holds more is given closed: its own line and values, what it holds by name, how large that is, and the query that opens it. People, places and what they hold directly are never closed.", effect: "turn" }
   };
   WORLD_DOCS_SETTING_DEFS = {
-    kept: { key: "store.worldsKept", default: WORLD_DOCS_DEFAULTS.kept, takes: { type: "whole", least: 1 }, levels: GLOBAL, perConnection: false, name: "World revisions held in memory", about: "Revisions of world documents held in memory once read, the least recently used going first.", effect: "start" }
+    kept: { key: "store.worldsKept", default: WORLD_DOCS_DEFAULTS.kept, takes: { type: "whole", least: 1 }, levels: GLOBAL2, perConnection: false, name: "World revisions held in memory", about: "Revisions of world documents held in memory once read, the least recently used going first.", effect: "start" }
   };
   STATE_SEARCH_SETTING_DEFS = {
-    candidates: { key: "store.searchCandidates", default: STATE_SEARCH_DEFAULTS.candidates, takes: { type: "whole", least: 1 }, levels: GLOBAL, perConnection: false, name: "Candidates a world search takes from its index", about: "Things the state index gives back for each word asked, before the search puts them in order by what the world says of them; a world with a very common word in many names may need more.", effect: "start" },
-    settle: { key: "store.searchSettleMs", default: STATE_SEARCH_DEFAULTS.settle, takes: { type: "whole", least: 0 }, levels: GLOBAL, perConnection: false, name: "Quiet time before the state index follows a chat", about: "Milliseconds a chat's writes stay quiet before its search index follows its head: the many writes of one turn are followed once.", effect: "start" }
+    candidates: { key: "store.searchCandidates", default: STATE_SEARCH_DEFAULTS.candidates, takes: { type: "whole", least: 1 }, levels: GLOBAL2, perConnection: false, name: "Candidates a world search takes from its index", about: "Things the state index gives back for each word asked, before the search puts them in order by what the world says of them; a world with a very common word in many names may need more.", effect: "start" },
+    settle: { key: "store.searchSettleMs", default: STATE_SEARCH_DEFAULTS.settle, takes: { type: "whole", least: 0 }, levels: GLOBAL2, perConnection: false, name: "Quiet time before the state index follows a chat", about: "Milliseconds a chat's writes stay quiet before its search index follows its head: the many writes of one turn are followed once.", effect: "start" }
   };
   STORE_SETTINGS = [...Object.values(STORE_SETTING_DEFS), ...Object.values(WORLD_STATE_SETTING_DEFS), ...Object.values(WORLD_DOCS_SETTING_DEFS), ...Object.values(STATE_SEARCH_SETTING_DEFS)];
 });
@@ -117518,7 +117594,7 @@ function castFacts(deps) {
             out.set(key, gap);
           }
         }
-        const others = [...new Set([...out.values()].flatMap((g) => [...g.character === null ? [] : perceivedIn.get(g.character) ?? []].filter((t) => !stage.has(t) && at.order.has(t))))];
+        const others = [...new Set([...out.values()].flatMap((g) => [...g.character === null ? [] : perceivedIn.get(g.character) ?? []].filter((t) => !stage.has(t) && at.order.has(t))))].sort((a, b) => (at.order.get(a) ?? 0) - (at.order.get(b) ?? 0));
         const more = others.length === 0 ? new Map : await deps.onStage({ user: scope.user, chat: scope.chat }, others);
         const moment = (t) => momentOf(stage.get(t) ?? more.get(t));
         return [...out.values()].flatMap((g) => {
@@ -117572,7 +117648,7 @@ async function waitingValues(input) {
   if (waits.has("path.untaken"))
     out["path.untaken"] = heldValue(waiting.flatMap((w) => earlierOf(w).length > 0 ? [rowOf(w, earlierOf(w))] : []), "held");
   if (waits.has("path.untaken.turns") || waits.has("scene.untaken")) {
-    const turns = [...new Set(waiting.flatMap((w) => w.untaken.map((u) => u.of)))].filter((t) => at.order.has(t));
+    const turns = [...new Set(waiting.flatMap((w) => w.untaken.map((u) => u.of)))].filter((t) => at.order.has(t)).sort((a, b) => (at.order.get(a) ?? 0) - (at.order.get(b) ?? 0));
     const scenes = await input.deps.scenes({ user: scope.user, chat: scope.chat }, turns, scope.turn ?? null);
     const closedOf = (u) => {
       const scene = scenes.of.get(u.of) ?? null;
@@ -117609,20 +117685,20 @@ async function dreamDue(input) {
   const hours = (await deps.settings(scope)).dreamAfterHours;
   const now = castClock(deps.store, scope.user, scope.chat, scope.turn ?? null)?.now ?? null;
   const ctx = worldAt(deps.store, scope.user, scope.turn ?? null, null, scope.chat);
-  const asleepAt = (person, t) => u.stateAt(t).state.world.entities[person]?.fields.activity === ASLEEP;
   const rows = [];
-  for (const w of waiting) {
+  const asked = waiting.flatMap((w) => {
     const from = w.dreamt ?? firstPerceived(input.record, w.character, played);
-    if (from === undefined)
-      continue;
-    if (input.busy(w.character))
-      continue;
+    if (from === undefined || input.busy(w.character))
+      return [];
     const index = at.order.get(from.turn) ?? at.turns.length - 2;
+    const found = ctx === null ? null : personOfCharacter(ctx, w.character);
+    return [{ w, from, index, person: found !== null && "id" in found ? found.id : null }];
+  });
+  const asleepAt = await sleepersAlong(deps.store, u, at, played, asked.flatMap((a) => a.person === null ? [] : [{ person: a.person, after: a.index }]));
+  for (const { w, from, index, person } of asked) {
     const passed = now === null || from.at === null ? null : (now - from.at) / 60;
     let slept = false;
-    const found = ctx === null ? null : personOfCharacter(ctx, w.character);
-    if (found !== null && "id" in found) {
-      const person = found.id;
+    if (person !== null) {
       for (let i = Math.max(0, index + 1);i < at.turns.length && !slept; i++) {
         const t = at.turns[i];
         if (!played.has(t) || !asleepAt(person, t))
@@ -117637,6 +117713,30 @@ async function dreamDue(input) {
     rows.push({ name: w.character.name, group: groupOf(w.character), held: { name: w.character.name, casting: groupOf(w.character), hours: passed === null ? null : Math.round(passed * 10) / 10, slept, dreamt } });
   }
   return heldValue(rows, "due");
+}
+async function sleepersAlong(store, u, at, played, asked) {
+  const asleep = new Map;
+  if (asked.length === 0)
+    return () => false;
+  const people = [...new Set(asked.map((a) => a.person))];
+  const turns = new Set;
+  for (let i = Math.max(0, Math.min(...asked.map((a) => a.after + 1)));i < at.turns.length; i++) {
+    const t = at.turns[i];
+    if (!played.has(t))
+      continue;
+    if (i > 0)
+      turns.add(at.turns[i - 1]);
+    turns.add(t);
+  }
+  await store.afar(() => {
+    for (const t of turns) {
+      if (asleep.has(t))
+        continue;
+      const entities = u.stateAt(t).state.world.entities;
+      asleep.set(t, new Set(people.filter((p) => entities[p]?.fields.activity === ASLEEP)));
+    }
+  });
+  return (person, t) => asleep.get(t)?.has(person) === true;
 }
 function firstPerceived(record, character, played) {
   const { order, turns } = record.at;
@@ -118403,12 +118503,18 @@ var init_auth = __esm(() => {
 
 // src/app/setting-list.ts
 function isNamedPart(part) {
-  return part === CONNECTION_PART || part === DEFINITION_PART;
+  return part === CONNECTION_PART || part === DEFINITION_PART || part === PROFILE_PART || part === SELECTOR_PART;
 }
 function setFor(def) {
   if (def.perConnection)
     return "connection";
-  return def.key.split(".").includes(DEFINITION_PART) ? "definition" : null;
+  const parts = def.key.split(".");
+  if (parts.includes(PROFILE_PART))
+    return "profile";
+  return parts.includes(DEFINITION_PART) ? "definition" : null;
+}
+function namesOf6(names) {
+  return typeof names === "string" ? [names] : names;
 }
 function isMapping3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -118436,17 +118542,23 @@ function unitOf2(def) {
   const last = def.key.split(".").at(-1) ?? "";
   return UNITS2.find(([suffix]) => last === suffix.toLowerCase() || last.length > suffix.length && last.endsWith(suffix))?.[1] ?? null;
 }
-function keyFor(def, name) {
-  return pathOf2(def, name).join(".");
+function keyFor(def, names) {
+  return pathOf2(def, names).join(".");
 }
-function pathOf2(def, name) {
-  const named = setFor(def) !== null && name !== undefined;
-  return def.key.split(".").map((part) => named && isNamedPart(part) ? name : part);
+function pathOf2(def, names) {
+  const list = setFor(def) !== null && names !== undefined ? namesOf6(names) : [];
+  let at = 0;
+  return def.key.split(".").map((part) => isNamedPart(part) && at < list.length ? list[at++] : part);
 }
-function aroundName(def) {
-  const parts = def.key.split(".");
-  const at = parts.findIndex(isNamedPart);
-  return { before: parts.slice(0, at), after: parts.slice(at + 1) };
+function runsAround(def) {
+  const runs = [[]];
+  for (const part of def.key.split(".")) {
+    if (isNamedPart(part))
+      runs.push([]);
+    else
+      runs.at(-1).push(part);
+  }
+  return runs;
 }
 function settingOfKey(defs, key) {
   for (const def of defs) {
@@ -118455,19 +118567,47 @@ function settingOfKey(defs, key) {
         return { def };
       continue;
     }
-    const { before, after } = aroundName(def);
-    const head = before.length === 0 ? "" : `${before.join(".")}.`;
-    const tail = after.length === 0 ? "" : `.${after.join(".")}`;
-    if (key.length > head.length + tail.length && key.startsWith(head) && key.endsWith(tail))
-      return { def, name: key.slice(head.length, key.length - tail.length) };
+    const runs = runsAround(def);
+    const first = runs[0];
+    const last = runs.at(-1);
+    const head = first.length === 0 ? "" : `${first.join(".")}.`;
+    const tail = last.length === 0 ? "" : `.${last.join(".")}`;
+    if (key.length <= head.length + tail.length || !key.startsWith(head) || !key.endsWith(tail))
+      continue;
+    let rest = key.slice(head.length, key.length - tail.length);
+    const names = [];
+    for (const run of runs.slice(1, -1)) {
+      const between = run.length === 0 ? "." : `.${run.join(".")}.`;
+      const at = rest.indexOf(between);
+      if (at <= 0)
+        break;
+      names.push(rest.slice(0, at));
+      rest = rest.slice(at + between.length);
+    }
+    if (names.length !== runs.length - 2 || rest === "")
+      continue;
+    names.push(rest);
+    return { def, name: names.length === 1 ? names[0] : names };
   }
   return null;
 }
 function namesSet(config, def) {
-  let at = config;
-  for (const part of aroundName(def).before)
-    at = isMapping3(at) ? at[part] : undefined;
-  return isMapping3(at) ? Object.keys(at).filter((name) => decidesAt(config, pathOf2(def, name))) : [];
+  const runs = runsAround(def);
+  const found = [];
+  const walk = (at, run, names) => {
+    for (const part of runs[run])
+      at = isMapping3(at) ? at[part] : undefined;
+    if (run === runs.length - 1) {
+      if (decidesAt(config, pathOf2(def, names)))
+        found.push(names);
+      return;
+    }
+    if (isMapping3(at))
+      for (const [name, next] of Object.entries(at))
+        walk(next, run + 1, [...names, name]);
+  };
+  walk(config, 0, []);
+  return found;
 }
 function valueAt2(config, path, short = false) {
   let at = config;
@@ -118556,7 +118696,7 @@ function takenValue(def, value, key = def.key, writing = false) {
   }
   return takenShape({ ...def, takes: t }, key, value, writing);
 }
-var CONNECTION_PART = "<connection>", DEFINITION_PART = "<definition>", EFFECT_WORDS, HARNESS_ROWS, HARNESS_ROW_KEYS, HARNESS_WORDS, SECTIONS, RETRY_GROUP = "When a call to the model fails", CACHE_GROUP = "The provider's prompt cache", GROUPS3, EACH_CONNECTION = "For each connection", GROUP_ORDER, UNITS2;
+var CONNECTION_PART = "<connection>", DEFINITION_PART = "<definition>", PROFILE_PART = "<profile>", SELECTOR_PART = "<selector>", EFFECT_WORDS, HARNESS_ROWS, HARNESS_ROW_KEYS, HARNESS_WORDS, SECTIONS, RETRY_GROUP = "When a call to the model fails", CACHE_GROUP = "The provider's prompt cache", GROUPS3, EACH_CONNECTION = "For each connection", GROUP_ORDER, UNITS2;
 var init_setting_list = __esm(() => {
   init_helpers();
   init_helpers();
@@ -118579,7 +118719,7 @@ var init_setting_list = __esm(() => {
   HARNESS_WORDS = {
     "progress.thinking": {
       name: "Thinking in the chat",
-      about: "Whose thinking goes into the chat's thinking block as it is written, between the progress lines: lines, the progress lines alone; lead, the Author's thinking; all, as shipped so that nothing runs silent, every agent's of the turn, each stretch under its name (the Author, the GM, a character by its name, the narrator). The engine's agents can think about what the story has not shown you yet, which RPE's own pages keep behind the spoiler gate, and Lumiverse keeps the thinking with the message."
+      about: "Whose thinking goes into the chat's thinking block as it is written, between the progress lines: lines, the progress lines alone; lead, the Author's thinking; all, as shipped so that nothing runs silent, every agent's of the turn, each stretch under its name (the Author, the GM, a character by its name, the narrator). The engine's agents can think about what the story has not shown you yet, and Lumiverse keeps the thinking with the message."
     }
   };
   SECTIONS = [
@@ -118599,6 +118739,10 @@ var init_setting_list = __esm(() => {
     { title: "Other", about: "Settings no section names yet." }
   ];
   GROUPS3 = {
+    "agents.connection": ["What each agent runs on", "Agents"],
+    "agents.model": ["What each agent runs on", "Agents"],
+    profile: ["The profile in force", "Agents"],
+    profiles: ["Profiles: what many agents run on", "Agents"],
     "agents.effort": ["Effort and limits, for each agent", "Agents"],
     "agents.limits": ["Effort and limits, for each agent", "Agents"],
     "agents.sampling": ["Sampling, for each agent", "Agents"],
@@ -118988,12 +119132,12 @@ class ConfigRead {
   configOf(def) {
     return this.#mergedOf(this.levelsOf(def), def.levels?.join(",") ?? "");
   }
-  deciding(def, connection) {
-    const path = pathOf2(def, connection);
+  deciding(def, names) {
+    const path = pathOf2(def, names);
     return this.levelsOf(def).findLast((l) => decidesAt(l.config, path)) ?? null;
   }
-  setAt(def, connection) {
-    const path = pathOf2(def, connection);
+  setAt(def, names) {
+    const path = pathOf2(def, names);
     return this.levelsOf(def).flatMap((l) => {
       let at = l.config;
       for (const part of path)
@@ -119002,20 +119146,27 @@ class ConfigRead {
     });
   }
   named(def) {
-    return [...new Set(this.levelsOf(def).flatMap((l) => namesSet(l.config, def)))];
+    return [...new Set(this.namedAll(def).map((names) => names[0]))];
   }
-  read(def, connection) {
+  namedAll(def) {
+    const seen = new Map;
+    for (const l of this.levelsOf(def))
+      for (const names of namesSet(l.config, def))
+        seen.set(JSON.stringify(names), names);
+    return [...seen.values()];
+  }
+  read(def, names) {
     this.#unread(def);
     if (def.joined === true)
-      return this.#joined(def, connection);
-    const path = pathOf2(def, connection);
+      return this.#joined(def, names);
+    const path = pathOf2(def, names);
     let at = this.configOf(def);
     for (const [i, part] of path.entries()) {
       if (!isMapping3(at)) {
         const above = path.slice(0, i);
         if (i === path.length - 1 && (def.short === true || this.#short.has(above.join(".")))) {
           if (def.short === true)
-            return this.#taken(def, at, path, connection);
+            return this.#taken(def, at, path, names);
           return { value: def.default, passed: null };
         }
         return { value: def.default, passed: this.#notMapping(def, above, at) };
@@ -119025,10 +119176,10 @@ class ConfigRead {
         return { value: def.default, passed: null };
       at = next;
     }
-    return this.#taken(def, at, path, connection);
+    return this.#taken(def, at, path, names);
   }
-  value(def, connection) {
-    return this.read(def, connection).value;
+  value(def, names) {
+    return this.read(def, names).value;
   }
   numbers(group) {
     const out = {};
@@ -119044,19 +119195,19 @@ class ConfigRead {
     }
     return merged;
   }
-  #taken(def, value, path, connection) {
+  #taken(def, value, path, names) {
     const key = path.join(".");
     const taken = takenValue(def, value, key);
     if (taken.ok)
       return { value: taken.value, passed: null };
-    this.#pass(key, "A setting has a value it does not take; its default holds.", { setting: key, value, file: this.deciding(def, connection)?.file ?? null, why: taken.why });
+    this.#pass(key, "A setting has a value it does not take; its default holds.", { setting: key, value, file: this.deciding(def, names)?.file ?? null, why: taken.why });
     return { value: def.default, passed: { value, why: taken.why } };
   }
-  #joined(def, connection) {
+  #joined(def, names) {
     const parts = [];
     let passed = null;
-    const path = pathOf2(def, connection);
-    for (const set of this.setAt(def, connection)) {
+    const path = pathOf2(def, names);
+    for (const set of this.setAt(def, names)) {
       const key = path.join(".");
       const taken = takenValue(def, set.value, key);
       if (taken.ok) {
@@ -119628,7 +119779,7 @@ async function prepareDataFolder(paths) {
       throw error;
   }
 }
-var CONFIG_FILE = "config.json", SECRETS_FILE = "secrets.json", DATABASE_FILE = "rpe.db", INDEX_FILE = "index.db", FILES_FOLDER = "files", BACKUPS_FOLDER = "backups", GLOBAL_CONFIG_FILE = "RPE-global.yml", SHIPPED_FOLDER = "defaults", CONFIG_LOCK_FOLDER = "config-lock", LOOPBACK = "127.0.0.1", CONFIG_DEFAULTS, CONFIG_ENV, ConfigError, D, GLOBAL2, whole4 = (least) => ({ type: "whole", least }), GIB, SERVER_SETTING_DEFS, SERVER_SETTINGS, OLD_KEYS, FACT_KEYS, wholeIn = (min, max) => (value, where) => {
+var CONFIG_FILE = "config.json", SECRETS_FILE = "secrets.json", DATABASE_FILE = "rpe.db", INDEX_FILE = "index.db", FILES_FOLDER = "files", BACKUPS_FOLDER = "backups", GLOBAL_CONFIG_FILE = "RPE-global.yml", SHIPPED_FOLDER = "defaults", CONFIG_LOCK_FOLDER = "config-lock", LOOPBACK = "127.0.0.1", CONFIG_DEFAULTS, CONFIG_ENV, ConfigError, D, GLOBAL3, whole4 = (least) => ({ type: "whole", least }), GIB, SERVER_SETTING_DEFS, SERVER_SETTINGS, OLD_KEYS, FACT_KEYS, wholeIn = (min, max) => (value, where) => {
   if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max)
     throw new ConfigError(`${where} must be a whole number from ${min} to ${max}.`);
   return value;
@@ -119698,51 +119849,51 @@ var init_config = __esm(() => {
     name = "ConfigError";
   };
   D = CONFIG_DEFAULTS;
-  GLOBAL2 = ["shipped", "global"];
+  GLOBAL3 = ["shipped", "global"];
   GIB = 1024 * 1024 * 1024;
   SERVER_SETTING_DEFS = {
-    address: { key: "server.address", default: D.address, takes: { type: "text" }, levels: GLOBAL2, perConnection: false, name: "RPE listens on", about: "The address RPE listens on besides loopback; an address other than loopback lets other machines reach RPE.", effect: "start", row: "RPE listens on" },
-    origins: { key: "server.origins", default: D.origins, takes: { type: "texts" }, levels: GLOBAL2, perConnection: false, name: "Origins allowed", about: "Origins besides RPE's own and Lumiverse's whose pages may call RPE: an address RPE or Lumiverse is published at, such as https://rpe.example.", effect: "start" },
-    hosts: { key: "server.hosts", default: D.hosts, takes: { type: "texts" }, levels: GLOBAL2, perConnection: false, name: "Names allowed", about: "Names besides RPE's own address that requests may reach it by: a published address's host name, with :port to hold it to a port.", effect: "start" },
-    bodyBytes: { key: "server.maxBodyBytes", default: D.server.bodyBytes, takes: whole4(1), advice: [{ below: 1024, says: "Under 1 KiB most requests a page sends are refused." }, { above: GIB, says: "A request this large is held in memory whole while it is read." }], levels: GLOBAL2, perConnection: false, name: "Largest request", about: "Bytes of the largest request body a route takes, unless the route says otherwise.", effect: "start" },
-    providerBodyBytes: { key: "server.maxProviderBodyBytes", default: D.server.providerBodyBytes, takes: whole4(1), advice: [{ below: 1024, says: "Under 1 KiB every assembled prompt is refused." }, { above: GIB, says: "A prompt this large is held in memory whole while it is read." }], levels: GLOBAL2, perConnection: false, name: "Largest prompt", about: "Bytes of the largest request Lumiverse's generations may send RPE: a whole assembled prompt, its pictures included.", effect: "start" },
-    preflightSeconds: { key: "server.preflightSeconds", default: D.server.preflightSeconds, takes: whole4(0), advice: [{ above: 86400, says: "Browsers keep a preflight's answer a day at most (Chrome two hours): a longer time changes nothing." }], levels: GLOBAL2, perConnection: false, name: "Preflight kept", about: "Seconds a browser may keep RPE's answer to a page's preflight before it asks again.", effect: "start" },
-    pageTokenMinutes: { key: "auth.pageTokenMinutes", default: D.auth.pageTokenMinutes, takes: whole4(1), advice: [{ above: 7 * 24 * 60, says: "A page token that holds over a week lets a page lost or copied in that time call RPE." }], levels: GLOBAL2, perConnection: false, name: "A page token holds", about: "Minutes a page token holds before the page needs a new one.", effect: "start" },
-    commandLineSeconds: { key: "auth.commandLineSeconds", default: D.auth.commandLineSeconds, takes: whole4(1), advice: [{ below: 5, says: "A slow command may find its token run out before RPE answers it." }, { above: 3600, says: "The command line's token holds over an hour after the command that made it." }], levels: GLOBAL2, perConnection: false, name: "The command line's token holds", about: "Seconds the token the command line makes to call the running server holds.", effect: "start" },
-    webKeyDays: { key: "auth.webKeyDays", default: D.auth.webKeyDays, takes: whole4(1), advice: [{ above: 36500, says: "Over a hundred years: none makes a key that holds until a new one replaces it." }], orNone: true, none: "no end: it holds until a new one replaces it", levels: GLOBAL2, perConnection: false, name: "The web app's key holds", about: "Days the web app's key holds after it is made.", effect: "start" },
-    webSessionMinutes: { key: "auth.webSessionMinutes", default: D.auth.webSessionMinutes, takes: whole4(1), advice: [{ above: 7 * 24 * 60, says: "A web session left open holds over a week." }], levels: GLOBAL2, perConnection: false, name: "A web session holds", about: "Minutes a session of the web app holds, which the printed token or a Lumiverse sign-in opens; it is renewed while a page is open.", effect: "start" },
-    nonceSeconds: { key: "auth.nonceSeconds", default: D.auth.nonceSeconds, takes: whole4(1), advice: [{ above: 3600, says: "RPE remembers every page's nonces for over an hour." }], levels: GLOBAL2, perConnection: false, name: "A page's nonce is remembered", about: "Seconds RPE remembers a nonce a page sent for its proof that this is RPE; the same nonce is not answered twice within them.", effect: "start" },
-    signInTries: { key: "auth.signInTries", default: D.auth.signInTries, takes: whole4(1), advice: [{ above: 4, says: "Lumiverse locks RPE's own address out after 5 wrong passwords." }], levels: GLOBAL2, perConnection: false, name: "Wrong Lumiverse passwords tried", about: "Wrong Lumiverse passwords RPE sends Lumiverse before it pauses; at most 4, below the 5 after which Lumiverse locks RPE's own address out.", effect: "start" },
-    signInPauseMinutes: { key: "auth.signInPauseMinutes", default: D.auth.signInPauseMinutes, takes: whole4(1), advice: [{ above: 24 * 60, says: "After wrong passwords RPE sends Lumiverse none for over a day." }], levels: GLOBAL2, perConnection: false, name: "Pause after wrong Lumiverse passwords", about: "Minutes RPE sends Lumiverse no password after the wrong ones the setting before allows.", effect: "start" },
-    refusedSignInSeconds: { key: "auth.refusedSignInSeconds", default: D.auth.refusedSignInSeconds, takes: whole4(1), advice: [{ above: 24 * 3600, says: "A sign-in that was refused is told in the log only after over a day." }], levels: GLOBAL2, perConnection: false, name: "Refused sign-ins in one log line", about: "Seconds over which the sign-ins to the web app that one address was refused are told in one line of RPE's log, with how many there were.", effect: "start" },
-    queueEvents: { key: "liveSocket.queueEvents", default: D.live.queueEvents, takes: whole4(1), advice: [{ above: 1e6, says: "Over a million events are held in RPE's memory for one slow page." }], levels: GLOBAL2, perConnection: false, name: "Events held for a slow page", about: "Events the live socket holds for one slow page following one chat; past it the oldest are dropped, and the page is told which.", effect: "start" },
-    messageBytes: { key: "liveSocket.maxMessageBytes", default: D.live.messageBytes, takes: whole4(1), advice: [{ below: 256, says: "A page's own messages on the live socket (a follow, a renewal) take up to 256 bytes, and are refused." }, { above: 16 * 1024 * 1024, says: "A page may send a message this large, held whole in memory." }], levels: GLOBAL2, perConnection: false, name: "Largest live message", about: "Bytes of the largest message a page may send on the live socket.", effect: "start" },
-    follows: { key: "liveSocket.maxFollows", default: D.live.follows, takes: whole4(1), advice: [{ above: 1e5, says: "One page may follow over 100,000 chats at once." }], levels: GLOBAL2, perConnection: false, name: "Chats one live socket follows", about: "The most chats one page's live socket may follow at once; your jobs and your own events count as one each.", effect: "start" },
-    chatIdChars: { key: "liveSocket.maxChatIdChars", default: D.live.chatIdChars, takes: whole4(1), advice: [{ above: 1e4, says: "A chat id this long is held for each follow." }], levels: GLOBAL2, perConnection: false, name: "Longest chat id followed", about: "The most characters of a chat id a page may follow on the live socket; a longer one is refused.", effect: "start" },
-    sockets: { key: "liveSocket.atOnce", default: D.live.sockets, takes: whole4(1), advice: [{ above: 1e5, says: "Over 100,000 live sockets may stay open at once." }], levels: GLOBAL2, perConnection: false, name: "Live sockets open at once", about: "The most live sockets RPE keeps open at once; one more is closed at once with the reason.", effect: "start" },
-    idleSeconds: { key: "server.idleSeconds", default: D.server.idleSeconds, takes: { type: "whole", least: 0, most: 255 }, levels: GLOBAL2, perConnection: false, name: "Idle connection closed after", about: "Seconds a connection may send and be sent nothing before RPE closes it; 0 for no bound. A reply's stream and the live socket stay open by what they send.", effect: "start" },
-    headroomBytes: { key: "server.headroomBytes", default: D.server.headroomBytes, takes: whole4(0), advice: [{ above: GIB, says: "The server reads over 1 GiB past a route's limit before it refuses a request." }], levels: GLOBAL2, perConnection: false, name: "Room above the largest request", about: "Bytes above the largest body any route takes at which the server itself refuses a request, so that each route refuses a body over its own limit in its own words first.", effect: "start" },
-    answerKeepSeconds: { key: "server.answerKeepSeconds", default: D.server.answerKeepSeconds, takes: whole4(1), advice: [{ above: 86400, says: "An answer never read is kept over a day." }], levels: GLOBAL2, perConnection: false, name: "A long request's answer kept", about: "Seconds the answer of a request RPE answered at once with an id is kept, once ready, for the page to read; one never read is dropped then.", effect: "start" },
-    answerLateSeconds: { key: "server.answerLateSeconds", default: D.server.answerLateSeconds, takes: whole4(1), advice: [{ above: 29, says: "Lumiverse gives up on a page's request through the relay after 30 seconds: a request still running then fails at the page while RPE goes on working it." }], levels: GLOBAL2, perConnection: false, name: "A page's request answered later", about: "Seconds a page's request may run before RPE answers it with an id and goes on working it; the page reads the answer by that id once it is ready, and never asks again for what RPE is still working.", effect: "start" },
-    busyMs: { key: "database.busyMs", default: D.database.busyMs, takes: whole4(0), advice: [{ above: 600000, says: "A write waits over ten minutes for another program's write." }], levels: GLOBAL2, perConnection: false, name: "Wait for another writer", about: "Milliseconds a write waits for another program's write to RPE's database file to finish.", effect: "start" },
-    sliceMs: { key: "database.sliceMs", default: D.database.sliceMs, takes: whole4(1), advice: [{ above: 1e4, says: "The write queue runs writes over ten seconds at a time while other work waits." }], levels: GLOBAL2, perConnection: false, name: "Writes run at a time", about: "Milliseconds the write queue runs writes before it lets other work in.", effect: "start" },
-    waitMs: { key: "commandLine.waitMs", default: D.commandLine.waitMs, takes: whole4(1), advice: [{ below: 100, says: "A command seldom finds the running server within a tenth of a second." }, { above: 600000, says: "A command waits over ten minutes for the running server." }], levels: GLOBAL2, perConnection: false, name: "The command line waits for RPE", about: "Milliseconds rpe status and rpe connection wait for the running server, and a command waits for the data folder's lock.", effect: "start" },
-    signInMs: { key: "commandLine.signInMs", default: D.commandLine.signInMs, takes: whole4(1), advice: [{ below: 1000, says: "Lumiverse seldom answers a sign-in within a second." }, { above: 600000, says: "rpe lumiverse waits over ten minutes for a sign-in." }], levels: GLOBAL2, perConnection: false, name: "The command line waits for a sign-in", about: "Milliseconds rpe lumiverse waits for Lumiverse to answer its sign-in.", effect: "start" },
-    startMs: { key: "commandLine.startMs", default: D.commandLine.startMs, takes: whole4(1), advice: [{ below: 1000, says: "RPE seldom starts within a second, and rpe up then puts back what it did." }, { above: 600000, says: "rpe up waits over ten minutes for RPE to start." }], levels: GLOBAL2, perConnection: false, name: "rpe up waits for RPE to start", about: "Milliseconds rpe up waits for RPE to answer once it has started RPE's service, before it puts back what it did.", effect: "start" },
-    askEveryMs: { key: "commandLine.askEveryMs", default: D.commandLine.askEveryMs, takes: whole4(1), advice: [{ below: 10, says: "rpe up asks over a hundred times a second." }, { above: 60000, says: "rpe up asks less than once a minute, so it sees RPE up late." }], levels: GLOBAL2, perConnection: false, name: "rpe up asks whether RPE answers every", about: "Milliseconds between rpe up's asks whether RPE answers yet, while it waits for RPE's service to start.", effect: "start" },
-    portLast: { key: "service.lastPort", default: D.service.portLast, takes: { type: "whole", least: 1, most: 65535 }, levels: GLOBAL2, perConnection: false, name: "The highest port rpe up tries", about: "The highest port rpe up tries when RPE's port is taken, counting up from it; rpe up then keeps the first free one.", effect: "start" },
-    memory: { key: "service.memory", default: D.service.memory, takes: { type: "text" }, levels: GLOBAL2, perConnection: false, name: "Memory RPE's service may hold", about: "The most memory RPE's service may hold, as systemd reads a size (768M, 2G) or infinity for none, at least 256M: the unit's MemoryMax. rpe up --memory sets it; the service holds to it from the next rpe up --systemd.", effect: "start" },
-    restartWait: { key: "service.restartWaitSeconds", default: D.service.restartWait, takes: whole4(1), advice: [{ above: 3600, says: "The service waits over an hour before it starts RPE again." }], levels: GLOBAL2, perConnection: false, name: "Wait before the service starts RPE again", about: "Seconds the service manager waits before it starts RPE again once it has stopped: the unit's RestartSec, written by rpe up --systemd.", effect: "start" },
-    logLines: { key: "service.logLines", default: D.service.logLines, takes: whole4(1), advice: [{ below: 100, says: "Fewer than 100 log lines keep little of what happened." }, { above: 1e6, says: "Over a million log lines are held in RPE's memory." }], levels: GLOBAL2, perConnection: false, name: "Log lines RPE keeps", about: "How many of its own newest log lines RPE keeps for the Runtime page, each with its level, time, area and the chat, turn or job it names; older ones are let go.", effect: "start" },
-    timingsTurns: { key: "service.timingsTurns", default: D.service.timingsTurns, takes: whole4(1), advice: [{ above: 1e4, says: "The timings are worked out over more than 10,000 turns at each read." }], levels: GLOBAL2, perConnection: false, name: "Turns the timings take in", about: "How many of the latest turns, of a chat or of all chats, the Runtime page's timings of the parts of a turn are taken over.", effect: "start" },
-    drainWait: { key: "service.drainWaitSeconds", default: D.service.drainWaitMs / 1000, takes: whole4(0), advice: [{ above: 86400, says: "A later rpe up waits over a day for turns to end." }], levels: GLOBAL2, perConnection: false, name: "A later rpe up waits for turns to end", about: "Seconds a later rpe up waits for the turns under way to end before it restarts RPE's service; it restarts it at the end of the wait all the same.", effect: "start" },
-    nameLength: { key: "switches.maxNameChars", default: D.switches.nameLength, takes: whole4(1), advice: [{ above: 1e4, says: "A name this long is kept for every switch." }], levels: GLOBAL2, perConnection: false, name: "The longest name a switch takes", about: "Characters in the longest name of a hook, a command, an MCP server or a connection's place that RPE's registry of what is switched on takes; a longer name is refused.", effect: "start" },
-    workerParseBytes: { key: "server.workerParseBytes", default: D.server.workerParseBytes, takes: whole4(1), advice: [{ below: 1024, says: "Nearly every request's body is parsed on a worker, which costs more than it saves." }, { above: GIB, says: "No request's body is parsed on a worker: a long prompt's parse holds up the others." }], levels: GLOBAL2, perConnection: false, name: "Parsed on a worker from", about: "Bytes from which a request's body is parsed on a worker thread, so that a long prompt's parse never holds up another request.", effect: "start" },
-    threads: { key: "workers.threads", default: D.workers.threads, takes: whole4(1), advice: [{ above: 256, says: "Over 256 worker threads at once, more than a machine has cores." }], orNone: true, none: "the machine's cores less one, at least one", levels: GLOBAL2, perConnection: false, name: "Worker threads", about: "The most worker threads RPE runs its heavy work on at once: parsing very large requests, searching.", effect: "start" },
-    threadIdle: { key: "workers.idleSeconds", default: D.workers.idleSeconds, takes: whole4(1), advice: [{ below: 10, says: "A thread may end between two tasks of one turn, and each start takes about a fifth of a second." }, { above: 86400, says: "A thread with nothing to do keeps its memory over a day." }], orNone: true, none: "a thread is kept until RPE stops", levels: GLOBAL2, perConnection: false, name: "Idle worker thread ended after", about: "Seconds a worker thread with no task is kept before it ends and lets go of its memory, about 50 MB for each; the next task starts one again, which takes about a fifth of a second.", effect: "start" },
-    batch: { key: "database.indexBatch", default: D.index.batch, takes: whole4(1), advice: [{ above: 1e5, says: "Over 100,000 rows are written in one transaction, which holds the index file that long." }], levels: GLOBAL2, perConnection: false, name: "Index rows written at once", about: "Rows the index file's writer writes in one transaction.", effect: "start" },
-    copiesKept: { key: "database.copiesKept", default: D.database.copiesKept, takes: whole4(0), advice: [{ above: 1000, says: "Over 1000 copies of RPE's database are kept on disk." }], levels: GLOBAL2, perConnection: false, name: "Copies before migrations kept", about: "Copies of RPE's database taken before a new version's migrations that are kept; the oldest are removed once a new version has started. rpe backup's archives and the migration's backups are never removed.", effect: "start" },
-    pieceBytes: { key: "backup.pieceBytes", default: D.database.pieceBytes, takes: whole4(1), advice: [{ below: 4096, says: "An archive reads each file a few bytes at a time." }, { above: 64 * 1024 * 1024, says: "An archive holds over 64 MiB of a file in memory at once." }], levels: GLOBAL2, perConnection: false, name: "Archive piece", about: "Bytes an archive (rpe backup's, the migration's backup) reads each file in at a time.", effect: "start" }
+    address: { key: "server.address", default: D.address, takes: { type: "text" }, levels: GLOBAL3, perConnection: false, name: "RPE listens on", about: "The address RPE listens on besides loopback; an address other than loopback lets other machines reach RPE.", effect: "start", row: "RPE listens on" },
+    origins: { key: "server.origins", default: D.origins, takes: { type: "texts" }, levels: GLOBAL3, perConnection: false, name: "Origins allowed", about: "Origins besides RPE's own and Lumiverse's whose pages may call RPE: an address RPE or Lumiverse is published at, such as https://rpe.example.", effect: "start" },
+    hosts: { key: "server.hosts", default: D.hosts, takes: { type: "texts" }, levels: GLOBAL3, perConnection: false, name: "Names allowed", about: "Names besides RPE's own address that requests may reach it by: a published address's host name, with :port to hold it to a port.", effect: "start" },
+    bodyBytes: { key: "server.maxBodyBytes", default: D.server.bodyBytes, takes: whole4(1), advice: [{ below: 1024, says: "Under 1 KiB most requests a page sends are refused." }, { above: GIB, says: "A request this large is held in memory whole while it is read." }], levels: GLOBAL3, perConnection: false, name: "Largest request", about: "Bytes of the largest request body a route takes, unless the route says otherwise.", effect: "start" },
+    providerBodyBytes: { key: "server.maxProviderBodyBytes", default: D.server.providerBodyBytes, takes: whole4(1), advice: [{ below: 1024, says: "Under 1 KiB every assembled prompt is refused." }, { above: GIB, says: "A prompt this large is held in memory whole while it is read." }], levels: GLOBAL3, perConnection: false, name: "Largest prompt", about: "Bytes of the largest request Lumiverse's generations may send RPE: a whole assembled prompt, its pictures included.", effect: "start" },
+    preflightSeconds: { key: "server.preflightSeconds", default: D.server.preflightSeconds, takes: whole4(0), advice: [{ above: 86400, says: "Browsers keep a preflight's answer a day at most (Chrome two hours): a longer time changes nothing." }], levels: GLOBAL3, perConnection: false, name: "Preflight kept", about: "Seconds a browser may keep RPE's answer to a page's preflight before it asks again.", effect: "start" },
+    pageTokenMinutes: { key: "auth.pageTokenMinutes", default: D.auth.pageTokenMinutes, takes: whole4(1), advice: [{ above: 7 * 24 * 60, says: "A page token that holds over a week lets a page lost or copied in that time call RPE." }], levels: GLOBAL3, perConnection: false, name: "A page token holds", about: "Minutes a page token holds before the page needs a new one.", effect: "start" },
+    commandLineSeconds: { key: "auth.commandLineSeconds", default: D.auth.commandLineSeconds, takes: whole4(1), advice: [{ below: 5, says: "A slow command may find its token run out before RPE answers it." }, { above: 3600, says: "The command line's token holds over an hour after the command that made it." }], levels: GLOBAL3, perConnection: false, name: "The command line's token holds", about: "Seconds the token the command line makes to call the running server holds.", effect: "start" },
+    webKeyDays: { key: "auth.webKeyDays", default: D.auth.webKeyDays, takes: whole4(1), advice: [{ above: 36500, says: "Over a hundred years: none makes a key that holds until a new one replaces it." }], orNone: true, none: "no end: it holds until a new one replaces it", levels: GLOBAL3, perConnection: false, name: "The web app's key holds", about: "Days the web app's key holds after it is made.", effect: "start" },
+    webSessionMinutes: { key: "auth.webSessionMinutes", default: D.auth.webSessionMinutes, takes: whole4(1), advice: [{ above: 7 * 24 * 60, says: "A web session left open holds over a week." }], levels: GLOBAL3, perConnection: false, name: "A web session holds", about: "Minutes a session of the web app holds, which the printed token or a Lumiverse sign-in opens; it is renewed while a page is open.", effect: "start" },
+    nonceSeconds: { key: "auth.nonceSeconds", default: D.auth.nonceSeconds, takes: whole4(1), advice: [{ above: 3600, says: "RPE remembers every page's nonces for over an hour." }], levels: GLOBAL3, perConnection: false, name: "A page's nonce is remembered", about: "Seconds RPE remembers a nonce a page sent for its proof that this is RPE; the same nonce is not answered twice within them.", effect: "start" },
+    signInTries: { key: "auth.signInTries", default: D.auth.signInTries, takes: whole4(1), advice: [{ above: 4, says: "Lumiverse locks RPE's own address out after 5 wrong passwords." }], levels: GLOBAL3, perConnection: false, name: "Wrong Lumiverse passwords tried", about: "Wrong Lumiverse passwords RPE sends Lumiverse before it pauses; at most 4, below the 5 after which Lumiverse locks RPE's own address out.", effect: "start" },
+    signInPauseMinutes: { key: "auth.signInPauseMinutes", default: D.auth.signInPauseMinutes, takes: whole4(1), advice: [{ above: 24 * 60, says: "After wrong passwords RPE sends Lumiverse none for over a day." }], levels: GLOBAL3, perConnection: false, name: "Pause after wrong Lumiverse passwords", about: "Minutes RPE sends Lumiverse no password after the wrong ones the setting before allows.", effect: "start" },
+    refusedSignInSeconds: { key: "auth.refusedSignInSeconds", default: D.auth.refusedSignInSeconds, takes: whole4(1), advice: [{ above: 24 * 3600, says: "A sign-in that was refused is told in the log only after over a day." }], levels: GLOBAL3, perConnection: false, name: "Refused sign-ins in one log line", about: "Seconds over which the sign-ins to the web app that one address was refused are told in one line of RPE's log, with how many there were.", effect: "start" },
+    queueEvents: { key: "liveSocket.queueEvents", default: D.live.queueEvents, takes: whole4(1), advice: [{ above: 1e6, says: "Over a million events are held in RPE's memory for one slow page." }], levels: GLOBAL3, perConnection: false, name: "Events held for a slow page", about: "Events the live socket holds for one slow page following one chat; past it the oldest are dropped, and the page is told which.", effect: "start" },
+    messageBytes: { key: "liveSocket.maxMessageBytes", default: D.live.messageBytes, takes: whole4(1), advice: [{ below: 256, says: "A page's own messages on the live socket (a follow, a renewal) take up to 256 bytes, and are refused." }, { above: 16 * 1024 * 1024, says: "A page may send a message this large, held whole in memory." }], levels: GLOBAL3, perConnection: false, name: "Largest live message", about: "Bytes of the largest message a page may send on the live socket.", effect: "start" },
+    follows: { key: "liveSocket.maxFollows", default: D.live.follows, takes: whole4(1), advice: [{ above: 1e5, says: "One page may follow over 100,000 chats at once." }], levels: GLOBAL3, perConnection: false, name: "Chats one live socket follows", about: "The most chats one page's live socket may follow at once; your jobs and your own events count as one each.", effect: "start" },
+    chatIdChars: { key: "liveSocket.maxChatIdChars", default: D.live.chatIdChars, takes: whole4(1), advice: [{ above: 1e4, says: "A chat id this long is held for each follow." }], levels: GLOBAL3, perConnection: false, name: "Longest chat id followed", about: "The most characters of a chat id a page may follow on the live socket; a longer one is refused.", effect: "start" },
+    sockets: { key: "liveSocket.atOnce", default: D.live.sockets, takes: whole4(1), advice: [{ above: 1e5, says: "Over 100,000 live sockets may stay open at once." }], levels: GLOBAL3, perConnection: false, name: "Live sockets open at once", about: "The most live sockets RPE keeps open at once; one more is closed at once with the reason.", effect: "start" },
+    idleSeconds: { key: "server.idleSeconds", default: D.server.idleSeconds, takes: { type: "whole", least: 0, most: 255 }, levels: GLOBAL3, perConnection: false, name: "Idle connection closed after", about: "Seconds a connection may send and be sent nothing before RPE closes it; 0 for no bound. A reply's stream and the live socket stay open by what they send.", effect: "start" },
+    headroomBytes: { key: "server.headroomBytes", default: D.server.headroomBytes, takes: whole4(0), advice: [{ above: GIB, says: "The server reads over 1 GiB past a route's limit before it refuses a request." }], levels: GLOBAL3, perConnection: false, name: "Room above the largest request", about: "Bytes above the largest body any route takes at which the server itself refuses a request, so that each route refuses a body over its own limit in its own words first.", effect: "start" },
+    answerKeepSeconds: { key: "server.answerKeepSeconds", default: D.server.answerKeepSeconds, takes: whole4(1), advice: [{ above: 86400, says: "An answer never read is kept over a day." }], levels: GLOBAL3, perConnection: false, name: "A long request's answer kept", about: "Seconds the answer of a request RPE answered at once with an id is kept, once ready, for the page to read; one never read is dropped then.", effect: "start" },
+    answerLateSeconds: { key: "server.answerLateSeconds", default: D.server.answerLateSeconds, takes: whole4(1), advice: [{ above: 29, says: "Lumiverse gives up on a page's request through the relay after 30 seconds: a request still running then fails at the page while RPE goes on working it." }], levels: GLOBAL3, perConnection: false, name: "A page's request answered later", about: "Seconds a page's request may run before RPE answers it with an id and goes on working it; the page reads the answer by that id once it is ready, and never asks again for what RPE is still working.", effect: "start" },
+    busyMs: { key: "database.busyMs", default: D.database.busyMs, takes: whole4(0), advice: [{ above: 600000, says: "A write waits over ten minutes for another program's write." }], levels: GLOBAL3, perConnection: false, name: "Wait for another writer", about: "Milliseconds a write waits for another program's write to RPE's database file to finish.", effect: "start" },
+    sliceMs: { key: "database.sliceMs", default: D.database.sliceMs, takes: whole4(1), advice: [{ above: 1e4, says: "The write queue runs writes over ten seconds at a time while other work waits." }], levels: GLOBAL3, perConnection: false, name: "Writes run at a time", about: "Milliseconds the write queue runs writes before it lets other work in.", effect: "start" },
+    waitMs: { key: "commandLine.waitMs", default: D.commandLine.waitMs, takes: whole4(1), advice: [{ below: 100, says: "A command seldom finds the running server within a tenth of a second." }, { above: 600000, says: "A command waits over ten minutes for the running server." }], levels: GLOBAL3, perConnection: false, name: "The command line waits for RPE", about: "Milliseconds rpe status and rpe connection wait for the running server, and a command waits for the data folder's lock.", effect: "start" },
+    signInMs: { key: "commandLine.signInMs", default: D.commandLine.signInMs, takes: whole4(1), advice: [{ below: 1000, says: "Lumiverse seldom answers a sign-in within a second." }, { above: 600000, says: "rpe lumiverse waits over ten minutes for a sign-in." }], levels: GLOBAL3, perConnection: false, name: "The command line waits for a sign-in", about: "Milliseconds rpe lumiverse waits for Lumiverse to answer its sign-in.", effect: "start" },
+    startMs: { key: "commandLine.startMs", default: D.commandLine.startMs, takes: whole4(1), advice: [{ below: 1000, says: "RPE seldom starts within a second, and rpe up then puts back what it did." }, { above: 600000, says: "rpe up waits over ten minutes for RPE to start." }], levels: GLOBAL3, perConnection: false, name: "rpe up waits for RPE to start", about: "Milliseconds rpe up waits for RPE to answer once it has started RPE's service, before it puts back what it did.", effect: "start" },
+    askEveryMs: { key: "commandLine.askEveryMs", default: D.commandLine.askEveryMs, takes: whole4(1), advice: [{ below: 10, says: "rpe up asks over a hundred times a second." }, { above: 60000, says: "rpe up asks less than once a minute, so it sees RPE up late." }], levels: GLOBAL3, perConnection: false, name: "rpe up asks whether RPE answers every", about: "Milliseconds between rpe up's asks whether RPE answers yet, while it waits for RPE's service to start.", effect: "start" },
+    portLast: { key: "service.lastPort", default: D.service.portLast, takes: { type: "whole", least: 1, most: 65535 }, levels: GLOBAL3, perConnection: false, name: "The highest port rpe up tries", about: "The highest port rpe up tries when RPE's port is taken, counting up from it; rpe up then keeps the first free one.", effect: "start" },
+    memory: { key: "service.memory", default: D.service.memory, takes: { type: "text" }, levels: GLOBAL3, perConnection: false, name: "Memory RPE's service may hold", about: "The most memory RPE's service may hold, as systemd reads a size (768M, 2G) or infinity for none, at least 256M: the unit's MemoryMax. rpe up --memory sets it; the service holds to it from the next rpe up --systemd.", effect: "start" },
+    restartWait: { key: "service.restartWaitSeconds", default: D.service.restartWait, takes: whole4(1), advice: [{ above: 3600, says: "The service waits over an hour before it starts RPE again." }], levels: GLOBAL3, perConnection: false, name: "Wait before the service starts RPE again", about: "Seconds the service manager waits before it starts RPE again once it has stopped: the unit's RestartSec, written by rpe up --systemd.", effect: "start" },
+    logLines: { key: "service.logLines", default: D.service.logLines, takes: whole4(1), advice: [{ below: 100, says: "Fewer than 100 log lines keep little of what happened." }, { above: 1e6, says: "Over a million log lines are held in RPE's memory." }], levels: GLOBAL3, perConnection: false, name: "Log lines RPE keeps", about: "How many of its own newest log lines RPE keeps for the Runtime page, each with its level, time, area and the chat, turn or job it names; older ones are let go.", effect: "start" },
+    timingsTurns: { key: "service.timingsTurns", default: D.service.timingsTurns, takes: whole4(1), advice: [{ above: 1e4, says: "The timings are worked out over more than 10,000 turns at each read." }], levels: GLOBAL3, perConnection: false, name: "Turns the timings take in", about: "How many of the latest turns, of a chat or of all chats, the Runtime page's timings of the parts of a turn are taken over.", effect: "start" },
+    drainWait: { key: "service.drainWaitSeconds", default: D.service.drainWaitMs / 1000, takes: whole4(0), advice: [{ above: 86400, says: "A later rpe up waits over a day for turns to end." }], levels: GLOBAL3, perConnection: false, name: "A later rpe up waits for turns to end", about: "Seconds a later rpe up waits for the turns under way to end before it restarts RPE's service; it restarts it at the end of the wait all the same.", effect: "start" },
+    nameLength: { key: "switches.maxNameChars", default: D.switches.nameLength, takes: whole4(1), advice: [{ above: 1e4, says: "A name this long is kept for every switch." }], levels: GLOBAL3, perConnection: false, name: "The longest name a switch takes", about: "Characters in the longest name of a hook, a command, an MCP server or a connection's place that RPE's registry of what is switched on takes; a longer name is refused.", effect: "start" },
+    workerParseBytes: { key: "server.workerParseBytes", default: D.server.workerParseBytes, takes: whole4(1), advice: [{ below: 1024, says: "Nearly every request's body is parsed on a worker, which costs more than it saves." }, { above: GIB, says: "No request's body is parsed on a worker: a long prompt's parse holds up the others." }], levels: GLOBAL3, perConnection: false, name: "Parsed on a worker from", about: "Bytes from which a request's body is parsed on a worker thread, so that a long prompt's parse never holds up another request.", effect: "start" },
+    threads: { key: "workers.threads", default: D.workers.threads, takes: whole4(1), advice: [{ above: 256, says: "Over 256 worker threads at once, more than a machine has cores." }], orNone: true, none: "the machine's cores less one, at least one", levels: GLOBAL3, perConnection: false, name: "Worker threads", about: "The most worker threads RPE runs its heavy work on at once: parsing very large requests, searching.", effect: "start" },
+    threadIdle: { key: "workers.idleSeconds", default: D.workers.idleSeconds, takes: whole4(1), advice: [{ below: 10, says: "A thread may end between two tasks of one turn, and each start takes about a fifth of a second." }, { above: 86400, says: "A thread with nothing to do keeps its memory over a day." }], orNone: true, none: "a thread is kept until RPE stops", levels: GLOBAL3, perConnection: false, name: "Idle worker thread ended after", about: "Seconds a worker thread with no task is kept before it ends and lets go of its memory, about 50 MB for each; the next task starts one again, which takes about a fifth of a second.", effect: "start" },
+    batch: { key: "database.indexBatch", default: D.index.batch, takes: whole4(1), advice: [{ above: 1e5, says: "Over 100,000 rows are written in one transaction, which holds the index file that long." }], levels: GLOBAL3, perConnection: false, name: "Index rows written at once", about: "Rows the index file's writer writes in one transaction.", effect: "start" },
+    copiesKept: { key: "database.copiesKept", default: D.database.copiesKept, takes: whole4(0), advice: [{ above: 1000, says: "Over 1000 copies of RPE's database are kept on disk." }], levels: GLOBAL3, perConnection: false, name: "Copies before migrations kept", about: "Copies of RPE's database taken before a new version's migrations that are kept; the oldest are removed once a new version has started. rpe backup's archives and the migration's backups are never removed.", effect: "start" },
+    pieceBytes: { key: "backup.pieceBytes", default: D.database.pieceBytes, takes: whole4(1), advice: [{ below: 4096, says: "An archive reads each file a few bytes at a time." }, { above: 64 * 1024 * 1024, says: "An archive holds over 64 MiB of a file in memory at once." }], levels: GLOBAL3, perConnection: false, name: "Archive piece", about: "Bytes an archive (rpe backup's, the migration's backup) reads each file in at a time.", effect: "start" }
   };
   SERVER_SETTINGS = Object.values(SERVER_SETTING_DEFS);
   OLD_KEYS = [
@@ -120397,7 +120548,7 @@ var init_live = __esm(() => {
     attach: opt2(shape.list(T5)),
     limits: opt2(jobLimits)
   }));
-  jobRefusal = shape.named("JobRefusal", "Why a job was not started or a control did not apply: jobs switched off; the day's count or tokens reached; a limit that is no whole number above 0; no such agent or no model for it; no such job; a job not in a state the control applies to, or not stopped at one of its own limits; his job-start hook, with its reason; a tag check of none of his connections, or whose part is missing or not as it needs.", shape.union(shape.object({ refused: shape.literal("off") }), shape.object({ refused: shape.literal("day-count"), max: N, value: N, connection: opt2(T5) }), shape.object({ refused: shape.literal("day-tokens"), max: N, value: N }), shape.object({ refused: shape.literal("limit"), limit: shape.oneOf("calls", "tokensIn", "tokensOut", "tokens", "time", "askAt"), value: N }), shape.object({ refused: shape.literal("agent"), agent: T5 }), shape.object({ refused: shape.literal("no-job"), id: T5 }), shape.object({ refused: shape.literal("state"), id: T5, state: jobState, applies: shape.list(jobState) }), shape.object({ refused: shape.literal("not-at-limit"), id: T5 }), shape.object({ refused: shape.literal("hook"), hook: T5, reason: T5 }), shape.object({ refused: shape.literal("connection"), connection: T5 }), shape.object({ refused: shape.literal("part"), part: shape.oneOf("tag-check", "reply-contract") }), shape.object({ refused: shape.literal("point"), id: T5, call: N })));
+  jobRefusal = shape.named("JobRefusal", "Why a job was not started or a control did not apply: jobs switched off; the day's count or tokens reached; a limit that is no whole number above 0; no such agent or no model for it; no such job; a job not in a state the control applies to, or not stopped at one of its own limits; his job-start hook, with its reason; a tag check of none of his connections, or whose part is missing or not as it needs; a point the job's work does not hold; or a lead whose start is larger than its model's window less the room kept for the answer, with both sizes in tokens.", shape.union(shape.object({ refused: shape.literal("off") }), shape.object({ refused: shape.literal("day-count"), max: N, value: N, connection: opt2(T5) }), shape.object({ refused: shape.literal("day-tokens"), max: N, value: N }), shape.object({ refused: shape.literal("limit"), limit: shape.oneOf("calls", "tokensIn", "tokensOut", "tokens", "time", "askAt"), value: N }), shape.object({ refused: shape.literal("agent"), agent: T5 }), shape.object({ refused: shape.literal("no-job"), id: T5 }), shape.object({ refused: shape.literal("state"), id: T5, state: jobState, applies: shape.list(jobState) }), shape.object({ refused: shape.literal("not-at-limit"), id: T5 }), shape.object({ refused: shape.literal("hook"), hook: T5, reason: T5 }), shape.object({ refused: shape.literal("connection"), connection: T5 }), shape.object({ refused: shape.literal("part"), part: shape.oneOf("tag-check", "reply-contract") }), shape.object({ refused: shape.literal("point"), id: T5, call: N }), shape.object({ refused: shape.literal("too-large"), agent: T5, start: N, room: N })));
   callFailureKind = shape.named("CallFailureKind", "What broke a model call that failed. Made again as the settings say: connection (refused, reset, cut, or the stream ended early), timeout (timed out, or went silent too long), overloaded (the provider is busy or asks to slow down), server (a fault of the provider's server), other. Never made again: credit, key, invalid, too-long, unmade (never sent). refused (the provider refused the request under its own policy) is made again as its own settings say, then goes on on the connection named for refused calls, where one is.", shape.oneOf("connection", "timeout", "overloaded", "server", "other", "credit", "key", "invalid", "too-long", "unmade", "refused"));
   callBreakPoint = shape.named("CallBreakPoint", "Where in a model call it broke: before any answer came, while it thought, while it wrote a tool call, while it wrote text none of which was shown, or after some of the reply was shown.", shape.oneOf("before", "thinking", "tool-call", "text", "shown"));
   resumeRefusal = shape.named("ResumeRefusal", "Why going on with a turn did not go on: nothing of the turn can be gone on with; it left the chat's path or a later run let it go; a run of its session is under way; no such point; a connection that names none of his.", shape.union(shape.object({ refused: shape.literal("none") }), shape.object({ refused: shape.literal("left") }), shape.object({ refused: shape.literal("running") }), shape.object({ refused: shape.literal("point"), call: N }), shape.object({ refused: shape.literal("connection"), connection: T5 })));
@@ -120422,7 +120573,13 @@ var init_live = __esm(() => {
     cold: opt2(shape.literal(true)),
     cause: opt2(shape.oneOf("lapsed", "changed"))
   }));
-  traceEvent = shape.named("TraceEvent", "What RPH did; each kind's fields are the facts of it.", shape.union(shape.object({ kind: shape.literal("run_started"), run: shape.oneOf("turn", "job", "talk"), turn: opt2(shape.named("TurnKind", "What a generation asks for.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate"))), lead: T5 }), shape.object({
+  traceEvent = shape.named("TraceEvent", "What RPH did; each kind's fields are the facts of it.", shape.union(shape.object({
+    kind: shape.literal("run_started"),
+    run: shape.oneOf("turn", "job", "talk"),
+    turn: opt2(shape.named("TurnKind", "What a generation asks for.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate"))),
+    lead: T5,
+    resumes: opt2(shape.object({ after: shape.named("HaltCause", "Why a turn's run ended without finishing its work: a failure after its tries (a provider's refusal among them), a stop, one of the turn's limits, a restart that cut it off.", shape.oneOf("failed", "stopped", "limit", "restart")), from: opt2(N, "The lead's call it goes back to, where the request named one.") }), "The run goes on with a turn's run that ended unfinished: why that one had stopped, and the lead's call it goes back to.")
+  }), shape.object({
     kind: shape.literal("resumed"),
     run: shape.oneOf("turn", "job", "talk"),
     agents: shape.list(T5),
@@ -121339,7 +121496,7 @@ function migrate2(db, migrations, options) {
   });
   let backup = null;
   const holdsTables = [...applied.values()].some((versions) => versions.size > 0);
-  if ((pending.length > 0 || older) && holdsTables && meta.get("copied_for") !== options.version) {
+  if (options.backups !== null && (pending.length > 0 || older) && holdsTables && meta.get("copied_for") !== options.version) {
     if (!existsSync3(options.backups))
       mkdirSync2(options.backups, { recursive: true, mode: OWNER_ONLY_FOLDER });
     backup = join5(options.backups, copyName(options.version, options.now()));
@@ -122397,8 +122554,7 @@ var init_service_log = __esm(() => {
 
 // src/app/update.ts
 import { createHash as createHash5 } from "crypto";
-import { mkdtemp, readFile as readFile4, realpath as realpath2, rm as rm3 } from "fs/promises";
-import { tmpdir } from "os";
+import { mkdtemp, readdir as readdir2, readFile as readFile4, realpath as realpath2, rm as rm3, stat, statfs } from "fs/promises";
 import { basename, dirname as dirname2, join as join7, sep as sep2 } from "path";
 function updateSettings(read) {
   const value = (def) => read.value(def);
@@ -122432,10 +122588,34 @@ async function versionOf(bun, file, waitMs) {
     return { failed: placedIn(error instanceof Error ? error.message : String(error), folders) };
   }
 }
+async function updateRoom(data) {
+  const size = (file) => stat(file).then((s) => s.size, () => 0);
+  const database = join7(data, DATABASE_FILE);
+  const [main, wal, disk] = await Promise.all([size(database), size(`${database}-wal`), statfs(data)]);
+  return { needed: main + wal, free: disk.bavail * disk.bsize };
+}
+function sizeWords2(n) {
+  if (n < 1024)
+    return `${n} bytes`;
+  if (n < 1024 ** 2)
+    return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 ** 3)
+    return `${(n / 1024 ** 2).toFixed(1)} MB`;
+  return `${(n / 1024 ** 3).toFixed(1)} GB`;
+}
+async function removeLeftChecks(data) {
+  for (const name of await readdir2(data))
+    if (name.startsWith(CHECK_PREFIX))
+      await rm3(join7(data, name), { recursive: true, force: true });
+}
 async function startCheck(bun, file, data, waitMs) {
   let into = null;
   try {
-    into = await mkdtemp(join7(tmpdir(), "rpe-check-"));
+    await removeLeftChecks(data);
+    const room = await updateRoom(data);
+    if (room.free < room.needed)
+      return `there is no room for its check: it needs ${sizeWords2(room.needed)} for one copy of the database with its log, and the data folder's disk has ${sizeWords2(room.free)} free`;
+    into = await mkdtemp(join7(data, CHECK_PREFIX));
     const proc = Bun.spawn([bun, file, "check", "--data", data, "--into", into, "--within", String(Math.max(1, Math.floor(waitMs / 1000) - 1))], { stdout: "pipe", stderr: "pipe", stdin: "ignore", timeout: waitMs, killSignal: "SIGKILL" });
     const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
     if (code === 0)
@@ -122541,6 +122721,20 @@ class Builds {
         this.#unpress();
     });
   }
+  told(hash) {
+    const refused = this.#refusal(hash);
+    this.arrived(hash).catch((error) => this.deps.log.error("RPE could not take the app file the extension brought", { error: error instanceof Error ? error.message : String(error) }));
+    if (refused !== null)
+      return { taken: false, words: `RPE takes no app file: ${refused}.` };
+    return { taken: true, words: "RPE checks the app file the extension brought against the hash stated for it, and that it starts on a copy of its data, after this answer: the Runtime page shows each stage, and RPE's log says how it ended." };
+  }
+  #refusal(hash) {
+    if (this.deps.file?.copy === undefined)
+      return "RPE runs from no installed copy of its own, so it takes no app file the extension brings: restart it onto a new one by hand";
+    if (hash === null || hash === "")
+      return "the extension said an app file arrived and stated no hash for it, so RPE takes none";
+    return null;
+  }
   #unpress() {
     if (!this.#pressed)
       return;
@@ -122556,15 +122750,12 @@ class Builds {
         this.#unpress();
       return { taken, words: this.status().words };
     };
-    if (file === null || copy === undefined) {
-      this.#refused = "RPE runs from no installed copy of its own, so it takes no app file the extension brings: restart it onto a new one by hand";
-      this.#arrivedNow(this.#refused);
-      return answer(false);
-    }
-    if (hash === null || hash === "") {
-      this.#refused = "the extension said an app file arrived and stated no hash for it, so RPE takes none";
-      this.#arrivedNow(this.#refused);
-      log.warn("RPE did not take the app file the extension brought: no hash was stated for it.");
+    const refused = this.#refusal(hash);
+    if (file === null || copy === undefined || hash === null || refused !== null) {
+      this.#refused = refused;
+      this.#arrivedNow(refused);
+      if (copy !== undefined)
+        log.warn("RPE did not take the app file the extension brought: no hash was stated for it.");
       return answer(false);
     }
     const settings = await file.settings();
@@ -122853,8 +123044,9 @@ function wordsOf10(s, copy, extras = []) {
       return `${head} A restart is needed to run build ${s.disk}.${more}`;
   }
 }
-var DEFS, UPDATE_SETTINGS, NOT_TOLD = "The extension's build is not the running one, and the extension has not told RPE that a new app file arrived with the hash stated for it, so RPE has taken none: an update of the extension that does not state its hash is not taken.";
+var DEFS, UPDATE_SETTINGS, CHECK_PREFIX = "rpe-check-", NOT_TOLD = "The extension's build is not the running one, and the extension has not told RPE that a new app file arrived with the hash stated for it, so RPE has taken none: an update of the extension that does not state its hash is not taken.";
 var init_update2 = __esm(() => {
+  init_config();
   DEFS = {
     restart: { key: "update.restart", name: "Restart onto a new build", about: "RPE restarts by itself onto a new app file the extension brings, once no turn or job runs.", effect: "use", default: true, takes: { type: "yesNo" }, levels: ["shipped", "global"], perConnection: false },
     versionWait: { key: "update.versionWaitSeconds", name: "Wait for a new build to say its version", about: "Seconds a new app file is given to say its build.", effect: "use", default: 10, takes: { type: "whole", least: 1 }, levels: ["shipped", "global"], perConnection: false },
@@ -122924,6 +123116,7 @@ async function openApp(options) {
   if (user === null || user === "")
     throw new Error(NO_OWNER);
   await prepareDataFolder(paths);
+  await removeLeftChecks(paths.root);
   await moveLimits(paths, log);
   const migrations = new Migrations;
   migrations.add("app", APP_MIGRATIONS);
@@ -122933,7 +123126,7 @@ async function openApp(options) {
   const db = openDatabase(paths.database, config.database.busyMs);
   let migrated;
   try {
-    migrated = migrate2(db, migrations, { user, version, backups: paths.backups, now });
+    migrated = migrate2(db, migrations, { user, version, backups: options.check === true ? null : paths.backups, now });
     guardSwitches(db);
   } catch (error) {
     db.close();
@@ -123104,14 +123297,14 @@ var init_app = __esm(() => {
 
 // src/app/archive.ts
 import { createHash as createHash6 } from "crypto";
-import { lstat, open as open3, readdir as readdir2, rm as rm4 } from "fs/promises";
+import { lstat, open as open3, readdir as readdir3, rm as rm4 } from "fs/promises";
 import { join as join8 } from "path";
 async function walk3(root) {
   const out = [];
   const visit = async (dir, prefix) => {
     let names;
     try {
-      names = await readdir2(dir);
+      names = await readdir3(dir);
     } catch (error) {
       if (prefix === "" && isMissing(error))
         return;
@@ -123392,12 +123585,12 @@ var init_backup = __esm(() => {
 });
 
 // src/app/backups-route.ts
-import { readdir as readdir3, stat } from "fs/promises";
+import { readdir as readdir4, stat as stat2 } from "fs/promises";
 import { basename as basename2, join as join10 } from "path";
 async function listBackups(folder) {
   let names;
   try {
-    names = await readdir3(folder);
+    names = await readdir4(folder);
   } catch {
     return [];
   }
@@ -123406,7 +123599,7 @@ async function listBackups(folder) {
     const kind = KINDS.find((k) => name.startsWith(k.prefix))?.kind;
     if (kind === undefined)
       continue;
-    const info = await stat(join10(folder, name)).catch(() => null);
+    const info = await stat2(join10(folder, name)).catch(() => null);
     if (info === null || !info.isFile())
       continue;
     shown.push({ name, kind, bytes: info.size, at: stampOf2(name) ?? info.mtimeMs });
@@ -123425,7 +123618,7 @@ async function planBackup(paths, now, stores) {
     skipped.push({ path: `${FILES_FOLDER}/${f.path}`, cause: "held", ...session !== undefined ? { session } : {} });
   }
   const kept = found.filter((f) => !f.link && !held.has(f.path) && !held.has(f.path.replace(/-(?:wal|shm)$/, "")));
-  const database = await stat(paths.database).then((s) => s.size, () => 0) + await stat(`${paths.database}-wal`).then((s) => s.size, () => 0);
+  const database = await stat2(paths.database).then((s) => s.size, () => 0) + await stat2(`${paths.database}-wal`).then((s) => s.size, () => 0);
   return { name: backupName(now), database, files: kept.length, bytes: kept.reduce((n, f) => n + f.bytes, 0), skipped };
 }
 async function madeHere(paths, now, out, stores) {
@@ -123590,11 +123783,11 @@ function acrossTurns(turns) {
 var length = (from, to) => to === null ? null : Math.max(0, to - from);
 
 // src/app/service-routes.ts
-import { stat as stat2 } from "fs/promises";
+import { stat as stat3 } from "fs/promises";
 function serviceOps(at, turns) {
   const { builds } = at;
   const started = at.now() - process.uptime() * 1000;
-  const size = async (file) => await stat2(file).then((s) => s.size, () => 0);
+  const size = async (file) => await stat3(file).then((s) => s.size, () => 0);
   return {
     async how() {
       const runs = await builds.runs();
@@ -123607,7 +123800,8 @@ function serviceOps(at, turns) {
         build: at.version,
         fellBack: runs.fellBack,
         restart: builds.status().restart,
-        memory: await memoryHeld(at.workers.running + at.index.threads, runs.service, at.kept.read())
+        memory: await memoryHeld(at.workers.running + at.index.threads, runs.service, at.kept.read()),
+        room: await updateRoom(at.paths.root)
       };
     },
     log: (ask) => ({ lines: at.serviceLog.lines({ ...ask, limit: Math.min(ask.limit ?? at.config.service.logLines, at.config.service.logLines) }), kept: at.config.service.logLines }),
@@ -123642,10 +123836,10 @@ function serviceRoutes(at, turns, ops = serviceOps(at, turns)) {
       path: ARRIVED_PATH,
       access: "extension",
       group: "service",
-      does: "The extension's word that a new app file has arrived, with the hash stated for it: RPE reads the source it was set up from, takes the build only when every file matches, starts it for real on a scratch copy of its data, and swaps onto it once no turn or job runs.",
+      does: "The extension's word that a new app file has arrived, with the hash stated for it, answered at once: after the answer RPE reads the source it was set up from, takes the build only when every file matches, starts it for real on a scratch copy of its data, and swaps onto it once no turn or job runs; the Runtime page shows each stage.",
       body: shape.object({ hash: shape.optional(shape.text(), "The hash stated for the new app file, as the build states it (the hash of its statement of its files).") }),
-      reply: shape.named("Arrived", "Whether RPE took the build, and where it stands, in words.", shape.object({ taken: shape.field(shape.yesNo(), "Whether RPE took the build: every file matched, and it starts."), words: shape.field(T8, "Where it stands.") })),
-      handle: ({ body }) => builds.arrived(body.hash ?? null)
+      reply: shape.named("Arrived", "Whether RPE took the word in hand, and what it does, in words.", shape.object({ taken: shape.field(shape.yesNo(), "Whether RPE took the word in hand: it runs as its installed copy and a hash was stated, so it checks the build after this answer."), words: shape.field(T8, "What RPE does, or why it takes nothing.") })),
+      handle: ({ body }) => builds.told(body.hash ?? null)
     }),
     route({
       method: "GET",
@@ -123720,6 +123914,7 @@ var init_service_routes = __esm(() => {
   init_migrations();
   init_routes();
   init_service_memory();
+  init_update2();
   T8 = shape.text();
   N3 = shape.number();
   level = shape.oneOf("debug", "info", "warn", "error");
@@ -123738,7 +123933,7 @@ var init_service_routes = __esm(() => {
     kept: shape.field(shape.list(shape.named("KeptCount", "A thing RPE or its harness keeps in memory: its name, how many, and the characters of text they hold where that is counted.", shape.object({ name: T8, count: N3, chars: shape.nullable(N3) }))), "What RPE and its harness keep in memory that can grow with play, each by its name: how many, and the characters of text they hold where that is counted (null where it is not)."),
     service: shape.field(shape.nullable(shape.object({ holds: N3, peak: shape.nullable(N3), limit: shape.nullable(N3) })), "What the kernel counts against the service's limit now and at its highest (it takes in the pages of the files RPE wrote that the system keeps in memory, which it gives back before the limit is reached), and the limit, the unit's MemoryMax (null: none); null where RPE does not run as a service, or the count cannot be read.")
   }));
-  howRuns = shape.named("ServiceHow", "How RPE runs now: under its service (the unit's name) or started by hand, since when, the addresses it listens on, the build it runs, whether its service put the known-good copy back, where a restart stands, and the memory it holds.", shape.object({
+  howRuns = shape.named("ServiceHow", "How RPE runs now: under its service (the unit's name) or started by hand, since when, the addresses it listens on, the build it runs, whether its service put the known-good copy back, where a restart stands, the memory it holds, and the room an update needs.", shape.object({
     runs: shape.field(shape.oneOf("service", "by hand"), "Under RPE's own service unit, which starts it again when it exits, or started by hand, which nothing starts again."),
     unit: shape.field(shape.nullable(T8), "The service unit's name, where it runs as one."),
     since: shape.field(N3, "When this process started, in milliseconds since 1970."),
@@ -123746,7 +123941,8 @@ var init_service_routes = __esm(() => {
     build: shape.field(T8, "The build this process runs."),
     fellBack: shape.field(shape.nullable(T8), "What the service's pre-start step did when a build swapped in did not come up, in words; null where it did nothing."),
     restart: restartState,
-    memory: memory2
+    memory: memory2,
+    room: shape.field(shape.named("UpdateRoom", "The room an update needs, in bytes: one copy of the database with its log (its check starts the new build on one, and the start after the swap takes one before its migrations, never both at once), and what the data folder's disk has free.", shape.object({ needed: N3, free: N3 })), "The room an update needs on the data folder's disk, and what it has free now.")
   }));
   logLine = shape.object({
     at: shape.field(N3, "When it was said, in milliseconds since 1970."),
@@ -123777,10 +123973,17 @@ async function settingsNow(deps, user, chat) {
   const read = readConfig(await diskTexts(files), null, deps.settings);
   const [connections, definitions] = await Promise.all([deps.connections(), deps.definitions(user, chat)]);
   const settings = [];
+  const profileRows = new Map;
+  for (const def of deps.settings)
+    if (setFor(def) === "profile")
+      for (const names of read.namedAll(def))
+        profileRows.set(names.join(`
+`), names);
+  const rows = [...profileRows.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, names]) => names);
   for (const def of [...deps.settings].sort((a, b) => groupOf(a).order - groupOf(b).order)) {
     const { section, group } = groupOf(def);
     const view = (named) => {
-      const name = named?.key;
+      const name = named?.names ?? named?.key;
       const deciding = read.deciding(def, name);
       const { value, passed } = read.read(def, name);
       return {
@@ -123812,7 +124015,7 @@ async function settingsNow(deps, user, chat) {
       };
     };
     const kind = setFor(def);
-    const named = new Set(kind === null ? [] : read.named(def));
+    const named = new Set(kind === null || kind === "profile" ? [] : read.named(def));
     if (kind === null)
       settings.push(view());
     else if (kind === "connection") {
@@ -123824,77 +124027,170 @@ async function settingsNow(deps, user, chat) {
       const known = new Set(connections.flatMap((c) => [c.id, c.name]));
       for (const key of [...named].filter((key) => !known.has(key)).sort())
         settings.push(view({ kind, key, name: key, known: false }));
-    } else {
+    } else if (kind === "definition") {
       for (const d of definitions)
         settings.push(view({ kind, key: d, name: d, known: true }));
       const known = new Set(definitions);
       for (const key of [...named].filter((key) => !known.has(key)).sort())
         settings.push(view({ kind, key, name: key, known: false }));
+    } else {
+      const known = new Set(["*", ...definitions]);
+      for (const names of rows)
+        settings.push(view({ kind, key: names.join("."), name: names.join(" \xB7 "), known: known.has(names[1] ?? ""), names }));
     }
   }
   return { chat, sections: SECTIONS.map((s) => ({ ...s })), files: read.levels.map((l) => ({ level: l.level, file: l.file, problem: l.problem })), settings, facts: deps.facts() };
 }
+function checkedLevel(level, chat) {
+  if (level === "shipped")
+    throw new RouteError(400, "The shipped file is never written: set the value at the global level, a character's or a chat's.");
+  if ((level === "chat" || level === "character") && chat === null)
+    throw new RouteError(400, level === "chat" ? 'Name the chat whose level this is: "chat": "<its id>".' : 'Name a chat of the character whose level this is: "chat": "<its id>".');
+}
+function checkedWrite(settings, level, key, value, none) {
+  const found = settingOfKey(settings, key);
+  if (found === null)
+    throw new RouteError(400, `RPE reads no setting "${key}".`);
+  const { def, name } = found;
+  if (def.levels !== undefined && !def.levels.includes(level))
+    throw new RouteError(400, `${key} is read from the ${def.levels.filter((l) => l !== "shipped").join(" and ")} level alone.`);
+  if (none) {
+    if (def.orNone !== true)
+      throw new RouteError(400, `${key} takes no ~: it takes ${takesWords2(def)}.`);
+    return { key, def, name, value: null };
+  }
+  if (value === null)
+    return { key, def, name, value: undefined };
+  const taken = takenValue(def, value, key, true);
+  if (!taken.ok)
+    throw new RouteError(400, taken.why);
+  return { key, def, name, value: taken.value };
+}
+function splicedWith(settings, text, file, write) {
+  let doc;
+  try {
+    doc = yamlMapping(text, file);
+  } catch (error) {
+    throw new RouteError(409, error instanceof Error ? error.message : String(error));
+  }
+  const full = pathOf2(write.def, write.name);
+  const parent = full.slice(0, -1);
+  let path = full;
+  let written = write.value;
+  const above = valueAt2(doc, parent);
+  if (above !== undefined && !isMapping3(above)) {
+    const short = settings.find((d) => d.short === true && JSON.stringify(pathOf2(d).slice(0, -1)) === JSON.stringify(parent));
+    if (short === write.def)
+      path = parent;
+    else if (short !== undefined) {
+      path = parent;
+      written = { [pathOf2(short).at(-1) ?? ""]: above, ...write.value === undefined ? {} : { [full.at(-1) ?? ""]: write.value } };
+    }
+  }
+  try {
+    return withKeyAt(text, path, written, file);
+  } catch (error) {
+    if (error instanceof LayoutRefused)
+      throw new RouteError(409, error.message);
+    throw error;
+  }
+}
+async function writeAt(deps, level, chat, writes) {
+  const target = (await deps.levels(chat, level === "chat" || level === "character")).find((l) => l.level === level);
+  if (target === undefined)
+    throw new RouteError(409, `The ${level} level has no config file.`);
+  await oneFileAtATime(target.disk, async () => {
+    const before = await readText(target.disk) ?? "";
+    const text = writes.reduce((at, write) => splicedWith(deps.settings, at, target.file, write), before);
+    if (text === before)
+      return;
+    await mkdir3(dirname3(target.disk), { recursive: true });
+    await writeWhole(target.disk, text);
+  });
+}
 async function writeSetting(deps, asked) {
   if (asked.value === undefined && asked.none !== true)
     throw new RouteError(400, `Send the setting's "value" (null takes the key away at that level), or "none": true to set ~.`);
-  const body = { level: asked.level, chat: asked.chat ?? null, key: asked.key, value: asked.value ?? null, none: asked.none === true };
-  if (body.level === "shipped")
-    throw new RouteError(400, "The shipped file is never written: set the value at the global level, a character's or a chat's.");
-  if ((body.level === "chat" || body.level === "character") && body.chat === null)
-    throw new RouteError(400, body.level === "chat" ? 'Name the chat whose level this is: "chat": "<its id>".' : 'Name a chat of the character whose level this is: "chat": "<its id>".');
-  const found = settingOfKey(deps.settings, body.key);
-  if (found === null)
-    throw new RouteError(400, `RPE reads no setting "${body.key}".`);
-  const { def, name } = found;
-  if (def.levels !== undefined && !def.levels.includes(body.level))
-    throw new RouteError(400, `${body.key} is read from the ${def.levels.filter((l) => l !== "shipped").join(" and ")} level alone.`);
-  let value;
-  if (body.none) {
-    if (def.orNone !== true)
-      throw new RouteError(400, `${body.key} takes no ~: it takes ${takesWords2(def)}.`);
-    value = null;
-  } else if (body.value !== null) {
-    const taken = takenValue(def, body.value, body.key, true);
-    if (!taken.ok)
-      throw new RouteError(400, taken.why);
-    value = taken.value;
+  const chat = asked.chat ?? null;
+  checkedLevel(asked.level, chat);
+  await writeAt(deps, asked.level, chat, [checkedWrite(deps.settings, asked.level, asked.key, asked.value ?? null, asked.none === true)]);
+}
+async function writeSettings(deps, asked) {
+  const chat = asked.chat ?? null;
+  checkedLevel(asked.level, chat);
+  const writes = asked.writes.map((w) => w.remove === true ? checkedWrite(deps.settings, asked.level, w.key, null, false) : checkedWrite(deps.settings, asked.level, w.key, w.value, w.value === null));
+  if (writes.length === 0)
+    return;
+  await writeAt(deps, asked.level, chat, writes);
+}
+async function readLevel(found) {
+  const text = await readText(found.disk);
+  if (text === null)
+    return { found, text, doc: {} };
+  try {
+    return { found, text, doc: yamlMapping(text, found.file) };
+  } catch (error) {
+    throw new RouteError(409, `The file of ${found.where} does not read, so whether it names the profile cannot be known; nothing was changed. ${error instanceof Error ? error.message : String(error)}`);
   }
-  const target = (await deps.levels(body.chat, body.level === "chat" || body.level === "character")).find((l) => l.level === body.level);
-  if (target === undefined)
-    throw new RouteError(409, `The ${body.level} level has no config file.`);
-  await oneFileAtATime(target.disk, async () => {
-    const text = await readText(target.disk) ?? "";
-    let doc;
-    try {
-      doc = yamlMapping(text, target.file);
-    } catch (error) {
-      throw new RouteError(409, error instanceof Error ? error.message : String(error));
+}
+async function levelsNaming(deps, profile) {
+  const read = await Promise.all((await deps.everyLevel()).map(readLevel));
+  return read.filter((l) => l.doc.profile === profile);
+}
+function spliced(text, path, value, file) {
+  try {
+    return withKeyAt(text, path, value, file);
+  } catch (error) {
+    if (error instanceof LayoutRefused)
+      throw new RouteError(409, `${error.message} Nothing was changed.`);
+    throw error;
+  }
+}
+async function writeAll(edits) {
+  const done = [];
+  try {
+    for (const edit of edits) {
+      await oneFileAtATime(edit.found.disk, async () => {
+        if (await readText(edit.found.disk) !== edit.before)
+          throw new RouteError(409, `The file of ${edit.found.where} changed while this was written; nothing was changed. Try again.`);
+        await mkdir3(dirname3(edit.found.disk), { recursive: true });
+        await writeWhole(edit.found.disk, edit.after);
+      });
+      done.push(edit);
     }
-    const full = pathOf2(def, name);
-    const parent = full.slice(0, -1);
-    let path = full;
-    let written = value;
-    const above = valueAt2(doc, parent);
-    if (above !== undefined && !isMapping3(above)) {
-      const short = deps.settings.find((d) => d.short === true && JSON.stringify(pathOf2(d).slice(0, -1)) === JSON.stringify(parent));
-      if (short === def)
-        path = parent;
-      else if (short !== undefined) {
-        path = parent;
-        written = { [pathOf2(short).at(-1) ?? ""]: above, ...value === undefined ? {} : { [full.at(-1) ?? ""]: value } };
-      }
-    }
-    let spliced;
-    try {
-      spliced = withKeyAt(text, path, written, target.file);
-    } catch (error) {
-      if (error instanceof LayoutRefused)
-        throw new RouteError(409, error.message);
-      throw error;
-    }
-    await mkdir3(dirname3(target.disk), { recursive: true });
-    await writeWhole(target.disk, spliced);
-  });
+  } catch (error) {
+    for (const edit of done.reverse())
+      await oneFileAtATime(edit.found.disk, () => writeWhole(edit.found.disk, edit.before ?? ""));
+    throw error;
+  }
+}
+async function changeProfile(deps, asked) {
+  const { profile, to } = asked;
+  const global = (await deps.levels(null)).find((l) => l.level === "global");
+  if (global === undefined)
+    throw new RouteError(409, "Your own level has no config file.");
+  const own = await readLevel({ ...global, where: "every chat" });
+  const tables = own.doc.profiles;
+  if (!isMapping3(tables) || !Object.hasOwn(tables, profile))
+    throw new RouteError(404, `There is no profile ${profile}.`);
+  if (to !== null) {
+    if (to.includes("."))
+      throw new RouteError(400, `A profile's name holds no dot, and ${to} has one: choose a name without.`);
+    if (Object.hasOwn(tables, to))
+      throw new RouteError(400, `A profile named ${to} is there already: choose another name, or remove it first.`);
+  }
+  const naming = await levelsNaming(deps, profile);
+  const edits = new Map;
+  let ownText = own.text ?? "";
+  if (to !== null)
+    ownText = spliced(ownText, ["profiles", to], tables[profile] ?? null, own.found.file);
+  edits.set(own.found.disk, { found: own.found, before: own.text, after: spliced(ownText, ["profiles", profile], undefined, own.found.file) });
+  for (const level of naming) {
+    const held = edits.get(level.found.disk);
+    edits.set(level.found.disk, { found: held?.found ?? level.found, before: held?.before ?? level.text, after: spliced(held?.after ?? level.text ?? "", ["profile"], to ?? undefined, level.found.file) });
+  }
+  await writeAll([...edits.values()]);
+  return { profile, to, levels: naming.map((l) => ({ level: l.found.level, where: l.found.where })) };
 }
 async function valuesNow(deps, chat, under) {
   const read = readConfig(await diskTexts(await deps.levels(chat)), null, deps.settings);
@@ -123948,10 +124244,43 @@ function settingsRoutes(deps) {
       body: settingsWrite,
       reply: settingsReply,
       handle: ({ user, body }) => service.write(user, body)
+    }),
+    route({
+      method: "PUT",
+      path: `${SETTINGS_PATH}/many`,
+      access: "page",
+      group: "settings",
+      does: "Writes many settings into one level's config file in one write, as the user would write them (each key's own lines changed, in order), each value checked as one write is: all of them, or none, refused naming the first key that cannot be written. Answers every setting as it then stands. The Agents page sets many agents and saves profiles through it.",
+      body: settingsWriteMany,
+      reply: settingsReply,
+      handle: async ({ user, body }) => {
+        await writeSettings(deps, body);
+        return await settingsNow(deps, user, body.chat ?? null);
+      }
+    }),
+    route({
+      method: "GET",
+      path: `${SETTINGS_PATH}/profile/naming`,
+      access: "page",
+      group: "settings",
+      does: "Every level whose config file names a profile as the one in force (`profile`): yours, and every character's and every chat's, open or not, each with where it is in words. The Agents page names them before a profile is removed.",
+      query: { profile: shape.field(shape.text({ blank: false }), "The profile's name.") },
+      reply: profileNamingReply,
+      handle: async ({ query }) => ({ profile: query.profile, levels: (await levelsNaming(deps, query.profile)).map((l) => ({ level: l.found.level, where: l.found.where })) })
+    }),
+    route({
+      method: "PUT",
+      path: `${SETTINGS_PATH}/profile`,
+      access: "page",
+      group: "settings",
+      does: "Renames a profile (`to` its new name) or removes it (`to` null): its table moved or taken away in your own file, and every level whose `profile` names it, of every character and every chat whether open or not, moved to the new name or taken back to no profile. Every file is written, or none; refused in plain words for a name with a dot, a name another profile has, a profile that is not there, and a file that does not read. Answers the levels it moved or took back.",
+      body: profileChange,
+      reply: profileChanged,
+      handle: ({ body }) => changeProfile(deps, body)
     })
   ];
 }
-var SETTINGS_PATH = "/api/v1/settings", T9, layerLevel2, rphTakes, takes2, effect2, advice, setForView, settingView, installFact, settingsReply, settingsWrite, settingsValues;
+var SETTINGS_PATH = "/api/v1/settings", T9, layerLevel2, rphTakes, takes2, effect2, advice, setForView, settingView, installFact, settingsReply, settingsWrite, settingsWriteMany, profileNaming, profileNamingReply, profileChange, profileChanged, settingsValues;
 var init_settings_routes = __esm(() => {
   init_config_read();
   init_disk();
@@ -123964,10 +124293,10 @@ var init_settings_routes = __esm(() => {
   takes2 = shape.named("Takes", "What a level may set a setting to: one of RPH's shapes; a table of names, each to a value of `of` (with `whole`, such a value alone for every name); or a list of records, each holding every field.", shape.union(rphTakes, shape.object({ type: shape.literal("table"), of: rphTakes, whole: shape.optional(shape.literal(true)) }), shape.object({ type: shape.literal("records"), fields: shape.list(shape.object({ name: T9, takes: rphTakes, about: T9 }), { readonly: true }) })));
   effect2 = shape.named("Effect", "When a change to a setting is in force: at its next use, from the next turn, or from RPE's next start.", shape.oneOf("use", "turn", "start"));
   advice = shape.named("Advice", "A line the Settings page shows beside a setting's control while its value is below `below` or above `above`, saying what such a value does; the value is taken all the same.", shape.object({ below: shape.optional(shape.number()), above: shape.optional(shape.number()), says: T9 }));
-  setForView = shape.named("SetFor", "What a setting set for one connection or one agent at a time is set for here: a connection or an agent definition, the name or id its key writes, the name the page shows, and whether one is in force now by that name.", shape.object({ kind: shape.oneOf("connection", "definition"), key: T9, name: T9, known: shape.yesNo() }));
+  setForView = shape.named("SetFor", "What a setting set for one connection, one agent or one row of a profile at a time is set for here: a connection, an agent definition or a profile's row; the name or id its key writes (a profile's row: the profile and the selector, joined by a dot); the name the page shows; whether one is in force now by that name (a profile's row: its selector is `*` or a definition in force); and, for a key with more than one name, each name in turn (the profile, then the selector).", shape.object({ kind: shape.oneOf("connection", "definition", "profile"), key: T9, name: T9, known: shape.yesNo(), names: shape.optional(shape.list(T9)) }));
   settingView = shape.named("SettingView", "A setting as the Settings page shows it.", shape.object({
     key: shape.field(T9, "As a config file writes it; one set for a connection or an agent names it."),
-    pattern: shape.field(T9, "The key as declared, with `<connection>` or `<definition>` where it names one: the same for every connection's or agent's."),
+    pattern: shape.field(T9, "The key as declared, with `<connection>`, `<definition>`, `<profile>` or `<selector>` where it names one: the same for every connection's, agent's or profile's row."),
     name: shape.field(T9, "What the page calls it."),
     about: shape.field(T9, "One line on what it does."),
     section: shape.field(T9, "The section of the page it is shown in."),
@@ -124001,6 +124330,15 @@ var init_settings_routes = __esm(() => {
     facts: shape.list(installFact)
   }));
   settingsWrite = shape.named("SettingsWrite", "A key written at a level, a chat's or a character's naming the chat (a character's: any chat of that character; left out or null: no chat): its value, null to take the key away at that level, or `none: true` to set `~`.", shape.object({ level: layerLevel2, chat: shape.optional(shape.nullable(shape.text({ blank: false }))), key: shape.text({ blank: false }), value: shape.optional(shape.json()), none: shape.optional(shape.yesNo()) }));
+  settingsWriteMany = shape.named("SettingsWriteMany", "Many keys written at one level in one write of its config file, a chat's or a character's naming the chat (a character's: any chat of that character): each key with its value (null sets `~`), or `remove: true` to take the key away at that level. Each value is checked as one write is; all are written, or none.", shape.object({
+    level: layerLevel2,
+    chat: shape.optional(shape.nullable(shape.text({ blank: false }))),
+    writes: shape.list(shape.object({ key: shape.text({ blank: false }), value: shape.field(shape.nullable(shape.json()), "The value; null sets `~`. Passed over where `remove` is true."), remove: shape.optional(shape.literal(true)) }))
+  }));
+  profileNaming = shape.named("ProfileNaming", "A level whose config file names a profile as the one in force: its level, and where it is in words (every chat, a character's chats, a chat).", shape.object({ level: layerLevel2, where: T9 }));
+  profileNamingReply = shape.named("ProfileNamingReply", "Every level, of every character and every chat whether open or not, whose config file names the profile as the one in force.", shape.object({ profile: T9, levels: shape.list(profileNaming) }));
+  profileChange = shape.named("ProfileChange", "A profile renamed (`to`: its new name, which holds no dot and no other profile has) or removed (`to`: null).", shape.object({ profile: shape.text({ blank: false }), to: shape.nullable(shape.text({ blank: false })) }));
+  profileChanged = shape.named("ProfileChanged", "The profile renamed or removed, and every level whose `profile` named it: renamed, each now names the new name; removed, each is taken back to no profile.", shape.object({ profile: T9, to: shape.nullable(T9), levels: shape.list(profileNaming) }));
   settingsValues = shape.named("SettingsValues", "The values in force of the settings whose keys begin with what was asked, by key, and the install's facts: what a page reads of its own settings, without the rest of each setting.", shape.object({ values: shape.record(shape.json()), facts: shape.list(installFact) }));
 });
 
@@ -126552,7 +126890,7 @@ function itemView2(record, item, clock, spans, history = false) {
 function allSpans(record) {
   return new Map([...record.spans("chapter"), ...record.spans("scene")]);
 }
-function namesOf6(item) {
+function namesOf7(item) {
   const who = item.fields.who;
   if (typeof who === "string")
     return [who];
@@ -127771,7 +128109,7 @@ async function query2(args, call) {
         if (item.part !== "future" || item.closedBy !== null || clock === null || typeof due !== "number" || due > clock.now)
           continue;
       }
-      if (who !== null && !namesOf6(item).some((n) => nameKey3(n) === who))
+      if (who !== null && !namesOf7(item).some((n) => nameKey3(n) === who))
         continue;
       const [start, end] = placeOf6(record, item, spans);
       if (end < from || start > to)
@@ -127908,14 +128246,14 @@ function findItem(r, def, n, raw, value) {
       if (named !== undefined && named !== null)
         return byId();
       const missing = (def.needs ?? []).filter((f) => value[f] === undefined);
-      return missing.length > 0 ? { line: "needs", fields: { n, op: def.name, fields: missing } } : { item: `new:${n}`, fresh: true };
+      return missing.length > 0 ? { line: "needs", fields: { n, op: def.name, fields: missing } } : { item: `${STAND_IN}${n}`, fresh: true };
     }
     case "span": {
       const fresh = readArg2(r, n, def.name, "new", "flag", raw.new);
       if (isUnread3(fresh))
         return fresh;
       if (fresh === true)
-        return { item: `new:${n}`, fresh: true };
+        return { item: `${STAND_IN}${n}`, fresh: true };
       if (named !== undefined && named !== null)
         return byId();
       const current = r.record.current(def.part);
@@ -127975,6 +128313,11 @@ function provenanceFor(r, n, op, given, out, futureStanding) {
   for (const u of left)
     out.unread.push({ line: "unreadable_op", fields: { n, op, field: u.field, value: JSON.stringify(u.value), choices: textOf2(u.choices) } });
   return futureStanding !== undefined ? { ...prov, standing: futureStanding } : prov;
+}
+function heldAlready(r, part, value) {
+  if (r.turn === null)
+    return;
+  return r.record.of(part).find((item) => item.opened === r.turn && !item.id.startsWith(STAND_IN) && jsonEqual(item.rows[0]?.value, value));
 }
 function readOp3(r, n, raw) {
   const given = isRecord(raw) ? raw : null;
@@ -128037,6 +128380,11 @@ function readOp3(r, n, raw) {
       value.quest_refs = refs;
   }
   const before = r.record.items.get(found.item);
+  const held = found.fresh ? heldAlready(r, def.part, value) : undefined;
+  if (held !== undefined) {
+    out.read = { n, op, part: def.part, item: held.id, fresh: false, value, reports: [], stands: true };
+    return out;
+  }
   if (value.close === true && before !== undefined && before.closedBy !== null)
     reports.push({ line: "already_closed", fields: { n, op, id: found.item } });
   if (typeof value.due === "number" && r.clock !== null && value.due <= r.clock.now) {
@@ -128106,12 +128454,12 @@ async function recordOperations(args, call) {
     }
     return reply.line("nothing_recorded", {}).fail();
   }
-  const read = ops.flatMap((o) => o.read === undefined ? [] : [o.read]);
+  const read = ops.flatMap((o) => o.read === undefined || o.read.stands === true ? [] : [o.read]);
   const writer = { user: call.scope.user, chat: call.scope.chat, turn, by: call.agent.definition, agent: call.agent.id, job: call.agent.job ?? null };
   const overlay = call.deps.overlay;
   let recorded;
   try {
-    recorded = await writes.run((db) => {
+    recorded = read.length === 0 ? [] : await writes.run((db) => {
       for (const r of read) {
         if (r.op !== OVERLAY2)
           continue;
@@ -128165,6 +128513,13 @@ async function recordOperations(args, call) {
       continue;
     }
     const p = r;
+    if (p.stands === true) {
+      const held = after.items.get(p.item);
+      reply.report("stands_already", { n: p.n, op: p.op, id: p.item });
+      operations.push({ n: p.n, op: p.op, id: p.item, stands: true, now: held === undefined ? null : itemView2(after, held, reading.clock, spans) });
+      receipt.push({ n: p.n, op: p.op, id: p.item, stands: true });
+      continue;
+    }
     const row = written.get(p.n);
     const item = row?.item == null ? undefined : after.items.get(row.item);
     for (const report of p.reports)
@@ -128174,12 +128529,13 @@ async function recordOperations(args, call) {
   }
   return reply.data({ operations }).receipt({ operations: receipt });
 }
-var STORY_LANE = "story", THREAD_KINDS, PLAYER_KINDS, DROP2, PLACED, OPS2, OVERLAY2 = "overlay", STORY_OPERATIONS, BY_NAME, RECORD_ARGUMENTS, RECORD_PROPERTIES, PROVENANCE_KEYS, RECORD_ID, stampOn2 = (prov) => prov === undefined ? {} : { stamp: stampOf(prov) }, OverlayRefused, STORY_RECORD;
+var STORY_LANE = "story", THREAD_KINDS, PLAYER_KINDS, DROP2, PLACED, OPS2, OVERLAY2 = "overlay", STORY_OPERATIONS, BY_NAME, RECORD_ARGUMENTS, RECORD_PROPERTIES, PROVENANCE_KEYS, STAND_IN = "new:", RECORD_ID, stampOn2 = (prov) => prov === undefined ? {} : { stamp: stampOf(prov) }, OverlayRefused, STORY_RECORD;
 var init_write2 = __esm(() => {
   init_source();
   init_texts();
   init_ledger();
   init_json();
+  init_json_patch();
   init_store2();
   init_read();
   init_kit3();
@@ -128319,7 +128675,7 @@ function arcsOnStage(store, user, chat, turn, arcs, stage) {
   const u = store.user(user);
   const named = new Set(stage.map(nameKey3));
   if (u.chat(chat) === null)
-    return arcs.filter((a) => namesOf6(a).some((n) => named.has(nameKey3(n))));
+    return arcs.filter((a) => namesOf7(a).some((n) => named.has(nameKey3(n))));
   const characters = charactersOf(store.db, user, chatLine(u, chat));
   const record = CastRecord.read(store, user, castAt(u, chat, turn));
   const entities = (turn === null ? u.headState(chat) : u.stateAt(turn)).state.world.entities;
@@ -128330,7 +128686,7 @@ function arcsOnStage(store, user, chat, turn, arcs, stage) {
   };
   const principals = new Set(characters.filter((c) => castingInForce(record, c)?.as === "principal").map((c) => c.id));
   const stood = new Set(stage.flatMap((n) => characterOf(n)?.id ?? []));
-  return arcs.filter((a) => namesOf6(a).some((n) => {
+  return arcs.filter((a) => namesOf7(a).some((n) => {
     const c = characterOf(n);
     return c === undefined ? named.has(nameKey3(n)) : principals.has(c.id) && stood.has(c.id);
   }));
@@ -128355,7 +128711,7 @@ function storyBrief(point) {
   const view = (item) => laidOut(itemView2(record, item, clock, spans));
   const current = record.current("scene");
   const scene = current !== null && current.closedBy === null ? current : null;
-  const stage = point.stage ?? (scene === null ? [] : namesOf6(scene));
+  const stage = point.stage ?? (scene === null ? [] : namesOf7(scene));
   const threads = record.of("thread").filter((t) => t.fields.hot === true && t.closedBy === null);
   const arcs = arcsOnStage(point.store, point.user, point.chat, point.turn, record.of("arc"), stage);
   const futures = clock === null ? [] : record.of("future").filter((f) => f.closedBy === null && typeof f.fields.due === "number" && f.fields.due <= clock.now);
@@ -131889,7 +132245,7 @@ function firstFreePort(first, last, free = (port) => portFree("127.0.0.1", port)
 import { Database as Database8 } from "bun:sqlite";
 import { existsSync as existsSync6 } from "fs";
 import { copyFile, mkdir as mkdir4, mkdtemp as mkdtemp2, rm as rm6, writeFile } from "fs/promises";
-import { tmpdir as tmpdir2 } from "os";
+import { tmpdir } from "os";
 import { join as join11 } from "path";
 async function copyDatabase2(paths, to) {
   if (existsSync6(`${paths.database}-wal`) || existsSync6(`${paths.database}-shm`)) {
@@ -131913,14 +132269,14 @@ function freeLoopbackPort() {
 }
 function scratchEnv(env, port, user) {
   const own = Object.fromEntries(Object.entries(env).filter((e) => e[1] !== undefined && !e[0].startsWith("RPE_")));
-  return { ...own, RPE_PORT: String(port), RPE_LUMIVERSE_URL: "", RPE_LUMIVERSE_USER: user };
+  return { ...own, RPE_PORT: String(port), RPE_LUMIVERSE_URL: "", RPE_LUMIVERSE_USER: user, [CHECK_ENV]: "1" };
 }
 async function startsForReal(work, paths, config, appFile, version, withinMs, io) {
   const user = config.lumiverse.user;
   if (user === null)
     throw new Error("RPE's config names no Lumiverse user, so there is nothing to start on.");
   const scratch = join11(work, "data");
-  await mkdir4(join11(scratch, BACKUPS_FOLDER), { recursive: true });
+  await mkdir4(scratch, { recursive: true });
   await copyDatabase2(paths, join11(scratch, DATABASE_FILE));
   const port = freeLoopbackPort();
   await writeFile(join11(scratch, "config.json"), JSON.stringify({ v: 1, port, lumiverse: { url: null, user, database: null, connections: [], models: config.lumiverse.models } }));
@@ -131956,7 +132312,7 @@ async function startsForReal(work, paths, config, appFile, version, withinMs, io
   }
 }
 async function checkCommand(paths, config, into, within, io, options) {
-  const work = await mkdtemp2(join11(into ?? tmpdir2(), "rpe-check-"));
+  const work = await mkdtemp2(join11(into ?? tmpdir(), "rpe-check-"));
   try {
     if (options.appFile !== undefined) {
       io.out(await startsForReal(work, paths, config, options.appFile, options.version, within === undefined ? config.commandLine.startMs : within * 1000, io));
@@ -131971,7 +132327,7 @@ async function checkCommand(paths, config, into, within, io, options) {
         migrations.add(tables.area, tables.migrations);
     const db = openDatabase(copy, config.database.busyMs);
     try {
-      const done = migrate2(db, migrations, { user: config.lumiverse.user, version: options.version, backups: join11(work, BACKUPS_FOLDER), now: io.now });
+      const done = migrate2(db, migrations, { user: config.lumiverse.user, version: options.version, backups: null, now: io.now });
       guardSwitches(db);
       io.out(`RPE ${options.version} starts on the data folder ${paths.root}: its config reads, and its database takes this build's tables (${done.applied.length} migration(s), applied to a copy that is gone again).`);
     } finally {
@@ -131982,6 +132338,7 @@ async function checkCommand(paths, config, into, within, io, options) {
   }
   return 0;
 }
+var CHECK_ENV = "RPE_CHECK";
 var init_check2 = __esm(() => {
   init_json();
   init_config();
@@ -131994,7 +132351,7 @@ var init_check2 = __esm(() => {
 
 // src/app/build-statement.ts
 import { createHash as createHash7 } from "crypto";
-import { readdir as readdir4, readFile as readFile5 } from "fs/promises";
+import { readdir as readdir5, readFile as readFile5 } from "fs/promises";
 import { join as join12, relative } from "path";
 function statedNames(statement) {
   const named = statement === null ? [] : Object.keys(statement.files).map((path) => path.split("/")[0] ?? "");
@@ -132003,7 +132360,7 @@ function statedNames(statement) {
 async function coveredFiles(dir, names = COVERED) {
   const found = [];
   for (const name of names) {
-    const entries = await readdir4(join12(dir, name), { recursive: true, withFileTypes: true }).catch(() => null);
+    const entries = await readdir5(join12(dir, name), { recursive: true, withFileTypes: true }).catch(() => null);
     if (entries === null) {
       if (await Bun.file(join12(dir, name)).exists())
         found.push(name);
@@ -132214,7 +132571,7 @@ var init_app_copy = __esm(() => {
 });
 
 // src/app/up.ts
-import { mkdir as mkdir6, readdir as readdir5, readFile as readFile7, rm as rm8 } from "fs/promises";
+import { mkdir as mkdir6, readdir as readdir6, readFile as readFile7, rm as rm8 } from "fs/promises";
 import { dirname as dirname5, join as join14 } from "path";
 function localUrl(address, port) {
   const host = address === "0.0.0.0" ? "127.0.0.1" : address === "::" ? "[::1]" : address.includes(":") ? `[${address}]` : address;
@@ -132307,7 +132664,7 @@ async function rpeServiceOf(data, env, home) {
   const folder = unitFolder(env, home);
   let names;
   try {
-    names = await readdir5(folder);
+    names = await readdir6(folder);
   } catch {
     return null;
   }
@@ -139456,7 +139813,7 @@ var init_overlays = __esm(() => {
 });
 
 // src/lore/indexing.ts
-import { mkdir as mkdir8, stat as stat3 } from "fs/promises";
+import { mkdir as mkdir8, stat as stat4 } from "fs/promises";
 import { join as join18 } from "path";
 function listOf7(raw) {
   if (raw === null)
@@ -139939,7 +140296,7 @@ class LoreIndex {
       const path = join18(folder, LORE_INDEX_FILE);
       const worded = lines === undefined ? null : JSON.stringify([lines.header, lines.text]);
       const kept = this.#files.get(chat);
-      const now = kept === undefined ? null : await stat3(path).catch(() => null);
+      const now = kept === undefined ? null : await stat4(path).catch(() => null);
       const same = kept !== undefined && now !== null && kept.path === path && kept.lines === worded && kept.head === head && now.size === kept.size && now.mtimeMs === kept.written;
       if (!same || kept.entries.length !== entries.length || kept.entries.some((e, i) => e !== entries[i])) {
         const text = `${loreIndexText(lines, entries, head)}
@@ -139948,7 +140305,7 @@ class LoreIndex {
           await mkdir8(folder, { recursive: true });
           await writeWhole(path, text);
         }
-        const after = await stat3(path);
+        const after = await stat4(path);
         this.#files.set(chat, { path, entries, lines: worded, head, size: after.size, written: after.mtimeMs });
       }
       this.#kept.set(chat, { user: at.user, chat: at.chat });
@@ -141011,7 +141368,7 @@ var init_backing = __esm(() => {
 });
 
 // src/worlds/limits.ts
-var WORLD_LIMIT_DEFAULTS, GLOBAL3, WORLD_SETTING_DEFS, WORLD_SETTINGS;
+var WORLD_LIMIT_DEFAULTS, GLOBAL4, WORLD_SETTING_DEFS, WORLD_SETTINGS;
 var init_limits2 = __esm(() => {
   WORLD_LIMIT_DEFAULTS = Object.freeze({
     patchOps: 500,
@@ -141024,17 +141381,17 @@ var init_limits2 = __esm(() => {
     changesListed: 25,
     bodyBytes: 4 * 1024 * 1024
   });
-  GLOBAL3 = ["shipped", "global"];
+  GLOBAL4 = ["shipped", "global"];
   WORLD_SETTING_DEFS = {
-    patchOps: { key: "worlds.maxPatchOps", default: WORLD_LIMIT_DEFAULTS.patchOps, takes: { type: "whole", least: 1 }, levels: GLOBAL3, perConnection: false, name: "Operations in one world patch", about: "The most operations one patch of a world's draft may carry; a longer one is refused naming this setting.", effect: "use" },
-    patchBytes: { key: "worlds.maxPatchChars", default: WORLD_LIMIT_DEFAULTS.patchBytes, takes: { type: "whole", least: 1 }, levels: GLOBAL3, perConnection: false, name: "Size one world patch may bring in", about: "The most one patch of a world's draft may bring in, in characters of JSON: the values it adds or replaces and what it copies.", effect: "use" },
-    depth: { key: "worlds.maxDepth", default: WORLD_LIMIT_DEFAULTS.depth, takes: { type: "whole", least: 1 }, advice: [{ below: 4, says: "A world document nests at least four deep: below it every write to a world is refused." }], levels: GLOBAL3, perConnection: false, name: "Depth of a world document", about: "How deep a world document may nest; a write that would nest it deeper is refused.", effect: "use" },
-    noteChars: { key: "worlds.noteChars", default: WORLD_LIMIT_DEFAULTS.noteChars, takes: { type: "whole", least: 0 }, levels: GLOBAL3, perConnection: false, name: "Characters of a commit note", about: "The longest note a commit keeps in a world's history, cut to it.", effect: "use" },
-    revisionsHeld: { key: "worlds.revisionsHeld", default: WORLD_LIMIT_DEFAULTS.revisionsHeld, takes: { type: "whole", least: 1 }, levels: GLOBAL3, perConnection: false, name: "World revisions the editor holds in memory", about: "Revisions of worlds the editor keeps loaded across requests, the least recently used going first; a revision is several MB once read.", effect: "use" },
-    revisionsPage: { key: "worlds.revisionsPage", default: WORLD_LIMIT_DEFAULTS.revisionsPage, takes: { type: "whole", least: 1 }, levels: GLOBAL3, perConnection: false, name: "Revisions on a page of a world's history", about: "How many of a world's revisions one page of its history gives when you ask for no number; each one is read beside the one before it to say how much it changed, so a longer page takes longer.", effect: "use" },
-    revisionsPageMost: { key: "worlds.maxRevisionsPage", default: WORLD_LIMIT_DEFAULTS.revisionsPageMost, takes: { type: "whole", least: 1 }, levels: GLOBAL3, perConnection: false, name: "Most revisions on a page of a world's history", about: "The most revisions one page of a world's history may ask for.", effect: "use" },
-    changesListed: { key: "worlds.maxChangesListed", default: WORLD_LIMIT_DEFAULTS.changesListed, takes: { type: "whole", least: 0 }, levels: GLOBAL3, perConnection: false, name: "Things named for each part of a change", about: "The most things the list of what changed between two versions of a world names under each part (the people, the places, the rules\u2026); the rest are counted, not named. 0 names none.", effect: "use" },
-    bodyBytes: { key: "worlds.maxBodyBytes", default: WORLD_LIMIT_DEFAULTS.bodyBytes, takes: { type: "whole", least: 1 }, advice: [{ below: 1024, says: "Under 1 KiB almost every world file and draft written whole is refused." }], levels: GLOBAL3, perConnection: false, name: "Largest body a worlds route takes", about: "The most bytes a request of Build's worlds routes may carry (a world file imported, a draft written whole); a larger one is refused naming this setting.", effect: "start" }
+    patchOps: { key: "worlds.maxPatchOps", default: WORLD_LIMIT_DEFAULTS.patchOps, takes: { type: "whole", least: 1 }, levels: GLOBAL4, perConnection: false, name: "Operations in one world patch", about: "The most operations one patch of a world's draft may carry; a longer one is refused naming this setting.", effect: "use" },
+    patchBytes: { key: "worlds.maxPatchChars", default: WORLD_LIMIT_DEFAULTS.patchBytes, takes: { type: "whole", least: 1 }, levels: GLOBAL4, perConnection: false, name: "Size one world patch may bring in", about: "The most one patch of a world's draft may bring in, in characters of JSON: the values it adds or replaces and what it copies.", effect: "use" },
+    depth: { key: "worlds.maxDepth", default: WORLD_LIMIT_DEFAULTS.depth, takes: { type: "whole", least: 1 }, advice: [{ below: 4, says: "A world document nests at least four deep: below it every write to a world is refused." }], levels: GLOBAL4, perConnection: false, name: "Depth of a world document", about: "How deep a world document may nest; a write that would nest it deeper is refused.", effect: "use" },
+    noteChars: { key: "worlds.noteChars", default: WORLD_LIMIT_DEFAULTS.noteChars, takes: { type: "whole", least: 0 }, levels: GLOBAL4, perConnection: false, name: "Characters of a commit note", about: "The longest note a commit keeps in a world's history, cut to it.", effect: "use" },
+    revisionsHeld: { key: "worlds.revisionsHeld", default: WORLD_LIMIT_DEFAULTS.revisionsHeld, takes: { type: "whole", least: 1 }, levels: GLOBAL4, perConnection: false, name: "World revisions the editor holds in memory", about: "Revisions of worlds the editor keeps loaded across requests, the least recently used going first; a revision is several MB once read.", effect: "use" },
+    revisionsPage: { key: "worlds.revisionsPage", default: WORLD_LIMIT_DEFAULTS.revisionsPage, takes: { type: "whole", least: 1 }, levels: GLOBAL4, perConnection: false, name: "Revisions on a page of a world's history", about: "How many of a world's revisions one page of its history gives when you ask for no number; each one is read beside the one before it to say how much it changed, so a longer page takes longer.", effect: "use" },
+    revisionsPageMost: { key: "worlds.maxRevisionsPage", default: WORLD_LIMIT_DEFAULTS.revisionsPageMost, takes: { type: "whole", least: 1 }, levels: GLOBAL4, perConnection: false, name: "Most revisions on a page of a world's history", about: "The most revisions one page of a world's history may ask for.", effect: "use" },
+    changesListed: { key: "worlds.maxChangesListed", default: WORLD_LIMIT_DEFAULTS.changesListed, takes: { type: "whole", least: 0 }, levels: GLOBAL4, perConnection: false, name: "Things named for each part of a change", about: "The most things the list of what changed between two versions of a world names under each part (the people, the places, the rules\u2026); the rest are counted, not named. 0 names none.", effect: "use" },
+    bodyBytes: { key: "worlds.maxBodyBytes", default: WORLD_LIMIT_DEFAULTS.bodyBytes, takes: { type: "whole", least: 1 }, advice: [{ below: 1024, says: "Under 1 KiB almost every world file and draft written whole is refused." }], levels: GLOBAL4, perConnection: false, name: "Largest body a worlds route takes", about: "The most bytes a request of Build's worlds routes may carry (a world file imported, a draft written whole); a larger one is refused naming this setting.", effect: "start" }
   };
   WORLD_SETTINGS = Object.values(WORLD_SETTING_DEFS);
 });
@@ -141795,7 +142152,7 @@ var init_worlds2 = __esm(() => {
   init_table_updates();
   init_backing();
   init_limits2();
-  init_profiles();
+  init_profiles2();
   HEAD_SOURCES = { create: true, build: true, agent: true, import: true };
   PATCH_PROTECTED = ["id", "format", "engineVersion", "pins", "suppressed"];
   WORLD_PARTS = { calendar: true, realism: true, time: true, meta: true, tiers: true, ruleset: true, loreIndex: true, minds: true, lorePins: true, routineSettings: true, needs: true };
@@ -142342,7 +142699,7 @@ var init_lore4 = __esm(() => {
 });
 
 // src/migrate/rows.ts
-var ROWS3, ROW, NO_PLACE_YET;
+var ROWS3, ROW2, NO_PLACE_YET;
 var init_rows2 = __esm(() => {
   ROWS3 = [
     { id: "worlds", what: "Worlds: the index, every revision, the draft, the history notes", fate: "carried", found: "own" },
@@ -142393,7 +142750,7 @@ var init_rows2 = __esm(() => {
     { id: "second-copies", what: "Where the previous build keeps two copies of one thing: the copy that is not the authority, left in the file it is in", fate: "attached", found: "inside" },
     { id: "owner-rows", what: "Files you gave a row to: each kept as you said, with your line saying what it is", fate: "archived", found: "own" }
   ];
-  ROW = Object.fromEntries(ROWS3.map((r) => [r.id, r]));
+  ROW2 = Object.fromEntries(ROWS3.map((r) => [r.id, r]));
   NO_PLACE_YET = {
     "panel-requests": "the turn lane's tables, which a run is given by its caller (`MigrateOptions.runs`); without them it is kept in the backup only",
     "assistant-threads": "the pages lane",
@@ -142420,7 +142777,7 @@ function chatOf2(path) {
 function byRules(rules, path) {
   for (const [pattern, row, fate, note] of rules)
     if (pattern.test(path))
-      return { row, fate: fate ?? ROW[row].fate, ...note === undefined ? {} : { note } };
+      return { row, fate: fate ?? ROW2[row].fate, ...note === undefined ? {} : { note } };
   return null;
 }
 function classifyStorage(path, context) {
@@ -142692,7 +143049,7 @@ function insideEnds(report, end, tree) {
     const inside = r.inside;
     if (r.found !== "inside" || inside === null)
       continue;
-    const fate = ROW[r.row].fate;
+    const fate = ROW2[r.row].fate;
     const ends = { carried: 0, attached: 0, archived: 0 };
     const none = [];
     let stranded = 0;
@@ -143695,7 +144052,7 @@ var init_chat_settings2 = __esm(() => {
 });
 
 // src/migrate/connections.ts
-import { stat as stat4 } from "fs/promises";
+import { stat as stat5 } from "fs/promises";
 function parsed4(text) {
   if (text === null)
     return null;
@@ -143737,7 +144094,7 @@ function placeOf8(c) {
 }
 async function counted5(file) {
   const steady = async () => {
-    const now = await stat4(file.disk).catch(() => null);
+    const now = await stat5(file.disk).catch(() => null);
     return now !== null && now.size === file.bytes && now.mtimeMs === file.mtimeMs;
   };
   if (!await steady())
@@ -143980,11 +144337,11 @@ var init_connections2 = __esm(() => {
 });
 
 // src/migrate/pins.ts
-import { mkdir as mkdir10, readdir as readdir6 } from "fs/promises";
+import { mkdir as mkdir10, readdir as readdir7 } from "fs/promises";
 import { dirname as dirname8 } from "path";
 async function shippedAgents(dir) {
   try {
-    return new Set((await readdir6(dir)).flatMap((f) => f.endsWith(".md") ? [f.slice(0, -3)] : []));
+    return new Set((await readdir7(dir)).flatMap((f) => f.endsWith(".md") ? [f.slice(0, -3)] : []));
   } catch {
     return new Set;
   }
@@ -144132,7 +144489,7 @@ var init_people = __esm(() => {
 });
 
 // src/migrate/stand-in.ts
-import { lstat as lstat3, readdir as readdir7 } from "fs/promises";
+import { lstat as lstat3, readdir as readdir8 } from "fs/promises";
 import { resolve as resolve5, sep as sep3 } from "path";
 
 class StorageView {
@@ -144220,7 +144577,7 @@ class StorageView {
       const visit = async (dir, at) => {
         let names;
         try {
-          names = await readdir7(dir);
+          names = await readdir8(dir);
         } catch (error) {
           if (missing2(error))
             return;
@@ -151750,7 +152107,7 @@ var init_config2 = __esm(() => {
 
 // src/migrate/runtime-folders.ts
 import { existsSync as existsSync12 } from "fs";
-import { readdir as readdir8 } from "fs/promises";
+import { readdir as readdir9 } from "fs/promises";
 import { basename as basename4, dirname as dirname10, join as join25 } from "path";
 function runtimeFoldersOf(env, home) {
   const data = env.XDG_DATA_HOME;
@@ -151841,7 +152198,7 @@ function registeredNames(raw) {
 }
 async function names(dir) {
   try {
-    return await readdir8(dir);
+    return await readdir9(dir);
   } catch (error) {
     if (missing2(error))
       return [];
@@ -152074,7 +152431,7 @@ var init_today = __esm(() => {
 
 // src/migrate/rehearse.ts
 import { existsSync as existsSync14 } from "fs";
-import { statfs } from "fs/promises";
+import { statfs as statfs2 } from "fs/promises";
 import { dirname as dirname11, join as join27, resolve as resolve6 } from "path";
 function measured(value) {
   const text = JSON.stringify(value) ?? "null";
@@ -152180,7 +152537,7 @@ async function freeAt(target) {
   let at = resolve6(target);
   while (!existsSync14(at) && dirname11(at) !== at)
     at = dirname11(at);
-  const s = await statfs(at);
+  const s = await statfs2(at);
   return s.bavail * s.bsize;
 }
 function engineChats(db, chats, identifier) {
@@ -152400,7 +152757,7 @@ async function reportOf(today, options = {}) {
       const by = named.get(item.path);
       if (by !== undefined) {
         item.row = by.row;
-        item.fate = ROW[by.row].fate;
+        item.fate = ROW2[by.row].fate;
         item.note = by.why;
       } else if (/^(agents\/blobs\/[0-9a-f]{32}|harness\/blobs\/[0-9a-f]{2}\/[0-9a-f]{64})$/.test(item.path))
         item.note = "no record, area or file names it; the previous build's clean-up removes a text nothing names after a week, so it is kept whole here";
@@ -153824,7 +154181,7 @@ var init_query3 = __esm(() => {
 });
 
 // src/iface/time-press.ts
-function timelapsePass(values) {
+function spanOf(values) {
   const out = {};
   const said = values.target;
   const target = parseTarget(said);
@@ -153835,15 +154192,35 @@ function timelapsePass(values) {
   for (const field of ["minutes", "seconds", "rounds", "for", "until", "at"])
     if (values[field] !== undefined && out[field] === undefined)
       out[field] = values[field];
+  return out;
+}
+function stopsOf(values) {
   const stops = values.interrupts ?? values.overrides;
-  out.interrupts = isRecord(stops) ? stops : stops === undefined || stops === null ? {} : stops;
+  const out = { interrupts: isRecord(stops) ? stops : stops === undefined || stops === null ? {} : stops };
   const routine = values.routine ?? values.followRoutine;
   if (routine !== undefined && routine !== null)
     out.routine = routine;
   return out;
 }
+function timelapsePass(values) {
+  return { ...spanOf(values), ...stopsOf(values) };
+}
 function timelapseOperation(action, values) {
-  return action === TIMELAPSE_ACTION ? { op: "pass_time", ...timelapsePass(values), source: { from: "player" } } : null;
+  return action === TIMELAPSE_ACTION ? { op: "pass_time", ...spanOf(values), source: { from: "player" } } : null;
+}
+function withPress(o) {
+  const turn = o.call.scope.turn;
+  if (o.prov.source?.from !== "player" || turn === undefined || o.call.deps.presses === undefined)
+    return o;
+  const press = o.call.deps.presses(o.call.scope.user, turn).findLast((p) => p.action?.toLowerCase() === TIMELAPSE_ACTION);
+  if (press === undefined)
+    return o;
+  const own = stopsOf(press.values);
+  const args = { ...o.args };
+  for (const field of ["interrupts", "routine"])
+    if ((args[field] === undefined || args[field] === null) && own[field] !== undefined)
+      args[field] = own[field];
+  return { ...o, args };
 }
 function readTarget(o, said, at) {
   const target = parseTarget(said);
@@ -153885,11 +154262,16 @@ function readRoutine(o) {
 function firstStop(o, policy, span, at) {
   if (!INTERRUPT_CLASSES.some((c) => policy[c] === "stop"))
     return;
-  const listing = o.call.deps.due.due(o.reading.state, span, at, o.call.settings.dueItems);
-  return listing.items.find((item) => {
-    const cls = CLASS_OF_KIND[item.kind];
-    return cls !== undefined && policy[cls] === "stop" && item.at > span.from && item.at <= span.to;
-  });
+  for (let from = span.from;from < span.to; from += DEFAULT_HORIZON) {
+    const to = Math.min(span.to, from + DEFAULT_HORIZON);
+    const found = o.call.deps.due.due(o.reading.state, { from, to }, at, Number.POSITIVE_INFINITY).items.find((item) => {
+      const cls = CLASS_OF_KIND[item.kind];
+      return cls !== undefined && policy[cls] === "stop" && item.at > from && item.at <= to;
+    });
+    if (found !== undefined)
+      return found;
+  }
+  return;
 }
 function classOf3(item) {
   return CLASS_OF_KIND[item.kind];
@@ -154032,7 +154414,8 @@ var init_ops_time = __esm(() => {
     needs: [],
     takes: ["minutes", "seconds", "rounds", "for", "until", "at", ...PRESS_ARGS],
     example: { op: "pass_time", for: "two hours", at: "thornbury", source: { from: "prose", message: "m-0017" } },
-    run(o) {
+    run(sent) {
+      const o = withPress(sent);
       const w = o.draft.w;
       const now = w.state.clock;
       const at = findOptional(o, "at", "point");
@@ -160387,7 +160770,7 @@ function withoutSheet(d, state, doc, kinds, fields) {
 async function applyRules(d, ask) {
   const profile = profileOf(ask.rules);
   if (profile === null)
-    throw new RulesRefused("unknown", { rules: ask.rules, choices: PROFILE_IDS.map((id) => `${id} (${PROFILES[id].label})`).join(", ") });
+    throw new RulesRefused("unknown", { rules: ask.rules, choices: PROFILE_IDS.map((id) => `${id} (${PROFILES2[id].label})`).join(", ") });
   const g = await ground2(d);
   const kinds = Object.fromEntries(d.registry.kinds);
   const conflicts = planProfile(g.draft.draft, profile, kinds, {}).items.filter((i) => i.status === "conflict");
@@ -160505,7 +160888,7 @@ var RulesRefused, ON3 = 1, NAMED3 = 12, ROLE_WORDS2, token = (id) => id.replace(
 var init_rules4 = __esm(() => {
   init_d20();
   init_json();
-  init_profiles();
+  init_profiles2();
   init_authoring();
   init_scope();
   init_types();
@@ -163108,6 +163491,9 @@ var init_plan = __esm(() => {
 });
 
 // src/tree/layout.ts
+function keptAnswerFile(callId) {
+  return `${callId.replace(/[^A-Za-z0-9._-]/g, "_")}.md`;
+}
 function id8(id) {
   const kept = id.replace(/[^A-Za-z0-9]/g, "").toLowerCase().slice(0, 8);
   return kept === "" ? "0" : kept;
@@ -163131,7 +163517,7 @@ function areaOf4(rest) {
     return rest[2] === TURNS_FOLDER ? "turns" : "sessions";
   return "files";
 }
-var MOUNTS, CHATS_FOLDER = "chats", GLOBAL_CONFIG, CHAT_CONFIG = "RPE.yml", CHARACTER_CONFIG = "RPE.yml", FILE_KEYS, NO_CHAT = "~no-chat", NOTES_FOLDER = "persistent-workspace", NOTE_FOLDERS, WORKSPACE_FOLDER = "workspace", SHARED_WORKSPACE = "shared", AGENTS_WORKSPACE = "agents", WORKSPACE_FOLDERS, CAST_WORKSPACE = "cast", SESSIONS_FOLDER = "sessions", JOBS_FOLDER = "jobs", IMPORTED_FOLDER = "imported", TURNS_FOLDER = "turns", TURN_WRITABLE, SESSION_WRITABLE, TURN_TRANSCRIPTS = "transcripts", TURN_TRACE = "trace.jsonl", GENERATED_FILES, GLOBAL_FOLDERS, CHARACTER_FOLDERS, CHAT_FOLDERS, NAME_CHARS = 40;
+var MOUNTS, CHATS_FOLDER = "chats", GLOBAL_CONFIG, CHAT_CONFIG = "RPE.yml", CHARACTER_CONFIG = "RPE.yml", FILE_KEYS, NO_CHAT = "~no-chat", NOTES_FOLDER = "persistent-workspace", NOTE_FOLDERS, WORKSPACE_FOLDER = "workspace", SHARED_WORKSPACE = "shared", AGENTS_WORKSPACE = "agents", WORKSPACE_FOLDERS, CAST_WORKSPACE = "cast", SESSIONS_FOLDER = "sessions", JOBS_FOLDER = "jobs", IMPORTED_FOLDER = "imported", TURNS_FOLDER = "turns", TURN_WRITABLE, SESSION_WRITABLE, TURN_TRANSCRIPTS = "transcripts", TURN_TRACE = "trace.jsonl", KEPT_ANSWER_FOLDERS, CHARACTER_DEFINITION = "character", GENERATED_FILES, GLOBAL_FOLDERS, CHARACTER_FOLDERS, CHAT_FOLDERS, NAME_CHARS = 40;
 var init_layout2 = __esm(() => {
   init_config();
   MOUNTS = { shipped: "@shipped/", global: "@global/", character: "@character/" };
@@ -163141,6 +163527,7 @@ var init_layout2 = __esm(() => {
   WORKSPACE_FOLDERS = [SHARED_WORKSPACE, AGENTS_WORKSPACE];
   TURN_WRITABLE = ["queries", "scratch", "output", "cache"];
   SESSION_WRITABLE = ["scratch"];
+  KEPT_ANSWER_FOLDERS = ["cache/results/", "cache/answers/"];
   GENERATED_FILES = ["LORE-INDEX.md", "PROMPT-MAP.md"];
   GLOBAL_FOLDERS = { agents: ".agents", skills: ".skills", rules: ".rules", hooks: ".hooks", prompts: ".prompts", tools: ".tools" };
   CHARACTER_FOLDERS = { agents: "agents", rules: "rules", skills: "skills" };
@@ -163148,7 +163535,7 @@ var init_layout2 = __esm(() => {
 });
 
 // src/tree/shipped.ts
-import { chmod as chmod3, cp as cp2, mkdir as mkdir11, readdir as readdir9, readFile as readFile10, rename as rename3, rm as rm11, stat as stat5 } from "fs/promises";
+import { chmod as chmod3, cp as cp2, mkdir as mkdir11, readdir as readdir10, readFile as readFile10, rename as rename3, rm as rm11, stat as stat6 } from "fs/promises";
 import { dirname as dirname12, join as join29, relative as relative2, sep as sep4 } from "path";
 import { fileURLToPath as fileURLToPath5 } from "url";
 function shippedPath(from, path) {
@@ -163166,7 +163553,7 @@ async function entriesBelow(folder) {
   const folders = [];
   const copied = [];
   const walk = async (at) => {
-    for (const entry of await readdir9(join29(folder, at), { withFileTypes: true })) {
+    for (const entry of await readdir10(join29(folder, at), { withFileTypes: true })) {
       const path = at === "" ? entry.name : `${at}/${entry.name}`;
       if (entry.isDirectory()) {
         folders.push(path);
@@ -163180,7 +163567,7 @@ async function entriesBelow(folder) {
 }
 async function readOnly(folder) {
   await chmod3(folder, SHIPPED_FOLDER_MODE);
-  for (const entry of await readdir9(folder, { withFileTypes: true })) {
+  for (const entry of await readdir10(folder, { withFileTypes: true })) {
     const at = join29(folder, entry.name);
     if (entry.isDirectory())
       await readOnly(at);
@@ -163191,7 +163578,7 @@ async function readOnly(folder) {
 async function writable5(folder) {
   let entries;
   try {
-    entries = await readdir9(folder, { withFileTypes: true });
+    entries = await readdir10(folder, { withFileTypes: true });
   } catch {
     return;
   }
@@ -163201,13 +163588,13 @@ async function writable5(folder) {
       await writable5(join29(folder, entry.name));
 }
 async function exists(path) {
-  return await stat5(path).then(() => true, () => false);
+  return await stat6(path).then(() => true, () => false);
 }
 async function textsBelow(folder) {
   const out = new Map;
   let found;
   try {
-    found = await readdir9(folder, { recursive: true, withFileTypes: true });
+    found = await readdir10(folder, { recursive: true, withFileTypes: true });
   } catch {
     return out;
   }
@@ -163244,6 +163631,11 @@ async function layShippedChanges(files, scratch, sources) {
   const target = join29(files, SHIPPED_FOLDER);
   const [was, now] = await Promise.all([textsBelow(target), textsBelow(next)]);
   const changed = [...was].flatMap(([path, before]) => !now.has(path) ? [{ path, before, removed: true }] : now.get(path) !== before ? [{ path, before }] : []);
+  if (was.size > 0) {
+    for (const path of now.keys())
+      if (!was.has(path))
+        changed.push({ path, before: null });
+  }
   await mkdir11(files, { recursive: true });
   if (await exists(target))
     await rename3(target, old);
@@ -163268,7 +163660,7 @@ async function layDefaults(deps) {
     const at = deps.now();
     await deps.writes.run((db) => {
       for (const c of changes)
-        db.run("INSERT INTO tree_default (user, path, before, removed, at) VALUES (?, ?, ?, ?, ?)", [deps.user, c.path, c.before, c.removed === true ? 1 : 0, at]);
+        db.run("INSERT INTO tree_default (user, path, before, removed, added, at) VALUES (?, ?, ?, ?, ?, ?)", [deps.user, c.path, c.before ?? "", c.removed === true ? 1 : 0, c.before === null ? 1 : 0, at]);
     }, "keeping what an update changed of the shipped files");
   }
   return changes;
@@ -163284,7 +163676,7 @@ function defaultStanding(db, user) {
 }
 function defaultUpdateTexts(db, user, path) {
   const below = path.slice(MOUNTS.shipped.length);
-  return db.query("SELECT seq, at, removed, before FROM tree_default WHERE user = ? AND path = ? ORDER BY seq").all(user, below).map((r) => ({ seq: r.seq, at: r.at, removed: r.removed === 1, before: r.before }));
+  return db.query("SELECT seq, at, removed, added, before FROM tree_default WHERE user = ? AND path = ? ORDER BY seq").all(user, below).map((r) => ({ seq: r.seq, at: r.at, removed: r.removed === 1, before: r.added === 1 ? null : r.before }));
 }
 function updatesSince(updates, written, changed) {
   if (written !== undefined && changed <= written.at + WRITTEN_SLACK_MS)
@@ -163298,6 +163690,9 @@ async function recordWritten(writes, user, file, at) {
 }
 function settledOf(db, user) {
   return new Map(db.query("SELECT file, seq, at FROM tree_settled WHERE user = ?").all(user).map((r) => [r.file, { seen: r.seq, at: r.at }]));
+}
+function settledSinceLast(db, user) {
+  return db.query("SELECT file, at FROM tree_settled WHERE user = ?1 AND seq >= COALESCE((SELECT MAX(seq) FROM tree_default WHERE user = ?1), 0) ORDER BY at").all(user);
 }
 async function recordSettled(writes, user, file, at) {
   await writes.run((db) => {
@@ -163354,14 +163749,21 @@ function diffOf(a, b, cells) {
   }
   return [...a.slice(0, head).map((text) => ({ op: "same", text })), ...middle, ...a.slice(a.length - tail).map((text) => ({ op: "same", text }))];
 }
-var WRITTEN_SLACK_MS = 2000;
+var DEFAULT_ADDED_MIGRATION, WRITTEN_SLACK_MS = 2000;
 var init_defaults = __esm(() => {
   init_layout2();
   init_shipped7();
+  DEFAULT_ADDED_MIGRATION = {
+    version: 15,
+    name: "shipped files an update brought new",
+    sql: `
+ALTER TABLE tree_default ADD COLUMN added INTEGER NOT NULL DEFAULT 0;
+`
+  };
 });
 
 // src/tree/view.ts
-import { lstat as lstat4, readdir as readdir10 } from "fs/promises";
+import { lstat as lstat4, readdir as readdir11 } from "fs/promises";
 import { basename as basename5, dirname as dirname13, join as join31 } from "path";
 function treeLayers() {
   return [
@@ -163390,10 +163792,43 @@ function placesOf5(scope, turnFolder, agent) {
     if (agent.character === null)
       return { ...places, writable: [], reads: [] };
     const own = `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/${agent.character}/`;
-    return { ...places, writable: [own], own, reads: [own] };
+    const answers = (agent.calls ?? []).flatMap((call) => KEPT_ANSWER_FOLDERS.map((folder) => `${turn ?? session}${folder}${keptAnswerFile(call)}`));
+    return { ...places, writable: [own], own, reads: [own, ...answers] };
   }
   const own = `${WORKSPACE_FOLDER}/${AGENTS_WORKSPACE}/${agent.definition.replace(/[^A-Za-z0-9_-]/g, "-")}/`;
   return { ...places, writable: [...lasting, own, `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/`, ...working], own };
+}
+
+class CharacterCalls {
+  #runs = new Map;
+  heard(record) {
+    const { event, agent } = record;
+    if (event.kind === "tool_started") {
+      if (agent?.plays === undefined)
+        return;
+      const key = keyOf6(record.scope, agent);
+      let run = this.#runs.get(record.run);
+      if (run === undefined)
+        this.#runs.set(record.run, run = new Map);
+      let calls = run.get(key);
+      if (calls === undefined)
+        run.set(key, calls = new Set);
+      calls.add(event.callId);
+      return;
+    }
+    const ended = event.kind === "run_ended" ? record.run : event.kind === "job" && event.job.ended !== undefined ? event.job.id : null;
+    if (ended !== null)
+      this.#runs.delete(ended);
+  }
+  of(scope, agent) {
+    const key = keyOf6(scope, agent);
+    for (const run of this.#runs.values()) {
+      const calls = run.get(key);
+      if (calls !== undefined)
+        return [...calls];
+    }
+    return [];
+  }
 }
 function writableFor(places, writer) {
   return writer === "harness" ? [...places.writable, places.session] : places.writable;
@@ -163439,7 +163874,7 @@ function levelBase(loc, level) {
 function codeOf(error) {
   return typeof error === "object" && error !== null && "code" in error ? String(error.code) : undefined;
 }
-async function stat6(path) {
+async function stat7(path) {
   try {
     return await lstat4(path, { bigint: true });
   } catch (error) {
@@ -163461,7 +163896,7 @@ async function foldsCase(files) {
     return known;
   const name = basename5(files);
   const other = name.toUpperCase() === name ? name.toLowerCase() : name.toUpperCase();
-  const [own, again] = await Promise.all([stat6(files), other === name ? null : stat6(join31(dirname13(files), other))]);
+  const [own, again] = await Promise.all([stat7(files), other === name ? null : stat7(join31(dirname13(files), other))]);
   if (own === null)
     return false;
   const folds = again !== null && same2(own, again);
@@ -163472,11 +163907,11 @@ async function fileKey(files, disk) {
   return await foldsCase(files) ? fold2(disk) : disk;
 }
 async function nameOf11(parent, name, found) {
-  const names = await readdir10(parent);
+  const names = await readdir11(parent);
   if (names.includes(name))
     return name;
   for (const other of names) {
-    const entry = await stat6(join31(parent, other));
+    const entry = await stat7(join31(parent, other));
     if (entry !== null && same2(entry, found))
       return other;
   }
@@ -163486,7 +163921,7 @@ async function asOnDisk(levelDisk, level, rest) {
   const out = [];
   let parent = levelDisk;
   for (const [i, name] of rest.entries()) {
-    const found = await stat6(join31(parent, name));
+    const found = await stat7(join31(parent, name));
     if (found === null) {
       const top = i === 0 ? level === "chat" ? CHAT_TOP : level === "global" ? GLOBAL_TOP : [] : [];
       out.push(top.find((known) => fold2(known) === fold2(name)) ?? name, ...rest.slice(i + 1));
@@ -163504,7 +163939,7 @@ async function asOnDisk(levelDisk, level, rest) {
 }
 async function topRule(loc, level) {
   if (level === "global") {
-    const hidden = (await Promise.all([stat6(join31(loc.files, CHATS_FOLDER)), stat6(join31(loc.files, SHIPPED_FOLDER)), stat6(join31(loc.files, JOBS_FOLDER))])).filter((s) => s !== null);
+    const hidden = (await Promise.all([stat7(join31(loc.files, CHATS_FOLDER)), stat7(join31(loc.files, SHIPPED_FOLDER)), stat7(join31(loc.files, JOBS_FOLDER))])).filter((s) => s !== null);
     return (entry) => !hidden.some((h) => same2(h, entry));
   }
   if (level === "character") {
@@ -163512,7 +163947,7 @@ async function topRule(loc, level) {
     if (base === null)
       return () => false;
     const folder = join31(loc.files, ...base);
-    const shown = (await Promise.all(Object.values(CHARACTER_FOLDERS).map((name) => stat6(join31(folder, name))))).filter((s) => s !== null && s.isDirectory());
+    const shown = (await Promise.all(Object.values(CHARACTER_FOLDERS).map((name) => stat7(join31(folder, name))))).filter((s) => s !== null && s.isDirectory());
     return (entry) => !entry.isDirectory() || shown.some((s) => same2(s, entry));
   }
   return null;
@@ -163549,7 +163984,7 @@ async function locate2(loc, path) {
   const top = rest.length > 0 ? await topRule(loc, level) : null;
   const parts = [...base, ...rest];
   for (let i = 1;i <= parts.length; i++) {
-    const found = await stat6(join31(loc.files, ...parts.slice(0, i)));
+    const found = await stat7(join31(loc.files, ...parts.slice(0, i)));
     if (found === null) {
       is = "none";
       break;
@@ -163568,7 +164003,7 @@ async function locate2(loc, path) {
 async function entriesOf3(loc, level, rest, disk) {
   let found;
   try {
-    found = await readdir10(disk, { withFileTypes: true });
+    found = await readdir11(disk, { withFileTypes: true });
   } catch (error) {
     const code = codeOf(error);
     if (code === "ENOENT" || code === "ENOTDIR")
@@ -163581,7 +164016,7 @@ async function entriesOf3(loc, level, rest, disk) {
     return plain.map((d) => ({ name: d.name, folder: d.isDirectory() }));
   const kept = [];
   for (const d of plain) {
-    const entry = await stat6(join31(disk, d.name));
+    const entry = await stat7(join31(disk, d.name));
     if (entry !== null && !entry.isSymbolicLink() && top(entry))
       kept.push({ name: d.name, folder: d.isDirectory() });
   }
@@ -163594,7 +164029,7 @@ function refusalFor(at, writable) {
     return;
   return at.kind === "generated" ? "generated" : "yours";
 }
-var SAFE_ID, FOLDS, CHAT_TOP, GLOBAL_TOP;
+var SAFE_ID, keyOf6 = (scope, agent) => JSON.stringify([scope.user, scope.chat ?? null, scope.session, scope.turn ?? null, agent.id]), FOLDS, CHAT_TOP, GLOBAL_TOP;
 var init_view10 = __esm(() => {
   init_layout2();
   SAFE_ID = /^[A-Za-z0-9_-]+$/;
@@ -163904,7 +164339,7 @@ var init_settings12 = __esm(() => {
 // src/tree/ranged.ts
 import { createHash as createHash10 } from "crypto";
 import { createReadStream } from "fs";
-import { open as open6, stat as stat7 } from "fs/promises";
+import { open as open6, stat as stat8 } from "fs/promises";
 async function scan2(disk, from, count, options = {}) {
   const parts = [];
   const last = from + count - 1;
@@ -163931,7 +164366,7 @@ async function scan2(disk, from, count, options = {}) {
   return { text: Buffer.concat(parts).toString("utf8"), lines: !any ? 0 : lastByte === NEWLINE ? line - 1 : line };
 }
 async function readLines(disk, from, count) {
-  const bytes = (await stat7(disk)).size;
+  const bytes = (await stat8(disk)).size;
   const hash = createHash10("sha256");
   const read = await scan2(disk, from, count, { hash });
   const lines = read.lines ?? 0;
@@ -163950,7 +164385,7 @@ async function hashOf4(disk) {
   return hash.digest("hex");
 }
 async function readBytes2(disk, offset, length) {
-  const bytes = (await stat7(disk)).size;
+  const bytes = (await stat8(disk)).size;
   const handle = await open6(disk, "r");
   try {
     const buffer = Buffer.alloc(Math.max(0, Math.min(length, bytes - offset)));
@@ -163966,7 +164401,7 @@ var init_ranged = () => {};
 
 // src/tree/running.ts
 import { createHash as createHash11 } from "crypto";
-import { open as open7, stat as stat8 } from "fs/promises";
+import { open as open7, stat as stat9 } from "fs/promises";
 function linesOf5(state) {
   return state.breaks + (state.complete ? 0 : 1);
 }
@@ -163996,7 +164431,7 @@ class RunningFiles {
   async seed(disk) {
     const hash = createHash11("sha256");
     const read = await scan2(disk, 1, 0, { hash });
-    const info = await stat8(disk);
+    const info = await stat9(disk);
     const complete = info.size === 0 || await endsWithBreak(disk, info.size);
     const state = { hash, bytes: info.size, breaks: complete ? read.lines ?? 0 : (read.lines ?? 1) - 1, complete, mtimeMs: info.mtimeMs };
     this.keep(disk, state);
@@ -164011,7 +164446,7 @@ class RunningFiles {
       state.breaks++;
     if (data.length > 0)
       state.complete = data.at(-1) === 10;
-    const info = await stat8(disk);
+    const info = await stat9(disk);
     state.bytes = info.size;
     state.mtimeMs = info.mtimeMs;
     this.keep(disk, state);
@@ -164033,7 +164468,7 @@ var init_running2 = __esm(() => {
 });
 
 // src/tree/files.ts
-import { appendFile, mkdir as mkdir13, readFile as readFile11, rm as rm12, stat as stat9 } from "fs/promises";
+import { appendFile, mkdir as mkdir13, readFile as readFile11, rm as rm12, stat as stat10 } from "fs/promises";
 import { createHash as createHash12 } from "crypto";
 import { dirname as dirname14, join as join33 } from "path";
 function namesChat(scope) {
@@ -164094,10 +164529,16 @@ function below2(at, rest) {
   return at.is === "file" ? rest.at(-1) ?? "" : rest.slice(at.rest.length).join("/");
 }
 async function fileHit(level, rest, disk) {
-  return { path: viewPath(level, rest), type: "file", level, kind: kindOf3(level, rest), bytes: (await stat9(disk)).size };
+  try {
+    return { path: viewPath(level, rest), type: "file", level, kind: kindOf3(level, rest), bytes: (await stat10(disk)).size };
+  } catch (error) {
+    if (isMissing(error))
+      return null;
+    throw error;
+  }
 }
 async function sizeOfFile(disk) {
-  return await stat9(disk).then((s) => s.size, () => 0);
+  return await stat10(disk).then((s) => s.size, () => 0);
 }
 function occurrences2(text, old) {
   let n = 0;
@@ -164109,7 +164550,7 @@ async function apply3(at, op, running) {
   if (at.is === "folder")
     return { result: { status: "unapplied", path: at.path, reason: "folder" }, old: null, after: null };
   if (op.op === "append" && !followsTurn(at.level, at.rest)) {
-    const info = at.is === "file" ? await stat9(at.disk) : null;
+    const info = at.is === "file" ? await stat10(at.disk) : null;
     const was = info === null ? null : running.valid(at.disk, info) ?? await running.seed(at.disk);
     await mkdir13(dirname14(at.disk), { recursive: true });
     await appendFile(at.disk, op.text, "utf8");
@@ -164206,10 +164647,12 @@ function treeFiles(deps) {
     const turnFolder = namesChat(scope) && scope.turn !== undefined ? await deps.turnFolder(scope) : null;
     if (agent === undefined || !namesChat(scope))
       return placesOf5(scope, turnFolder);
-    if (agent.plays === undefined || deps.castCharacter === undefined)
+    if (deps.castCharacter === undefined)
       return placesOf5(scope, turnFolder, { definition: agent.definition });
+    if (agent.plays === undefined)
+      return placesOf5(scope, turnFolder, { definition: agent.definition, ...agent.definition === CHARACTER_DEFINITION ? { character: null } : {} });
     const character = await deps.castCharacter(scope, agent.plays);
-    return placesOf5(scope, turnFolder, { definition: agent.definition, character: character === null ? null : id8(character) });
+    return placesOf5(scope, turnFolder, { definition: agent.definition, character: character === null ? null : id8(character), calls: deps.characterCalls?.of(scope, agent) });
   }
   async function refusal(scope, path, reason, writer) {
     const run = runOf4(scope);
@@ -164245,13 +164688,21 @@ function treeFiles(deps) {
         return found(hits);
     }
     if (query.by === "list") {
-      if (at.is === "file" && at.disk !== null)
-        return found([await fileHit(at.level, at.rest, at.disk)]);
+      if (at.is === "file" && at.disk !== null) {
+        const hit = await fileHit(at.level, at.rest, at.disk);
+        return found(hit === null ? [] : [hit]);
+      }
       if (at.is === "folder" && at.disk !== null) {
         for await (const e of walk5(loc, at.level, at.rest, at.disk, query.depth ?? 1)) {
           if (hits.length >= room)
             break;
-          hits.push(e.folder ? { path: viewPath(at.level, e.rest), type: "folder", level: at.level, kind: kindOf3(at.level, e.rest) } : await fileHit(at.level, e.rest, e.disk));
+          if (e.folder) {
+            hits.push({ path: viewPath(at.level, e.rest), type: "folder", level: at.level, kind: kindOf3(at.level, e.rest) });
+            continue;
+          }
+          const hit = await fileHit(at.level, e.rest, e.disk);
+          if (hit !== null)
+            hits.push(hit);
         }
       }
       if (root) {
@@ -164269,8 +164720,11 @@ function treeFiles(deps) {
       for await (const f of filesAt(loc, within)) {
         if (hits.length >= room)
           break;
-        if (glob.match(below2(at, f.rest)))
-          hits.push(await fileHit(at.level, f.rest, f.disk));
+        if (!glob.match(below2(at, f.rest)))
+          continue;
+        const hit = await fileHit(at.level, f.rest, f.disk);
+        if (hit !== null)
+          hits.push(hit);
       }
       return found(hits);
     }
@@ -164291,12 +164745,20 @@ function treeFiles(deps) {
         }
         if (only !== undefined && !only.match(below2(at, f.rest)))
           continue;
-        const bytes = (await stat9(f.disk)).size;
-        if (bytes > grepBytes) {
-          large += 1;
-          continue;
+        let bytes;
+        let data;
+        try {
+          bytes = (await stat10(f.disk)).size;
+          if (bytes > grepBytes) {
+            large += 1;
+            continue;
+          }
+          data = await readFile11(f.disk);
+        } catch (error) {
+          if (isMissing(error))
+            continue;
+          throw error;
         }
-        const data = await readFile11(f.disk);
         if (data.includes(0))
           continue;
         const left = stopAt - performance.now();
@@ -164347,7 +164809,7 @@ function treeFiles(deps) {
         return { status: "missing", path: at.path };
       if (at.is === "folder")
         return { status: "missing", path: at.path, folder: true };
-      const info = await stat9(at.disk);
+      const info = await stat10(at.disk);
       if (range === undefined) {
         const data = await readFile11(at.disk);
         const part = cut(data.toString("utf8"), range);
@@ -164445,7 +164907,7 @@ var init_files2 = __esm(() => {
 });
 
 // src/tree/catalog.ts
-import { stat as stat10 } from "fs/promises";
+import { stat as stat11 } from "fs/promises";
 import { relative as relative3, sep as sep5 } from "path";
 function hooksNamed(text) {
   let parsed;
@@ -164614,7 +165076,7 @@ async function entryAt(ctx, level, rest, disk) {
   const kind = kindOf3(level, rest);
   const item = itemOf5(layer, rest, kind);
   const offIn = item === null ? [] : ctx.names.off.get(item) ?? [];
-  const info = await stat10(disk);
+  const info = await stat11(disk);
   const place = (to) => levelBase(ctx.loc, to) === null ? null : placeAt2(level, rest, to);
   const placeable = ["global", "character", "chat"].filter((to) => {
     const at = place(to);
@@ -164795,7 +165257,7 @@ CREATE TABLE file_version (
 });
 
 // src/tree/chats.ts
-import { mkdir as mkdir14, readdir as readdir11, rm as rm13 } from "fs/promises";
+import { mkdir as mkdir14, readdir as readdir12, rm as rm13 } from "fs/promises";
 import { join as join34 } from "path";
 async function layLevels(files, at) {
   const character = join34(files, CHATS_FOLDER, at.character);
@@ -164871,7 +165333,7 @@ class TreeChats {
     if (going.size === 0)
       await rm13(sessions, { recursive: true, force: true });
     else
-      for (const name of await readdir11(sessions).catch(() => []))
+      for (const name of await readdir12(sessions).catch(() => []))
         if (!going.has(name))
           await rm13(join34(sessions, name), { recursive: true, force: true });
   }
@@ -164922,6 +165384,7 @@ var init_chats2 = __esm(() => {
   init_app2();
   init_layout2();
   init_settings12();
+  init_defaults();
   init_versions();
   TREE_MIGRATIONS = [
     {
@@ -165126,7 +165589,8 @@ CREATE TABLE tree_settled (
   PRIMARY KEY (user, file)
 );
 `
-    }
+    },
+    DEFAULT_ADDED_MIGRATION
   ];
   TREE_TABLES = { area: "files", migrations: TREE_MIGRATIONS };
 });
@@ -165457,14 +165921,14 @@ var init_turn_record = __esm(() => {
 });
 
 // src/tree/retention.ts
-import { lstat as lstat5, readFile as readFile13, readdir as readdir12, rm as rm15 } from "fs/promises";
+import { lstat as lstat5, readFile as readFile13, readdir as readdir13, rm as rm15 } from "fs/promises";
 import { join as join38, relative as relative4, sep as sep6 } from "path";
 async function retentionOf2(loc) {
   return { turnFolders: (await treeSettingsOf(loc)).turnFolders };
 }
 async function folderNames(disk) {
   try {
-    return (await readdir12(disk, { withFileTypes: true })).filter((d) => d.isDirectory() && !d.isSymbolicLink()).map((d) => d.name);
+    return (await readdir13(disk, { withFileTypes: true })).filter((d) => d.isDirectory() && !d.isSymbolicLink()).map((d) => d.name);
   } catch {
     return [];
   }
@@ -165475,7 +165939,7 @@ async function measure4(disk) {
     return { files: 1, bytes: info.size };
   let files = 0;
   let bytes = 0;
-  for (const entry of await readdir12(disk)) {
+  for (const entry of await readdir13(disk)) {
     const below = await measure4(join38(disk, entry));
     files += below.files;
     bytes += below.bytes;
@@ -165487,7 +165951,7 @@ async function emptyFolders(disk) {
   const bare = async (dir) => {
     let entries;
     try {
-      entries = await readdir12(dir, { withFileTypes: true });
+      entries = await readdir13(dir, { withFileTypes: true });
     } catch {
       return false;
     }
@@ -165531,7 +165995,7 @@ async function planTurnPrune(loc, settings, spare = new Set, begun = new Map) {
   for (const folder of folders.slice(settings.turnFolders)) {
     if (spare.has(folder.name))
       continue;
-    const goes = (await readdir12(folder.disk)).filter((entry) => !KEPT_IN_OLD_TURNS.includes(entry));
+    const goes = (await readdir13(folder.disk)).filter((entry) => !KEPT_IN_OLD_TURNS.includes(entry));
     if (goes.length === 0)
       continue;
     let files = 0;
@@ -165668,7 +166132,7 @@ var init_rows3 = __esm(() => {
 
 // src/tree/prune.ts
 import { createHash as createHash14 } from "crypto";
-import { lstat as lstat6, readdir as readdir13, rm as rm16, rmdir as rmdir2 } from "fs/promises";
+import { lstat as lstat6, readdir as readdir14, rm as rm16, rmdir as rmdir2 } from "fs/promises";
 import { join as join39 } from "path";
 function chatFolder(deps, user, chat) {
   const folders = deps.chats.folders(user, chat);
@@ -165688,7 +166152,7 @@ function spared(sessions) {
 async function filesOf2(disk) {
   let names;
   try {
-    names = await readdir13(disk);
+    names = await readdir14(disk);
   } catch {
     return [];
   }
@@ -165706,7 +166170,7 @@ async function filesOf2(disk) {
   return out;
 }
 async function removeIfEmpty(dir) {
-  const entries = await readdir13(dir, { withFileTypes: true }).catch(() => null);
+  const entries = await readdir14(dir, { withFileTypes: true }).catch(() => null);
   if (entries === null)
     return;
   for (const e of entries)
@@ -165720,7 +166184,7 @@ async function plannedEmpty(deps, root, skip) {
   const outside = (dir) => !skip.some((s) => dir === s || dir.startsWith(`${s}/`));
   return (await emptyFolders(root)).filter(outside).map((dir) => ({ kind: "empty-folder", path: below3(deps.files, dir), files: 0, bytes: 0, disks: [], run: () => removeIfEmpty(dir) }));
 }
-async function planChat(deps, user, chat, what, taken = []) {
+async function planChat(deps, user, chat, what, tally, taken = []) {
   const { loc, disk } = chatFolder(deps, user, chat);
   const sessions = join39(disk, SESSIONS_FOLDER);
   switch (what) {
@@ -165746,6 +166210,7 @@ async function planChat(deps, user, chat, what, taken = []) {
       const on = new Set(await folderNames(sessions));
       const closed = listed.filter((s) => s.state === "closed" && s.kind !== "agent" && !skip.has(s.id) && on.has(s.id)).sort((a, b) => (b.closedAt ?? b.opened) - (a.closedAt ?? a.opened));
       const out = [];
+      tally.sessionsKept = (tally.sessionsKept ?? 0) + Math.min(kept, closed.length);
       for (const s of closed.slice(kept)) {
         const one = await measure4(join39(sessions, s.id));
         out.push({ kind: "session", path: below3(deps.files, join39(sessions, s.id)), files: one.files, bytes: one.bytes, disks: [join39(sessions, s.id)] });
@@ -165852,7 +166317,7 @@ async function planJobsEmpty(deps, user, taken) {
 function everyChat(deps, user) {
   return deps.chats.placed(user).filter((c) => c.deleted == null && !deps.turning(user, c.chat)).map((c) => c.chat);
 }
-async function planEvery(deps, user, kinds, jobs) {
+async function planEvery(deps, user, kinds, jobs, tally) {
   const planned = [];
   const chats = [];
   for (const chat of everyChat(deps, user)) {
@@ -165860,7 +166325,7 @@ async function planEvery(deps, user, kinds, jobs) {
     for (const what of kinds) {
       const taken = planned.flatMap((p) => p.disks);
       const inside = (disk) => taken.some((t) => disk === t || disk.startsWith(`${t}/`));
-      for (const p of await planChat(deps, user, chat, what, taken))
+      for (const p of await planChat(deps, user, chat, what, tally, taken))
         if (p.disks.length === 0 || !p.disks.every(inside))
           planned.push(p);
     }
@@ -165877,6 +166342,7 @@ async function planPrune(deps, user, ask) {
   let planned = [];
   let chats = [];
   let backup = null;
+  const tally = { sessionsKept: null };
   if (ask.what === "backup") {
     const name = ask.name;
     const found = (await listBackups(deps.backups)).find((b) => b.name === name);
@@ -165886,14 +166352,14 @@ async function planPrune(deps, user, ask) {
   } else if (ask.what === "job-sessions") {
     planned = await planJobSessions(deps, user);
   } else if (ask.what === "tidy") {
-    ({ planned, chats } = await planEvery(deps, user, TIDIED, "all"));
+    ({ planned, chats } = await planEvery(deps, user, TIDIED, "all", tally));
   } else if (BY_SETTING.includes(ask.what) && (ask.chat === undefined || ask.chat === null)) {
-    ({ planned, chats } = await planEvery(deps, user, [ask.what], ask.what === "empty-folders" ? "empty" : "none"));
+    ({ planned, chats } = await planEvery(deps, user, [ask.what], ask.what === "empty-folders" ? "empty" : "none", tally));
   } else {
     const chat = chatNamed(ask);
     if (deps.turning(user, chat))
       throw new RouteError(409, "A turn of this chat is going on: prune once it is over.");
-    planned = await planChat(deps, user, chat, ask.what);
+    planned = await planChat(deps, user, chat, ask.what, tally);
     chats = [chat];
   }
   const items = backup === null ? planned.map(({ kind, path, files, bytes }) => ({ kind, path, files, bytes })) : [{ kind: "backup", path: backup.name, files: 1, bytes: backup.bytes }];
@@ -165904,6 +166370,7 @@ async function planPrune(deps, user, ask) {
     bytes: items.reduce((n, i) => n + i.bytes, 0),
     plan,
     chats,
+    sessionsKept: tally.sessionsKept,
     take: async (by = "you") => {
       if (backup !== null)
         await rm16(join39(deps.backups, backup.name), { force: true });
@@ -166008,7 +166475,7 @@ var init_tidy = __esm(() => {
 });
 
 // src/tree/own-files.ts
-import { cp as cp3, mkdir as mkdir17, readdir as readdir14, readFile as readFile14, rename as rename4, rm as rm17 } from "fs/promises";
+import { cp as cp3, mkdir as mkdir17, readdir as readdir15, readFile as readFile14, rename as rename4, rm as rm17 } from "fs/promises";
 import { lstatSync as lstatSync2 } from "fs";
 import { dirname as dirname17, join as join40, sep as sep7 } from "path";
 
@@ -166173,7 +166640,7 @@ class OwnFiles {
   }
   async removeFolder(user, at, contents, dropVersions) {
     this.#yours(at);
-    const held = await readdir14(at.disk, { recursive: true, withFileTypes: true });
+    const held = await readdir15(at.disk, { recursive: true, withFileTypes: true });
     if (held.length > 0 && !contents) {
       const folders = held.filter((e) => e.isDirectory()).length;
       const files = held.length - folders;
@@ -166204,7 +166671,7 @@ class OwnFiles {
       else
         await rename4(source.disk, target.disk);
     }));
-    const written = source.is === "file" ? [target.disk] : (await readdir14(target.disk, { recursive: true, withFileTypes: true })).filter((e) => e.isFile()).map((e) => join40(e.parentPath, e.name));
+    const written = source.is === "file" ? [target.disk] : (await readdir15(target.disk, { recursive: true, withFileTypes: true })).filter((e) => e.isFile()).map((e) => join40(e.parentPath, e.name));
     for (const disk of written)
       await recordWritten(this.#d.writes, user, writtenKey(this.#d.files, disk), this.#d.now());
     const layer = treeLayers().find((l) => l.level === target.level);
@@ -166278,7 +166745,7 @@ var init_route_kit = __esm(() => {
 });
 
 // src/tree/shapes.ts
-var T15, N7, field6, opt4, nullable5, fileKind, chatQuery, fileProblem, treeFileRow, listedRow, treeListedReply, treeListingReply, treeFileReply, diffRow, treeDiffReply, fileWriteBody, fileSwitchBody, filePinBody, pinsReply, fileWrittenReply, fileRemovedReply, versionRow, fileVersionsReply, versionedFilesReply, ruleBase, ruleView, ruleSwitchBody, ruleSwitchedReply, guidanceKind, folderBody, folderMadeReply, fileMoveBody, fileMovedReply, applyBody, applyReply, ownLevel, mergeConflict, mergedText, fileUpdate, fileUpdatesQuery, fileUpdatesReply, updateHow, updateDid, fileUpdateApplyBody, fileUpdateAppliedReply, suggestionState, suggestionFields, suggestionRow, suggestionShown, suggestionsReply, suggestionAcceptBody, suggestionAcceptedReply, suggestionDismissedReply, chatStorageRow, storageReply, noteRow, notesReply, prunedShown, pruneBody, pruneReply, keptFor2, pruneWhat, pruneItemKind, storageKindRow, tidyRun, storageKindsReply, pruneItem, storagePruneBody, storagePruneReply, stackPartRow, stackHandedRow, stackReply, partPreviewBody, partProblem, partPreview, partPreviewReply;
+var T15, N7, field6, opt4, nullable5, fileKind, chatQuery, fileProblem, treeFileRow, listedRow, treeListedReply, treeListingReply, treeFileReply, diffRow, treeDiffReply, fileWriteBody, fileSwitchBody, filePinBody, pinsReply, fileWrittenReply, fileRemovedReply, versionRow, fileVersionsReply, versionedFilesReply, ruleBase, ruleView, ruleSwitchBody, ruleSwitchedReply, guidanceKind, folderBody, folderMadeReply, fileMoveBody, fileMovedReply, applyBody, applyReply, ownLevel, mergeConflict, mergedText, fileUpdate, fileUpdatesQuery, settledFile, fileUpdatesReply, updateHow, updateDid, fileUpdateApplyBody, fileUpdateAppliedReply, suggestionState, suggestionFields, suggestionRow, suggestionShown, suggestionsReply, suggestionAcceptBody, suggestionAcceptedReply, suggestionDismissedReply, chatStorageRow, storageReply, noteRow, notesReply, prunedShown, pruneBody, pruneReply, keptFor2, pruneWhat, pruneItemKind, storageKindRow, tidyRun, storageKindsReply, pruneItem, storagePruneBody, storagePruneReply, stackPartRow, stackHandedRow, stackReply, partPreviewBody, partProblem, partPreview, partPreviewReply;
 var init_shapes4 = __esm(() => {
   init_app2();
   T15 = shape.text();
@@ -166423,6 +166890,7 @@ var init_shapes4 = __esm(() => {
     since: field6(N7, "When the update came that first changed the shipped file from the text this copy was made from."),
     updates: field6(N7, "How many updates changed the shipped file since that text."),
     gone: field6(shape.yesNo(), "An update took the shipped file away: there is nothing to merge, and taking the shipped file is taking this one away too."),
+    arrived: field6(shape.yesNo(), "An update brought the shipped file new under the name of this file, made before it came: there is no shipped text it was made from and nothing to merge; compare the two, take the shipped file, or keep this one."),
     untouched: field6(shape.yesNo(), "The copy is byte for byte the shipped file as it was before the update of `since`: nothing in it is the user's."),
     base: field6(shape.yesNo(), "Whether the copy is enough of a shipped text to have been made from it (the setting `files.updateAlike`); where it is not, no merge is offered."),
     added: field6(N7, "Lines the updates added to the shipped file since the text this copy was made from."),
@@ -166441,7 +166909,20 @@ var init_shapes4 = __esm(() => {
     path: opt4(T15, "One file alone, by its path in the chat's view: answered with what the updates changed line by line and what a merge would come to."),
     level: opt4(ownLevel, "With `path`: the level the user's own file of that name is at, where the path names another level's file of the name (the shipped one's).")
   };
-  fileUpdatesReply = shape.named("FileUpdatesReply", "The user's own files that stand behind the shipped files of their names, those he settled among them, and how many wait.", shape.object({ waiting: field6(N7, "How many of them wait: are not settled."), files: shape.list(fileUpdate) }));
+  settledFile = shape.named("SettledFile", "A file of the user's whose update he settled since the last update (took it into his file, kept his as it is, or wrote it as he settled it), as RPE keeps it: where it is, and when. One that is gone since is not listed.", shape.object({
+    path: field6(T15, "Its path in the view of the chat that holds it, as the file routes take it."),
+    level: ownLevel,
+    chat: field6(nullable5(T15), "A chat whose view names the file by `path`; null for a file of every chat."),
+    chats: field6(shape.list(T15), "Every chat whose view holds the file: none for a file of every chat."),
+    character: field6(nullable5(T15), "The folder of the character (or group) its level is or sits in; null for a file of every chat."),
+    folder: field6(nullable5(T15), "For a chat's own file, the chat's folder; null otherwise."),
+    at: field6(N7, "When he settled it, epoch milliseconds.")
+  }));
+  fileUpdatesReply = shape.named("FileUpdatesReply", "The user's own files that stand behind the shipped files of their names, those he settled among them, how many wait, and what he settled since the last update.", shape.object({
+    waiting: field6(N7, "How many of them wait: are not settled."),
+    files: shape.list(fileUpdate),
+    done: field6(shape.list(settledFile), "Every file whose update he settled since the last update that changed a shipped file, oldest first, whether or not it still stands behind; none where one file alone was asked for.")
+  }));
   updateHow = shape.named("FileUpdateHow", "What is done with an update that waits for a file of the user's: `merge` brings its changes into his file, `shipped` takes his file away so the shipped one is taken, `keep` leaves his as it is, `text` writes a text he settled by hand.", shape.oneOf("merge", "shipped", "keep", "text"));
   updateDid = shape.oneOf("merged", "shipped", "kept", "written", "none");
   fileUpdateApplyBody = shape.named("FileUpdateApplyAsk", "One of the user's own files that stands behind the shipped file of its name, and what to do with the update that waits for it.", shape.object({
@@ -166531,7 +167012,14 @@ var init_shapes4 = __esm(() => {
   }));
   pruneItem = shape.named("PruneItem", "One place a prune takes from: a turn folder's snapshots, a closed session, a deleted chat's folder, a chat's decided suggestions, old note versions, a deleted chat's rows or a living chat's derived rows, a workspace file, a job of no chat's session, an empty folder, or a backup; its path below the tree's folder (a backup's, its name), and the files (or rows) and bytes that go.", shape.object({ kind: pruneItemKind, path: T15, files: N7, bytes: N7 }));
   storagePruneBody = shape.named("StoragePruneAsk", "What to prune (`what`), of the chat named (a prune by a setting with no chat is of every chat with no turn going on; a backup's by its name). Without `plan` it only says what would go; with the `plan` that answer gave, it takes exactly that, or nothing if what there is to prune has changed since.", shape.object({ what: pruneWhat, chat: opt4(nullable5(T15)), name: opt4(nullable5(T15)), plan: opt4(T15) }));
-  storagePruneReply = shape.named("StoragePruneReply", "What a prune would take (its places, files and bytes, and the `plan` that stands for exactly that), or, when asked with the plan, took.", shape.object({ plan: T15, removed: field6(shape.yesNo(), "False: this is what would go. True: this went."), files: N7, bytes: N7, items: shape.list(pruneItem) }));
+  storagePruneReply = shape.named("StoragePruneReply", "What a prune would take (its places, files and bytes, and the `plan` that stands for exactly that), or, when asked with the plan, took; and how many closed sessions Closed sessions kept keeps where the plan goes by it.", shape.object({
+    plan: T15,
+    removed: field6(shape.yesNo(), "False: this is what would go. True: this went."),
+    files: N7,
+    bytes: N7,
+    items: shape.list(pruneItem),
+    sessionsKept: field6(nullable5(N7), "Where the plan goes by `retention.closedSessions` (of a chat whose setting keeps a number): how many closed sessions that setting keeps, which stay; those spared whatever it says (open, at work, the newest scene's, a sub-agent's) are not counted. Null where the plan goes by no such setting.")
+  }));
   stackPartRow = shape.named("StackPartRow", "One part of an agent's stack: its kind, which part, the file it came from, its level, whether it sits in the opening block or comes with the briefing, its text, and the situations that hand it to the briefing; a part left out is listed with why.", shape.object({
     kind: field6(shape.oneOf("definition", "instruction", "rule", "contract", "guide", "description", "skills", "given"), "What the part is."),
     part: field6(T15, "Its name as `stack.off` lists name it; for `given`, the item as `opening:` writes it."),
@@ -167245,7 +167733,7 @@ function unquoted(text) {
   const q = text[0];
   return text.length >= 2 && (q === '"' || q === "'") && text.endsWith(q) ? text.slice(1, -1) : text;
 }
-function keyOf6(text) {
+function keyOf7(text) {
   const quote = text[0];
   if (quote === '"' || quote === "'") {
     const close = text.indexOf(quote, 1);
@@ -167279,7 +167767,7 @@ function parseBlock(lines) {
       pending = [];
       continue;
     }
-    const named = at < indent || isItem(text) ? null : keyOf6(text);
+    const named = at < indent || isItem(text) ? null : keyOf7(text);
     if (named === null || named.key === "")
       return null;
     open = { key: named.key, lead: pending, line, rest: [], inline: named.value };
@@ -167578,11 +168066,34 @@ function standingOf(ask) {
   const last = ask.history.at(-1);
   if (last === undefined)
     return null;
-  const texts = [...ask.history.map((u) => ({ text: u.before, until: u.at })), ...ask.now === null ? [] : [{ text: ask.now, until: null }]];
+  const brought = ask.history.findLastIndex((u) => u.before === null);
+  if (brought >= 0) {
+    const arrival = ask.history[brought];
+    if (arrival === undefined || !updatesSince(ask.history, ask.written, ask.changed).includes(arrival))
+      return standingOf({ ...ask, history: ask.history.slice(brought + 1) });
+    if (ask.now === null || plainText2(ask.mine) === plainText2(ask.now))
+      return null;
+    return { base: "", since: arrival.at, at: last.at, updates: ask.history.length - brought, theirs: ask.now, untouched: false, known: false, changes: diffOf(linesOf4(plainText2(ask.mine)), linesOf4(plainText2(ask.now)), ask.cells), merged: null, arrived: true };
+  }
+  const texts = [...ask.history.map((u) => ({ text: u.before ?? "", until: u.at })), ...ask.now === null ? [] : [{ text: ask.now, until: null }]];
   const pointed = Math.min(ask.history.length - updatesSince(ask.history, ask.written, ask.changed).length, texts.length - 1);
-  const at = nearestText(ask.mine, texts.map((t) => t.text), pointed, ask.cells);
-  const made = texts[at];
-  if (made === undefined || made.until === null)
+  let at = nearestText(ask.mine, texts.map((t) => t.text), pointed, ask.cells);
+  let made = texts[at];
+  if (made === undefined)
+    return null;
+  if (made.until === null) {
+    const wrote = texts[pointed];
+    if (wrote === undefined || wrote.until === null || ask.now === null)
+      return null;
+    const his = new Set(linesOf4(plainText2(ask.mine)));
+    const lacks = diffOf(linesOf4(plainText2(wrote.text)), linesOf4(plainText2(ask.now)), ask.cells).some((line) => line.op === "added" && line.text.trim() !== "" && !his.has(line.text));
+    if (!lacks)
+      return null;
+    at = pointed;
+    made = wrote;
+  }
+  const since = made.until;
+  if (since === null)
     return null;
   if (ask.now !== null && plainText2(made.text) === plainText2(ask.now))
     return null;
@@ -167590,14 +168101,15 @@ function standingOf(ask) {
   const known = untouched || alikeness(made.text, ask.mine, ask.cells) >= ask.alike;
   return {
     base: made.text,
-    since: made.until,
+    since,
     at: last.at,
     updates: ask.history.length - at,
     theirs: ask.now,
     untouched,
     known,
     changes: diffOf(linesOf4(plainText2(made.text)), ask.now === null ? [] : linesOf4(plainText2(ask.now)), ask.cells),
-    merged: ask.now === null || !known ? null : merge4(made.text, ask.mine, ask.now, { cells: ask.cells, ...ask.marks === undefined ? {} : { marks: ask.marks } })
+    merged: ask.now === null || !known ? null : merge4(made.text, ask.mine, ask.now, { cells: ask.cells, ...ask.marks === undefined ? {} : { marks: ask.marks } }),
+    arrived: false
   };
 }
 var UPDATE_HOWS;
@@ -167608,7 +168120,7 @@ var init_updates = __esm(() => {
 });
 
 // src/tree/service.ts
-import { readFile as readFile15, stat as stat11 } from "fs/promises";
+import { readFile as readFile15, stat as stat12 } from "fs/promises";
 import { join as join42 } from "path";
 async function readFound(loc, at, ask) {
   if (at.is !== "file")
@@ -167644,7 +168156,7 @@ async function viewNameOf(loc, key) {
       continue;
     const found = await locate2(loc, viewPath(level, names.slice(base.length)));
     if (found.ok && found.at.disk === join42(loc.files, ...names))
-      return { path: found.at.path, gone: found.at.is !== "file" };
+      return { path: found.at.path, level, gone: found.at.is !== "file" };
   }
   return null;
 }
@@ -167732,7 +168244,7 @@ function yourFiles(kit) {
     const { layered, cells, alike } = await judged();
     if (!item.includes("/") && layered.has(item))
       return null;
-    const mine = await Promise.all([readFile15(at.disk), stat11(at.disk)]).catch((error) => {
+    const mine = await Promise.all([readFile15(at.disk), stat12(at.disk)]).catch((error) => {
       if (isMissing(error))
         return null;
       throw error;
@@ -167802,6 +168314,7 @@ function yourFiles(kit) {
       since: b.standing.since,
       updates: b.standing.updates,
       gone: theirs === null,
+      arrived: b.standing.arrived,
       untouched: b.standing.untouched,
       base: b.standing.known,
       added: changes.filter((line) => line.op === "added").length,
@@ -167810,6 +168323,27 @@ function yourFiles(kit) {
       settled: b.settled,
       ...detail ? { lines: changes, merged: merged === null ? null : { text: merged.text, conflicts: merged.conflicts } } : {}
     };
+  };
+  const settledSince = async (user, chat) => {
+    const rows = settledSinceLast(deps.db, user);
+    if (rows.length === 0)
+      return [];
+    const placed = deps.chats.placed(user).filter((c) => c.deleted === null);
+    const views = [{ loc: { files: deps.files, character: null, chat: null }, chat: null, chats: [] }, ...(chat === null ? placed : placed.filter((c) => c.chat === chat)).map((c) => ({ loc: { files: deps.files, character: c.character, chat: c.folder }, chat: c.chat, chats: [c.chat] }))];
+    const out = [];
+    for (const row of rows) {
+      for (const view of views) {
+        const named = await viewNameOf(view.loc, row.file);
+        if (named === null)
+          continue;
+        if (!named.gone) {
+          const chats = named.level === "global" ? [] : named.level === "chat" ? view.chats : placed.filter((c) => c.character === view.loc.character).map((c) => c.chat);
+          out.push({ path: named.path, level: named.level, chat: named.level === "global" ? null : view.chat, chats, character: named.level === "global" ? null : view.loc.character, folder: named.level === "chat" ? view.loc.chat : null, at: row.at });
+        }
+        break;
+      }
+    }
+    return out;
   };
   return {
     shown,
@@ -167865,9 +168399,9 @@ function yourFiles(kit) {
       if (entry.shipped === null || shipped === null)
         return diff;
       const standing = defaultStanding(deps.db, user);
-      const since = new Set(updatesSince(standing.updates.get(entry.shipped) ?? [], standing.written.get(writtenKey(deps.files, at.disk)), (await stat11(at.disk)).mtimeMs).map((u) => u.seq));
+      const since = new Set(updatesSince(standing.updates.get(entry.shipped) ?? [], standing.written.get(writtenKey(deps.files, at.disk)), (await stat12(at.disk)).mtimeMs).map((u) => u.seq));
       const texts = defaultUpdateTexts(deps.db, user, entry.shipped);
-      const changes = texts.flatMap((u, i) => since.has(u.seq) && !u.removed ? [{ at: u.at, before: u.before, after: texts[i + 1]?.before ?? shipped }] : []);
+      const changes = texts.flatMap((u, i) => since.has(u.seq) && !u.removed ? [{ at: u.at, before: u.before ?? "", after: texts[i + 1]?.before ?? shipped }] : []);
       const first = changes[0];
       const last = changes.at(-1);
       if (first !== undefined && last !== undefined) {
@@ -168040,7 +168574,7 @@ function yourFiles(kit) {
       const marks = ask.marks ?? PAGE_MARKS;
       const one = ask.path === undefined ? null : (await behindAt(user, { chat: ask.chat, path: ask.path, level: ask.level }, marks)).behind;
       const files = ask.path === undefined ? (await behindAll(user, ask.chat, marks)).map((b) => updateOf(b, false)) : one === null ? [] : [updateOf(one, true)];
-      return { waiting: files.filter((f) => f.settled === null).length, files };
+      return { waiting: files.filter((f) => f.settled === null).length, files, done: ask.path === undefined ? await settledSince(user, ask.chat) : [] };
     },
     async updateApply(user, ask) {
       const { loc, at, behind } = await behindAt(user, ask, ask.marks ?? PAGE_MARKS);
@@ -168117,7 +168651,7 @@ var init_service = __esm(() => {
 });
 
 // src/tree/kinds.ts
-import { lstat as lstat7, readdir as readdir15, stat as stat12 } from "fs/promises";
+import { lstat as lstat7, readdir as readdir16, stat as stat13 } from "fs/promises";
 import { join as join43 } from "path";
 function add3(t, bytes, at, count = 1) {
   t.count += count;
@@ -168130,7 +168664,7 @@ async function tally(loc, level, totals, key) {
   for await (const e of walk5(loc, level, [], base, Number.POSITIVE_INFINITY)) {
     if (e.folder)
       continue;
-    const info = await stat12(e.disk).catch(() => null);
+    const info = await stat13(e.disk).catch(() => null);
     if (info === null)
       continue;
     if (level === "shipped") {
@@ -168164,7 +168698,7 @@ async function tally(loc, level, totals, key) {
 async function filesBelow(disk, into) {
   let names;
   try {
-    names = await readdir15(disk);
+    names = await readdir16(disk);
   } catch {
     return;
   }
@@ -168213,13 +168747,13 @@ async function storageKinds(deps, user) {
     add3(t.whole ? whole : pruned, t.bytes, t.oldest);
   const bare = empty2();
   for (const folder of await emptySessionFolders(deps.files, deps.chats, user))
-    add3(bare, 0, (await stat12(folder).catch(() => null))?.mtimeMs ?? null);
+    add3(bare, 0, (await stat13(folder).catch(() => null))?.mtimeMs ?? null);
   const global = await treeSettingsOf(none);
   const keep = await keepSettingsOf(none);
   const versionsKept = await versionsKeptOf(none);
   const versions = deps.db.query("SELECT count(*) AS n, COALESCE(sum(COALESCE(length(before), 0) + COALESCE(length(after), 0) + COALESCE(length(text), 0)), 0) AS bytes, min(at) AS oldest FROM note_version WHERE user = ?").get(user);
   const suggestions = deps.db.query("SELECT count(*) AS n, COALESCE(sum(length(text) + length(reason)), 0) AS bytes, min(at) AS oldest FROM suggestion WHERE user = ?").get(user);
-  const database = deps.db.filename === "" || deps.db.filename === ":memory:" ? 0 : await stat12(deps.db.filename).then((s) => s.size, () => 0) + await stat12(`${deps.db.filename}-wal`).then((s) => s.size, () => 0);
+  const database = deps.db.filename === "" || deps.db.filename === ":memory:" ? 0 : await stat13(deps.db.filename).then((s) => s.size, () => 0) + await stat13(`${deps.db.filename}-wal`).then((s) => s.size, () => 0);
   const backups = await listBackups(deps.backups);
   const ofBackups = (kind) => {
     const t = empty2();
@@ -168308,10 +168842,10 @@ var init_kinds2 = __esm(() => {
 });
 
 // src/tree/storage.ts
-import { stat as stat13 } from "fs/promises";
+import { stat as stat14 } from "fs/promises";
 import { join as join44 } from "path";
 async function sizeOf5(path) {
-  return await stat13(path).then((s) => s.size, () => 0);
+  return await stat14(path).then((s) => s.size, () => 0);
 }
 async function* sized(loc, at) {
   if (at.is !== "folder" || at.disk === null)
@@ -168437,15 +168971,15 @@ function storageService(kit) {
     },
     async prune(user, ask) {
       const planned = await planPrune(deps, user, ask);
-      const { plan, items, files, bytes } = planned;
+      const { plan, items, files, bytes, sessionsKept } = planned;
       if (ask.plan === undefined)
-        return { plan, removed: false, files, bytes, items };
+        return { plan, removed: false, files, bytes, items, sessionsKept };
       if (ask.plan !== plan)
         throw new RouteError(409, "What there is to prune has changed since you asked: ask again, and prune what that says.");
       await planned.take();
       for (const chat of planned.chats)
         deps.measurer.request(user, chat);
-      return { plan, removed: true, files, bytes, items };
+      return { plan, removed: true, files, bytes, items, sessionsKept };
     }
   };
 }
@@ -168615,7 +169149,7 @@ function usageWeights(read, connections) {
   return { general, connections: own };
 }
 async function turnSettings(files, scope, log) {
-  const read = readConfig(await portTexts(files, scope), log, [...TURN_SETTINGS, LEAD2, RESUME_TURNS]);
+  const read = readConfig(await portTexts(files, scope), log, [...TURN_SETTINGS, LEAD2, RESUME_TURNS, SILENCE]);
   read.retired(STORY_SETTINGS_RETIRED);
   const previousRun = read.value(DEFS2.previousRun);
   return {
@@ -168625,6 +169159,9 @@ async function turnSettings(files, scope, log) {
     previousRunMs: previousRun === null ? null : previousRun * 1000,
     hiddenReadable: read.value(DEFS2.hiddenReadable),
     lastText: read.value(DEFS2.lastText),
+    thinkingEveryMs: read.value(DEFS2.thinkingEveryMs),
+    thinkingChars: read.value(DEFS2.thinkingChars),
+    silenceMs: read.value(SILENCE) * 1000,
     editedBudget: read.value(DEFS2.editedBudget),
     deletedBudget: read.value(DEFS2.deletedBudget),
     deletedWords: read.value(DEFS2.deletedWords),
@@ -168676,7 +169213,7 @@ function globalConfig(files, log) {
 function passConnection(files, log) {
   return globalConfig(files, log).value(DEFS2.passConnection);
 }
-var RESERVE, LEAD2, RESUME_TURNS, CHARS_PER_TOKEN2, STORY_FROM, STORY_NEWEST, LANE_PERMISSIONS, TURN_DEFAULTS, CARRIES3, DEFS2, WEIGHT_DEFS, weightsFrom = (value) => ({ cacheRead: value("cacheRead"), cacheWrite: value("cacheWrite"), cacheWriteLong: value("cacheWriteLong"), output: value("output") }), TURN_SETTINGS, USAGE_ROWS_KEPT;
+var RESERVE, LEAD2, RESUME_TURNS, SILENCE, CHARS_PER_TOKEN2, STORY_FROM, STORY_NEWEST, LANE_PERMISSIONS, TURN_DEFAULTS, CARRIES3, DEFS2, WEIGHT_DEFS, weightsFrom = (value) => ({ cacheRead: value("cacheRead"), cacheWrite: value("cacheWrite"), cacheWriteLong: value("cacheWriteLong"), output: value("output") }), TURN_SETTINGS, USAGE_ROWS_KEPT;
 var init_settings13 = __esm(() => {
   init_config_read();
   init_cast();
@@ -168701,6 +169238,9 @@ var init_settings13 = __esm(() => {
   RESUME_TURNS = SETTINGS.find((s) => s.key === "resume.turns") ?? (() => {
     throw new Error("rp-harness declares no resume.turns setting.");
   })();
+  SILENCE = SETTINGS.find((s) => s.key === "progress.silenceSeconds") ?? (() => {
+    throw new Error("rp-harness declares no progress.silenceSeconds setting.");
+  })();
   CHARS_PER_TOKEN2 = SETTINGS.find((s) => s.key === "tokens.charsPerToken") ?? (() => {
     throw new Error("rp-harness declares no tokens.charsPerToken setting.");
   })();
@@ -168714,6 +169254,9 @@ var init_settings13 = __esm(() => {
     previousRunMs: null,
     hiddenReadable: false,
     lastText: false,
+    thinkingEveryMs: 250,
+    thinkingChars: null,
+    silenceMs: SILENCE.default * 1000,
     editedBudget: null,
     deletedBudget: 1000,
     deletedWords: 24,
@@ -168786,6 +169329,33 @@ var init_settings13 = __esm(() => {
       about: "A turn that ends with no reply sends the Author's last plain text in place of the error line.",
       effect: "turn",
       row: "When the Author ends with no reply"
+    },
+    thinkingEveryMs: {
+      key: "reply.thinkingEveryMs",
+      default: TURN_DEFAULTS.thinkingEveryMs,
+      takes: { type: "whole", least: 1 },
+      advice: [
+        { below: 50, says: "The thinking goes to the chat almost as it is written: Lumiverse lays its thinking block out again at each piece, and a long turn's thinking makes the chat's page slow." },
+        { above: 1e4, says: "The chat's thinking block moves only every ten seconds or more." }
+      ],
+      perConnection: false,
+      name: "Thinking sent to the chat every",
+      about: "Milliseconds the agents' thinking is gathered before it goes to the chat's thinking block, in order and whole; a progress line or the reply's text sends what is gathered at once.",
+      effect: "turn",
+      row: "Thinking block in the chat"
+    },
+    thinkingChars: {
+      key: "reply.thinkingChars",
+      default: TURN_DEFAULTS.thinkingChars,
+      takes: { type: "whole", least: 0 },
+      orNone: true,
+      none: "all of it",
+      advice: [{ above: 400000, says: "Lumiverse lays its whole thinking block out again at each piece it is sent: past a few hundred thousand characters, each costs the chat's page tens of milliseconds." }],
+      perConnection: false,
+      name: "Thinking the chat's block is given",
+      about: "Characters of a turn's thinking the chat's thinking block is given; past them it says once that the thinking goes on and shows only the progress lines. None, as shipped: all of it. Lumiverse lays the whole block out again at each piece it is sent, so with the thinking sent every quarter of a second the block costs the chat's page about 6% of its time once it holds 300,000 characters, a fifth at a million and two fifths at two million: set a number here if the chat's page grows slow in long turns. The Live and Turn pages hold the thinking whole either way.",
+      effect: "turn",
+      row: "Thinking block in the chat"
     },
     editedBudget: {
       key: "briefing.editedTokens",
@@ -169117,7 +169687,7 @@ function sceneOf2(record) {
   if (scene === null || scene.closedBy !== null)
     return null;
   const place = scene.fields.place;
-  return { who: namesOf6(scene), place: typeof place === "string" && place.trim() !== "" ? place : null };
+  return { who: namesOf7(scene), place: typeof place === "string" && place.trim() !== "" ? place : null };
 }
 function stageOf2(store, state, scene) {
   const doc = store.env.worlds(state.world.revision);
@@ -169133,7 +169703,7 @@ function stageOf2(store, state, scene) {
   if (at === null)
     return asRecorded;
   const who = [...asRecorded.who];
-  const named = new Set(who.map(keyOf7));
+  const named = new Set(who.map(keyOf8));
   const things = [];
   for (const id of entitiesAt(state.world, at)) {
     const e = state.world.entities[id];
@@ -169141,8 +169711,8 @@ function stageOf2(store, state, scene) {
       continue;
     if (!kindIs(reg, doc, e.kind, "person"))
       things.push(e.name);
-    else if (id !== doc.pov && !named.has(keyOf7(e.name))) {
-      named.add(keyOf7(e.name));
+    else if (id !== doc.pov && !named.has(keyOf8(e.name))) {
+      named.add(keyOf8(e.name));
       who.push(e.name);
     }
   }
@@ -169166,14 +169736,16 @@ function namedStretches(store, user, chat, turn, kept = null) {
     return {};
   const to = record.at.messages.length;
   const keptAt = kept === null ? null : record.numberOf(kept);
-  return { scene: { from, to }, [SCENE_WINDOW]: { from: keptAt === null ? from : Math.min(Math.max(from, keptAt), to), to } };
+  let held = keptAt === null ? from : Math.min(Math.max(from, keptAt), to);
+  while (held < to && record.at.messages[held]?.hidden === true)
+    held++;
+  return { scene: { from, to }, [SCENE_WINDOW]: { from: held, to } };
 }
-function stagesAt(store, user, chat, turns) {
-  const out = new Map;
+function stagesAt(store, user, chat, turns, out = new Map) {
   const u = store.user(user);
   if (u.chat(chat) === null)
     return out;
-  const left = new Set(turns);
+  const left = new Set(turns.filter((t) => !out.has(t)));
   for (const deepest of [...turns].reverse()) {
     if (!left.has(deepest))
       continue;
@@ -169192,12 +169764,11 @@ function sceneRef(scene) {
   const title = scene.fields.title;
   return { id: scene.id, title: typeof title === "string" && title.trim() !== "" ? title : null };
 }
-function scenesOf(store, user, chat, turns) {
-  const out = new Map;
+function scenesOf(store, user, chat, turns, out = new Map) {
   const u = store.user(user);
   if (u.chat(chat) === null)
     return out;
-  const left = new Set(turns);
+  const left = new Set(turns.filter((t) => !out.has(t)));
   for (const deepest of [...turns].reverse()) {
     if (!left.has(deepest))
       continue;
@@ -169259,7 +169830,7 @@ function namedIn2(store, user, chat, turn, texts) {
       out.add(p.name);
   return [...out];
 }
-var keyOf7 = (name) => name.trim().toLowerCase().replace(/\s+/g, " "), SCENE_WINDOW = "scene-window", wordsOf11 = (text) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+var keyOf8 = (name) => name.trim().toLowerCase().replace(/\s+/g, " "), SCENE_WINDOW = "scene-window", wordsOf11 = (text) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 var init_stage2 = __esm(() => {
   init_scope();
   init_places_in_play();
@@ -170543,7 +171114,7 @@ function payeeOf(registry, action, params, def, value, world, state, mayKnow) {
     return account;
   if (missingOf2(action, params) !== null)
     return null;
-  const named = namesOf7(registry, world, state, def, value, mayKnow);
+  const named = namesOf8(registry, world, state, def, value, mayKnow);
   if (named === null)
     return account;
   if (hasOwn(state.entities, named)) {
@@ -170562,7 +171133,7 @@ function ownerOf3(registry, world, state, id) {
   const ctx = registry.context(world, state);
   return optionalQuery(ctx, "economy.payee_of")?.(ctx, id) ?? null;
 }
-function namesOf7(registry, world, state, def, value, mayKnow) {
+function namesOf8(registry, world, state, def, value, mayKnow) {
   return hasOwn(state.entities, value) || hasOwn(world.places, value) ? value : namedBy2(registry, world, state, def, value, mayKnow);
 }
 function namedBy2(registry, world, state, def, words, mayKnow) {
@@ -170577,7 +171148,7 @@ function unpaidWhy(registry, action, params, def, value, world, state, mayKnow) 
   const missing = missingOf2(action, params);
   if (missing !== null)
     return `it needs ${missing}`;
-  const named = namesOf7(registry, world, state, def, value, mayKnow);
+  const named = namesOf8(registry, world, state, def, value, mayKnow);
   const thing = named !== null && hasOwn(state.entities, named) && mayKnow(named) ? state.entities[named] : undefined;
   return thing && named !== null && ownerOf3(registry, world, state, named) === world.pov ? `${thing.name} is yours` : null;
 }
@@ -171627,6 +172198,14 @@ function loreFields(ask, loreMap) {
   const entries = ask.lore.map((e) => ({ id: e.id, title: e.title, ...e.source !== "" ? { source: e.source } : {}, ...e.how !== undefined ? { how: e.how } : {}, ...e.text !== undefined ? { text: e.text } : {}, ...e.tokens !== undefined ? { tokens: e.tokens } : {}, ...e.file !== undefined ? { file: e.file } : {} }));
   return { ...loreMap !== undefined ? { lore_map: loreMap } : {}, entries, ...entries.length > 0 ? { listed: true } : {}, ...ask.sceneList !== undefined ? { scene_list: ask.sceneList } : {} };
 }
+function firstHeld2(layout) {
+  for (const m of layout.messages) {
+    for (const p of m.parts)
+      if (p.kind === "history" && p.source !== undefined && p.summarized !== true)
+        return { id: p.source.id, index: p.source.index };
+  }
+  return null;
+}
 function turnData(ask, written) {
   const { tag, cut } = ask.tagged;
   const data = {
@@ -171642,7 +172221,7 @@ function turnData(ask, written) {
     preset: tag.preset,
     persona: tag.persona,
     received: ask.received,
-    prompt: { messages: ask.messages.length, keptFrom: cut.keep, leftOut: ask.request.leftOut ?? [] },
+    prompt: { messages: ask.messages.length, keptFrom: firstHeld2(ask.tagged.layout) ?? cut.keep, leftOut: ask.request.leftOut ?? [] },
     lore: ask.tagged.lore.map((l) => l.id),
     loreMap: ask.loreMap,
     files: written
@@ -172449,6 +173028,100 @@ var init_scan = __esm(() => {
   };
 });
 
+// src/turn/thinking-out.ts
+class ThinkingOut {
+  #to;
+  #o;
+  #began;
+  #gathered = "";
+  #gathering = null;
+  #given = 0;
+  #spent = false;
+  #withheld = false;
+  #silence = null;
+  #over = false;
+  constructor(to, options) {
+    this.#to = to;
+    this.#o = options;
+    this.#began = options.clock.now();
+  }
+  thinking(text, heading) {
+    if (this.#over || text === "")
+      return;
+    if (this.#spent) {
+      this.#withheld = true;
+      if (this.#silence === null)
+        this.#armSilence();
+      return;
+    }
+    if (heading !== undefined)
+      this.#line(heading);
+    const room = this.#o.chars === null ? Infinity : this.#o.chars - this.#given - this.#gathered.length;
+    if (text.length <= room) {
+      this.#gathered += text;
+      this.#gathering ??= this.#o.clock.setTimeout(() => this.send(), this.#o.everyMs);
+      return;
+    }
+    this.#gathered += text.slice(0, room);
+    this.send();
+    this.#spent = true;
+    if (this.#o.held !== undefined && this.#o.held.trim() !== "")
+      this.#line(this.#o.held);
+    this.#withheld = true;
+    this.#armSilence();
+  }
+  progress(line) {
+    if (this.#over)
+      return;
+    this.#line(line);
+  }
+  send() {
+    if (this.#gathering !== null)
+      this.#o.clock.clearTimeout(this.#gathering);
+    this.#gathering = null;
+    if (this.#gathered === "")
+      return;
+    const text = this.#gathered;
+    this.#gathered = "";
+    this.#given += text.length;
+    this.#to.reasoning(text);
+    this.#sent();
+  }
+  sent() {
+    this.#sent();
+  }
+  end() {
+    this.send();
+    this.#over = true;
+    if (this.#silence !== null)
+      this.#o.clock.clearTimeout(this.#silence);
+    this.#silence = null;
+  }
+  #line(line) {
+    this.send();
+    this.#to.progress(line);
+    this.#sent();
+  }
+  #sent() {
+    this.#withheld = false;
+    if (this.#spent)
+      this.#armSilence();
+  }
+  #armSilence() {
+    if (this.#silence !== null)
+      this.#o.clock.clearTimeout(this.#silence);
+    this.#silence = this.#o.clock.setTimeout(() => {
+      this.#silence = null;
+      if (this.#over || !this.#withheld)
+        return;
+      const seconds = Math.floor((this.#o.clock.now() - this.#began) / 1000);
+      const line = this.#o.still({ elapsed: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` });
+      if (line !== undefined && line.trim() !== "")
+        this.#line(line);
+    }, this.#o.silenceMs);
+  }
+}
+
 // src/turn/since.ts
 function foundItems(report, was, steps, stoppedBefore = new Set) {
   const items = [];
@@ -173052,8 +173725,9 @@ ${begun.id}`, stopped.length);
       const progressLines = lines(progress);
       const characterOf = characterName(this.#d.store, user, chat);
       const heading = (agent) => thinkingHeading(progressLines, agent, characterOf);
+      const thinking = { everyMs: settings.thinkingEveryMs, chars: settings.thinkingChars, held: progressLines?.line("thinking_held", {}), still: (fields) => progressLines?.line("still", fields), silenceMs: settings.silenceMs };
       await introduced;
-      await this.#run(run, request, out, signal, { errors: lines(errors), lastText: settings.lastText, hold: tagged.whole === true ? tagged.hold ?? null : null, heading, resumes: settings.resumeTurns }, afterFolder, resuming?.options);
+      await this.#run(run, request, out, signal, { errors: lines(errors), lastText: settings.lastText, hold: tagged.whole === true ? tagged.hold ?? null : null, heading, thinking, resumes: settings.resumeTurns }, afterFolder, resuming?.options);
       const early = this.#early.get(tag.generation);
       if (early !== undefined) {
         this.#early.delete(tag.generation);
@@ -173368,7 +174042,7 @@ ${turn}`) ?? 0;
         throw error;
       }
       over.promise.then(() => this.#project(user, chat));
-      this.#run(run, request, NO_CHAT2, new AbortController().signal, { errors: lines(errors), lastText: false, hold: null, heading: null, resumes: false }, over).catch((error) => this.#d.log.error("A Settle now run failed.", { turn: run.turn, error: words13(error) }));
+      this.#run(run, request, NO_CHAT2, new AbortController().signal, { errors: lines(errors), lastText: false, hold: null, heading: null, thinking: null, resumes: false }, over).catch((error) => this.#d.log.error("A Settle now run failed.", { turn: run.turn, error: words13(error) }));
       return { turn: turn.id, run: run.id };
     } finally {
       intake.done();
@@ -174045,25 +174719,26 @@ ${parent}`);
         live.publish(run.chat, { kind: "released", data: { run: run.traceRun, at: run.released } });
     };
     const { heading } = ending;
+    const thoughts = heading === null || ending.thinking === null ? null : new ThinkingOut(out, { clock, ...ending.thinking });
     const sink = {
       progress: (line) => {
-        out.progress(line);
+        if (thoughts === null)
+          out.progress(line);
+        else
+          thoughts.progress(line);
         piece({ line: run.progress.length, progress: line });
         run.progress.push(line);
       },
-      ...heading === null ? {} : {
-        thinking: (thought) => {
-          const head = thought.first ? heading(thought.agent) : undefined;
-          if (head !== undefined)
-            out.progress(head);
-          out.reasoning(thought.text);
-        }
+      ...heading === null || thoughts === null ? {} : {
+        thinking: (thought) => thoughts.thinking(thought.text, thought.first ? heading(thought.agent) : undefined)
       },
       content: (delta) => {
         if (run.firstWord === null)
           run.firstWord = clock.now();
         released();
+        thoughts?.send();
         out.content(delta);
+        thoughts?.sent();
         piece({ from: run.reply.length, text: delta });
         run.reply += delta;
       },
@@ -174072,11 +174747,13 @@ ${parent}`);
         run.finished = clock.now();
         answered = true;
         this.#d.runs.save(run, "keeping a released reply").catch((error) => this.#d.log.error("A released reply could not be kept.", { turn: run.turn, error: words13(error) }));
+        thoughts?.end();
         out.finish({ reason: "stop", usage: usageOut(usage) });
         replied.resolve();
       },
       error: (e) => {
         answered = true;
+        thoughts?.send();
         if (run.kind === "settle" && e.code === "no-reply") {
           replied.resolve();
           return;
@@ -174129,6 +174806,7 @@ ${parent}`);
       signal.removeEventListener("abort", onAbort);
       if (holding !== undefined)
         clock.clearTimeout(holding);
+      thoughts?.end();
       run.ended ??= clock.now();
       this.#runEnded(run, ending.errors);
       replied.resolve();
@@ -174712,9 +175390,11 @@ async function start2(deps, row) {
     return;
   }
   const agent = String(read.value(ASSISTANT_AGENT));
-  const expected = deps.ownJobs.expect({ user: row.user, chat: row.chat, agent, gate: false });
+  let expected;
   try {
-    const job = await deps.harness().jobs.start({ user: row.user, chat: row.chat, session: NO_SESSION }, { agent, brief, for: MEND_PURPOSE, attach: [`turn:halted(${row.turn})`] });
+    const job = await deps.harness().jobs.start({ user: row.user, chat: row.chat, session: NO_SESSION }, { agent, brief, for: MEND_PURPOSE, attach: [`turn:halted(${row.turn})`] }, () => {
+      expected = deps.ownJobs.expect({ user: row.user, chat: row.chat, agent });
+    });
     if ("refused" in job) {
       deps.log.warn("The Assistant was not started to try a stopped turn first: jobs refused it.", { chat: row.chat, turn: row.turn, refused: JSON.stringify(job) });
       return;
@@ -174722,7 +175402,8 @@ async function start2(deps, row) {
     await deps.halted.tried(row.user, row.turn, job.id);
     deps.told(row);
   } finally {
-    deps.ownJobs.forget(expected);
+    if (expected !== undefined)
+      deps.ownJobs.forget(expected);
   }
 }
 function factsOf3(record) {
@@ -267073,18 +267754,10 @@ var init_signin = __esm(() => {
 });
 
 // node_modules/rp-harness/src/model/runs-on.ts
-function connectionNamed(list, model) {
-  if (model === undefined || model === "default")
+function connectionNamed(list, named) {
+  if (named === undefined || named === null || named === "default")
     return list.default === null ? undefined : list.connections.find((c) => c.id === list.default);
-  return list.connections.find((c) => c.name === model || c.id === model);
-}
-function runOf5(list, definition) {
-  const connection = connectionNamed(list, definition.model);
-  return {
-    connection: connection === undefined ? null : { id: connection.id, name: connection.name },
-    model: connection?.model ?? null,
-    effort: definition.effort ?? connection?.effort ?? null
-  };
+  return list.connections.find((c) => c.name === named || c.id === named);
 }
 
 // node_modules/rp-harness/src/model/texts.ts
@@ -267867,7 +268540,12 @@ function historyItems(prompt, range) {
   return chosen.map((slice) => sliceItem(prompt, slice));
 }
 async function entries4(prompt, ids, reader, reading) {
-  return (await activatedEntries(prompt, ids, reader)).map((entry) => reading?.kept?.(entry.id) === false ? { type: "entry", entry, letGo: { tokens: tokensOf3(entry.text.length, reading.sizes) } } : { type: "entry", entry });
+  return (await activatedEntries(prompt, ids, reader)).map((entry) => {
+    if (reading?.kept?.(entry.id) !== false)
+      return { type: "entry", entry };
+    const note = reading.note?.(entry.id);
+    return { type: "entry", entry, letGo: { tokens: tokensOf3(entry.text.length, reading.sizes), ...note !== undefined ? { note } : {} } };
+  });
 }
 async function activatedEntries(prompt, ids, reader) {
   if (ids.length === 0)
@@ -268333,7 +269011,7 @@ var init_prompt3 = __esm(() => {
 });
 
 // node_modules/rp-harness/src/prompt/memory.ts
-function keyOf8(scope) {
+function keyOf9(scope) {
   return `prompt/turns/${textHash3(`${scope.user}
 ${scope.chat}`)}`;
 }
@@ -268389,7 +269067,7 @@ class PromptMemory {
     return file?.status === "refused" ? undefined : file;
   }
   async#found(scope, turn) {
-    const all = keptOf3(await this.#store.get(scope, keyOf8(scope)));
+    const all = keptOf3(await this.#store.get(scope, keyOf9(scope)));
     const kept = turn === undefined ? all.at(-1) : all.find((k) => k.turn === turn);
     const file = kept === undefined ? undefined : await this.#file(scope, kept);
     const held = file?.status === "read" ? heldOf3(file.text) : undefined;
@@ -268404,7 +269082,7 @@ class PromptMemory {
     const turn = scope.turn;
     if (turn === undefined)
       return;
-    const [folder, earlier] = await Promise.all([this.#files.places(scope).then((places) => places.turn), this.#store.get(scope, keyOf8(scope)).then(keptOf3)]);
+    const [folder, earlier] = await Promise.all([this.#files.places(scope).then((places) => places.turn), this.#store.get(scope, keyOf9(scope)).then(keptOf3)]);
     if (folder === undefined)
       return;
     const looked = await Promise.all(earlier.map(async (k) => k.turn !== turn && (await this.#file(scope, k))?.status === "missing" ? [k.turn] : []));
@@ -268413,7 +269091,7 @@ class PromptMemory {
     const written = await this.#files.write(scope, `${folder}${KEPT_FILE}`, { op: "write", text: JSON.stringify({ messages: texts, located, record }) }, "harness");
     if (written.status !== "written")
       throw new Error(`The host did not let RPH write ${folder}${KEPT_FILE} (${written.status}).`);
-    await this.#store.update(scope, keyOf8(scope), (current) => ({ turns: [...keptOf3(current).filter((k) => k.turn !== turn && !gone.has(k.turn)), { turn, session: scope.session, folder }] }));
+    await this.#store.update(scope, keyOf9(scope), (current) => ({ turns: [...keptOf3(current).filter((k) => k.turn !== turn && !gone.has(k.turn)), { turn, session: scope.session, folder }] }));
   }
   async held(scope, turn) {
     const found = await this.#found(scope, turn);
@@ -268422,7 +269100,7 @@ class PromptMemory {
     return { turn: found.kept.turn, session: found.kept.session, messages: found.held.messages, located: found.held.located };
   }
   async remark(env, scope, map, renamed) {
-    const earlier = keptOf3(await this.#store.get(scope, keyOf8(scope)));
+    const earlier = keptOf3(await this.#store.get(scope, keyOf9(scope)));
     for (const kept of earlier) {
       const found = await this.#found(scope, kept.turn);
       if (found === undefined)
@@ -268565,7 +269243,7 @@ function laid(items, words) {
           ...knowing?.by === "characters" ? { known_by: knowing.names } : {},
           ...knowing?.by === "gate" ? { gate: { name: knowing.gate, ...knowing.open ? { open: true } : {} } } : {}
         };
-        const line = item.letGo === undefined ? undefined : words("entry_line", { ...marks, tokens: item.letGo.tokens, ...entry.gist !== undefined ? { gist: entry.gist } : {} });
+        const line = item.letGo === undefined ? undefined : words("entry_line", { ...marks, tokens: item.letGo.tokens, ...entry.gist !== undefined ? { gist: entry.gist } : {}, ...item.letGo.note !== undefined ? { note: item.letGo.note } : {} });
         text = line !== undefined && line !== "" ? line : lines2([words("entry_head", marks), entry.text]);
         break;
       }
@@ -269718,22 +270396,48 @@ async function runnerTextsOf(guidance, schemaShown) {
   const answers = lines3(notices);
   return runnerTexts((name, fields) => answers?.line(name, fields), template(goOn), template(broke), schemaShown);
 }
+function onConnection(definition, connection) {
+  return { ...definition, model: connection, [GIVEN]: true };
+}
 async function connectionOf2(connections, scope, definition, log, settings) {
-  const named = definition.model === undefined || definition.model === "default" ? null : definition.model;
+  const outright = settings === undefined || GIVEN in definition;
+  const named = outright ? definition.model === undefined || definition.model === "default" ? null : definition.model : agentConnection(settings, definition).value;
   const list = await connections.list(scope.user).catch((error) => {
     log.warn("The connections could not be listed.", { error: error instanceof Error ? error.message : String(error) });
     return;
   });
-  const view = list === undefined ? undefined : connectionNamed(list, definition.model);
+  const view = list === undefined ? undefined : connectionNamed(list, named);
   const id = view?.id ?? named;
   const name = view?.name ?? named;
-  const effort = settings === undefined ? definition.effort : agentEffort(settings, definition, { id: id ?? null, name });
+  const effort = settings === undefined ? { value: definition.effort ?? null, from: { by: "definition" } } : agentEffort(settings, definition, { id, name, ...view?.effort !== undefined ? { effort: view.effort } : {} });
+  const model = outright ? undefined : agentModel(settings, definition, view);
   const kept = settings !== undefined && definition.name !== undefined && Object.hasOwn(settings.agents, definition.name) ? settings.agents[definition.name]?.cacheRetention : undefined;
   return {
-    choice: { user: scope.user, scope, connectionId: named === null ? null : id, model: null, ...effort !== undefined ? { effort } : {}, ...definition.toolsAs !== undefined ? { toolsAs: definition.toolsAs } : {}, ...kept !== undefined && kept !== null ? { cacheRetention: kept } : {} },
-    id: id ?? null,
+    choice: {
+      user: scope.user,
+      scope,
+      connectionId: named === null ? null : id,
+      model: model === undefined || isConnectionOwn(model.from) ? null : model.value,
+      ...effort.value !== null && !isConnectionOwn(effort.from) ? { effort: effort.value } : {},
+      ...definition.toolsAs !== undefined ? { toolsAs: definition.toolsAs } : {},
+      ...kept !== undefined && kept !== null ? { cacheRetention: kept } : {}
+    },
+    id,
     name,
     label: name ?? "default"
+  };
+}
+function definitionRun(list, settings, definition) {
+  const connection = agentConnection(settings, definition);
+  const view = connectionNamed(list, connection.value);
+  const model = agentModel(settings, definition, view);
+  const effort = agentEffort(settings, definition, { id: view?.id ?? connection.value, name: view?.name ?? connection.value, ...view?.effort !== undefined ? { effort: view.effort } : {} });
+  return {
+    connection: view === undefined ? null : { id: view.id, name: view.name },
+    model: model.value,
+    effort: effort.value,
+    from: { connection: connection.from, model: model.from, effort: effort.from },
+    profile: profileInForce(settings)
   };
 }
 function refusalFallback(named, definition, connect, models) {
@@ -269741,7 +270445,7 @@ function refusalFallback(named, definition, connect, models) {
     return;
   return async () => {
     try {
-      const connection = await connect({ ...definition, model: named });
+      const connection = await connect(onConnection(definition, named));
       const model = await models.agentModel({ ...connection.choice, model: null });
       return { model: model.model, streamFn: model.streamFn, connection: connection.label, thinkingLevel: model.thinkingLevel, ...model.asked !== undefined ? { effortSet: model.asked } : {} };
     } catch (error) {
@@ -269749,11 +270453,13 @@ function refusalFallback(named, definition, connect, models) {
     }
   };
 }
+var GIVEN;
 var init_means = __esm(() => {
   init_attachments();
   init_words4();
   init_tools7();
   init_settings();
+  GIVEN = Symbol("connection given outright");
 });
 
 // node_modules/rp-harness/src/loop/budget.ts
@@ -273464,6 +274170,21 @@ function changedText(made, now, notices) {
   const line = notices?.format === "lines" ? notices.line("skills_changed", now.skills !== "" ? { listed: true } : {}) : undefined;
   return joined5([files, line ?? "", now.skills]);
 }
+function guidanceChange(made, now) {
+  const files = changes(made.snapshot, now.front);
+  const skills = now.skills !== (made.skills ?? "");
+  if (files.length === 0 && !skills)
+    return;
+  const changed = new Set;
+  const off = new Set;
+  for (const file of files)
+    (file.change === "off" ? off : changed).add(file.path);
+  return { changed: [...changed], off: [...off], ...skills ? { skills: true } : {} };
+}
+function guidanceChangedLine(change, notices) {
+  const fields = { ...change.changed.length > 0 ? { changed: change.changed } : {}, ...change.off.length > 0 ? { off: change.off } : {}, ...change.skills === true ? { skills: true } : {} };
+  return notices?.line("guidance_changed", fields)?.trimEnd() ?? "";
+}
 async function pinsOf(guidance, agent, log) {
   const pins = await guidance.pins(agent);
   for (const pin of pins)
@@ -273627,7 +274348,7 @@ function differ(old, now, offset, whole) {
   }
   return { from: offset + head, to: offset + old.length - tail, messages: now.slice(head, now.length - tail) };
 }
-function spliced(request, spans, ratio) {
+function spliced2(request, spans, ratio) {
   const messages = [...request.messages];
   let to = request.context.to;
   for (const span of [...spans].sort((a, b) => b.from - a.from)) {
@@ -273767,7 +274488,7 @@ class Window {
     const compacted = inner !== undefined && inner.length > 0;
     if (compacted)
       this.#followed(asked, inner);
-    const now = compacted ? spliced(asked, inner, this.#d.ratio) : asked;
+    const now = compacted ? spliced2(asked, inner, this.#d.ratio) : asked;
     this.#last = now;
     if (queued.length === 0) {
       if (compacted)
@@ -274587,6 +275308,9 @@ function keptFrom(text) {
     return;
   }
 }
+function pointPath(path, point) {
+  return `${path.slice(0, -".json".length)}@${point}.json`;
+}
 
 class Windows {
   #d;
@@ -274612,19 +275336,24 @@ class Windows {
     const path = await this.#path(made.session);
     let kept;
     if (made.again === true && path !== undefined) {
-      const read = await this.#d.files.read(this.#d.scope, path).catch(() => {
-        return;
-      });
-      if (read?.status === "read")
-        kept = keptFrom(read.text);
+      kept = await this.#read(path);
+      const { upTo } = made;
+      if (kept !== undefined && upTo !== undefined && (kept.at ?? 0) > upTo) {
+        const stood = (kept.points ?? []).filter((point) => point <= upTo);
+        const last = stood.at(-1);
+        kept = last === undefined ? undefined : await this.#read(pointPath(path, last));
+        if (kept !== undefined)
+          kept.points = stood;
+      }
     }
+    const pointed = made.point === undefined ? undefined : { at: made.point, points: [...kept?.points ?? []] };
     const window2 = new Window({
       agent,
       trace: this.#d.trace,
       ratio: made.ratio,
       weights: () => this.#d.weights(),
       words: async () => (await this.words()).window,
-      ...path !== undefined ? { keep: (state) => this.#keep(path, state) } : {},
+      ...path !== undefined ? { keep: (state) => this.#keep(path, state, pointed === undefined ? undefined : { at: pointed.at(), points: pointed.points }) } : {},
       copied: (from, to) => {
         const block = placedAs(from);
         if (block !== undefined)
@@ -274634,6 +275363,12 @@ class Windows {
     this.#all.set(agent.id, window2);
     return window2;
   }
+  async#read(path) {
+    const read = await this.#d.files.read(this.#d.scope, path).catch(() => {
+      return;
+    });
+    return read?.status === "read" ? keptFrom(read.text) : undefined;
+  }
   async#path(session) {
     try {
       const places = await this.#d.places();
@@ -274642,13 +275377,24 @@ class Windows {
       return;
     }
   }
-  #keep(path, state) {
-    const text = JSON.stringify(state);
+  #keep(path, state, point) {
+    const writes = [];
+    if (point === undefined)
+      writes.push([path, JSON.stringify(state)]);
+    else {
+      while (point.points.length > 0 && point.points.at(-1) >= point.at)
+        point.points.pop();
+      point.points.push(point.at);
+      writes.push([pointPath(path, point.at), JSON.stringify({ ...state, at: point.at })], [path, JSON.stringify({ ...state, at: point.at, points: point.points })]);
+    }
     const failed = "What an agent let go of could not be kept whole; it comes back only while the run lasts.";
-    const write = (this.#writes.get(path) ?? Promise.resolve()).then(() => this.#d.files.write(this.#d.scope, path, { op: "write", text }, "harness").then((written) => {
-      if (written.status !== "written")
-        this.#d.log.warn(failed, { path, status: written.status });
-    }, (error) => this.#d.log.warn(failed, { path, error: error instanceof Error ? error.message : String(error) })));
+    let write = this.#writes.get(path) ?? Promise.resolve();
+    for (const [to, text] of writes) {
+      write = write.then(() => this.#d.files.write(this.#d.scope, to, { op: "write", text }, "harness").then((written) => {
+        if (written.status !== "written")
+          this.#d.log.warn(failed, { path: to, status: written.status });
+      }, (error) => this.#d.log.warn(failed, { path: to, error: error instanceof Error ? error.message : String(error) })));
+    }
     this.#writes.set(path, write);
     this.#d.track(write);
   }
@@ -274775,9 +275521,32 @@ class Team {
       return said8("");
     }
     const member = this.#member(made, level, parent, call.brief, call.keep === true, call.for);
+    this.#d.delegated?.(parent, { call, id: made.ref.id, session: made.session });
     this.#working(1);
     const work = this.#begin(member, { messages: [] }, { parent: member.parent, given: made.given, sent: made.sent }, ctx.signal, free);
     return this.#hold(this.#end(member, work, ctx.signal, made.reports, loaded).finally(back));
+  }
+  async goOn(call, was, by, parent, signal, work) {
+    const loaded = await this.#load(by.definition);
+    this.#started += 1;
+    const hands = await this.#hands(by);
+    const made = await this.#make(call, { agent: by.id, parent, operation: "sub", session: was.session, id: was.id, ...call.for !== undefined ? { purpose: call.for } : {}, ...hands !== undefined ? { hands } : {} }, loaded);
+    if (!("runner" in made)) {
+      this.#started -= 1;
+      return;
+    }
+    const messages = await work(made.model);
+    const free = await this.#place({ agent: by, callId: parent.call, signal }, "delegate");
+    if (free === undefined || signal.aborted) {
+      free?.();
+      this.#started -= 1;
+      return;
+    }
+    const member = this.#member(made, 1, parent, call.brief, call.keep === true, call.for);
+    this.#d.delegated?.(parent, { call, id: made.ref.id, session: made.session });
+    this.#working(1);
+    const begun = this.#begin(member, { messages }, { parent, given: made.given, sent: made.sent, resumed: true }, signal, free);
+    return this.#hold(this.#end(member, begun, signal, made.reports, loaded));
   }
   async task(call, ctx) {
     const d = this.#d;
@@ -274982,13 +275751,26 @@ class Team {
     this.#d.session?.(made.ref, "job", parent);
     return { ref: made.ref, runner: made.runner, given: made.given, missing: made.missing, sent: made.sent, model: made.model };
   }
-  async talker(agent, session, loop) {
-    const made = await this.#make({ agent, brief: "", attach: [] }, { session, operation: "lead", talk: true, loop }, await this.#load());
+  async talker(agent, session, loop, opened) {
+    const seen = {};
+    const opening = (block) => {
+      seen.block = block;
+    };
+    const made = await this.#make({ agent, brief: "", attach: [] }, { session, operation: "lead", talk: true, loop, opening }, await this.#load());
     if (!("runner" in made))
       return made;
     this.#d.gauge?.(made.ref, made.limits);
     this.#d.session?.(made.ref, "talk", undefined);
-    return { ref: made.ref, runner: made.runner, given: made.given, missing: made.missing, sent: made.sent, model: made.model };
+    let told;
+    const { block } = seen;
+    if (opened !== undefined && block !== undefined) {
+      const change = opened.last === undefined ? undefined : guidanceChange(opened.last, block);
+      const line = change === undefined ? "" : guidanceChangedLine(change, lines3(await this.#d.guidance.as(made.ref.definition).part("notices")));
+      if (line !== "")
+        told = userMessage(line, this.#d.trace.clock.now());
+      opened.made({ snapshot: block.snapshot, ...block.skills !== "" ? { skills: block.skills } : {} });
+    }
+    return { ref: made.ref, runner: made.runner, given: made.given, missing: made.missing, sent: made.sent, model: made.model, ...told !== undefined ? { told } : {} };
   }
   async#make(call, origin, loaded) {
     const d = this.#d;
@@ -274996,7 +275778,7 @@ class Team {
     if (definition === undefined)
       return answer2(loaded.words("no_agent", { agent: call.agent }), true);
     const on = origin.on;
-    const connection = await d.connection(on?.connection !== undefined ? { ...definition, model: on.connection } : definition);
+    const connection = await d.connection(on?.connection !== undefined ? onConnection(definition, on.connection) : definition);
     let model;
     try {
       model = await d.models.agentModel({ ...connection.choice, ...on?.model !== undefined ? { model: on.model } : {}, ...on?.effort !== undefined ? { effort: on.effort } : {} });
@@ -275005,8 +275787,9 @@ class Team {
       return answer2(loaded.words("no_model", { agent: definition.name, definition: definition.name }), true);
     }
     const number = (this.#numbers.get(definition.name) ?? 0) + 1;
-    this.#numbers.set(definition.name, number);
-    const ref = { id: `${definition.name}-${number}`, definition: definition.name, ...origin.agent !== undefined ? { parent: origin.agent } : {}, ...d.job !== undefined ? { job: d.job } : {}, ...call.plays !== undefined ? { plays: call.plays } : {} };
+    if (origin.id === undefined)
+      this.#numbers.set(definition.name, number);
+    const ref = { id: origin.id ?? `${definition.name}-${number}`, definition: definition.name, ...origin.agent !== undefined ? { parent: origin.agent } : {}, ...d.job !== undefined ? { job: d.job } : {}, ...call.plays !== undefined ? { plays: call.plays } : {} };
     this.#definitions.set(ref.id, definition.name);
     const fields = fieldsOf9(ref);
     const held = d.hold(definition.tools);
@@ -275017,6 +275800,7 @@ class Team {
       d.unregistered(definition.name, held.missing);
     const ownFolder = await ownFolderOf(d.env.files, d.trace.scope, ref, tools);
     const block = await openingOf({ guidance: d.guidance, agent: definition.name, definition, tools, isTool: (name) => d.hold([name]).tools.length > 0, skills: d.skills(definition.name), fields, log: d.env.log, ...ownFolder !== undefined ? { own: ownFolder } : {} });
+    origin.opening?.(block);
     const instructions = block.text;
     const wanted = await this.#wanted(definition, call);
     const slice = d.slice?.bind(d);
@@ -275078,7 +275862,7 @@ class Team {
       const room = window2 - (compaction?.reserveTokens ?? 0);
       if (size > room) {
         d.env.log.info("A sub-agent was not started: what it starts with would not fit its model.", { agent: ref.id, size, room });
-        return answer2(loaded.words("too_large", { agent: definition.name, size, room, attachments: attachments.map((block) => ({ name: block.name, tokens: tokensOf(block.text, ratio) })) }), true);
+        return { ...answer2(loaded.words("too_large", { agent: definition.name, size, room, attachments: attachments.map((block) => ({ name: block.name, tokens: tokensOf(block.text, ratio) })) }), true), details: { tooLarge: { start: size, room } } };
       }
     }
     const inner = this.#compactor(ref, model, connection.label, session, options)?.point(model.limits.contextWindow?.tokens);
@@ -275624,7 +276408,9 @@ var init_team = __esm(() => {
   init_registry();
   init_files11();
   init_opening();
+  init_means();
   init_attachments();
+  init_means();
   init_window3();
 });
 
@@ -275641,7 +276427,7 @@ function yesNo(args, name) {
     return false;
   return;
 }
-function namesOf8(args, name) {
+function namesOf9(args, name) {
   const value = args[name];
   return Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
 }
@@ -275665,14 +276451,14 @@ function delegate(work, own) {
     run: (args, ctx) => {
       const given = fieldsOf7(args);
       const purpose = filled2(given, "for");
-      const leave = namesOf8(given, "leave");
+      const leave = namesOf9(given, "leave");
       const plays = filled2(given, "plays");
       const returns = filled2(given, "returns");
       const keep = yesNo(given, "keep");
       const call = {
         agent: text15(given, "agent") ?? "",
         brief: text15(given, "brief") ?? "",
-        attach: namesOf8(given, "attach"),
+        attach: namesOf9(given, "attach"),
         ...purpose !== undefined ? { for: purpose.trim() } : {},
         ...leave.length > 0 ? { leave } : {},
         ...plays !== undefined ? { plays } : {},
@@ -275689,7 +276475,7 @@ function pieceOf2(value) {
   const given = fieldsOf7(value);
   const agent = filled2(given, "agent");
   const purpose = filled2(given, "for");
-  const leave = namesOf8(given, "leave");
+  const leave = namesOf9(given, "leave");
   const fork = yesNo(given, "fork");
   const keep = yesNo(given, "keep");
   const name = filled2(given, "name");
@@ -275698,7 +276484,7 @@ function pieceOf2(value) {
   return [
     {
       brief: text15(given, "brief") ?? "",
-      attach: namesOf8(given, "attach"),
+      attach: namesOf9(given, "attach"),
       ...agent !== undefined ? { agent: agent.trim() } : {},
       ...purpose !== undefined ? { for: purpose.trim() } : {},
       ...leave.length > 0 ? { leave } : {},
@@ -277104,14 +277890,14 @@ function jobStart(work, own, max, team) {
     run: (args, ctx) => {
       const given = fieldsOf7(args);
       const purpose = filled2(given, "for");
-      const leave = namesOf8(given, "leave");
+      const leave = namesOf9(given, "leave");
       const plays = text15(given, "plays");
       const returns = text15(given, "returns");
       const repeats = text15(given, "repeats");
       const call = {
         agent: text15(given, "agent") ?? "",
         brief: text15(given, "brief") ?? "",
-        attach: namesOf8(given, "attach"),
+        attach: namesOf9(given, "attach"),
         ...purpose !== undefined ? { for: purpose.trim() } : {},
         ...leave.length > 0 ? { leave } : {},
         ...plays !== undefined && plays.trim() !== "" ? { plays } : {},
@@ -277591,6 +278377,16 @@ function inTurn(lists, most) {
   }
   return out;
 }
+function laid4(words, notices, item, pull, sizes) {
+  const head = words("archive_item", { ref: item.ref, store: item.store, title: item.title });
+  const part = pull.how === "part" ? partOf4(item.text, pull, sizes) : pull.how === "gist" ? firstLine2(item.text) : undefined;
+  const note = part === undefined ? undefined : pull.how === "part" ? partLine(notices, "archive_search", part, item.text.length, sizes) : part.lines > 1 ? gistLine(notices, "archive_search", false, part.lines, item.text.length, sizes) : undefined;
+  if (part === undefined || note === undefined)
+    return shown5([head, item.text]).join(`
+`);
+  return shown5([head, part.text, note]).join(`
+`);
+}
 function archiveSearch(deps, stores) {
   const own = deps.texts.get("archive_search");
   return {
@@ -277598,7 +278394,7 @@ function archiveSearch(deps, stores) {
     family: "stores",
     tier: "read",
     description: own?.description ?? "",
-    parameters: argumentsOf({ query: { type: "string" }, stores: { type: "array", items: { type: "string" } }, limit: { type: "integer", minimum: 1 }, ref: { type: "string" } }, [], own),
+    parameters: argumentsOf({ query: { type: "string" }, stores: { type: "array", items: { type: "string" } }, limit: { type: "integer", minimum: 1 }, ref: { type: "string" }, ...PULL_PROPERTIES }, [], own),
     async run(args, ctx) {
       const at = await inChat(deps.guidance, ctx, "archive_search");
       if ("answer" in at)
@@ -277612,8 +278408,7 @@ function archiveSearch(deps, stores) {
         const item = await sessions.read(scope, ref) ?? await stores?.read(scope, ref);
         if (item === undefined)
           return answer2(words("no_item", { ref }), true);
-        return answer2(shown5([words("archive_item", { ref: item.ref, store: item.store, title: item.title }), item.text]).join(`
-`));
+        return answer2(laid4(words, await noticesOf2(deps.guidance), item, pullOf(given), deps.sizes));
       }
       const query = text15(given, "query")?.trim() || undefined;
       if (query === undefined)
@@ -277655,6 +278450,7 @@ function webSearch(deps, web) {
   };
 }
 var init_searches = __esm(() => {
+  init_pull();
   init_deps();
   init_sessions8();
 });
@@ -277898,7 +278694,7 @@ function workEntries(log, turn, after) {
   const summary = entries.findLast((entry) => entry.type === "compacted" && entry.of === "run");
   return summary === undefined ? entries : entries.slice(entries.indexOf(summary));
 }
-function keptWork(log, turn, model, unfinished, after) {
+function keptWork(log, turn, model, unfinished, after, thinking) {
   const found = workEntries(log, turn, after);
   if (found === undefined)
     return [];
@@ -277924,7 +278720,8 @@ function keptWork(log, turn, model, unfinished, after) {
       if (entry.stop === "error" || entry.stop === "aborted" || entry.stop === "cut")
         continue;
       const message = assistantMessage(entry.text, model, entry.at);
-      open = { message: { ...message, content: entry.text === "" ? [] : message.content }, results: new Map };
+      const thought = thinking?.get(entry.id) ?? [];
+      open = { message: { ...message, content: [...thought, ...entry.text === "" ? [] : message.content] }, results: new Map };
     } else if (entry.type === "call" && open !== undefined) {
       open.message.content.push({ type: "toolCall", id: entry.callId, name: entry.tool, arguments: argumentsOf2(entry) });
       open.message.stopReason = "toolUse";
@@ -278133,16 +278930,23 @@ function cutAt(work, call) {
   return;
 }
 function writesIn(dropped, writes) {
-  const failed = new Set(dropped.flatMap((message) => message.role === "toolResult" && message.isError ? [message.toolCallId] : []));
-  let count = 0;
+  const results = new Map(dropped.flatMap((message) => message.role === "toolResult" ? [[message.toolCallId, message]] : []));
+  const stood = [];
   for (const message of dropped) {
     if (message.role !== "assistant")
       continue;
-    for (const part of message.content)
-      if (part.type === "toolCall" && writes(part.name) && !failed.has(part.id))
-        count += 1;
+    for (const part of message.content) {
+      if (part.type !== "toolCall" || !writes(part.name))
+        continue;
+      const result = results.get(part.id);
+      if (result?.isError === true)
+        continue;
+      const receipt = result?.content.flatMap((piece) => piece.type === "text" ? [piece.text] : []).join(`
+`);
+      stood.push({ tool: part.name, ...receipt !== undefined && receipt !== "" ? { receipt } : {} });
+    }
   }
-  return count;
+  return stood;
 }
 function holdsCutOff(work, unfinished) {
   return work.some((message) => {
@@ -292158,9 +292962,11 @@ class Anchors {
       initial: () => ({ phase: "run", batches: [] }),
       phases: {
         run: async (task, runtime, phaseContext) => {
+          let kept = task.state.checkpoint.batches;
           const anchor = await this.#wait(task.id, runtime.signal);
           anchor.attach(async (batches) => {
             await runtime.commit(() => ({ status: "running", checkpoint: { phase: "run", batches } }), phaseContext);
+            kept = batches;
           });
           try {
             await Promise.race([anchor.ended, aborted(runtime.signal)]);
@@ -292168,11 +292974,11 @@ class Anchors {
           } finally {
             anchor.detach();
           }
-          await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), phaseContext);
+          await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: { batches: kept } } }), phaseContext);
         }
       },
-      abort: async (_task, runtime, abortContext) => {
-        await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), abortContext);
+      abort: async (task, runtime, abortContext) => {
+        await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted", result: { batches: task.state.checkpoint.batches } } }), abortContext);
       }
     });
   }
@@ -292211,7 +293017,7 @@ function anchorsOf(seat) {
   }
   return anchors;
 }
-function keyOf9(owner) {
+function keyOf10(owner) {
   return JSON.stringify([owner.user, owner.chat ?? null, owner.session]);
 }
 
@@ -292244,7 +293050,7 @@ class JobBatches {
   }
 }
 async function liveJob(seats, port, owner, settings, job) {
-  if (WORKING.get(port)?.has(keyOf9(owner)) === true)
+  if (WORKING.get(port)?.has(keyOf10(owner)) === true)
     return;
   if (!await Bun.file(await port.file(owner)).exists())
     return;
@@ -292274,9 +293080,9 @@ async function endJob2(seats, port, owner, settings, job, log) {
     found.release();
   }
 }
-async function seatJob(seats, port, owner, settings, job, log, found, goesOn = false) {
+async function seatJob(seats, port, owner, settings, job, log, found, goesOn) {
   const held = found?.held ?? await seats.hold(owner, settings);
-  const key = keyOf9(owner);
+  const key = keyOf10(owner);
   const working = WORKING.get(port) ?? new Set;
   WORKING.set(port, working);
   working.add(key);
@@ -292288,14 +293094,17 @@ async function seatJob(seats, port, owner, settings, job, log, found, goesOn = f
     let conversation;
     let loop;
     let priorWork;
+    let carried = found?.batches ?? [];
     if (found !== undefined) {
       ({ task, conversation } = found);
       loop = await seat.loop(conversation, { fresh: false });
     } else {
       const earlier = await harness.snapshot(JOBS3, job, context3);
-      const before = goesOn && earlier !== undefined ? await seat.work(earlier.conversation).catch((error) => void log.warn("A job's earlier work could not be read from its database; it goes on from its session file.", { job, error: error instanceof Error ? error.message : String(error) })) : undefined;
+      const before = goesOn?.work === true && earlier !== undefined ? await seat.work(earlier.conversation).catch((error) => void log.warn("A job's earlier work could not be read from its database; it goes on from its session file.", { job, error: error instanceof Error ? error.message : String(error) })) : undefined;
       if (before !== undefined)
         priorWork = before;
+      if (goesOn !== undefined && earlier !== undefined)
+        carried = await keptBatches(seat, earlier.task, job, log);
       if (earlier !== undefined)
         await stop2(seat, earlier.task, log);
       const anchor = await harness.conversation(await seat.conversation(`job:${job}`), context3);
@@ -292312,7 +293121,7 @@ async function seatJob(seats, port, owner, settings, job, log, found, goesOn = f
       loop = await seat.loop(conversation, { fresh: true });
     }
     const anchor = new Anchor(log);
-    const batches = new JobBatches(found?.batches ?? [], anchor);
+    const batches = new JobBatches(carried, anchor);
     let begun = false;
     let done = false;
     return {
@@ -292375,6 +293184,17 @@ async function stop2(seat, task, log) {
     await seat.harness.waitForTask(task, context3);
   } catch (error) {
     log.warn("An earlier task of a job could not be stopped in its database.", { task, error: error instanceof Error ? error.message : String(error) });
+  }
+}
+async function keptBatches(seat, task, job, log) {
+  try {
+    const state = (await seat.harness.getTask(task, context3))?.state;
+    if (state === undefined)
+      return [];
+    return batchesOf(state.status === "terminal" || state.status === "completing" ? state.outcome.result : state.checkpoint);
+  } catch (error) {
+    log.warn("A job's earlier batches could not be read from its database; going on with it may run them again.", { job, error: error instanceof Error ? error.message : String(error) });
+    return [];
   }
 }
 function batchesOf(checkpoint) {
@@ -292633,7 +293453,7 @@ async function prepareJob(core, ask) {
   const call = starting.added.length > 0 ? { ...ask.call, brief: joined5([ask.call.brief, ...starting.added]) } : ask.call;
   if (ask.talk === undefined && core.seats !== undefined && env.durable !== undefined) {
     const owner = { user: scope.user, ...scope.chat !== undefined ? { chat: scope.chat } : {}, session: scope.session };
-    seated = await seatJob(core.seats, env.durable, owner, settings.durable, ask.id, env.log, ask.resume, ask.goOn?.resume !== undefined).catch((error) => {
+    seated = await seatJob(core.seats, env.durable, owner, settings.durable, ask.id, env.log, ask.resume, ask.goOn === undefined ? undefined : { work: ask.goOn.resume !== undefined }).catch((error) => {
       env.log.error("The job's database could not be opened; its agents run in memory.", { job: ask.id, error: error instanceof Error ? error.message : String(error) });
       return;
     });
@@ -292642,7 +293462,7 @@ async function prepareJob(core, ask) {
   let connection;
   try {
     const on = ask.goOn?.resume?.options;
-    made = ask.talk !== undefined ? await team.talker(ask.call.agent, scope.session, ask.talk.loop) : await team.first(call, ask.by, ask.parent, scope.session, seated?.loop, on !== undefined && (on.connection !== undefined || on.model !== undefined || on.effort !== undefined) ? { ...on.connection !== undefined ? { connection: on.connection } : {}, ...on.model !== undefined ? { model: on.model } : {}, ...on.effort !== undefined ? { effort: on.effort } : {} } : undefined);
+    made = ask.talk !== undefined ? await team.talker(ask.call.agent, scope.session, ask.talk.loop, ask.talk.opened) : await team.first(call, ask.by, ask.parent, scope.session, seated?.loop, on !== undefined && (on.connection !== undefined || on.model !== undefined || on.effort !== undefined) ? { ...on.connection !== undefined ? { connection: on.connection } : {}, ...on.model !== undefined ? { model: on.model } : {}, ...on.effort !== undefined ? { effort: on.effort } : {} } : undefined);
     if (!("runner" in made)) {
       await seated?.end();
       return made;
@@ -292748,7 +293568,7 @@ async function prepareJob(core, ask) {
           entry.work.stop();
       };
       const resumed = seated?.resumed === true;
-      let messages = [];
+      let messages = first.told !== undefined ? [first.told] : [];
       if (ask.goOn !== undefined && !resumed) {
         const going = ask.goOn.resume;
         const unfinished = (tool) => texts.unfinished?.({ tool });
@@ -292769,7 +293589,7 @@ async function prepareJob(core, ask) {
           if (cut !== undefined && options.from !== undefined) {
             const writing = new Set((registry?.all() ?? []).flatMap((tool) => tool.tier === "write" ? [tool.name] : []));
             messages = cut.kept;
-            back = { call: options.from, writes: writesIn(cut.dropped, (tool) => writing.has(tool)) };
+            back = { call: options.from, writes: writesIn(cut.dropped, (tool) => writing.has(tool)).length };
           }
           messages = answerUnanswered(messages);
           const cutOff = holdsCutOff(messages, unfinished);
@@ -293130,6 +293950,9 @@ var init_tagcheck = __esm(() => {
 });
 
 // node_modules/rp-harness/src/jobs/jobs.ts
+function chatKey(user, chat) {
+  return JSON.stringify([user, chat ?? null]);
+}
 function isObject10(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -293150,6 +293973,12 @@ function added(had, more) {
       sum[key] = (sum[key] ?? 0) + value;
   return sum;
 }
+function unmade(result, agent) {
+  const large = isObject10(result.details) ? result.details["tooLarge"] : undefined;
+  if (isObject10(large) && typeof large["start"] === "number" && typeof large["room"] === "number")
+    return { refused: "too-large", agent, start: large["start"], room: large["room"] };
+  return { refused: "agent", agent };
+}
 function startOf4(view) {
   return { agent: view.agent, brief: view.brief, attach: view.attach ?? [], ...view.for !== undefined ? { for: view.for } : {}, ...view.leave !== undefined ? { leave: view.leave } : {}, ...view.plays !== undefined ? { plays: view.plays } : {} };
 }
@@ -293163,6 +293992,7 @@ class Jobs2 {
   #recovered = new Map;
   #made = new Set;
   #switches = new Map;
+  #building = new Map;
   constructor(core) {
     this.#core = core;
   }
@@ -293190,6 +294020,7 @@ class Jobs2 {
       }
       const { limits } = found;
       const asked = { ...found.asked, attach: await Promise.all(found.asked.attach.map((ref) => startedRef(this.#core.env.files, scope, ref))) };
+      await this.#ownBuilt(scope.user, scope.chat);
       begun = await this.#begin({
         scope: scope.chat === undefined ? { user: scope.user, session: this.#core.ids() } : { user: scope.user, chat: scope.chat, session: this.#core.ids(), ...scope.turn !== undefined ? { turn: scope.turn } : {} },
         call: asked,
@@ -293342,7 +294173,7 @@ class Jobs2 {
       ...start.leave !== undefined && start.leave.length > 0 ? { leave: [...start.leave] } : {},
       ...start.plays !== undefined ? { plays: start.plays } : {}
     };
-    const begun = await this.#begin({ scope: this.#ownScope(scope.user, "chat" in scope ? scope.chat : undefined), call, ...start.limits !== undefined ? { limits: start.limits } : {}, ...start.afterRestart !== undefined ? { afterRestart: start.afterRestart } : {} });
+    const begun = await this.#ownStart(scope.user, "chat" in scope ? scope.chat : undefined, { call, ...start.limits !== undefined ? { limits: start.limits } : {}, ...start.afterRestart !== undefined ? { afterRestart: start.afterRestart } : {} });
     return this.#started(begun, start.agent);
   }
   #started(begun, agent) {
@@ -293358,7 +294189,7 @@ class Jobs2 {
         return { refused: "day-tokens", max: hit.max, value: hit.value };
       return { refused: "day-count", max: hit.max, value: hit.value, ...hit.connection !== undefined ? { connection: hit.connection } : {} };
     }
-    return { refused: "agent", agent };
+    return unmade(begun, agent);
   }
   async cancel(user, id) {
     const live = this.#live.get(id);
@@ -293409,7 +294240,7 @@ class Jobs2 {
       return { refused: "state", id, state: old.state, applies: [...AGAIN] };
     if (old.check !== undefined)
       return this.tagCheck(user, old.check.connection);
-    const begun = await this.#begin({ scope: this.#ownScope(user, old.scope.chat), call: startOf4(old), ...old.limits !== undefined ? { limits: old.limits } : {}, repeats: id, ...old.afterRestart !== undefined ? { afterRestart: old.afterRestart } : {} });
+    const begun = await this.#ownStart(user, old.scope.chat, { call: startOf4(old), ...old.limits !== undefined ? { limits: old.limits } : {}, repeats: id, ...old.afterRestart !== undefined ? { afterRestart: old.afterRestart } : {} });
     return this.#started(begun, old.agent);
   }
   async carryOn(user, id, more) {
@@ -293493,7 +294324,7 @@ class Jobs2 {
     if ("blocked" in prepared)
       return { refused: "hook", hook: prepared.blocked.hook, reason: prepared.blocked.reason };
     if (!("run" in prepared))
-      return { refused: "agent", agent: view.agent };
+      return unmade(prepared, view.agent);
     const hit = prepared.day.reached(prepared.agent)[0];
     if (hit !== undefined) {
       await prepared.release();
@@ -293598,13 +294429,33 @@ class Jobs2 {
     const session = this.#core.ids();
     return chat === undefined ? { user, session } : { user, chat, session };
   }
+  async#ownStart(user, chat, ask) {
+    const scope = this.#ownScope(user, chat);
+    const begun = this.#begin({ ...ask, scope, id: this.#core.ids() });
+    const key = chatKey(user, chat);
+    const building = this.#building.get(key) ?? new Set;
+    this.#building.set(key, building);
+    building.add(begun);
+    try {
+      return await begun;
+    } finally {
+      building.delete(begun);
+      if (building.size === 0 && this.#building.get(key) === building)
+        this.#building.delete(key);
+    }
+  }
+  async#ownBuilt(user, chat) {
+    const key = chatKey(user, chat);
+    for (let building = this.#building.get(key);building !== undefined; building = this.#building.get(key))
+      await Promise.allSettled([...building]);
+  }
   async#begin(ask) {
     const { scope, call, by, parent } = ask;
     const core = this.#core;
     await this.#recovery(scope.user);
     if (this.#switchesOf(scope.user).off)
       return { refusal: { refused: "off" } };
-    const id = core.ids();
+    const id = ask.id ?? core.ids();
     const spend = await core.usage.spend(scope.user);
     const prepared = await prepareJob({ ...core, jobs: this }, { ...ask, id, spend });
     if (!("run" in prepared))
@@ -296927,7 +297778,7 @@ class Seats {
   }
   live(owner) {
     const file = this.#files.get(ownerKey(owner));
-    return file !== undefined && (OPEN2.has(file) || CLOSING2.has(file));
+    return file !== undefined && (OPEN3.has(file) || CLOSING2.has(file));
   }
   async hold(owner, settings) {
     this.latest = settings;
@@ -296935,9 +297786,9 @@ class Seats {
     const file = realFile(await this.#port.file(owner), !readOnly);
     this.#files.set(ownerKey(owner), file);
     this.#mine.add(file);
-    while (OPEN2.get(file) === undefined && CLOSING2.has(file))
+    while (OPEN3.get(file) === undefined && CLOSING2.has(file))
       await CLOSING2.get(file);
-    let open = OPEN2.get(file);
+    let open = OPEN3.get(file);
     if (open === undefined) {
       const opening = { seat: Promise.resolve(undefined), holds: 0, timer: undefined };
       opening.seat = this.#open({
@@ -296963,10 +297814,10 @@ class Seats {
         }
       });
       open = opening;
-      OPEN2.set(file, open);
+      OPEN3.set(file, open);
       open.seat.catch(() => {
-        if (OPEN2.get(file) === opening)
-          OPEN2.delete(file);
+        if (OPEN3.get(file) === opening)
+          OPEN3.delete(file);
       });
     }
     const held = open;
@@ -296988,13 +297839,13 @@ class Seats {
           return;
         released = true;
         held.holds -= 1;
-        if (held.holds > 0 || OPEN2.get(file) !== held)
+        if (held.holds > 0 || OPEN3.get(file) !== held)
           return;
         seat.forget();
         if (settings.idle === undefined)
           return;
         held.timer = setTimeout(() => {
-          if (held.holds > 0 || OPEN2.get(file) !== held)
+          if (held.holds > 0 || OPEN3.get(file) !== held)
             return;
           this.#drop(file, held);
         }, settings.idle);
@@ -297007,9 +297858,9 @@ class Seats {
     };
   }
   #drop(file, open) {
-    if (OPEN2.get(file) !== open)
+    if (OPEN3.get(file) !== open)
       return;
-    OPEN2.delete(file);
+    OPEN3.delete(file);
     clearTimeout(open.timer);
     const closed = open.seat.then((seat) => seat.close()).catch((error) => this.#log.error("A session's database could not be closed.", { file, error: error instanceof Error ? error.message : String(error) })).finally(() => {
       if (CLOSING2.get(file) === closed)
@@ -297020,14 +297871,14 @@ class Seats {
   get size() {
     let size = 0;
     for (const file of this.#mine)
-      if (OPEN2.has(file))
+      if (OPEN3.has(file))
         size += 1;
     return size;
   }
   async copy(owner, to) {
     const file = realFile(await this.#port.file(owner), false);
     for (;; ) {
-      if (OPEN2.has(file)) {
+      if (OPEN3.has(file)) {
         const held = await this.hold(owner, this.latest);
         try {
           await held.seat.copyInto(to);
@@ -297060,7 +297911,7 @@ class Seats {
   }
   async close() {
     for (const file of this.#mine) {
-      const open = OPEN2.get(file);
+      const open = OPEN3.get(file);
       if (open !== undefined && open.holds === 0)
         this.#drop(file, open);
     }
@@ -297071,11 +297922,11 @@ class Seats {
 function ownerKey(owner) {
   return JSON.stringify([owner.user, owner.chat ?? null, owner.session]);
 }
-var OPEN2, CLOSING2;
+var OPEN3, CLOSING2;
 var init_seats2 = __esm(() => {
   init_seat();
   init_sqlite();
-  OPEN2 = new Map;
+  OPEN3 = new Map;
   CLOSING2 = new Map;
 });
 
@@ -297472,14 +298323,14 @@ function keepOnly(state, turns) {
     if (!turns.has(turn))
       state.memories.delete(turn);
 }
-function keyOf10(scope) {
+function keyOf11(scope) {
   return JSON.stringify([scope.user, scope.chat, scope.session]);
 }
 
 class Sessions6 {
   #sessions = new Map;
   of(scope) {
-    const key = keyOf10(scope);
+    const key = keyOf11(scope);
     let state = this.#sessions.get(key);
     if (state === undefined) {
       state = { openings: new Map, memories: new Map, unregistered: new Map, handles: new Map };
@@ -297488,7 +298339,7 @@ class Sessions6 {
     return state;
   }
   drop(scope) {
-    this.#sessions.delete(keyOf10(scope));
+    this.#sessions.delete(keyOf11(scope));
   }
   heldNow() {
     let openings = 0;
@@ -297898,7 +298749,7 @@ class ThinkingFeed {
   piece(agent, call, text) {
     if (text === "" || !this.#takes(agent) || !this.#o.open())
       return;
-    const key = keyOf11(agent, call);
+    const key = keyOf12(agent, call);
     if (this.#shown === null) {
       this.#shown = key;
       this.#give(agent, text, true);
@@ -297913,7 +298764,7 @@ class ThinkingFeed {
     }
   }
   ended(agent, call) {
-    const key = keyOf11(agent, call);
+    const key = keyOf12(agent, call);
     if (this.#shown === key) {
       this.#shown = null;
       this.#next();
@@ -297957,7 +298808,7 @@ class ThinkingFeed {
     this.#o.sink.thinking({ agent, text, first });
   }
 }
-var keyOf11 = (agent, call) => `${agent.id}\x00${call}`;
+var keyOf12 = (agent, call) => `${agent.id}\x00${call}`;
 
 // node_modules/rp-harness/src/reply/reply.ts
 function heldSentences(rules, setting, tools = false) {
@@ -298201,7 +299052,14 @@ class ReplyDraft {
   constructor(deps, read = []) {
     this.#d = deps;
     for (const part of [...read].sort((a, b) => a.order - b.order))
-      this.#parts.push({ name: part.name, order: part.order, text: part.text, since: [], edits: 0 });
+      this.#parts.push({ name: part.name, order: part.order, text: part.text, since: [], edits: part.edits ?? 0, ...part.held !== undefined ? { held: part.held } : {} });
+  }
+  hold(name, thing) {
+    const part = this.part(name);
+    if (part === undefined)
+      return;
+    part.held = { thing, edits: part.edits };
+    this.#keepState();
   }
   parts() {
     return this.#parts;
@@ -298258,15 +299116,39 @@ class ReplyDraft {
     const path = this.file(part);
     if (path === undefined)
       return;
+    this.#write(path, part.text);
+    this.#keepState();
+  }
+  #keepState() {
+    if (this.#d.turn === undefined)
+      return;
+    const parts = {};
+    for (const part of this.#parts)
+      parts[part.name] = { edits: part.edits, ...part.held !== undefined ? { held: part.held } : {} };
+    this.#write(`${this.#d.turn}${DRAFT_STATE}`, JSON.stringify({ parts }));
+  }
+  #write(path, text) {
     const { files, scope, log } = this.#d;
     const failed = "A part of the reply's draft could not be written to the turn's folder; the turn holds it while it runs.";
-    const write = (this.#writes.get(path) ?? Promise.resolve()).then(() => files.write(scope, path, { op: "write", text: part.text }, "harness").then((written) => {
+    const write = (this.#writes.get(path) ?? Promise.resolve()).then(() => files.write(scope, path, { op: "write", text }, "harness").then((written) => {
       if (written.status !== "written")
         log.warn(failed, { path, status: written.status });
     }, (error) => log.warn(failed, { path, error: error instanceof Error ? error.message : String(error) })));
     this.#writes.set(path, write);
     this.#d.track(write);
   }
+}
+function keptStates(text) {
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return {};
+  }
+  if (typeof value !== "object" || value === null || !("parts" in value))
+    return {};
+  const { parts } = value;
+  return typeof parts === "object" && parts !== null && !Array.isArray(parts) ? { ...parts } : {};
 }
 async function readDraft(files, scope, turn) {
   const folder = `${turn}${DRAFT_FOLDER}`;
@@ -298275,6 +299157,10 @@ async function readDraft(files, scope, turn) {
   });
   if (found?.status !== "found")
     return [];
+  const state = await files.read(scope, `${turn}${DRAFT_STATE}`).catch(() => {
+    return;
+  });
+  const states = state?.status === "read" ? keptStates(state.text) : {};
   const parts = [];
   for (const hit of found.hits) {
     const named = PART_FILE.exec(hit.path.slice(hit.path.lastIndexOf("/") + 1));
@@ -298283,12 +299169,20 @@ async function readDraft(files, scope, turn) {
     const read = await files.read(scope, hit.path).catch(() => {
       return;
     });
-    if (read?.status === "read")
-      parts.push({ order: Number(named[1]), name: named[2], text: read.text });
+    if (read?.status !== "read")
+      continue;
+    const kept = Object.hasOwn(states, named[2]) ? states[named[2]] : undefined;
+    parts.push({
+      order: Number(named[1]),
+      name: named[2],
+      text: read.text,
+      ...typeof kept?.edits === "number" ? { edits: kept.edits } : {},
+      ...typeof kept?.held?.thing === "string" && typeof kept.held.edits === "number" ? { held: { thing: kept.held.thing, edits: kept.held.edits } } : {}
+    });
   }
   return parts.sort((a, b) => a.order - b.order);
 }
-var WHOLE_PART = "reply", DRAFT_FOLDER = "output/draft/", PART_NAME, PART_FILE;
+var WHOLE_PART = "reply", DRAFT_FOLDER = "output/draft/", DRAFT_STATE = "cache/draft.json", PART_NAME, PART_FILE;
 var init_draft = __esm(() => {
   PART_NAME = /^[A-Za-z0-9_-]+$/;
   PART_FILE = /^(\d+)-([A-Za-z0-9_-]+)\.md$/;
@@ -298355,7 +299249,33 @@ async function turnBatches(seat, turn, goesOn, log) {
     write([]);
   return { batches: new JobBatches(kept, { checkpoint: write }), settled: () => chain };
 }
-var context5, TURNS;
+async function folderBatches(files, scope, turn, log, goesOn) {
+  const path = `${turn}${BATCHES_FILE}`;
+  const read = await files.read(scope, path).catch(() => {
+    return;
+  });
+  let found = [];
+  if (read?.status === "read") {
+    try {
+      found = batchesOf(JSON.parse(read.text));
+    } catch {
+      found = [];
+    }
+  }
+  let chain = Promise.resolve();
+  const failed = "A turn's batches could not be kept in its folder; going on with the turn may run them again.";
+  const write = (batches) => {
+    const text = JSON.stringify({ batches });
+    chain = chain.then(() => files.write(scope, path, { op: "write", text }, "harness")).then((written) => {
+      if (written.status !== "written")
+        log.warn(failed, { path, status: written.status });
+    }, (error) => log.warn(failed, { path, error: error instanceof Error ? error.message : String(error) }));
+  };
+  if (!goesOn && found.length > 0)
+    write([]);
+  return { batches: new JobBatches(goesOn ? found : [], { checkpoint: write }), settled: () => chain };
+}
+var context5, TURNS, BATCHES_FILE = "cache/batches.json";
 var init_turns4 = __esm(() => {
   init_context();
   init_dist5();
@@ -298372,6 +299292,75 @@ var init_turns4 = __esm(() => {
 });
 
 // node_modules/rp-harness/src/harness/turn.ts
+function delegatedOf(text) {
+  const byCall = new Map;
+  for (const line of text.split(`
+`)) {
+    if (line.trim() === "")
+      continue;
+    let value;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof value !== "object" || value === null || !("callId" in value) || !("call" in value) || !("id" in value) || !("session" in value))
+      continue;
+    const { callId, call, id, session } = value;
+    if (typeof callId !== "string" || typeof id !== "string" || typeof session !== "string" || typeof call !== "object" || call === null || !("agent" in call) || !("brief" in call) || typeof call.agent !== "string" || typeof call.brief !== "string")
+      continue;
+    const attach = "attach" in call && Array.isArray(call.attach) ? call.attach.filter((name) => typeof name === "string") : [];
+    const written = call;
+    byCall.set(callId, { callId, call: { ...written, agent: call.agent, brief: call.brief, attach }, id, session });
+  }
+  return byCall;
+}
+function endsWatched(channel, ended) {
+  return {
+    get marks() {
+      return channel.marks;
+    },
+    get reply() {
+      return channel.reply;
+    },
+    get shown() {
+      return channel.shown;
+    },
+    begin: () => channel.begin(),
+    write: (piece) => channel.write(piece),
+    release: () => channel.release(),
+    cut: () => channel.cut(),
+    end: (message) => {
+      ended(message);
+      channel.end(message);
+    },
+    tail: () => channel.tail(),
+    ...channel.goOn !== undefined ? { goOn: (shown) => channel.goOn?.(shown) } : {},
+    ...channel.calling !== undefined ? { calling: () => channel.calling?.() } : {},
+    ...channel.answers !== undefined ? { answers: () => channel.answers?.() ?? [] } : {},
+    ...channel.settled !== undefined ? { settled: async () => channel.settled?.() } : {}
+  };
+}
+function thinkingKept(text) {
+  const kept = new Map;
+  for (const line of text.split(`
+`)) {
+    if (line.trim() === "")
+      continue;
+    let value;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof value !== "object" || value === null || !("entry" in value) || !("thinking" in value) || typeof value.entry !== "string" || !Array.isArray(value.thinking))
+      continue;
+    const blocks = value.thinking.filter((block) => typeof block === "object" && block !== null && ("type" in block) && block.type === "thinking" && ("thinking" in block) && typeof block.thinking === "string");
+    if (blocks.length > 0)
+      kept.set(value.entry, blocks);
+  }
+  return kept;
+}
 function changeFields(changed) {
   return changed.flatMap(({ part, edits }) => edits.map((edit) => ("text" in edit) ? { part, whole: true, text: edit.text } : { part, old: edit.old, new: edit.new, ...edit.all ? { all: true } : {} }));
 }
@@ -298491,11 +299480,15 @@ class Turn {
   #facts;
   #hooks;
   #hooked = "";
+  #guidanceChanged = "";
   #leadRunner;
   #seat;
   #resuming;
   #refusedResume = false;
   #resumed;
+  #begun = false;
+  #thoughts;
+  #thought;
   #workFrom;
   #leadOn;
   #channels = [];
@@ -298503,11 +299496,13 @@ class Turn {
   #intentWritten = false;
   #windows;
   #loreKeeping = Promise.resolve();
+  #loreRead = new Map;
   #lastText;
   #notices = 0;
   #inPlay = false;
   #front = [];
   #stopped = false;
+  #halt = new AbortController;
   #timer;
   #timeUp;
   #startedAt = 0;
@@ -298545,7 +299540,6 @@ class Turn {
     this.#startedAt = env.clock.now();
     hub.started({ run: this.run, scope: this.scope, what: "turn", agents: [], started: this.#startedAt });
     usage.begin(this.run);
-    this.#trace.event(this.#lead, undefined, { kind: "run_started", run: "turn", turn: this.#req.kind, lead: this.#req.lead });
     const onAbort = () => this.stop();
     if (signal.aborted)
       this.stop();
@@ -298556,6 +299550,7 @@ class Turn {
       outcome = await this.#play();
     } catch (error) {
       env.log.error("A turn failed in the harness.", { turn: this.scope.turn, run: this.run, error: errorWords3(error) });
+      this.#begin();
       outcome = this.#outcome({ status: "failed", error: { code: "failed", detail: errorWords3(error) } });
     }
     this.#keep?.stop();
@@ -298586,15 +299581,24 @@ class Turn {
     await this.#tell(env.events.ended(this.scope, outcome));
     usage.end(this.run);
     hub.ended(this.run);
-    return { ...outcome, reply: this.#released?.text ?? "", ...this.#released !== undefined ? { form: this.#released.form } : {}, ...this.#resumed !== undefined ? { resumed: this.#resumed } : {} };
+    const unsent = this.#released?.parts === undefined ? this.#draft?.parts().map((part) => part.name) ?? [] : [];
+    const resumed = this.#resumed === undefined ? undefined : { ...this.#resumed, ...unsent.length > 0 ? { draft: unsent } : {} };
+    return { ...outcome, reply: this.#released?.text ?? "", ...this.#released !== undefined ? { form: this.#released.form } : {}, ...resumed !== undefined ? { resumed } : {} };
   }
   stop() {
     this.#stopped = true;
+    this.#halt.abort();
     for (const { work } of this.#working)
       work.stop();
   }
   #ended() {
     return this.#stopped || this.#timeUp !== undefined;
+  }
+  #begin(resumes) {
+    if (this.#begun)
+      return;
+    this.#begun = true;
+    this.#trace.event(this.#lead, undefined, { kind: "run_started", run: "turn", turn: this.#req.kind, lead: this.#req.lead, ...resumes !== undefined ? { resumes } : {} });
   }
   async#play() {
     const { env } = this.#c;
@@ -298651,16 +299655,16 @@ class Turn {
       hooks
     });
     this.#file = file;
+    const refusal = req.resume === undefined ? undefined : await this.#resumeRefusal(file, req.resume, settings);
+    const going = this.#resuming;
+    this.#begin(going === undefined ? undefined : { after: going.cause, ...req.resume?.from !== undefined ? { from: req.resume.from } : {} });
     if (file.unreadable !== undefined) {
       this.#unreadable = file.unreadable;
       this.#trace.event(this.#lead, undefined, { kind: "session", session: scope.session, change: "unreadable", turn: scope.turn, reason: "reason" in file.unreadable ? file.unreadable.reason : `lines ${file.unreadable.lines.join(", ")}` });
     }
-    if (req.resume !== undefined) {
-      const refusal = await this.#resumeRefusal(file, req.resume, settings);
-      if (refusal !== undefined) {
-        this.#refusedResume = true;
-        return this.#outcome({ status: "failed", error: { code: "resume", resume: refusal } });
-      }
+    if (refusal !== undefined) {
+      this.#refusedResume = true;
+      return this.#outcome({ status: "failed", error: { code: "resume", resume: refusal } });
     }
     const resuming = this.#resuming;
     const continued = req.kind === "continue" || resuming !== undefined ? file.log.turn(scope.turn) : undefined;
@@ -298740,6 +299744,8 @@ class Turn {
     const slice = promptSlice(async () => this.#prompt, guidance, this.#reading());
     if (this.#seat !== undefined)
       this.#batches = await turnBatches(this.#seat.seat, scope.turn, this.#resuming !== undefined, env.log);
+    else if (places.turn !== undefined)
+      this.#batches = await folderBatches(env.files, scope, places.turn, env.log, this.#resuming !== undefined);
     const team = new Team({
       env: this.#env,
       trace: this.#trace,
@@ -298768,6 +299774,11 @@ class Turn {
       progress: (name, fields, about) => this.#say(name, about === undefined ? fields : { ...fields, ...this.#named(about) }),
       keep: (agent, kind) => this.#keeper(agent, kind).keep,
       session: (agent, kind, by) => this.#agentRuns().session(agent, kind, by),
+      delegated: (parent, started) => {
+        if (parent.agent === this.#lead.id && places.turn !== undefined)
+          this.#tell(env.files.write(scope, `${places.turn}${DELEGATED_FILE}`, { op: "append", text: `${JSON.stringify({ callId: parent.call, ...started })}
+` }, "harness"));
+      },
       compacted: (agent, summary, facts) => this.#agentRuns().compacted(agent, summary, facts),
       compaction: () => this.#settings.compaction,
       atRunEnd: (agent, parent) => hooks.atRunEnd(scope, { agent, ...parent !== undefined ? { parent } : {} }),
@@ -298810,13 +299821,16 @@ class Turn {
     });
     this.#judges = judges;
     let opening = session.openings.get(req.lead) ?? keptOpening(file.log, req.lead);
-    if (opening === undefined) {
+    const change = opening === undefined ? undefined : guidanceChange(opening, await this.#leadBlock(guidance, definition, template(contract), opening));
+    if (opening === undefined || change !== undefined) {
       const opened = await leadOpening({ env: this.#env, scope, lead: this.#lead, guidance, definition, registry, settings, connection, contract: template(contract), slice });
       if (typeof opened === "string")
         return this.#outcome({ status: "failed", error: { code: opened, agent: req.lead } });
       opening = opened;
       file.add({ type: "opening", parent: begun.id, lead: req.lead, opening });
     }
+    if (change !== undefined)
+      this.#guidanceChanged = guidanceChangedLine(change, lines3(notices));
     session.openings.set(req.lead, opening);
     this.#opening = opening;
     this.#texts = await this.#textsOf(req.lead);
@@ -298824,7 +299838,7 @@ class Turn {
     let leadOn = connection;
     try {
       const on = this.#resuming !== undefined ? req.resume : undefined;
-      const leadConnection = on !== undefined && on.connection !== undefined ? await this.#connection({ ...definition, model: on.connection }) : connection;
+      const leadConnection = on !== undefined && on.connection !== undefined ? await this.#connection(onConnection(definition, on.connection)) : connection;
       leadOn = leadConnection;
       model = await this.#c.models.agentModel({ ...leadConnection.choice, ...on?.model !== undefined ? { model: on.model } : {}, ...on?.effort !== undefined ? { effort: on.effort } : {} });
     } catch (error) {
@@ -298897,7 +299911,7 @@ class Turn {
     }
     let briefingMessage;
     if (opening.given.includes("briefing")) {
-      const text = await this.#briefing(guidance, definition, template(contract), template(briefing), notices, opening, due.map((fired) => fired.text), places);
+      const text = await this.#briefing(guidance, definition, template(contract), template(briefing), opening, due.map((fired) => fired.text), places);
       if (text !== undefined) {
         const briefed = joined6([text]);
         briefingMessage = placed2(systemMessage(briefed, at), "briefing");
@@ -298926,6 +299940,8 @@ class Turn {
     });
     this.#keepActivated(read);
     const readById = new Map(read.map((entry) => [entry.id, entry]));
+    for (const entry of read)
+      this.#loreRead.set(entry.id, entry.text);
     const lore = promptAt.size === 0 ? [] : activated.flatMap((entry) => {
       const whole = readById.get(entry.id);
       if (whole === undefined && entry.carried === undefined)
@@ -298935,6 +299951,8 @@ class Turn {
     const leadWindow = await windows.open(this.#lead, {
       session: scope.session,
       ratio,
+      ...resuming !== undefined ? { again: true, ...req.resume?.from !== undefined ? { upTo: req.resume.from } : {} } : {},
+      point: () => workPoints(file.log, scope.turn, this.#workFrom).points.length,
       placed: leadPlaced({
         ...this.#prompt !== undefined && promptAt.size > 0 ? { prompt: { turn: this.#prompt, at: promptAt, lore } } : {},
         ...carryMessage !== undefined ? { carry: carryMessage } : {},
@@ -298942,6 +299960,9 @@ class Turn {
         ...givenMessage !== undefined ? { given: { message: givenMessage, found: givenFound } } : {}
       })
     });
+    for (const part of this.#draft?.parts() ?? [])
+      if (part.held !== undefined)
+        this.#nameIn(this.#lead.id, part.name, part.held.thing, part.held.edits);
     if (req.letGo !== undefined && req.letGo.length > 0)
       messages.splice(0, messages.length, ...await leadWindow.start(req.letGo, messages));
     let carrying = carry;
@@ -299003,7 +300024,7 @@ class Turn {
     const second = this.#words("second_reply");
     const tagged = opening.form === "tags" && opening.tags !== undefined;
     const check = await this.#releaseCheck(this.#lead, tagged ? "tags" : "message");
-    const channel = opening.form === "tags" && opening.tags !== undefined ? new TagReply({
+    const made = opening.form === "tags" && opening.tags !== undefined ? new TagReply({
       tags: opening.tags,
       sink: this.#keep.sink,
       heldSentences: holdBack,
@@ -299025,6 +300046,8 @@ class Turn {
       onReleased: (text) => this.#release(text, "message", this.#lead),
       ...check !== undefined ? { beforeRelease: check } : {}
     });
+    this.#thoughts = this.#seat === undefined && places.turn !== undefined ? `${places.turn}${THINKING_FILE}` : undefined;
+    const channel = this.#thoughts === undefined ? made : endsWatched(made, (message) => this.#thought = message.content.filter((part) => part.type === "thinking"));
     this.#channels.push(channel);
     const leadOptions = {
       agent: this.#lead,
@@ -299093,27 +300116,14 @@ class Turn {
     await keepMemory(session, env, scope, rules.memory(), new Set(pathTurns3(file.log, file.log.tip(scope.turn) ?? null).map((turn) => turn.entry.turn)));
     return this.#outcomeOf(outcome);
   }
-  async#briefing(guidance, definition, contract, layout, notices, opening, due, places) {
+  async#briefing(guidance, definition, contract, layout, opening, due, places) {
     if (layout === undefined)
       return;
     const req = this.#req;
     const situations = [...new Set([req.kind, ...req.since.map((item) => item.kind)])];
-    const registry = this.#registry;
-    const tools = registry?.hold(opening.tools).tools ?? [];
-    const own = await ownFolderOf(this.#env.files, this.scope, this.#lead, tools);
-    const block = await openingOf({
-      guidance,
-      agent: req.lead,
-      definition,
-      tools,
-      isTool: (name) => registry?.has(name) ?? false,
-      situations,
-      skills: this.#settings.agents[req.lead]?.skills,
-      ...contract !== undefined ? { contract: { part: contract, form: opening.form } } : {},
-      ...own !== undefined ? { own } : {}
-    });
+    const block = await this.#leadBlock(guidance, definition, contract, opening, situations);
     const added = joined6(block.parts.flatMap((part) => part.where === "briefing" && part.left === undefined && part.text !== undefined ? [part.text] : []));
-    const changed = changedText(opening, block, notices);
+    const changed = this.#guidanceChanged;
     const rulesDue = joined6(due);
     const noticesText = this.#prompt === undefined ? [] : noticeLines(this.#prompt, await noticeWords(guidance));
     const hostParts = {};
@@ -299145,6 +300155,22 @@ class Turn {
     };
     const text = layout.render(fields).text;
     return text.trim() === "" ? undefined : text;
+  }
+  async#leadBlock(guidance, definition, contract, opening, situations) {
+    const registry = this.#registry;
+    const tools = registry?.hold(opening.tools).tools ?? [];
+    const own = await ownFolderOf(this.#env.files, this.scope, this.#lead, tools);
+    return openingOf({
+      guidance,
+      agent: this.#req.lead,
+      definition,
+      tools,
+      isTool: (name) => registry?.has(name) ?? false,
+      ...situations !== undefined ? { situations } : {},
+      skills: this.#settings.agents[this.#req.lead]?.skills,
+      ...contract !== undefined ? { contract: { part: contract, form: opening.form } } : {},
+      ...own !== undefined ? { own } : {}
+    });
   }
   async#given(guidance, reader, wanted, slice) {
     const [layout, delegation] = await Promise.all([guidance.part(GIVEN_PART), guidance.part(DELEGATION_PART)]);
@@ -299193,9 +300219,16 @@ class Turn {
     const { seat, conversation } = d;
     const onSeat = seat !== undefined && conversation !== undefined ? { seat, conversation } : undefined;
     const whole = (run.halted?.whole ?? true) && onSeat !== undefined;
-    const work = whole && onSeat !== undefined ? await onSeat.seat.work(onSeat.conversation) : keptWork(d.log, run.turn, d.model, unfinished, run.from);
+    const turnFolder = this.#places?.turn;
+    const thoughts = whole || turnFolder === undefined ? undefined : await this.#c.env.files.read(this.scope, `${turnFolder}${THINKING_FILE}`).catch(() => {
+      return;
+    });
+    const thinking = thoughts?.status === "read" ? thinkingKept(thoughts.text) : new Map;
+    const lossy = !whole && thinking.size === 0;
+    const work = whole && onSeat !== undefined ? await onSeat.seat.work(onSeat.conversation) : keptWork(d.log, run.turn, d.model, unfinished, run.from, thinking);
     let kept = work;
     let back;
+    let stood = [];
     if (options.from !== undefined) {
       const cut = cutAt(work, options.from);
       if (cut === undefined)
@@ -299203,29 +300236,72 @@ class Turn {
       else {
         const writing = new Set((this.#registry?.all() ?? []).flatMap((tool) => tool.tier === "write" ? [tool.name] : []));
         kept = cut.kept;
-        back = { call: options.from, writes: writesIn(cut.dropped, (tool) => writing.has(tool)) };
+        stood = writesIn(cut.dropped, (tool) => writing.has(tool));
+        back = { call: options.from, writes: stood.length };
       }
     }
     kept = answerUnanswered(kept);
-    const cutOff = holdsCutOff(kept, unfinished);
     const changed = options.connection !== undefined || options.model !== undefined || options.effort !== undefined ? { connection: d.connection, ...options.model !== undefined ? { model: options.model } : {}, ...options.effort !== undefined ? { effort: options.effort } : {} } : undefined;
-    const line = d.notices?.line("resumed_turn", { is: { [run.cause]: true }, ...changed !== undefined ? { changed } : {}, ...back !== undefined ? { back } : {}, ...cutOff ? { cutOff: true } : {}, ...whole ? {} : { lossy: true } });
-    const now = this.#c.env.clock.now();
-    const going = line !== undefined && line.trim() !== "" ? [userMessage(line.trimEnd(), now)] : [];
+    const going = await this.#cutDelegates(kept, unfinished);
+    this.#trace.event(this.#lead, undefined, { kind: "resumed", run: "turn", agents: [this.#lead.id, ...going.map(({ started }) => started.id)], after: run.cause, ...changed !== undefined ? { changed } : {}, ...back !== undefined ? { back } : {}, ...lossy ? { whole: false } : {} });
+    this.#say("resuming", changed !== undefined ? { changed: { connection: d.connection } } : {});
+    kept = await this.#delegatesGoOn(kept, going, unfinished);
+    const cutOff = holdsCutOff(kept, unfinished);
     const shown = run.halted?.shown ?? "";
-    if (options.shown === "keep" && shown !== "" && d.channel.goOn !== undefined) {
+    const draft = this.#draft?.parts().map((part) => ({ part: part.name })) ?? [];
+    const from = options.shown === "keep" && shown !== "" && d.channel.goOn !== undefined ? "shown" : draft.length > 0 ? "draft" : undefined;
+    const line = d.notices?.line("resumed_turn", {
+      is: { [run.cause]: true },
+      ...changed !== undefined ? { changed } : {},
+      ...back !== undefined ? { back: { ...back, tools: stood } } : {},
+      ...cutOff ? { cutOff: true } : {},
+      ...lossy ? { lossy: true } : {},
+      ...draft.length > 0 ? { [from === "shown" ? "draftKept" : "draft"]: { parts: draft } } : {}
+    });
+    const now = this.#c.env.clock.now();
+    const after = line !== undefined && line.trim() !== "" ? [userMessage(line.trimEnd(), now)] : [];
+    if (from === "shown" && d.channel.goOn !== undefined) {
       d.channel.goOn(shown);
       const goOn = this.#texts.continueAfterBreak?.({ shown: d.channel.tail(), ...d.channel.marks }) ?? "";
       if (goOn !== "")
-        going.push(userMessage(goOn, now));
+        after.push(userMessage(goOn, now));
     }
-    this.#trace.event(this.#lead, undefined, { kind: "resumed", run: "turn", agents: [this.#lead.id], after: run.cause, ...changed !== undefined ? { changed } : {}, ...back !== undefined ? { back } : {}, ...whole ? {} : { whole: false } });
-    this.#say("resuming", changed !== undefined ? { changed: { connection: d.connection } } : {});
-    this.#resumed = { after: run.cause, ...back !== undefined ? { back } : {} };
+    this.#resumed = { after: run.cause, ...back !== undefined ? { back } : {}, ...from !== undefined ? { from } : {} };
     if (whole && onSeat !== undefined)
-      return { loop: await onSeat.seat.loop(onSeat.conversation, { fresh: true, view: kept }), messages: going };
+      return { loop: await onSeat.seat.loop(onSeat.conversation, { fresh: true, view: kept }), messages: after };
     const loop = onSeat !== undefined ? await onSeat.seat.loop(onSeat.conversation, { fresh: true }) : undefined;
-    return { ...loop !== undefined ? { loop } : {}, messages: [...kept, ...going] };
+    return { ...loop !== undefined ? { loop } : {}, messages: [...kept, ...after] };
+  }
+  async#cutDelegates(work, unfinished) {
+    const turn = this.#places?.turn;
+    const cut = work.flatMap((message, at) => message.role === "toolResult" && message.toolName === "delegate" && holdsCutOff([message], unfinished) ? [{ at, callId: message.toolCallId }] : []);
+    if (cut.length === 0 || turn === undefined || this.#team === undefined)
+      return [];
+    const read = await this.#c.env.files.read(this.scope, `${turn}${DELEGATED_FILE}`).catch(() => {
+      return;
+    });
+    if (read?.status !== "read")
+      return [];
+    const byCall = delegatedOf(read.text);
+    return cut.flatMap(({ at, callId }) => {
+      const started = byCall.get(callId);
+      return started === undefined ? [] : [{ at, started }];
+    });
+  }
+  async#delegatesGoOn(work, going, unfinished) {
+    const team = this.#team;
+    const out = [...work];
+    if (team === undefined)
+      return out;
+    await Promise.all(going.map(async ({ at, started }) => {
+      const parent = { agent: this.#lead.id, run: this.run, call: started.callId };
+      const answer = await team.goOn(started.call, started, this.#lead, parent, this.#halt.signal, (model) => this.#c.book.with(sessionScope(this.scope, started.session), (file) => keptWork(file.log, this.scope.turn, model, unfinished)));
+      if (answer === undefined)
+        return;
+      const content = [...answer.content.flatMap((part) => part.type === "text" ? [{ type: "text", text: part.text }] : []), ...(answer.reports ?? []).map((text) => ({ type: "text", text }))];
+      out[at] = { role: "toolResult", toolCallId: started.callId, toolName: "delegate", content, isError: answer.error === true, timestamp: this.#c.env.clock.now() };
+    }));
+    return out;
   }
   #textsOf(definition) {
     let texts = this.#textsBy.get(definition);
@@ -299261,10 +300337,49 @@ class Turn {
     });
   }
   #loreKept(id) {
-    return this.#windows?.of(this.#lead)?.keeps(`lore:${id}`);
+    const window2 = this.#windows?.of(this.#lead);
+    if (window2 === undefined)
+      return;
+    const kept = window2.keeps(`lore:${id}`);
+    if (kept !== undefined)
+      return kept;
+    const around = this.#loreAround(id);
+    return around !== undefined && window2.keeps(around) === false ? false : undefined;
+  }
+  #loreAround(id) {
+    const prompt = this.#prompt;
+    const text = this.#loreRead.get(id);
+    if (prompt === undefined || text === undefined)
+      return;
+    const lines = text.split(`
+`).flatMap((line) => line.trim() === "" ? [] : [line.trim()]);
+    let best;
+    let tied = false;
+    for (const slice of prompt.slices) {
+      if (slice.marker === "")
+        continue;
+      const held = prompt.text(slice);
+      const chars = lines.reduce((sum, line) => held.includes(line) ? sum + line.length : sum, 0);
+      if (chars === 0 || best !== undefined && chars < best.chars)
+        continue;
+      tied = best !== undefined && chars === best.chars;
+      if (!tied)
+        best = { name: `prompt:${slice.marker}`, chars };
+    }
+    return tied ? undefined : best?.name;
+  }
+  #loreNote(id) {
+    const window2 = this.#windows?.of(this.#lead);
+    if (window2 === undefined)
+      return;
+    const rows = new Map(window2.ledger().rows.map((row) => [row.name, row]));
+    const own = rows.get(`lore:${id}`) ?? rows.get(this.#loreAround(id) ?? "");
+    if (own === undefined)
+      return;
+    return own.state === "let_go" ? own.note : own.within !== undefined ? rows.get(own.within)?.note : undefined;
   }
   #reading() {
-    return { kept: (id) => this.#loreKept(id), sizes: this.#sizes() };
+    return { kept: (id) => this.#loreKept(id), note: (id) => this.#loreNote(id), sizes: this.#sizes() };
   }
   #sizes() {
     return { partTokens: this.#settings.partTokens, charsPerToken: this.#settings.tokens.charsPerToken };
@@ -299527,7 +300642,7 @@ ${text}` } : { op: "write", text };
   #release(text, form, by, path, parts) {
     const { env } = this.#c;
     this.#desk.out();
-    this.#released = { text, form };
+    this.#released = { text, form, ...parts !== undefined ? { parts } : {} };
     this.#keep?.sink.finish({ ...this.#budget.used });
     const release = { by, form, ...path !== undefined ? { path } : {}, ...parts !== undefined ? { parts } : {}, length: text.length };
     this.#trace.event(by, this.#parents.get(by.id), { kind: "released", release });
@@ -299822,7 +300937,11 @@ ${text}` } : { op: "write", text };
     return { order: part.order, count: draft.parts().length, ...file !== undefined ? { file } : {}, again };
   }
   #wholeIn(agent, part, thing) {
-    const since = this.#draft?.part(part)?.edits ?? 0;
+    if (agent === this.#lead.id)
+      this.#draft?.hold(part, thing);
+    this.#nameIn(agent, part, thing, this.#draft?.part(part)?.edits ?? 0);
+  }
+  #nameIn(agent, part, thing, since) {
     this.#windows?.of({ id: agent })?.name(`reply:${part}`, thing, () => {
       const edits = (this.#draft?.part(part)?.edits ?? since) - since;
       return { part, ...edits > 0 ? { edits } : {} };
@@ -300025,8 +301144,17 @@ ${text}` } : { op: "write", text };
     if (file === undefined || record.agent.id !== this.#lead.id)
       return;
     const entry = entryOf6(record.event, this.scope.turn, file.log.tip(this.scope.turn) ?? null);
-    if (entry !== undefined)
-      file.add(entry);
+    if (entry === undefined)
+      return;
+    const added = file.add(entry);
+    if (added.type !== "message")
+      return;
+    const thought = this.#thought;
+    this.#thought = undefined;
+    if (thought === undefined || thought.length === 0 || this.#thoughts === undefined || added.stop === "error" || added.stop === "aborted" || added.stop === "cut")
+      return;
+    this.#tell(this.#c.env.files.write(this.scope, this.#thoughts, { op: "append", text: `${JSON.stringify({ entry: added.id, thinking: thought })}
+` }, "harness"));
   }
   #late(agent, judged) {
     if (judged.deliver === "now" && agent.id !== this.#lead.id) {
@@ -300083,7 +301211,7 @@ ${text}` } : { op: "write", text };
     return this.#outcome({ status: this.#desk.released ? "released" : "no-reply" });
   }
 }
-var RELEASED_FILE = "output/reply.md", BRIEFING_FILE = "briefing.md", WRITER_BRIEF = "brief", REPLY_PART = "reply-part";
+var RELEASED_FILE = "output/reply.md", BRIEFING_FILE = "briefing.md", THINKING_FILE = "cache/thinking.jsonl", DELEGATED_FILE = "cache/delegated.jsonl", WRITER_BRIEF = "brief", REPLY_PART = "reply-part";
 var init_turn2 = __esm(() => {
   init_agents4();
   init_cache();
@@ -300445,11 +301573,18 @@ function threadKey(scope) {
 function recordOf5(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value))
     return;
-  const { agent, agents, opened, last, state, first, rules } = value;
+  const { agent, agents, opened, last, state, first, rules, openings } = value;
   if (typeof agent !== "string" || !Array.isArray(agents) || typeof opened !== "number" || typeof last !== "number" || state !== "open" && state !== "closed" || typeof first !== "string")
     return;
   const memory = typeof rules === "object" && rules !== null && !Array.isArray(rules) && typeof rules["turns"] === "number" ? rules : undefined;
-  return { agent, agents: agents.filter((one) => typeof one === "string"), opened, last, state, first, ...memory !== undefined ? { rules: memory } : {} };
+  const marks = typeof openings === "object" && openings !== null && !Array.isArray(openings) ? Object.fromEntries(Object.entries(openings).flatMap(([name, mark]) => isMark(mark) ? [[name, mark]] : [])) : undefined;
+  return { agent, agents: agents.filter((one) => typeof one === "string"), opened, last, state, first, ...memory !== undefined ? { rules: memory } : {}, ...marks !== undefined ? { openings: marks } : {} };
+}
+function isMark(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return false;
+  const { snapshot, skills } = value;
+  return typeof snapshot === "object" && snapshot !== null && !Array.isArray(snapshot) && Array.isArray(snapshot["parts"]) && (skills === undefined || typeof skills === "string");
 }
 function threadScope(user, chat, session) {
   return chat !== undefined ? { user, chat, session } : { user, session };
@@ -300572,9 +301707,18 @@ class Talks {
     const { core } = this.#d;
     const loop = await seat.loop(conversation, { fresh: false });
     const id = core.ids();
-    const kept = (await this.#record(scope))?.rules;
+    const record = await this.#record(scope);
+    const kept = record?.rules;
     const memory = kept !== undefined ? { ...kept, turns: kept.turns + 1 } : { turns: 1, fired: {}, held: [] };
-    const prepared = await prepareJob(core, { id, scope, call: { agent, brief: "", attach: [] }, spend: await core.usage.spend(scope.user), talk: { loop, memory } });
+    const last = record?.openings?.[agent];
+    const opening = {};
+    const opened = {
+      ...last !== undefined ? { last } : {},
+      made: (now) => {
+        opening.now = now;
+      }
+    };
+    const prepared = await prepareJob(core, { id, scope, call: { agent, brief: "", attach: [] }, spend: await core.usage.spend(scope.user), talk: { loop, memory, opened } });
     if (!("run" in prepared)) {
       const said = "content" in prepared ? prepared.content.map((part) => part.type === "text" ? part.text : "").join("") : prepared.blocked.reason;
       sink.error({ code: "failed", detail: said });
@@ -300608,6 +301752,7 @@ class Talks {
       sink.thinking({ agent: lead, text, first });
     });
     let worked = false;
+    let called = false;
     try {
       const end = await prepared.run(thread.stop.signal, { text: () => {
         return;
@@ -300617,15 +301762,19 @@ class Talks {
         return;
       } });
       told2(sink, lead, end.outcome, end.usage);
-      worked = end.usage.calls > 0 && end.outcome.status !== "failed" && end.outcome.status !== "stopped";
+      called = end.usage.calls > 0;
+      worked = called && end.outcome.status !== "failed" && end.outcome.status !== "stopped";
     } finally {
       thread.tell = undefined;
       thread.run = undefined;
       const remembered = prepared.ruleMemory?.();
-      if (remembered !== undefined) {
+      const now = called ? opening.now : undefined;
+      if (remembered !== undefined || now !== undefined) {
         await core.env.store.update({ user: scope.user }, recordKey(scope), (current) => {
           const record = recordOf5(current);
-          return record !== undefined ? { ...record, rules: remembered } : current;
+          if (record === undefined)
+            return current;
+          return { ...record, ...remembered !== undefined ? { rules: remembered } : {}, ...now !== undefined ? { openings: { ...record.openings, [agent]: now } } : {} };
         });
       }
     }
@@ -301327,12 +302476,12 @@ function createHarness(env, options = {}) {
         let lead = run.halted?.lead;
         if (lead === undefined) {
           const name = file.log.turn(run.turn)?.lead ?? "";
-          const definition = await guidance.definition(name);
+          const definition = await guidance.definition(name) ?? { name };
           const list = await layer.api.list(scope.user).catch(() => {
             return;
           });
-          const view = list === undefined ? undefined : connectionNamed(list, definition?.model);
-          lead = { definition: name, connection: view?.name ?? definition?.model ?? "default", model: view?.model ?? "" };
+          const now = list === undefined ? undefined : definitionRun(list, settings, definition);
+          lead = { definition: name, connection: now?.connection?.name ?? agentConnection(settings, definition).value ?? "default", model: now?.model ?? "" };
         }
         return resumableOf(file.log, scope, run, lead, whole);
       });
@@ -301429,10 +302578,8 @@ function createHarness(env, options = {}) {
         return Promise.all(views.map(async (view) => {
           const definition = await guidance.definition(view.name);
           const limits = definition === undefined ? undefined : agentLimits(settings, definition);
-          const on = connectionNamed(connections, view.model);
-          const effort = agentEffort(settings, view, on === undefined ? undefined : { id: on.id, name: on.name });
-          const run = runOf5(connections, { ...view.model !== undefined ? { model: view.model } : {}, ...effort !== undefined ? { effort } : {} });
-          const sent = run.connection === null || run.effort === null ? null : await layer.sentEffort({ user: scope.user, scope, connectionId: run.connection.id, model: null, effort: run.effort });
+          const run = definitionRun(connections, settings, view);
+          const sent = run.connection === null || run.effort === null ? null : await layer.sentEffort({ user: scope.user, scope, connectionId: run.connection.id, model: isConnectionOwn(run.from.model) ? null : run.model, effort: run.effort });
           return { ...view, runsOn: { ...run, sent, ...limits !== undefined ? { limits: limitsWritten(limits) } : {} } };
         }));
       },
@@ -301584,7 +302731,7 @@ function assistantTool(spec, text, made) {
       const level = spec.at !== "level" ? null : LEVELS8.includes(asked ?? null) ? asked : chat !== null ? "chat" : "global";
       if (chat === null && (spec.at === "chat" || level === "character" || level === "chat"))
         return new Reply(made.kit).line("needs_chat", { tool: spec.name }).fail().result();
-      const call = { scope: ctx.scope, chat, level, gate: made.deps.services.talkGate?.(ctx.scope) === true, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines: made.lines, reply: () => new Reply(made.lines), deps: made.deps, settings: made.settings };
+      const call = { scope: ctx.scope, chat, level, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines: made.lines, reply: () => new Reply(made.lines), deps: made.deps, settings: made.settings };
       try {
         return (await spec.run(spec.at === undefined ? given : own, call)).result();
       } catch (error) {
@@ -302017,6 +303164,9 @@ class Requests {
   unanswered(user, turn) {
     return this.db.query("SELECT r.* FROM request_told t JOIN request r ON r.user = t.user AND r.id = t.request WHERE t.user = ? AND t.turn = ? AND t.answered = 0 AND r.kind = 'panel' AND json_extract(r.asked, '$.action') IS NOT NULL AND r.dropped = 0 ORDER BY r.at, r.rowid").all(user, turn).map(recordOf6);
   }
+  pressesTold(user, turn) {
+    return this.db.query("SELECT r.* FROM request_told t JOIN request r ON r.user = t.user AND r.id = t.request WHERE t.user = ? AND t.turn = ? AND r.kind = 'panel' AND json_extract(r.asked, '$.action') IS NOT NULL AND r.dropped = 0 ORDER BY r.at, r.rowid").all(user, turn).map(recordOf6);
+  }
 }
 function holdIn(db, user, request) {
   if (!request.played)
@@ -302217,7 +303367,7 @@ var init_shapes5 = __esm(() => {
   turnReply = shape.named("TurnReply", "One turn, read on from where a page has read to, and each of its runs.", shape.object({
     ...rowFields3,
     chat: T16,
-    intent: field7(nullable7(T16), "The lead's intent record as it was written (plan \xA710.3); null when it wrote none. Shown behind the spoiler gate."),
+    intent: field7(nullable7(T16), "The lead's intent record as it was written (plan \xA710.3); null when it wrote none."),
     reply: field7(replySoFar, "What its latest run sent to the chat so far."),
     emptyReply: field7(nullable7(T16), "The message of the empty reply this turn left in the chat, where it ended before a word of its reply went out and that reply still stands there empty (read from Lumiverse now); null for any other turn. It stays unless the setting lumiverse.reply.removeEmpty takes it away."),
     error: field7(nullable7(replyError), "Why its reply failed, when it did: its reply's run's, never a Settle now run's (that one is among its runs)."),
@@ -302664,14 +303814,14 @@ function webRoutes(secrets) {
     })
   ];
 }
-var WEB_PART = "web", GLOBAL4, WEB_SETTING_DEFS, T17, webShown, webSet, shown6 = (set) => ({ address: set?.address ?? null, key: set?.key !== null && set?.key !== undefined });
+var WEB_PART = "web", GLOBAL5, WEB_SETTING_DEFS, T17, webShown, webSet, shown6 = (set) => ({ address: set?.address ?? null, key: set?.key !== null && set?.key !== undefined });
 var init_web = __esm(() => {
   init_app2();
   init_json();
-  GLOBAL4 = ["shipped", "global"];
+  GLOBAL5 = ["shipped", "global"];
   WEB_SETTING_DEFS = {
-    hits: { key: "web.hits", default: 10, takes: { type: "whole", least: 1 }, levels: GLOBAL4, perConnection: false, name: "Web search hits", about: "The hits a web search gives when the agent names no number.", effect: "use" },
-    timeout: { key: "web.timeoutSeconds", default: 30, takes: { type: "number", least: 1 }, levels: GLOBAL4, perConnection: false, name: "Web search wait", about: "Seconds a web search waits for the provider's answer before it says the search failed.", effect: "use" }
+    hits: { key: "web.hits", default: 10, takes: { type: "whole", least: 1 }, levels: GLOBAL5, perConnection: false, name: "Web search hits", about: "The hits a web search gives when the agent names no number.", effect: "use" },
+    timeout: { key: "web.timeoutSeconds", default: 30, takes: { type: "number", least: 1 }, levels: GLOBAL5, perConnection: false, name: "Web search wait", about: "Seconds a web search waits for the provider's answer before it says the search failed.", effect: "use" }
   };
   T17 = shape.text();
   webShown = shape.named("WebProviderShown", "The web search provider he set, as the Connections page shows it: its address (null: none, so web_search is off) and whether a key is kept for it; never the key.", shape.object({ address: shape.nullable(T17), key: shape.yesNo() }));
@@ -302688,7 +303838,7 @@ function serviceOf2(call) {
 }
 async function agentsOf(call) {
   const found = await call.deps.turns().harness.definitions.list({ user: call.scope.user, chat: call.scope.chat ?? NO_CHAT, session: NO_SESSION });
-  return found.map((d) => ({ agent: d.name, off: d.off, connection: d.runsOn.connection === null ? null : { id: d.runsOn.connection.id, name: d.runsOn.connection.name }, model: d.runsOn.model, effort: d.runsOn.effort }));
+  return found.map((d) => ({ agent: d.name, off: d.off, connection: d.runsOn.connection === null ? null : { id: d.runsOn.connection.id, name: d.runsOn.connection.name }, model: d.runsOn.model, effort: d.runsOn.effort, from: d.runsOn.from, profile: d.runsOn.profile }));
 }
 function told3(c, agents = []) {
   return { ...c, agents: [...agents] };
@@ -302839,7 +303989,7 @@ var init_connections3 = __esm(() => {
 function splitFile3(text) {
   const source = (text.startsWith("\uFEFF") ? text.slice(1) : text).replace(/\r\n?/g, `
 `);
-  const open = OPEN3.exec(source);
+  const open = OPEN4.exec(source);
   if (open === null)
     return { header: [], body: source, hasHeader: false };
   const rest = source.slice(open[0].length);
@@ -302886,9 +304036,9 @@ ${header.join(`
 ${body ?? file.body}`;
   return { text: out, kept };
 }
-var OPEN3, CLOSE2, FIELD;
+var OPEN4, CLOSE2, FIELD;
 var init_definition_file = __esm(() => {
-  OPEN3 = /^---[ \t]*\n/;
+  OPEN4 = /^---[ \t]*\n/;
   CLOSE2 = /(^|\n)---[ \t]*(\n|$)/;
   FIELD = /^([A-Za-z][A-Za-z0-9_-]*):/;
 });
@@ -303283,7 +304433,7 @@ var init_docs_rank = __esm(() => {
 });
 
 // src/assistant/tools/docs-sources.ts
-import { readdir as readdir17, readFile as readFile19 } from "fs/promises";
+import { readdir as readdir18, readFile as readFile19 } from "fs/promises";
 import { join as join49 } from "path";
 import { fileURLToPath as fileURLToPath6 } from "url";
 function linesOf11(text) {
@@ -303296,7 +304446,7 @@ function linesOf11(text) {
 async function markdownBelow(folder) {
   let names;
   try {
-    names = await readdir17(folder, { recursive: true });
+    names = await readdir18(folder, { recursive: true });
   } catch {
     return null;
   }
@@ -303656,9 +304806,6 @@ async function acting2(call, work) {
     return refused6(call, error);
   }
 }
-function shut(call) {
-  return call.reply().line("gate_shut", { tool: call.tool }).fail();
-}
 function holdsOf3(value) {
   if (Array.isArray(value))
     return value.length === 0 ? "it is an empty list" : `indexes 0 to ${value.length - 1}`;
@@ -303809,8 +304956,6 @@ var init_gm_desk = __esm(() => {
     example: { part: "money", id: "danny_okafor", path: "/0/accounts" },
     async run(args, call) {
       const part = textOf13(args, "part") ?? GM_OUTLINE;
-      if (part !== "own_values" && !call.gate)
-        return shut(call);
       return await acting2(call, async (desk, chat) => {
         const { user } = call.scope;
         const reply = call.reply();
@@ -303859,8 +305004,6 @@ var init_gm_desk = __esm(() => {
     required: [],
     example: {},
     async run(_args, call) {
-      if (!call.gate)
-        return shut(call);
       return await acting2(call, async (desk, chat) => {
         const read = await desk.part(call.scope.user, chat, { part: "edits" }, null);
         if ("same" in read)
@@ -305060,6 +306203,8 @@ function refusalWords(refusal) {
       return `the part ${refusal.part} is missing, switched off, or not as a tag check needs it.`;
     case "point":
       return `job ${refusal.id}'s work holds no call ${refusal.call} to go back to.`;
+    case "too-large":
+      return `the ${refusal.agent}'s start is ${refusal.start} tokens and its model has room for ${refusal.room}: give it a connection with a larger window, or a smaller start.`;
   }
 }
 function refusalStatus(refusal) {
@@ -305069,6 +306214,7 @@ function refusalStatus(refusal) {
       return 404;
     case "limit":
     case "agent":
+    case "too-large":
       return 400;
     default:
       return 409;
@@ -305099,7 +306245,7 @@ function jobOps(deps) {
     return wholeOf4(job);
   };
   const start = async (scope, ask) => {
-    const expected = turns.ownJobs.expect({ user: scope.user, chat: "chat" in scope ? scope.chat : null, agent: ask.definition, gate: ask.gate === true });
+    let expected;
     try {
       const view = await jobs.start(scope, {
         agent: ask.definition,
@@ -305108,10 +306254,13 @@ function jobOps(deps) {
         ...ask.for !== undefined && ask.for.trim() !== "" ? { for: ask.for.trim() } : {},
         ...ask.leave !== undefined && ask.leave.length > 0 ? { leave: ask.leave } : {},
         ...ask.limits !== undefined ? { limits: ask.limits } : {}
+      }, () => {
+        expected = turns.ownJobs.expect({ user: scope.user, chat: "chat" in scope ? scope.chat : null, agent: ask.definition });
       });
       return { job: viewOrThrow(view, "No job was started") };
     } finally {
-      turns.ownJobs.forget(expected);
+      if (expected !== undefined)
+        turns.ownJobs.forget(expected);
     }
   };
   const control = async (answer) => ({ job: viewOrThrow(await answer, "Nothing was done") });
@@ -305160,7 +306309,7 @@ function jobOps(deps) {
     },
     again: async (user, id) => {
       const old = await jobOf(user, id);
-      const expected = turns.ownJobs.expect({ user, chat: old.scope.chat ?? null, agent: old.agent, gate: turns.ownJobs.gateOfJob(user, old.id) });
+      const expected = turns.ownJobs.expect({ user, chat: old.scope.chat ?? null, agent: old.agent });
       try {
         return await control(jobs.again(user, id));
       } finally {
@@ -305198,7 +306347,7 @@ function jobOps(deps) {
         const brief = part?.format === "lines" ? part.line("take_in", { name: character.name }) : undefined;
         if (brief === undefined || brief.trim() === "")
           throw new RouteError(409, `No job was started: the part ${CAST_JOBS_PART} is switched off or has no line take_in, which briefs the job.`);
-        const answer = await jobs.start(scope, { agent: CHARACTER_DEFINITION, brief, plays: character.name, for: TAKE_IN_PURPOSE });
+        const answer = await jobs.start(scope, { agent: CHARACTER_DEFINITION2, brief, plays: character.name, for: TAKE_IN_PURPOSE });
         if ("refused" in answer)
           refused.push({ character: character.name, why: refusalWords(answer) });
         else
@@ -305325,7 +306474,7 @@ function jobRoutes(deps) {
       path: "/api/v1/jobs/:job/record",
       access: "page",
       group: "jobs",
-      does: "One job whole, as RPH keeps it, without its run's work: what a page shows of a job it opens, its trace read behind the chat's gate.",
+      does: "One job whole, as RPH keeps it, without its run's work: what a page shows of a job it opens, its trace read apart.",
       reply: jobReply,
       handle: async ({ user, params }) => ({ job: await jobOf(user, params.job) })
     }),
@@ -305455,7 +306604,7 @@ function jobRoutes(deps) {
     ...ownerJobRoutes(turns)
   ];
 }
-var T21, N10, opt8, jobState2, WHOLE2, jobLimitsAsk, jobStartAsk, CAST_JOBS_PART = "cast-jobs", CHARACTER_DEFINITION = "character", TAKE_IN_PURPOSE = "take-in", takeInAsk, takeInReply, jobReply, runUsage2, windowGauge, jobShownReply, jobLimitShown, jobSwitchesReply;
+var T21, N10, opt8, jobState2, WHOLE2, jobLimitsAsk, jobStartAsk, CAST_JOBS_PART = "cast-jobs", CHARACTER_DEFINITION2 = "character", TAKE_IN_PURPOSE = "take-in", takeInAsk, takeInReply, jobReply, runUsage2, windowGauge, jobShownReply, jobLimitShown, jobSwitchesReply;
 var init_job_routes = __esm(() => {
   init_guidance();
   init_app2();
@@ -305474,14 +306623,13 @@ var init_job_routes = __esm(() => {
   jobState2 = shape.oneOf("queued", "held", "running", "asking", "done", "failed", "cancelled", "off-path", "interrupted");
   WHOLE2 = shape.whole({ least: 1 });
   jobLimitsAsk = shape.named("JobLimitsAsk", "Limits a start or a carry-on gives one job, each a whole number above 0: model calls, tokens sent, tokens written, tokens together as the day's job tokens are counted, seconds, and the tokens at which it is held and he is asked whether to go on.", shape.object({ calls: opt8(WHOLE2), tokensIn: opt8(WHOLE2), tokensOut: opt8(WHOLE2), tokens: opt8(WHOLE2), time: opt8(WHOLE2), askAt: opt8(WHOLE2) }));
-  jobStartAsk = shape.named("JobStartAsk", "A job he starts: the agent definition it runs as, what it is to do, what it is given by name, limits of its own, and whether spoilers are open for it.", shape.object({
+  jobStartAsk = shape.named("JobStartAsk", "A job he starts: the agent definition it runs as, what it is to do, what it is given by name, and limits of its own.", shape.object({
     definition: shape.text({ blank: false }),
     brief: T21,
     given: opt8(shape.list(T21), "What it is given by name, as an agent's attachments are named."),
     for: opt8(T21, "The purpose it is started for, one its definition names under `purposes:`: its agent is handed that list in place of what the definition gives every start. One the definition does not have hands it what every start is given."),
     leave: opt8(shape.list(T21), "Names of what it would be handed that this start leaves out."),
-    limits: opt8(jobLimitsAsk, "Limits of its own: each holds in place of the setting's for this job."),
-    gate: opt8(shape.yesNo(), "Whether spoilers are open for it: the Assistant's gated reads and the view talk:gate answer the job by this, as a thread's by its page's gate. Left out, shut.")
+    limits: opt8(jobLimitsAsk, "Limits of its own: each holds in place of the setting's for this job.")
   }));
   takeInAsk = shape.named("TakeInAsk", "The characters whose own agents are to take in what each has perceived and not yet taken in, by their names as the cast holds them: one character, several, or every one that holds any. A job is started for each.", shape.object({ characters: shape.list(shape.text({ blank: false })) }));
   takeInReply = shape.named("TakeInReply", "The jobs started, one for each character, each as it stands after the call; and the characters no job was started for, each with why.", shape.object({ jobs: shape.list(shape.object({ character: T21, job: jobView2 })), refused: shape.list(shape.object({ character: T21, why: T21 })) }));
@@ -305607,7 +306755,7 @@ var init_owner_jobs2 = __esm(() => {
             const leave = names5(args.leave);
             const limits = limitsOf4(args.limits);
             const purpose = text22(args.for);
-            const { job } = await ops.start(chat === null ? { user } : { user, chat, session: NO_SESSION }, { definition: text22(args.agent), brief: typeof args.brief === "string" ? args.brief : "", ...attach === undefined ? {} : { given: attach }, ...purpose === "" ? {} : { for: purpose }, ...leave === undefined ? {} : { leave }, ...limits === undefined ? {} : { limits }, gate: call.gate });
+            const { job } = await ops.start(chat === null ? { user } : { user, chat, session: NO_SESSION }, { definition: text22(args.agent), brief: typeof args.brief === "string" ? args.brief : "", ...attach === undefined ? {} : { given: attach }, ...purpose === "" ? {} : { for: purpose }, ...leave === undefined ? {} : { leave }, ...limits === undefined ? {} : { limits } });
             const reply = call.reply().line("job_started", { job: job.id, agent: job.agent, chat: chat ?? "", ofChat: chat !== null }).data({ job: plain9(job) });
             return receipt(reply, { changed: [`job:${job.id}`], changes: [] });
           });
@@ -307877,8 +309025,11 @@ function tookOf(items) {
     by.set(item.kind, (by.get(item.kind) ?? 0) + 1);
   return [...by].map(([kind, n]) => `${kind}:${n}`);
 }
+function keptOf4(answer) {
+  return { keptSaid: answer.sessionsKept !== null, kept: answer.sessionsKept ?? 0, oneKept: answer.sessionsKept === 1 };
+}
 function countsOf4(answer) {
-  return { n: answer.items.length, one: answer.items.length === 1, files: answer.files, oneFile: answer.files === 1, bytes: answer.bytes };
+  return { n: answer.items.length, one: answer.items.length === 1, files: answer.files, oneFile: answer.files === 1, bytes: answer.bytes, ...keptOf4(answer) };
 }
 var BY, PRUNE_WHATS, PRUNE_ONLY, timeOf4 = (ms) => ms === null ? "" : new Date(ms).toISOString(), family22;
 var init_storage3 = __esm(() => {
@@ -307938,7 +309089,7 @@ var init_storage3 = __esm(() => {
               return reply.line("storage_what_needed", { whats: PRUNE_WHATS.join(", ") }).fail();
             const answer = await storage.prune(call.scope.user, { what, chat: textOf12(args, "chat"), name: textOf12(args, "name") });
             if (answer.items.length === 0)
-              return reply.line("storage_planned_empty", { what }).data(plain9(answer));
+              return reply.line("storage_planned_empty", { what, ...keptOf4(answer) }).data(plain9(answer));
             return reply.line("storage_planned", { what, ...countsOf4(answer), plan: answer.plan, tidy: what === "tidy" }).data(plain9(answer));
           });
         }
@@ -311232,7 +312383,7 @@ var init_yourfiles_updates = __esm(() => {
           if (one === undefined)
             return reply.line("update_none_for", { path });
           const places = one.merged?.conflicts.length ?? 0;
-          return reply.line("update_read", { path: one.path, level: one.level, hash: one.hash, added: one.added, removed: one.removed, gone: one.gone, untouched: one.untouched, offered: one.merge !== null, clean: one.merge?.clean === true, same: one.merge?.same === true, n: places, one: places === 1, settled: one.settled !== null, ...markFields3(marks) }).data(jsonOf(one));
+          return reply.line("update_read", { path: one.path, level: one.level, hash: one.hash, added: one.added, removed: one.removed, gone: one.gone, arrived: one.arrived, untouched: one.untouched, offered: one.merge !== null, clean: one.merge?.clean === true, same: one.merge?.same === true, n: places, one: places === 1, settled: one.settled !== null, ...markFields3(marks) }).data(jsonOf(one));
         }
         const everywhere = flagOf(args, "all") || chat === null;
         const listed = await files.updatesWaiting(call.scope.user, { chat: everywhere ? null : chat, marks });
@@ -311521,7 +312672,7 @@ var init_holders2 = __esm(() => {
 });
 
 // src/lore/made.ts
-function namesOf9(raw) {
+function namesOf10(raw) {
   const list = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
   return list.flatMap((n) => typeof n === "string" && n.trim() !== "" ? [n.trim()] : []);
 }
@@ -311535,14 +312686,14 @@ function madeOf4(deps) {
       if (item.part !== "canon" || item.dropped)
         continue;
       const text = typeof item.fields.text === "string" ? item.fields.text.trim() : "";
-      const who = namesOf9(item.fields.who);
+      const who = namesOf10(item.fields.who);
       if (text !== "" && who.length > 0)
         out.push({ kind: "canon", title: who.join(", "), keys: who, facts: { text, who: who.join(", ") } });
     }
     const here = placeAt(deps.store, user, chat, null);
     if (here !== null) {
       for (const place of madePlaces(here.world)) {
-        const aliases = namesOf9(place.fields.aliases);
+        const aliases = namesOf10(place.fields.aliases);
         const described = baseAt(here, place.id, null).text?.trim() ?? "";
         const inside = here.ctx.world.places[place.parent]?.name ?? place.parent;
         out.push({ kind: "place", title: place.name, keys: [...new Set([place.name, ...aliases])], facts: { name: place.name, kind: place.made.as, inside, ...described === "" ? {} : { description: described } } });
@@ -312177,7 +313328,7 @@ var init_spans = __esm(() => {
 class OwnJobs {
   #d;
   #known = new Map;
-  #gates = new Map;
+  #claimed = new Set;
   #expected = [];
   constructor(deps) {
     this.#d = deps;
@@ -312200,17 +313351,10 @@ class OwnJobs {
     this.#known.set(key, { own, job: view.id });
     if (!own)
       return;
-    let gate = this.#gates.get(key);
-    if (gate === undefined) {
-      const start = this.#claim(view.scope.user, view.scope.chat ?? null, view.agent);
-      if (start === undefined)
-        return;
-      gate = start.gate;
-      this.#gates.set(key, gate);
-    }
+    if (!this.#claimed.delete(key) && this.#claim(view.scope.user, view.scope.chat ?? null, view.agent) === undefined)
+      return;
     const { user, session } = view.scope;
-    const open = gate;
-    this.#d.writes.run((db) => db.run("INSERT OR IGNORE INTO own_job (user, session, job, gate, started) VALUES (?, ?, ?, ?, ?)", [user, session, view.id, open ? 1 : 0, this.#d.now()]), "keeping the spoiler gate of a job of yours").catch((error) => this.#d.log.error("A job's spoiler gate could not be kept; it reads as shut.", { job: view.id, error: error instanceof Error ? error.message : String(error) }));
+    this.#d.writes.run((db) => db.run("INSERT OR IGNORE INTO own_job (user, session, job, gate, started) VALUES (?, ?, ?, 1, ?)", [user, session, view.id, this.#d.now()]), "keeping a job of yours").catch((error) => this.#d.log.error("A job of yours could not be kept: after a restart it is not known as yours.", { job: view.id, error: error instanceof Error ? error.message : String(error) }));
   }
   #claim(user, chat, agent) {
     const at = this.#expected.findIndex((e) => e.user === user && e.chat === chat && (agent === undefined || e.agent === agent));
@@ -312230,7 +313374,7 @@ class OwnJobs {
     const start = this.#claim(scope.user, scope.chat ?? null);
     if (start !== undefined) {
       this.#known.set(key, { own: true, job: "" });
-      this.#gates.set(key, start.gate);
+      this.#claimed.add(key);
       return true;
     }
     const jobs = this.#d.jobs();
@@ -312247,19 +313391,6 @@ class OwnJobs {
         return false;
       cursor = page.next;
     }
-  }
-  gate(scope) {
-    const key = `${scope.user}\x00${scope.session}`;
-    const told = this.#gates.get(key);
-    if (told !== undefined)
-      return told && this.#known.get(key)?.own !== false;
-    return this.#d.db.query("SELECT gate FROM own_job WHERE user = ? AND session = ?").get(scope.user, scope.session)?.gate === 1;
-  }
-  gateOfJob(user, job) {
-    for (const [key, at] of this.#known)
-      if (at.job === job && key.startsWith(`${user}\x00`))
-        return this.#gates.get(key) ?? this.gate({ user, session: key.slice(user.length + 1) });
-    return this.#d.db.query("SELECT gate FROM own_job WHERE user = ? AND job = ?").get(user, job)?.gate === 1;
   }
 }
 var LOOK_PAGE = 50;
@@ -312280,7 +313411,6 @@ function changesOf2(result) {
 
 class Talks2 {
   #d;
-  #gates = new Map;
   constructor(deps) {
     this.#d = deps;
   }
@@ -312290,21 +313420,20 @@ class Talks2 {
       return null;
     return row.chat === null ? { user, session: id } : { user, chat: row.chat, session: id };
   }
-  async open(user, chat, message, gate) {
+  async open(user, chat, message) {
     if (chat !== null)
       await this.#d.place(user, chat);
     const id = `${TALK_SESSION}${crypto.randomUUID()}`;
     await this.#d.writes.run((db) => db.run("INSERT INTO talk (user, id, chat, opened) VALUES (?, ?, ?, ?)", [user, id, chat, this.#d.now()]), "opening a thread of the Assistant");
     const scope = chat === null ? { user, session: id } : { user, chat, session: id };
-    return await this.send(scope, message, gate);
+    return await this.send(scope, message);
   }
-  async send(scope, message, gate) {
+  async send(scope, message) {
     const { harness, log } = this.#d;
     const talk = harness().talk;
     const talks = harness().talks;
     if (talk === undefined || talks === undefined)
       throw new Error("RPH gives no talks: the Assistant needs RPH's build 3.");
-    this.#gates.set(`${scope.user}\x00${scope.session}`, gate);
     const agent = await this.agent(scope);
     const sent = this.#d.now();
     let settled = false;
@@ -312338,11 +313467,6 @@ class Talks2 {
       error: (e) => tell({ say: "error", error: e })
     };
   }
-  gate(scope) {
-    if (scope.session.startsWith(TALK_SESSION))
-      return this.#gates.get(`${scope.user}\x00${scope.session}`) === true;
-    return this.#d.jobs.gate(scope);
-  }
   async view(scope, ref) {
     const gate = ref === TALK_GATE;
     if (!gate && !(scope.chat === undefined && CHAT_VIEWS.test(ref)))
@@ -312351,8 +313475,7 @@ class Talks2 {
     const lines = text === undefined ? Lines.none() : Lines.parse(text, `.prompts/${TALK_GATE_PART}.md`);
     if (!gate)
       return lines.line("no_chat", { view: ref }) ?? null;
-    const open = this.gate(scope);
-    return (scope.session.startsWith(TALK_SESSION) ? lines.line(open ? "gate_open" : "gate_shut") : lines.line(open ? "job_gate_open" : "job_gate_shut")) ?? null;
+    return lines.line(scope.session.startsWith(TALK_SESSION) ? "thread" : "job") ?? null;
   }
   async made(scope, tool, call, result) {
     const { ids, receipted } = changesOf2(result);
@@ -312561,9 +313684,25 @@ function withTraffic(record, lines) {
       return record;
   }
 }
+function resumesOf(event) {
+  if (event.kind !== "run_started" || !("resumes" in event))
+    return;
+  const said = event.resumes;
+  if (!isRecord(said) || typeof said.after !== "string")
+    return;
+  return { after: said.after, ...typeof said.from === "number" ? { from: said.from } : {} };
+}
+function resumedLogWords(event, resumes) {
+  const after = resumes?.after ?? event.after;
+  if (resumes === undefined && event.run !== "turn" && after === "restart")
+    return `A ${event.run} goes on after a restart, from where its record kept it; nothing it had already done is done again.`;
+  const from = resumes?.from ?? event.back?.call;
+  return `A ${event.run} was gone on with by hand (Resume), after it had ${AFTER_WORDS[after] ?? `stopped (${after})`}${from !== undefined ? `, from its call ${from}` : ""}.`;
+}
 function turnTrace(deps) {
   const open = new Map;
   const going = new Map;
+  const resuming = new Map;
   const pending = new Set;
   const keyOf = (scope) => JSON.stringify([scope.user, scope.chat ?? null, scope.session, scope.turn ?? null]);
   const lookup = (scope) => scope.turn === undefined ? deps.files.sessionDisk(scope) : deps.files.turnDisk(scope);
@@ -312622,10 +313761,17 @@ function turnTrace(deps) {
     event(record) {
       deps.runs.record(record);
       deps.calls.record(record);
+      deps.characters?.heard(record);
       const { scope, event } = record;
+      const resumes = resumesOf(event);
+      if (resumes !== undefined)
+        resuming.set(record.run, resumes);
       if (event.kind === "resumed" && "run" in event) {
-        deps.log.info(`A ${event.run} goes on after a restart, from where its record kept it; nothing it had already done is done again.`, { [event.run]: record.run, chat: scope.chat ?? null, turn: scope.turn ?? null, agent: record.agent?.definition ?? null, agents: event.agents });
+        deps.log.info(resumedLogWords(event, resuming.get(record.run)), { [event.run]: record.run, chat: scope.chat ?? null, turn: scope.turn ?? null, agent: record.agent?.definition ?? null, agents: event.agents });
+        resuming.delete(record.run);
       }
+      if (event.kind === "run_ended")
+        resuming.delete(record.run);
       const to = scope.chat ?? LIVE_JOBS;
       const key = keyOf(scope);
       let at = open.get(key);
@@ -312665,12 +313811,13 @@ function turnTrace(deps) {
     }
   };
 }
-var lineKey = (at, type, call) => `${at} ${type} ${call}`, NO_LINES, transcriptName = (agent) => `${`${agent.definition}-${agent.id}`.replace(/[^A-Za-z0-9_-]/g, "-")}.jsonl`, isTraffic = (record) => record.agent !== undefined && (record.event.kind === "call_ended" || record.event.kind === "tool_started" || record.event.kind === "tool_ended");
+var lineKey = (at, type, call) => `${at} ${type} ${call}`, NO_LINES, transcriptName = (agent) => `${`${agent.definition}-${agent.id}`.replace(/[^A-Za-z0-9_-]/g, "-")}.jsonl`, isTraffic = (record) => record.agent !== undefined && (record.event.kind === "call_ended" || record.event.kind === "tool_started" || record.event.kind === "tool_ended"), AFTER_WORDS;
 var init_trace2 = __esm(() => {
   init_app2();
   init_json();
   init_tree();
   NO_LINES = new Map;
+  AFTER_WORDS = { restart: "been cut off by a restart", stopped: "been stopped", failed: "failed", limit: "reached one of its limits", cancelled: "been cancelled" };
 });
 
 // src/turn/resume.ts
@@ -313096,9 +314243,10 @@ function placingJobs(harness, place) {
       get: (user, id) => jobs.get(user, id),
       switches: (user) => jobs.switches(user),
       dayCount: (scope, connection) => jobs.dayCount(scope, connection),
-      start: async (scope, start) => {
+      start: async (scope, start, his) => {
         if ("chat" in scope && scope.chat !== NO_CHAT)
           await place(scope.user, scope.chat);
+        his?.();
         return await jobs.start(scope, start);
       },
       cancel: (user, id) => jobs.cancel(user, id),
@@ -313227,6 +314375,7 @@ function buildTurns(app, options) {
   const { take, place } = chatTaker({ store, writes: app.writes, chats, reads: () => options.lumiverse()?.reads ?? null });
   const notes = new TreeNotes({ files: app.paths.files, db: app.db, writes: app.writes, chats });
   const suggestions = new TreeSuggestions({ db: app.db, writes: app.writes, now: () => clock.now(), limits: (user, chat) => chats.suggestionLimits(user, chat) });
+  const characterCalls = new CharacterCalls;
   const files = servedFiles(owner, (user) => treeFiles({
     files: app.paths.files,
     user,
@@ -313241,6 +314390,7 @@ function buildTurns(app, options) {
     async castCharacter(scope, plays) {
       return findCharacter(store.db, scope.user, chatLine(store.user(scope.user), scope.chat), plays)?.id ?? null;
     },
+    characterCalls,
     writes: app.writes,
     now: () => clock.now()
   }), (scope, path) => {
@@ -313381,7 +314531,7 @@ ${e.text}` })))
   }));
   facts.add(loreIndex.facts());
   facts.add(storyFacts({ store, history: async (scope) => ({ ...await turnSettings(files, scope, app.log), rpeHidden: hide.rpeHidden(scope.user, scope.chat) }), settings: global.numbers(STORY_FACT_SETTING_DEFS) }));
-  const trace = turnTrace({ live: app.live, files, runs: new RunTimes(runs, (user, turn, actions) => void app.writes.run((db) => requests.answer(db, user, turn, actions), "keeping the presses a turn acted on").catch((error) => app.log.error("The presses a turn acted on could not be kept.", { turn, error: error instanceof Error ? error.message : String(error) }))), calls, log: app.log });
+  const trace = turnTrace({ live: app.live, files, characters: characterCalls, runs: new RunTimes(runs, (user, turn, actions) => void app.writes.run((db) => requests.answer(db, user, turn, actions), "keeping the presses a turn acted on").catch((error) => app.log.error("The presses a turn acted on could not be kept.", { turn, error: error instanceof Error ? error.message : String(error) }))), calls, log: app.log });
   app.kept.add("Turn runs going on", () => ({ count: runs.going }));
   app.kept.add("Turn folders the trace is writing to", () => ({ count: trace.held().folders }));
   app.kept.add("Trace records not yet written", () => ({ count: trace.held().writes }));
@@ -313435,8 +314585,15 @@ ${e.text}` })))
   facts.add(castFacts({
     store,
     sources,
-    onStage: async ({ user, chat }, turns) => new Map([...stagesAt(store, user, chat, turns)].map(([turn, stage]) => [turn, countedOn(stage)])),
-    scenes: async ({ user, chat }, turns, at) => ({ of: scenesOf(store, user, chat, turns), closed: closedScenesAt(store, user, chat, at) }),
+    onStage: async ({ user, chat }, turns) => {
+      const read = new Map;
+      await store.afar(() => stagesAt(store, user, chat, turns, read));
+      return new Map([...read].map(([turn, stage]) => [turn, countedOn(stage)]));
+    },
+    scenes: ({ user, chat }, turns, at) => {
+      const of = new Map;
+      return store.afar(() => ({ of: scenesOf(store, user, chat, turns, of), closed: closedScenesAt(store, user, chat, at) }));
+    },
     jobs: castJobs,
     playerMind: async (scope) => playerMindOf(readConfig(await portTexts(files, scope), app.log, [CAST_PLAYER_MIND])),
     settings: async (scope) => (await turnSettings(files, scope, app.log)).cast,
@@ -313461,7 +314618,7 @@ ${e.text}` })))
   const chatAreas = [
     {
       specs: ENGINE_TOOLS,
-      make: ({ scope, texts, wording, settings, tokens, receipts, asked }) => engineTools({ store: store.user(scope.user), env: store.envOf(scope.user), writes: app.writes, files: texts, search: indexedSearch(stateIndex, { user: scope.user, chat: scope.chat }), grid: gridMoves(wording.lines, settings.map), map: mapView(wording, settings.map), mapSettings: settings.map, due, dueAhead: settings.worldState.dueAhead, settings: settings.engine, places: settings.places, quests: settings.quests, placeSources, questHolders, lastUse, tokens, ...receipts, ...options.carried !== undefined ? { carried: options.carried } : {}, ...options.worlds !== undefined ? { worlds: options.worlds } : {}, ...asked })
+      make: ({ scope, texts, wording, settings, tokens, receipts, asked }) => engineTools({ store: store.user(scope.user), env: store.envOf(scope.user), writes: app.writes, files: texts, search: indexedSearch(stateIndex, { user: scope.user, chat: scope.chat }), grid: gridMoves(wording.lines, settings.map), map: mapView(wording, settings.map), mapSettings: settings.map, due, dueAhead: settings.worldState.dueAhead, settings: settings.engine, places: settings.places, quests: settings.quests, placeSources, questHolders, lastUse, tokens, presses: (user, turn) => requests.pressesTold(user, turn).flatMap((r) => ("what" in r.asked) ? [{ action: r.asked.action, values: r.asked.values }] : []), ...receipts, ...options.carried !== undefined ? { carried: options.carried } : {}, ...options.worlds !== undefined ? { worlds: options.worlds } : {}, ...asked })
     },
     {
       specs: CAST_TOOLS,
@@ -313487,7 +314644,7 @@ ${e.text}` })))
     return into === null ? scope : { ...scope, turn: into };
   };
   const lorePorts = lorePort(lore, loreIndex);
-  const talks = new Talks2({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place, jobs: ownJobs });
+  const talks = new Talks2({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place });
   const views = async (scope, agent, ref) => await options.views?.(scope, agent, ref) ?? await talks.view(scope, ref) ?? null;
   const eventsDeps = {
     db: app.db,
@@ -313734,7 +314891,7 @@ var init_lane = __esm(() => {
 });
 
 // src/turn/replies.ts
-function keptOf4(store) {
+function keptOf5(store) {
   let kept = keptBy2.get(store);
   if (kept === undefined) {
     kept = new Map;
@@ -313770,7 +314927,7 @@ function lineAt2(s, turn, words, wording) {
 }
 function keptLanes(store, s, turn, words, wording, made, all = false) {
   const at = lineKey2(s, turn, words, wording);
-  const kept = keptOf4(store);
+  const kept = keptOf5(store);
   const hit = kept.get(at.held);
   const lanes = hit ?? lanesAt(s, store.env.registry, turn);
   hold2(kept, at.held, lanes);
@@ -313872,7 +315029,7 @@ async function replyLines(turns, user, chat, ids, errors, words, keep) {
     };
   };
   const replies = [...new Set(ids)].filter((id) => path.get(id)?.entry.user === false).sort((a, b) => (path.get(a)?.at ?? 0) - (path.get(b)?.at ?? 0));
-  const kept = keptOf4(turns.store);
+  const kept = keptOf5(turns.store);
   const missing = new Map;
   for (const id of replies) {
     const turn = path.get(id)?.entry.turn;
@@ -314252,13 +315409,13 @@ function changeWords2(store, user, ids) {
         const marker = c.value;
         const words = markerLines(ctx.state, [marker])[0];
         if (words !== undefined)
-          out.set(id, { words, secret: marker.kind === "resolve" && !("all" in marker.scope) && !("tier" in marker.scope) });
+          out.set(id, words);
         continue;
       }
       const event = eventOf(c.op, c.value);
       const words = event === null ? undefined : authorLines(ctx.registry, ctx.world, ctx.state, [event], 1)[0];
       if (words !== undefined)
-        out.set(id, { words, secret: true });
+        out.set(id, words);
     }
   });
   return out;
@@ -314284,7 +315441,7 @@ function problemOf(ask, part) {
     return `Only ${GM_KIND_PARTS.join(", ")} take a kind; ${part} is read whole.`;
   return null;
 }
-function keyOf12(s, chat) {
+function keyOf13(s, chat) {
   const row = s.chat(chat);
   return `${row?.head ?? "~"}\x00${row?.revision ?? ""}\x00${s.ownerChanges(chat).at(-1)?.id ?? 0}`;
 }
@@ -314294,7 +315451,7 @@ function gmPart(store, user, chat, ask, since) {
   const problem = problemOf(ask, part);
   if (problem !== null || part === undefined)
     throw new RouteError(400, problem ?? "");
-  const key = keyOf12(s, chat);
+  const key = keyOf13(s, chat);
   if (since === key)
     return { part: ask.part, id: ask.id ?? null, key, same: true };
   const ctx = chatContext(store, user, chat);
@@ -314550,10 +315707,7 @@ function entryShown2(entry, changes, known) {
   if (entry.kind !== "tool")
     return { ...entry };
   const made = [...changes.get(entry.call) ?? []];
-  const worded = made.map((id) => {
-    const words = known.words.get(id);
-    return { change: id, op: known.ops.get(id) ?? "", words: words?.words ?? null, secret: words?.secret ?? false, with: [id, ...(known.together.get(id) ?? []).filter((m) => m !== id && made.includes(m))] };
-  });
+  const worded = made.map((id) => ({ change: id, op: known.ops.get(id) ?? "", words: known.words.get(id) ?? null, with: [id, ...(known.together.get(id) ?? []).filter((m) => m !== id && made.includes(m))] }));
   return { ...entry, changes: made, undone: made.filter((id) => known.undone.has(id)), worded };
 }
 function talkRoutes(turns) {
@@ -314590,10 +315744,10 @@ function talkRoutes(turns) {
       path: "/api/v1/talks",
       access: "page",
       group: "talks",
-      does: "Opens a new thread with his Assistant (the agent `assistant.agent` names), of a chat or of no chat, and sends it his first message with the chat's spoiler gate as the page has it. Answers the thread at once; the agent's answer comes on the live socket as it is written.",
+      does: "Opens a new thread with his Assistant (the agent `assistant.agent` names), of a chat or of no chat, and sends it his first message. Answers the thread at once; the agent's answer comes on the live socket as it is written.",
       body: opening,
       reply: talkReply,
-      handle: async ({ user, body }) => ({ talk: await turns.talks.open(user, body.chat, body.message, body.gate) })
+      handle: async ({ user, body }) => ({ talk: await turns.talks.open(user, body.chat, body.message) })
     }),
     route({
       method: "GET",
@@ -314620,13 +315774,13 @@ function talkRoutes(turns) {
       path: "/api/v1/talks/:talk/messages",
       access: "page",
       group: "talks",
-      does: "Sends a message to one of his threads with the chat's spoiler gate as the page has it: a run of its own where the agent is idle (a closed thread opens again), or, where it is at work, a message into that work as `talk.whileBusy` says. Taken at once (202); the answer comes on the live socket.",
+      does: "Sends a message to one of his threads: a run of its own where the agent is idle (a closed thread opens again), or, where it is at work, a message into that work as `talk.whileBusy` says. Taken at once (202); the answer comes on the live socket.",
       body: message,
       reply: talkReply,
       accepted: true,
       handle: async ({ user, params, body }) => {
         const { scope } = await thread(user, params.talk);
-        return { talk: await turns.talks.send(scope, body.message, body.gate) };
+        return { talk: await turns.talks.send(scope, body.message) };
       }
     }),
     route({
@@ -314686,12 +315840,12 @@ var init_talk_routes = __esm(() => {
   opt15 = shape.optional;
   nullable14 = shape.nullable;
   talkShape = shape.named("TalkShown", "One of his Assistant's threads: its id, the chat it is of (null: of no chat), the agent it talks with, when it opened and was last at work, whether it is closed (a message opens it again), the run going on in it now (null while it is idle; the page follows it on the live socket), and the first line of its first message.", shape.object({ id: T32, chat: nullable14(T32), agent: T32, opened: N17, last: N17, state: shape.oneOf("open", "closed"), run: nullable14(T32), first: T32 }));
-  wordedShape = shape.named("TalkChangeWords", "One change a tool call made, as its Undo names it: its id, its kind (the store's op), its own words as GM \u2192 Edits words it (null where no line words it: a change of no chat, or of a kind no line tells), whether those words may hold what the player's character does not know (an event's author line; a marker's line is his own, save a realism level set for one person), and the changes of this call that one Undo takes with it (the edit or the unit it was made in), itself first.", shape.object({ change: N17, op: T32, words: nullable14(T32), secret: shape.yesNo(), with: shape.list(N17) }));
+  wordedShape = shape.named("TalkChangeWords", "One change a tool call made, as its Undo names it: its id, its kind (the store's op), its own words as GM \u2192 Edits words it (null where no line words it: a change of no chat, or of a kind no line tells), and the changes of this call that one Undo takes with it (the edit or the unit it was made in), itself first.", shape.object({ change: N17, op: T32, words: nullable14(T32), with: shape.list(N17) }));
   entryShape = shape.named("TalkEntryShown", "One entry of a thread, oldest first: his message (`steer` or `followUp` where it joined the agent's work; `unanswered` where no run took it, stopped before its run took it or with the run failed or cut off first, so the thread's next run takes it first), the agent's answer with its thinking (`error` where it failed or was stopped), or one of its tool calls with its arguments, its answer (empty while it runs), `error` where it failed, the ids of the store's changes it made, which Undo takes, those of them taken back already (an Undo of it, or of another change of the edit or the unit it was made in, which goes with it), and each in its own words.", shape.union(shape.object({ kind: shape.literal("user"), id: T32, at: N17, text: T32, steer: opt15(shape.literal(true)), followUp: opt15(shape.literal(true)), unanswered: opt15(shape.literal(true)) }), shape.object({ kind: shape.literal("agent"), id: T32, at: N17, agent: agentRef, text: T32, thinking: opt15(T32), error: opt15(shape.literal(true)) }), shape.object({ kind: shape.literal("tool"), id: T32, at: N17, agent: agentRef, call: T32, tool: T32, arguments: shape.json(), answer: T32, error: opt15(shape.literal(true)), changes: shape.list(N17), undone: shape.list(N17), worded: shape.list(wordedShape) })));
   talkReply = shape.named("TalkReply", "A thread as it stands.", shape.object({ talk: talkShape }));
   talkRead = shape.named("TalkRead", "A thread and a page of its entries, oldest first, ending before the entry `before` asked for; `before`, where the page before this one ends, while earlier entries are left.", shape.object({ talk: talkShape, entries: shape.list(entryShape), before: nullable14(T32) }));
-  opening = shape.named("TalkOpen", "A new thread: the chat it is of (null: of no chat), his first message, and whether spoilers are open in the chat as the page has its gate.", shape.object({ chat: nullable14(T32), message: shape.text({ blank: false }), gate: shape.yesNo() }));
-  message = shape.named("TalkMessage", "A message to a thread, and whether spoilers are open in the chat as the page has its gate.", shape.object({ message: shape.text({ blank: false }), gate: shape.yesNo() }));
+  opening = shape.named("TalkOpen", "A new thread: the chat it is of (null: of no chat) and his first message.", shape.object({ chat: nullable14(T32), message: shape.text({ blank: false }) }));
+  message = shape.named("TalkMessage", "A message to a thread.", shape.object({ message: shape.text({ blank: false }) }));
   stopped = shape.named("TalkStopped", "Whether a run of the thread was going on (or one a restart cut off had not been followed by another) and was stopped, and the thread as it stands.", shape.object({ stopped: shape.yesNo(), talk: talkShape }));
 });
 
@@ -316842,7 +317996,7 @@ class IndexFeed {
         return null;
       }
       const had = await this.#had(this.#chats, "messages", chat);
-      const now = new Map(path.map((s) => [s.id, keyOf13(s)]));
+      const now = new Map(path.map((s) => [s.id, keyOf14(s)]));
       const changed = path.filter((s) => had.get(s.id) !== now.get(s.id)).map((s) => s.id);
       const gone = [...had.keys()].filter((id) => !now.has(id));
       for (let at = 0;at < changed.length; at += STRETCH) {
@@ -316922,7 +318076,7 @@ class IndexFeed {
     return this.#bookOf.get(entry) ?? null;
   }
 }
-var STRETCH = 500, keyOf13 = (s) => `${s.revision}.${s.swipe}.${s.shown.hash}`, entryText = (e) => [e.comment, ...e.keys, ...e.secondaryKeys, e.content].join(`
+var STRETCH = 500, keyOf14 = (s) => `${s.revision}.${s.swipe}.${s.shown.hash}`, entryText = (e) => [e.comment, ...e.keys, ...e.secondaryKeys, e.content].join(`
 `), namesText = (e) => [e.comment, ...e.keys, ...e.secondaryKeys, ...bookLoreFieldsOf(e.extensions)?.aliases ?? []].join(`
 `), namesId = (entry) => `${entry}\x00n`, namesScope = (book) => `${book}\x00n`;
 var init_index_feed = __esm(() => {
@@ -318898,7 +320052,7 @@ function lumiverseSettings(read) {
     untaggedWhileAwaited: read.value(UNTAGGED_WHILE_AWAITED) === "fail" ? "fail" : "pass"
   };
 }
-var QUESTION_BODY_BYTES, QUESTION_WAIT_MS = 3000, EXTENSION_LOG_CHARS = 200, KIB = 1024, S3 = 1000, GLOBAL5, SESSION_DAYS_S, SILENT_CLOSE_S = 120, FRAME_MOST_KIB = 340, HOLD_MOST_KIB, PAGE_ROWS = 1000, IDLE_S = 10, INTERCEPTOR_S = 10, SILENT_GENERATION_S = 600, setting = (key, value, takes, name, about, effect = "use", advice = []) => ({ key: `lumiverse.${key}`, default: value, takes, levels: GLOBAL5, perConnection: false, name, about, effect, ...advice.length === 0 ? {} : { advice } }), LUMIVERSE_SETTING_DEFS, UNTAGGED_WHILE_AWAITED, REMOVE_EMPTY_REPLY, LUMIVERSE_SETTINGS, LUMIVERSE_DEFAULTS;
+var QUESTION_BODY_BYTES, QUESTION_WAIT_MS = 3000, EXTENSION_LOG_CHARS = 200, KIB = 1024, S3 = 1000, GLOBAL6, SESSION_DAYS_S, SILENT_CLOSE_S = 120, FRAME_MOST_KIB = 340, HOLD_MOST_KIB, PAGE_ROWS = 1000, IDLE_S = 10, INTERCEPTOR_S = 10, SILENT_GENERATION_S = 600, setting = (key, value, takes, name, about, effect = "use", advice = []) => ({ key: `lumiverse.${key}`, default: value, takes, levels: GLOBAL6, perConnection: false, name, about, effect, ...advice.length === 0 ? {} : { advice } }), LUMIVERSE_SETTING_DEFS, UNTAGGED_WHILE_AWAITED, REMOVE_EMPTY_REPLY, LUMIVERSE_SETTINGS, LUMIVERSE_DEFAULTS;
 var init_settings16 = __esm(() => {
   init_config_read();
   init_chat4();
@@ -318914,7 +320068,7 @@ var init_settings16 = __esm(() => {
   init_page();
   init_registration();
   QUESTION_BODY_BYTES = 8 * 1024 * 1024;
-  GLOBAL5 = ["shipped", "global"];
+  GLOBAL6 = ["shipped", "global"];
   SESSION_DAYS_S = 7 * 24 * 60 * 60;
   HOLD_MOST_KIB = Math.floor(8 * KIB / 3);
   LUMIVERSE_SETTING_DEFS = {
@@ -318956,7 +320110,7 @@ var init_settings16 = __esm(() => {
     key: "lumiverse.untagged.whileAwaited",
     default: "pass",
     takes: { type: "oneOf", values: ["pass", "fail"] },
-    levels: GLOBAL5,
+    levels: GLOBAL6,
     perConnection: false,
     name: "Untagged request while a reply awaits its tag",
     about: "pass: a request with no tag is passed on, as every other is. fail: while a reply RPE heard start on its connection has neither sent its tagged request nor ended, a request with no tag on its connection is answered with an error line; it may fail a title or summary asked meanwhile.",
@@ -318964,9 +320118,9 @@ var init_settings16 = __esm(() => {
   };
   REMOVE_EMPTY_REPLY = {
     key: "lumiverse.reply.removeEmpty",
-    default: false,
+    default: true,
     takes: { type: "yesNo" },
-    levels: GLOBAL5,
+    levels: GLOBAL6,
     perConnection: false,
     name: "Take away an empty reply a failed or stopped turn left",
     about: "When a turn fails or is stopped before a word of its reply went out, Lumiverse keeps an empty reply for it, whose thinking block holds RPE's progress lines, the thinking its agents had shown (as Thinking in the chat lets it), and why it ended. On: RPE deletes that empty reply in Lumiverse with its thinking (the message, or the swipe the turn added to a message), and only while its text is still empty. This is a write to your chat that RPE otherwise never makes. Off: the reply stays; swipe it or delete it in Lumiverse.",
@@ -319812,7 +320966,7 @@ function agentsRoutes(deps) {
     })
   ];
 }
-var T34, N18, opt16, nullable15, toolsAs, definitionLimits, runsOn, agentShown, agentsReply, registeredTool, toolsReply, skillMode, skillCell, skillsReply, LOADS, chatQuery2;
+var T34, N18, opt16, nullable15, toolsAs, definitionLimits, runSource, runsOn, agentShown, agentsReply, registeredTool, toolsReply, skillMode, skillCell, skillsReply, LOADS, chatQuery2;
 var init_routes9 = __esm(() => {
   init_app2();
   init_live();
@@ -319834,7 +320988,16 @@ var init_routes9 = __esm(() => {
     toolsAtOnce: opt16(N18),
     messages: opt16(N18)
   }));
-  runsOn = shape.named("DefinitionRun", "What a definition runs on, resolved among the user's connections for the chat it is listed for, with what the settings there set for it standing over its header: the connection its header names (his default where it names none), that connection's model, the effort it thinks at (the settings' for its definition, else the settings' for its connection, else its definition's, else its connection's own), the level its model is really sent for that effort (the nearest it has where it has none so high; null where its provider's own default stands or no connection resolves), and the limits it is held to (its header's, each one the settings set standing over it; absent where none holds).", shape.object({ connection: nullable15(shape.object({ id: T34, name: T34 })), model: nullable15(T34), effort: nullable15(effort), sent: nullable15(effort), limits: opt16(definitionLimits) }));
+  runSource = shape.named("RunSource", "Where one of what an agent runs on comes from: its own setting (`agents.<definition>.connection`, `.model` or `.effort`, at the nearest level that sets it); the profile in force, by the row of its table that named it (`profiles.<profile>.<selector>`, the selector a definition's name, `lane:<lane>`, `tier:<tier>` or `*`); its connection's effort setting (`connections.<connection>.effort`, effort only); its definition's header; the user's default connection (connection only); the connection's own model or effort; or the provider's own (effort only).", shape.union(shape.object({ by: shape.literal("setting") }), shape.object({ by: shape.literal("profile"), profile: T34, selector: T34 }), shape.object({ by: shape.literal("connection-setting") }), shape.object({ by: shape.literal("definition") }), shape.object({ by: shape.literal("default") }), shape.object({ by: shape.literal("connection") }), shape.object({ by: shape.literal("provider") })));
+  runsOn = shape.named("DefinitionRun", "What a definition runs on, resolved among the user's connections for the chat it is listed for, each of the three field by field: the connection (its own setting, else the profile in force's nearest row that names one, else its header's `model:`, else his default), the model on it (its own setting, else the profile's, else the connection's own), and the effort it thinks at (its own setting, else the profile's, else the setting for its connection, else its definition's, else its connection's own); the level its model is really sent for that effort (the nearest it has where it has none so high; null where its provider's own default stands or no connection resolves); the limits it is held to (its header's, each one the settings set standing over it; absent where none holds); where each of the three comes from; and the profile in force for the chat (null where none is named, or the name is no profile).", shape.object({
+    connection: nullable15(shape.object({ id: T34, name: T34 })),
+    model: nullable15(T34),
+    effort: nullable15(effort),
+    sent: nullable15(effort),
+    limits: opt16(definitionLimits),
+    from: shape.object({ connection: runSource, model: runSource, effort: runSource }),
+    profile: nullable15(T34)
+  }));
   agentShown = shape.named("AgentShown", "A definition in force for a chat, as RPH lists it: its file and level, the farther files it replaces, whether it is switched off, its profile, effort and limits as its header says them, how its tools are offered, its fixed tools, the instruction files it reads, what it is given at a run's start and what it is given for each purpose a start may name, the definition its reply goes to a writer through, and what it runs on.", shape.object({
     name: T34,
     description: T34,
@@ -320631,7 +321794,7 @@ function chatsRoutes(service) {
       path: CHAT_UPGRADE_PATH,
       access: "page",
       group: "worlds",
-      does: "What moving the chat to a revision of its world would bring in, entity by entity and part by part, each with the pick it defaults to and why; a secret row is marked behind the spoiler gate.",
+      does: "What moving the chat to a revision of its world would bring in, entity by entity and part by part, each with the pick it defaults to and why; a secret row is marked out of the player's sight.",
       query: { to: field12(T36, "The revision to move to.") },
       reply: shape.json(),
       handle: ({ params, query, user }) => guarded4(async () => await service.chats.preview(user, params.chat, query.to))
@@ -320723,7 +321886,7 @@ var init_lab = __esm(() => {
 });
 
 // src/build/jobs/limits.ts
-var JOB_LIMIT_DEFAULTS, GLOBAL6, JOB_SETTING_DEFS, JOB_SETTINGS;
+var JOB_LIMIT_DEFAULTS, GLOBAL7, JOB_SETTING_DEFS, JOB_SETTINGS;
 var init_limits4 = __esm(() => {
   JOB_LIMIT_DEFAULTS = Object.freeze({
     running: 2,
@@ -320742,23 +321905,23 @@ var init_limits4 = __esm(() => {
     loreTokens: 8000,
     proposals: 120
   });
-  GLOBAL6 = ["shipped", "global"];
+  GLOBAL7 = ["shipped", "global"];
   JOB_SETTING_DEFS = {
-    running: { key: "build.jobs.atOnce", default: JOB_LIMIT_DEFAULTS.running, takes: { type: "whole", least: 1 }, levels: GLOBAL6, perConnection: false, name: "Jobs running at once", about: "The most jobs you may have running in Build at once; another is refused until one ends or is cancelled.", effect: "use" },
-    kept: { key: "build.jobs.kept", default: JOB_LIMIT_DEFAULTS.kept, takes: { type: "whole", least: 1 }, levels: GLOBAL6, perConnection: false, name: "Ended jobs kept", about: "How many of your ended jobs Build keeps, the newest, each with its result; running ones are always kept.", effect: "use" },
-    idChars: { key: "build.jobs.maxIdChars", default: JOB_LIMIT_DEFAULTS.idChars, takes: { type: "whole", least: 1 }, advice: [{ below: 8, says: "Ids of fewer than 8 characters are refused, and most of the ids Build's jobs name are longer." }], levels: GLOBAL6, perConnection: false, name: "Longest id a job's input names", about: "The longest id (a world, a book, a map, a person) a job's input may name; a longer one is refused.", effect: "use" },
-    turns: { key: "build.playtest.maxTurns", default: JOB_LIMIT_DEFAULTS.turns, takes: { type: "whole", least: 1 }, levels: GLOBAL6, perConnection: false, name: "Turns in a Playtest", about: "The most typed turns one Playtest takes; the rest are cut.", effect: "use" },
-    turnChars: { key: "build.playtest.maxTurnChars", default: JOB_LIMIT_DEFAULTS.turnChars, takes: { type: "whole", least: 1 }, levels: GLOBAL6, perConnection: false, name: "Characters in a Playtest turn", about: "The longest a typed turn of a Playtest may be, in characters; a longer one is cut.", effect: "use" },
-    days: { key: "build.check.days", default: JOB_LIMIT_DEFAULTS.days, takes: { type: "whole", least: 1 }, levels: GLOBAL6, perConnection: false, name: "Days a Check world runs", about: "The days Check world simulates when its request names none.", effect: "use" },
-    daysMost: { key: "build.check.maxDays", default: JOB_LIMIT_DEFAULTS.daysMost, takes: { type: "whole", least: 1 }, levels: GLOBAL6, perConnection: false, name: "Most days a Check world runs", about: "The most days one Check world may simulate; a request for more runs this many.", effect: "use" },
-    books: { key: "build.import.maxBooks", default: JOB_LIMIT_DEFAULTS.books, takes: { type: "whole", least: 1 }, levels: GLOBAL6, perConnection: false, name: "Books an import reads", about: "The most lore books one Import from lore may read; a request naming more is refused.", effect: "use" },
-    refineChars: { key: "build.refine.maxChars", default: JOB_LIMIT_DEFAULTS.refineChars, takes: { type: "whole", least: 1 }, levels: GLOBAL6, perConnection: false, name: "Characters in a Refine request", about: "The longest request Refine with AI takes; a longer one is cut.", effect: "use" },
-    indexChars: { key: "build.index.maxChars", default: JOB_LIMIT_DEFAULTS.indexChars, takes: { type: "whole", least: 1 }, levels: GLOBAL6, perConnection: false, name: "Text an index job keeps", about: "The most pasted text one Index this text keeps, in characters; a longer text is read to its last paragraph that fits, and the job says how much was not read.", effect: "use" },
-    proseChars: { key: "build.map.maxProseChars", default: JOB_LIMIT_DEFAULTS.proseChars, takes: { type: "whole", least: 1 }, levels: GLOBAL6, perConnection: false, name: "Characters in a map's prose", about: "The longest description Describe a map takes; a longer one is cut.", effect: "use" },
-    owners: { key: "build.routines.maxOwners", default: JOB_LIMIT_DEFAULTS.owners, takes: { type: "whole", least: 1 }, levels: GLOBAL6, perConnection: false, name: "People a routines job may name", about: "The most people and groups one Propose routines may be asked for by name; a request naming more is refused.", effect: "use" },
-    perPass: { key: "build.routines.perPass", default: JOB_LIMIT_DEFAULTS.perPass, takes: { type: "whole", least: 1 }, levels: GLOBAL6, perConnection: false, name: "People one routines pass reads", about: "The people and groups one pass of Propose routines gives its agent, in id order; Continue starts the next pass after the last.", effect: "use" },
-    loreTokens: { key: "build.routines.loreTokens", default: JOB_LIMIT_DEFAULTS.loreTokens, takes: { type: "whole", least: 1 }, levels: GLOBAL6, perConnection: false, name: "Lore each person brings to routines", about: "The lore one person or group brings to Propose routines, in tokens: their entries best first, whole, until the next would pass this.", effect: "use" },
-    proposals: { key: "build.jobs.maxProposals", default: JOB_LIMIT_DEFAULTS.proposals, takes: { type: "whole", least: 1 }, levels: GLOBAL6, perConnection: false, name: "Proposals a model job keeps", about: "The most proposals one of Build's model jobs keeps for review; the rest are dropped and the job says so.", effect: "use" }
+    running: { key: "build.jobs.atOnce", default: JOB_LIMIT_DEFAULTS.running, takes: { type: "whole", least: 1 }, levels: GLOBAL7, perConnection: false, name: "Jobs running at once", about: "The most jobs you may have running in Build at once; another is refused until one ends or is cancelled.", effect: "use" },
+    kept: { key: "build.jobs.kept", default: JOB_LIMIT_DEFAULTS.kept, takes: { type: "whole", least: 1 }, levels: GLOBAL7, perConnection: false, name: "Ended jobs kept", about: "How many of your ended jobs Build keeps, the newest, each with its result; running ones are always kept.", effect: "use" },
+    idChars: { key: "build.jobs.maxIdChars", default: JOB_LIMIT_DEFAULTS.idChars, takes: { type: "whole", least: 1 }, advice: [{ below: 8, says: "Ids of fewer than 8 characters are refused, and most of the ids Build's jobs name are longer." }], levels: GLOBAL7, perConnection: false, name: "Longest id a job's input names", about: "The longest id (a world, a book, a map, a person) a job's input may name; a longer one is refused.", effect: "use" },
+    turns: { key: "build.playtest.maxTurns", default: JOB_LIMIT_DEFAULTS.turns, takes: { type: "whole", least: 1 }, levels: GLOBAL7, perConnection: false, name: "Turns in a Playtest", about: "The most typed turns one Playtest takes; the rest are cut.", effect: "use" },
+    turnChars: { key: "build.playtest.maxTurnChars", default: JOB_LIMIT_DEFAULTS.turnChars, takes: { type: "whole", least: 1 }, levels: GLOBAL7, perConnection: false, name: "Characters in a Playtest turn", about: "The longest a typed turn of a Playtest may be, in characters; a longer one is cut.", effect: "use" },
+    days: { key: "build.check.days", default: JOB_LIMIT_DEFAULTS.days, takes: { type: "whole", least: 1 }, levels: GLOBAL7, perConnection: false, name: "Days a Check world runs", about: "The days Check world simulates when its request names none.", effect: "use" },
+    daysMost: { key: "build.check.maxDays", default: JOB_LIMIT_DEFAULTS.daysMost, takes: { type: "whole", least: 1 }, levels: GLOBAL7, perConnection: false, name: "Most days a Check world runs", about: "The most days one Check world may simulate; a request for more runs this many.", effect: "use" },
+    books: { key: "build.import.maxBooks", default: JOB_LIMIT_DEFAULTS.books, takes: { type: "whole", least: 1 }, levels: GLOBAL7, perConnection: false, name: "Books an import reads", about: "The most lore books one Import from lore may read; a request naming more is refused.", effect: "use" },
+    refineChars: { key: "build.refine.maxChars", default: JOB_LIMIT_DEFAULTS.refineChars, takes: { type: "whole", least: 1 }, levels: GLOBAL7, perConnection: false, name: "Characters in a Refine request", about: "The longest request Refine with AI takes; a longer one is cut.", effect: "use" },
+    indexChars: { key: "build.index.maxChars", default: JOB_LIMIT_DEFAULTS.indexChars, takes: { type: "whole", least: 1 }, levels: GLOBAL7, perConnection: false, name: "Text an index job keeps", about: "The most pasted text one Index this text keeps, in characters; a longer text is read to its last paragraph that fits, and the job says how much was not read.", effect: "use" },
+    proseChars: { key: "build.map.maxProseChars", default: JOB_LIMIT_DEFAULTS.proseChars, takes: { type: "whole", least: 1 }, levels: GLOBAL7, perConnection: false, name: "Characters in a map's prose", about: "The longest description Describe a map takes; a longer one is cut.", effect: "use" },
+    owners: { key: "build.routines.maxOwners", default: JOB_LIMIT_DEFAULTS.owners, takes: { type: "whole", least: 1 }, levels: GLOBAL7, perConnection: false, name: "People a routines job may name", about: "The most people and groups one Propose routines may be asked for by name; a request naming more is refused.", effect: "use" },
+    perPass: { key: "build.routines.perPass", default: JOB_LIMIT_DEFAULTS.perPass, takes: { type: "whole", least: 1 }, levels: GLOBAL7, perConnection: false, name: "People one routines pass reads", about: "The people and groups one pass of Propose routines gives its agent, in id order; Continue starts the next pass after the last.", effect: "use" },
+    loreTokens: { key: "build.routines.loreTokens", default: JOB_LIMIT_DEFAULTS.loreTokens, takes: { type: "whole", least: 1 }, levels: GLOBAL7, perConnection: false, name: "Lore each person brings to routines", about: "The lore one person or group brings to Propose routines, in tokens: their entries best first, whole, until the next would pass this.", effect: "use" },
+    proposals: { key: "build.jobs.maxProposals", default: JOB_LIMIT_DEFAULTS.proposals, takes: { type: "whole", least: 1 }, levels: GLOBAL7, perConnection: false, name: "Proposals a model job keeps", about: "The most proposals one of Build's model jobs keeps for review; the rest are dropped and the job says so.", effect: "use" }
   };
   JOB_SETTINGS = Object.values(JOB_SETTING_DEFS);
 });
@@ -323476,7 +324639,11 @@ function castArea(takes) {
     },
     mounted: (at) => {
       const taken = takes();
-      const onStage = async ({ user, chat }, turns) => new Map([...stagesAt(taken.store, user, chat, turns)].map(([turn, stage]) => [turn, countedOn(stage)]));
+      const onStage = async ({ user, chat }, turns) => {
+        const read = new Map;
+        await taken.store.afar(() => stagesAt(taken.store, user, chat, turns, read));
+        return new Map([...read].map(([turn, stage]) => [turn, countedOn(stage)]));
+      };
       const deps = { ...taken, onStage, writes: at.writes, changed: (chat) => stateChanged(at.live, chat) };
       ops = castOps(deps);
       at.routes.add("cast", castRoutes(deps));
@@ -325549,7 +326716,7 @@ var init_shapes8 = __esm(() => {
   };
   journalRow = shape.named("JournalQuestRow", "A quest the player may see, as his journal shows it: whole, with what it is and its stakes, or only its name and the stages the Author showed him.", shape.object({ ...record5, whole: field18(shape.yesNo(), "The player sees the whole quest; false: only its name and the stages named."), thread: field18(nullable18(T47), "The thread of the story it belongs to, for a quest seen whole; never given for one seen by stages.") }));
   journalReply = shape.named("Journal", "The player's journal: each quest he may see, at the chat's newest turn or as it stood at one of its turns. A quest set to show him nothing is absent: no row, no count.", shape.object({ chat: T47, turn: field18(nullable18(shape.turnId()), "The turn read at; null: the chat's newest."), open: field18(shape.whole({ least: 0 }), "How many of the quests he may see are open."), quests: shape.list(journalRow) }));
-  recordRow = shape.named("QuestRecordRow", "A quest of the chat as the record holds it, whatever the player may see (the Quests page keeps it behind its spoiler gate): what it is, its stages with their calls, who and where, its stakes, how it was shown to the player and where it came from.", shape.object({
+  recordRow = shape.named("QuestRecordRow", "A quest of the chat as the record holds it, whatever the player may see: what it is, its stages with their calls, who and where, its stakes, how it was shown to the player and where it came from.", shape.object({
     ...record5,
     thread: nullable18(T47),
     visibility: field18(nullable18(shape.oneOf("public", "known_by", "secret")), "The quest's own visibility; null where it was not said."),
@@ -326464,8 +327631,7 @@ function turnArea(takes) {
           if (reads === null)
             throw new Error("The turn routes are not made yet.");
           return reads;
-        },
-        talkGate: (scope) => made().talks.gate(scope)
+        }
       },
       door: {
         turns: {
@@ -326715,7 +327881,7 @@ function storyFact(deps, user, chat, principals) {
   const of = (part) => record?.of(part) ?? [];
   const threads = of("thread");
   const arcs = of("arc");
-  const arcFor = new Set(arcs.flatMap((a) => namesOf6(a).map(nameKey3)));
+  const arcFor = new Set(arcs.flatMap((a) => namesOf7(a).map(nameKey3)));
   return {
     premise: of("premise").length,
     chapters: of("chapter").length,
@@ -326864,10 +328030,10 @@ var init_settings17 = __esm(() => {
 });
 
 // src/turn/bootstrap/jobs.ts
-function keyOf14(chat) {
+function keyOf15(chat) {
   return `${KEPT9}${Buffer.from(chat, "utf8").toString("base64url")}`;
 }
-function keptOf5(value) {
+function keptOf6(value) {
   const jobs = isRecord(value) && Array.isArray(value.jobs) ? value.jobs : [];
   return jobs.flatMap((j) => isRecord(j) && typeof j.job === "string" && typeof j.tokenLimit === "number" ? [{ job: j.job, relive: typeof j.relive === "string" ? j.relive : null, tokenLimit: j.tokenLimit }] : []);
 }
@@ -326960,7 +328126,7 @@ class BootstrapJobs {
   }
   async chat(user, chat) {
     const turns = this.#deps.turns();
-    const kept = keptOf5(await turns.env.store.get({ user }, keyOf14(chat)));
+    const kept = keptOf6(await turns.env.store.get({ user }, keyOf15(chat)));
     const asks = new Map(kept.map((k) => [k.job, k]));
     const [facts, start, going] = await Promise.all([this.facts(user, chat), this.startShown(user, chat), turns.harness.jobs.list({ user, chat, states: Object.keys(UNDER_WAY3) })]);
     const underWay = going.jobs.flatMap((view) => {
@@ -326972,7 +328138,7 @@ class BootstrapJobs {
   }
   async jobs(user, chat, limit, after) {
     const turns = this.#deps.turns();
-    const kept = keptOf5(await turns.env.store.get({ user }, keyOf14(chat)));
+    const kept = keptOf6(await turns.env.store.get({ user }, keyOf15(chat)));
     const asks = new Map(kept.map((k) => [k.job, k]));
     const page = jobsAmong(turns.store.db, user, [...asks.keys()], limit, after);
     return { items: page.jobs.map((view) => ({ id: view.id, relive: asks.get(view.id)?.relive ?? null, tokenLimit: asks.get(view.id)?.tokenLimit ?? 0, view })), next: page.next };
@@ -326990,7 +328156,7 @@ class BootstrapJobs {
   }
   async answer(user, chat, job, word) {
     const turns = this.#deps.turns();
-    const kept = keptOf5(await turns.env.store.get({ user }, keyOf14(chat))).find((k) => k.job === job);
+    const kept = keptOf6(await turns.env.store.get({ user }, keyOf15(chat))).find((k) => k.job === job);
     if (kept === undefined)
       return refused8(404, `Chat ${chat} has no bootstrap job ${job}.`);
     const view = await turns.harness.jobs.get(user, job);
@@ -327006,7 +328172,7 @@ class BootstrapJobs {
       return JSON.stringify(await this.facts(scope.user, scope.chat));
     if (ref !== BOOTSTRAP_JOB || agent.job === undefined)
       return null;
-    const kept = keptOf5(await this.#deps.turns().env.store.get(scope, keyOf14(scope.chat))).find((k) => k.job === agent.job);
+    const kept = keptOf6(await this.#deps.turns().env.store.get(scope, keyOf15(scope.chat))).find((k) => k.job === agent.job);
     const ask = kept ?? this.#asking.get(`${scope.user}\x00${scope.chat}`);
     return ask === undefined ? null : JSON.stringify({ ...ask.relive !== null ? { relive: ask.relive } : {}, tokenLimit: ask.tokenLimit });
   }
@@ -327046,7 +328212,7 @@ class BootstrapJobs {
       if ("refused" in view)
         return refused8(409, `No bootstrap job was started: ${refusalWords(view)}`);
       const job = { job: view.id, ...given };
-      await turns.env.store.update(scope, keyOf14(chat), (current) => ({ jobs: [...keptOf5(current), job] }));
+      await turns.env.store.update(scope, keyOf15(chat), (current) => ({ jobs: [...keptOf6(current), job] }));
       return { started: view };
     } finally {
       this.#asking.delete(place);
@@ -327428,6 +328594,23 @@ function compose(options = {}) {
     const folders = chat === null ? null : make ? await place(owner, chat) : made().chats.folders(owner, chat);
     return levelFiles({ files: app().paths.files, character: folders?.character ?? null, chat: folders?.chat ?? null });
   };
+  const everyLevel = async () => {
+    const files = app().paths.files;
+    const found = new Map;
+    for (const f of levelFiles({ files, character: null, chat: null }))
+      if (f.level === "global")
+        found.set(f.disk, { ...f, where: "every chat" });
+    for (const c of made().chats.placed(app().config.lumiverse.user ?? ""))
+      for (const f of levelFiles({ files, character: c.character, chat: c.folder })) {
+        if (found.has(f.disk))
+          continue;
+        if (f.level === "character")
+          found.set(f.disk, { ...f, where: `${c.character}'s chats` });
+        if (f.level === "chat")
+          found.set(f.disk, { ...f, where: `the chat ${c.folder}` });
+      }
+    return [...found.values()];
+  };
   const harness = harnessReads({ sessions: { list: (user, chat, page) => made().harness.sessions.list(user, chat, page) }, jobs: { list: (filter) => made().harness.jobs.list(filter) } });
   const sessionsOf = harness.sessions;
   const storeOf = (path) => {
@@ -327453,6 +328636,7 @@ function compose(options = {}) {
         const owner = at.config.lumiverse.user ?? "";
         return {
           levels: settingLevels,
+          everyLevel,
           connections: async () => (await made().harness.models.list(owner)).connections.map((c) => ({ id: c.id, name: c.name })),
           definitions: async (user, chat) => (await made().harness.definitions.list(scope(user, chat ?? NO_CHAT))).map((d) => d.name)
         };
@@ -327634,10 +328818,10 @@ var init_compose = __esm(() => {
 });
 
 // src/app/commands/tree-layout.ts
-import { readdir as readdir18 } from "fs/promises";
+import { readdir as readdir19 } from "fs/promises";
 import { join as join55 } from "path";
 async function toolsIn(folder) {
-  const names = await readdir18(folder).catch(() => []);
+  const names = await readdir19(folder).catch(() => []);
   return names.flatMap((name) => /\.(md|json)$/.test(name) ? [name.replace(/\.(md|json)$/, "")] : []);
 }
 function notesOf2(db, files) {
@@ -327852,7 +329036,7 @@ async function serving3(paths, config, io, options) {
   const failed = (error) => ({ why: "failed", error: error instanceof Error ? error.message : String(error) });
   let app;
   try {
-    app = await openApp({ paths, config, version: options.version, areas: options.areas ?? [], now: io.now, log, appFile, started });
+    app = await openApp({ paths, config, version: options.version, areas: options.areas ?? [], now: io.now, log, appFile, started, check: io.env[CHECK_ENV] === "1" });
   } catch (error) {
     await endRun2(paths.root, failed(error), io.now());
     throw error;
@@ -327893,6 +329077,7 @@ var init_serve = __esm(() => {
   init_run_line();
   init_update_settings();
   init_writer();
+  init_check2();
 });
 
 // src/app/commands/status.ts
@@ -328468,7 +329653,7 @@ function groupsOf2(env) {
     return answer;
   };
 }
-function stat16(path) {
+function stat17(path) {
   try {
     const s = statSync8(path);
     return { uid: s.uid, gid: s.gid, mode: s.mode };
@@ -328488,7 +329673,7 @@ async function changeable(path, uid, groupOf) {
   const found = [];
   let below = null;
   for (let at = realpathSync3(path);; at = dirname24(at)) {
-    const entry = stat16(at);
+    const entry = stat17(at);
     const sticky = entry !== null && below !== null && (entry.mode & STICKY) !== 0 && (entry.uid === uid || entry.uid === 0) && (below.uid === uid || below.uid === 0);
     if (entry !== null && !sticky && !await onlyTheirs(entry, uid, groupOf)) {
       found.push({ path: at, entry });
@@ -329036,5 +330221,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "0fd8a1a2", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "65fd8c5b", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }

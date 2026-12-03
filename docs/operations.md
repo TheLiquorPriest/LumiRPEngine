@@ -321,8 +321,8 @@ Lane: engine. Takes its provenance.
 | `until` | text | give: when a loan ends. pass_time: until when: YYYY-MM-DD HH:MM, a time of day (22:00, noon), or words (two days). |
 | `at` | text | place, spawn: the place (a place made with place: the place it is inside). set: someone, something, a place, or world for the time. |
 | `target` | object | pass_time: where a skip of time the player asked for from a sheet goes, as it was pressed: {"type": "day_part", "dayPart": the part's id}, {"type": "shift"} (their next shift), {"type": "commitment"}, {"type": "arrival"} (the end of the trip they are on), {"type": "interrupt"} (to the first time something the player set to stop a skip comes due, by their own settings or by interrupts; where nothing does within the next week the clock stands and the answer says so), {"type": "at", "at": a clock reading}, or {"type": "duration", "minutes": n}. |
-| `routine` | true or false | pass_time: false when the player holds their character where the story has them over a skip they asked for, so where their own routine would put them is not listed; left out or true, it is. |
-| `interrupts` | object | pass_time: what the player set to stop a skip they asked for, as class: stop, note or ignore (an object, empty for none changed from their own settings). Given, the clock stops where the first thing of a class set to stop falls due, and what a class set to ignore is not listed. Left out, no setting of theirs is applied. |
+| `routine` | true or false | pass_time: false when the player holds their character where the story has them over a skip they asked for, so where their own routine would put them is not listed; true, it is. Left out on an operation whose source is the player, the press of a skip the turn was told decides it; else it is listed. |
+| `interrupts` | object | pass_time: what the player set to stop a skip they asked for, as class: stop, note or ignore (an object, empty for none changed from their own settings). Given, the clock stops where the first thing of a class set to stop falls due, and what a class set to ignore is not listed. Left out on an operation whose source is the player, what the press of a skip the turn was told set is read; else no setting of theirs is applied. |
 
 Reports its code (`src/iface/ops-time.ts`) can give: `before_start`, `clock_paused`, `standing_cut`, `time_back`, `time_differs`, `time_interrupted`, `time_left_out`, `time_stopped`.
 
@@ -3437,7 +3437,7 @@ Worked example:
 
 #### connections_list
 
-Lists the user's model connections as the Connections page lists them, and which agent runs on which. Each connection comes with its id, its name, its provider, how its calls are signed (with a key, with a sign-in to its provider, or with nothing), whether a key is set (never the key), whether a sign-in holds, its model and its effort, whether it is the default, its model's limits as RPH uses them, its newest tag check, and the agents that run on it. The agents are those in force for this thread's chat, or for the shared levels in a talk of no chat, each with the connection, model and effort it will really run with. Nothing is changed. A key, a header's value and a sign-in's token are never given: to add a connection, give it a key or sign it in, the user goes to the Connections page.
+Lists the user's model connections as the Connections page lists them, and which agent runs on which. Each connection comes with its id, its name, its provider, how its calls are signed (with a key, with a sign-in to its provider, or with nothing), whether a key is set (never the key), whether a sign-in holds, its model and its effort, whether it is the default, its model's limits as RPH uses them, its newest tag check, and the agents that run on it. The agents are those in force for this thread's chat, or for the shared levels in a talk of no chat, each with the connection, model and effort it will really run with, where each of the three comes from (`from`: the agent's own setting, the profile in force and the row of it that named it, the setting for its connection's effort, its definition, the user's default connection, the connection's own, or the provider's own), and the profile in force. Nothing is changed. A key, a header's value and a sign-in's token are never given: to add a connection, give it a key or sign it in, the user goes to the Connections page.
 
 Reads; changes nothing.
 
@@ -3707,7 +3707,7 @@ Worked example:
 
 #### gm_read
 
-Reads the GM view of the chat as it stands at its latest message: everything, secrets included, as the GM page shows it to the user. Read the outline first: the whole view is large, so name one part, and one person or party in it, or a path, or a page. Each answer says what it holds and where to read on. This shows what the player's character does not know, so it is given only while the thread's spoiler gate is open; with the gate shut the answer says so and nothing is read (own_values is the player's own settings, and is given either way). The characters' minds are not in this view: the Cast page shows them. Nothing is changed.
+Reads the GM view of the chat as it stands at its latest message: everything, secrets included, as the GM page shows it to the user. Read the outline first: the whole view is large, so name one part, and one person or party in it, or a path, or a page. Each answer says what it holds and where to read on. It shows what the player's character does not know; `own_values` is the player's own settings. The characters' minds are not in this view: the Cast page shows them. Nothing is changed.
 
 Reads; changes nothing.
 
@@ -3735,7 +3735,7 @@ Worked example:
 
 #### gm_edits_list
 
-Lists the edits the user made to this chat on the GM page and through the Assistant, newest first, as the GM page's Edits lists them: each edit's changes worded as the GM view words them, and the id that takes it back (`undo`, which gm_edit_undo takes). An edit already taken back is left out. This shows what the player's character does not know, so it is given only while the thread's spoiler gate is open; with the gate shut the answer says so. Nothing is changed.
+Lists the edits the user made to this chat on the GM page and through the Assistant, newest first, as the GM page's Edits lists them: each edit's changes worded as the GM view words them, and the id that takes it back (`undo`, which gm_edit_undo takes). An edit already taken back is left out. It shows what the player's character does not know. Nothing is changed.
 
 Reads; changes nothing.
 
@@ -4515,7 +4515,7 @@ Worked example:
 
 #### owner_job_start
 
-Starts a job as the user's own, as the Jobs page does: tied to no turn, of a chat or of none, with any agent definition in force. It reaches the Assistant's tools as a thread does, and takes the spoiler gate of this thread or job: open here, open there. What it records are the user's own changes of the chat, which take effect before the first turn that begins after the job ends and stay when turns are swiped or deleted. A job spends tokens on the user's account: start one on their word, and tell them what limits it was given. Where RPE starts nothing (jobs are switched off, the day's count or tokens are reached, there is no such agent or no model for it, a limit is not a whole number above 0, or a hook of the user's keeps it from starting) the answer says why and nothing is started. The answer gives the job; follow it with owner_job_read, stop it with owner_job_cancel. RPH's own job_start starts jobs for an agent; this is the user's.
+Starts a job as the user's own, as the Jobs page does: tied to no turn, of a chat or of none, with any agent definition in force. It reaches the Assistant's tools as a thread does. What it records are the user's own changes of the chat, which take effect before the first turn that begins after the job ends and stay when turns are swiped or deleted. A job spends tokens on the user's account: start one on their word, and tell them what limits it was given. Where RPE starts nothing (jobs are switched off, the day's count or tokens are reached, there is no such agent or no model for it, a limit is not a whole number above 0, or a hook of the user's keeps it from starting) the answer says why and nothing is started. The answer gives the job; follow it with owner_job_read, stop it with owner_job_cancel. RPH's own job_start starts jobs for an agent; this is the user's.
 
 Changes what its receipt names.
 
@@ -6292,7 +6292,7 @@ Worked example:
 
 #### value_history
 
-Reads the World page's history of one value by turn: every change along the chat's path, at its head or up to a turn, that wrote the part asked for of the level asked for, newest first, a page at a time; each with its turn, lane, who made it, its marks and reports, and for a fact the later exact record that settled it. It holds everything, secrets included, so keep to what the player's character knows while the spoiler gate is shut. It changes nothing.
+Reads the World page's history of one value by turn: every change along the chat's path, at its head or up to a turn, that wrote the part asked for of the level asked for, newest first, a page at a time; each with its turn, lane, who made it, its marks and reports, and for a fact the later exact record that settled it. It holds everything, secrets included. It changes nothing.
 
 Reads; changes nothing.
 
@@ -6319,7 +6319,7 @@ Worked example:
 
 #### chat_between
 
-Reads the World page's Between: every change after the earlier of two turns, through the later (with no `to`, through the chat's head, the user's edits since the newest turn and the jobs ended since among them), the turns' own and what was placed before each, grouped by the level of the world each is about, with whether it applies at the later and the parts it wrote. It holds everything, secrets included, so keep to what the player's character knows while the spoiler gate is shut. It changes nothing.
+Reads the World page's Between: every change after the earlier of two turns, through the later (with no `to`, through the chat's head, the user's edits since the newest turn and the jobs ended since among them), the turns' own and what was placed before each, grouped by the level of the world each is about, with whether it applies at the later and the parts it wrote. It holds everything, secrets included. It changes nothing.
 
 Reads; changes nothing.
 
@@ -6359,7 +6359,7 @@ Worked example:
 
 #### level_systems
 
-Reads the World page's systems of a level: each game system that keeps something there as that system keeps it (accounts with their postings and balance, a thing's facts, a group's members, the calendar, the weather, vehicles, fights, sheets), each row with how exact and how sure it is where a change recorded it, and whether it is out of the player's sight. It holds everything, secrets included, so keep to what the player's character knows while the spoiler gate is shut. It changes nothing.
+Reads the World page's systems of a level: each game system that keeps something there as that system keeps it (accounts with their postings and balance, a thing's facts, a group's members, the calendar, the weather, vehicles, fights, sheets), each row with how exact and how sure it is where a change recorded it, and whether it is out of the player's sight. It holds everything, secrets included. It changes nothing.
 
 Reads; changes nothing.
 
@@ -6438,7 +6438,7 @@ Worked example:
 
 #### gm_things_list
 
-Reads GM → Things' list of the chat at its head: each thing with who has it and where, where the player's character is, and why each thing someone has is theirs. It holds everything, secrets included, so keep to what the player's character knows while the spoiler gate is shut. It changes nothing.
+Reads GM → Things' list of the chat at its head: each thing with who has it and where, where the player's character is, and why each thing someone has is theirs. It holds everything, secrets included. It changes nothing.
 
 Reads; changes nothing.
 
@@ -6456,7 +6456,7 @@ Worked example:
 
 #### gm_thing_page
 
-Reads a thing's page as the GM reads it: the page, the pickers, and what the GM adds (its rest, why it is had, its history in this chat over the path's events, its findings). It holds everything, secrets included, so keep to what the player's character knows while the spoiler gate is shut. It changes nothing.
+Reads a thing's page as the GM reads it: the page, the pickers, and what the GM adds (its rest, why it is had, its history in this chat over the path's events, its findings). It holds everything, secrets included. It changes nothing.
 
 Reads; changes nothing.
 
@@ -7466,7 +7466,7 @@ Worked example:
 
 #### file_updates_list
 
-Lists the user's own files that stand behind the shipped file of their name. An update lays the shipped files again and never changes a file of the user's. So a copy the user made of a shipped file (a definition saved as his own, an instruction file, a rule) stands in its place as he left it: what later updates brought to the shipped file is not in it, and does not reach his agents. For each such file the answer's data says where it is, when the update came, how many lines it added to the shipped file and took out of it, whether his copy is the earlier shipped file with nothing of his own in it (`untouched`), whether the update's changes go into his file cleanly or leave places both he and the update changed (`merge`), whether RPE can tell which shipped text his copy was made from (`base`), and when he settled it, where he has. With `path` it gives one file's changes line by line and the merged text, each place to settle between marker lines. Nothing is changed.
+Lists the user's own files that stand behind the shipped file of their name. An update lays the shipped files again and never changes a file of the user's. So a copy the user made of a shipped file (a definition saved as his own, an instruction file, a rule) stands in its place as he left it: what later updates brought to the shipped file is not in it, and does not reach his agents. For each such file the answer's data says where it is, when the update came, how many lines it added to the shipped file and took out of it, whether his copy is the earlier shipped file with nothing of his own in it (`untouched`), whether the update's changes go into his file cleanly or leave places both he and the update changed (`merge`), whether RPE can tell which shipped text his copy was made from (`base`), whether it is a file he made before an update brought a shipped file under its name (`arrived`: nothing to merge; he can compare the two, take the shipped file in its place, or keep his), and when he settled it, where he has. With `path` it gives one file's changes line by line and the merged text, each place to settle between marker lines. Nothing is changed.
 
 Reads; changes nothing.
 

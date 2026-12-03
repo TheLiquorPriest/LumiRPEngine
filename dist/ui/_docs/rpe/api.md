@@ -2718,7 +2718,7 @@ His word on a question a job of his waits on: go ahead, or not with a reason the
 
 ### `GET /api/v1/jobs/:job/record`
 
-One job whole, as RPH keeps it, without its run's work: what a page shows of a job it opens, its trace read behind the chat's gate.
+One job whole, as RPH keeps it, without its run's work: what a page shows of a job it opens, its trace read apart.
 
 | | |
 |---|---|
@@ -2918,7 +2918,7 @@ His Assistant's threads of one chat, or of no chat, the newest opened first, a p
 
 ### `POST /api/v1/talks`
 
-Opens a new thread with his Assistant (the agent `assistant.agent` names), of a chat or of no chat, and sends it his first message with the chat's spoiler gate as the page has it. Answers the thread at once; the agent's answer comes on the live socket as it is written.
+Opens a new thread with his Assistant (the agent `assistant.agent` names), of a chat or of no chat, and sends it his first message. Answers the thread at once; the agent's answer comes on the live socket as it is written.
 
 | | |
 |---|---|
@@ -2970,7 +2970,7 @@ Closes one of his threads and its session, as his own close: it stays listed, an
 
 ### `POST /api/v1/talks/:talk/messages`
 
-Sends a message to one of his threads with the chat's spoiler gate as the page has it: a run of its own where the agent is idle (a closed thread opens again), or, where it is at work, a message into that work as `talk.whileBusy` says. Taken at once (202); the answer comes on the live socket.
+Sends a message to one of his threads: a run of its own where the agent is idle (a closed thread opens again), or, where it is at work, a message into that work as `talk.whileBusy` says. Taken at once (202); the answer comes on the live socket.
 
 | | |
 |---|---|
@@ -3277,6 +3277,45 @@ Writes one setting into one level's config file, as the user would write it, and
 | Body | [`SettingsWrite`](#settingswrite) |
 | Reply | [`SettingsReply`](#settingsreply) |
 
+### `PUT /api/v1/settings/many`
+
+Writes many settings into one level's config file in one write, as the user would write them (each key's own lines changed, in order), each value checked as one write is: all of them, or none, refused naming the first key that cannot be written. Answers every setting as it then stands. The Agents page sets many agents and saves profiles through it.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`SettingsWriteMany`](#settingswritemany) |
+| Reply | [`SettingsReply`](#settingsreply) |
+
+### `PUT /api/v1/settings/profile`
+
+Renames a profile (`to` its new name) or removes it (`to` null): its table moved or taken away in your own file, and every level whose `profile` names it, of every character and every chat whether open or not, moved to the new name or taken back to no profile. Every file is written, or none; refused in plain words for a name with a dot, a name another profile has, a profile that is not there, and a file that does not read. Answers the levels it moved or took back.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | the server's `server.maxBodyBytes` (1 MiB as shipped) |
+| Params | none |
+| Query | none |
+| Body | [`ProfileChange`](#profilechange) |
+| Reply | [`ProfileChanged`](#profilechanged) |
+
+### `GET /api/v1/settings/profile/naming`
+
+Every level whose config file names a profile as the one in force (`profile`): yours, and every character's and every chat's, open or not, each with where it is in words. The Agents page names them before a profile is removed.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | `profile`: `string`, The profile's name |
+| Body | none |
+| Reply | [`ProfileNamingReply`](#profilenamingreply) |
+
 ### `GET /api/v1/settings/values`
 
 The values in force of the settings whose keys begin with `under` (a page's own: `pages.`), for a chat or for every chat, and the install's facts: what a page reads of its own settings at its start, without each setting's words, levels and advice.
@@ -3346,7 +3385,7 @@ Cancels the user's own running job.
 
 ### `GET /api/v1/chats/:chat/upgrade`
 
-What moving the chat to a revision of its world would bring in, entity by entity and part by part, each with the pick it defaults to and why; a secret row is marked behind the spoiler gate.
+What moving the chat to a revision of its world would bring in, entity by entity and part by part, each with the pick it defaults to and why; a secret row is marked out of the player's sight.
 
 | | |
 |---|---|
@@ -4166,7 +4205,7 @@ Switches a thing that runs a command or calls out on or off: the one road to it.
 
 ### `POST /api/v1/ext/arrived`
 
-The extension's word that a new app file has arrived, with the hash stated for it: RPE reads the source it was set up from, takes the build only when every file matches, starts it for real on a scratch copy of its data, and swaps onto it once no turn or job runs.
+The extension's word that a new app file has arrived, with the hash stated for it, answered at once: after the answer RPE reads the source it was set up from, takes the build only when every file matches, starts it for real on a scratch copy of its data, and swaps onto it once no turn or job runs; the Runtime page shows each stage.
 
 | | |
 |---|---|
@@ -4668,13 +4707,13 @@ export interface ApprovalAnswerReply {
 
 ### `Arrived`
 
-Whether RPE took the build, and where it stands, in words.
+Whether RPE took the word in hand, and what it does, in words.
 
 ```ts
 export interface Arrived {
-  /** Whether RPE took the build: every file matched, and it starts. */
+  /** Whether RPE took the word in hand: it runs as its installed copy and a hash was stated, so it checks the build after this answer. */
   taken: boolean;
-  /** Where it stands. */
+  /** What RPE does, or why it takes nothing. */
   words: string;
 }
 ```
@@ -5805,7 +5844,7 @@ export interface DefinitionLimitsView {
 
 ### `DefinitionRun`
 
-What a definition runs on, resolved among the user's connections for the chat it is listed for, with what the settings there set for it standing over its header: the connection its header names (his default where it names none), that connection's model, the effort it thinks at (the settings' for its definition, else the settings' for its connection, else its definition's, else its connection's own), the level its model is really sent for that effort (the nearest it has where it has none so high; null where its provider's own default stands or no connection resolves), and the limits it is held to (its header's, each one the settings set standing over it; absent where none holds).
+What a definition runs on, resolved among the user's connections for the chat it is listed for, each of the three field by field: the connection (its own setting, else the profile in force's nearest row that names one, else its header's `model:`, else his default), the model on it (its own setting, else the profile's, else the connection's own), and the effort it thinks at (its own setting, else the profile's, else the setting for its connection, else its definition's, else its connection's own); the level its model is really sent for that effort (the nearest it has where it has none so high; null where its provider's own default stands or no connection resolves); the limits it is held to (its header's, each one the settings set standing over it; absent where none holds); where each of the three comes from; and the profile in force for the chat (null where none is named, or the name is no profile).
 
 ```ts
 export interface DefinitionRun {
@@ -5814,6 +5853,8 @@ export interface DefinitionRun {
   effort: Effort | null;
   sent: Effort | null;
   limits?: DefinitionLimitsView;
+  from: { connection: RunSource; model: RunSource; effort: RunSource };
+  profile: string | null;
 }
 ```
 
@@ -6227,6 +6268,8 @@ export interface FileUpdate {
   updates: number;
   /** An update took the shipped file away: there is nothing to merge, and taking the shipped file is taking this one away too. */
   gone: boolean;
+  /** An update brought the shipped file new under the name of this file, made before it came: there is no shipped text it was made from and nothing to merge; compare the two, take the shipped file, or keep this one. */
+  arrived: boolean;
   /** The copy is byte for byte the shipped file as it was before the update of `since`: nothing in it is the user's. */
   untouched: boolean;
   /** Whether the copy is enough of a shipped text to have been made from it (the setting `files.updateAlike`); where it is not, no merge is offered. */
@@ -6301,13 +6344,15 @@ export type FileUpdateHow = "merge" | "shipped" | "keep" | "text";
 
 ### `FileUpdatesReply`
 
-The user's own files that stand behind the shipped files of their names, those he settled among them, and how many wait.
+The user's own files that stand behind the shipped files of their names, those he settled among them, how many wait, and what he settled since the last update.
 
 ```ts
 export interface FileUpdatesReply {
   /** How many of them wait: are not settled. */
   waiting: number;
   files: FileUpdate[];
+  /** Every file whose update he settled since the last update that changed a shipped file, oldest first, whether or not it still stands behind; none where one file alone was asked for. */
+  done: SettledFile[];
 }
 ```
 
@@ -6807,10 +6852,10 @@ export interface JobLimitShown {
 
 ### `JobRefusal`
 
-Why a job was not started or a control did not apply: jobs switched off; the day's count or tokens reached; a limit that is no whole number above 0; no such agent or no model for it; no such job; a job not in a state the control applies to, or not stopped at one of its own limits; his job-start hook, with its reason; a tag check of none of his connections, or whose part is missing or not as it needs.
+Why a job was not started or a control did not apply: jobs switched off; the day's count or tokens reached; a limit that is no whole number above 0; no such agent or no model for it; no such job; a job not in a state the control applies to, or not stopped at one of its own limits; his job-start hook, with its reason; a tag check of none of his connections, or whose part is missing or not as it needs; a point the job's work does not hold; or a lead whose start is larger than its model's window less the room kept for the answer, with both sizes in tokens.
 
 ```ts
-export type JobRefusal = { refused: "off" } | { refused: "day-count"; max: number; value: number; connection?: string } | { refused: "day-tokens"; max: number; value: number } | { refused: "limit"; limit: "calls" | "tokensIn" | "tokensOut" | "tokens" | "time" | "askAt"; value: number } | { refused: "agent"; agent: string } | { refused: "no-job"; id: string } | { refused: "state"; id: string; state: JobState; applies: JobState[] } | { refused: "not-at-limit"; id: string } | { refused: "hook"; hook: string; reason: string } | { refused: "connection"; connection: string } | { refused: "part"; part: "tag-check" | "reply-contract" } | { refused: "point"; id: string; call: number };
+export type JobRefusal = { refused: "off" } | { refused: "day-count"; max: number; value: number; connection?: string } | { refused: "day-tokens"; max: number; value: number } | { refused: "limit"; limit: "calls" | "tokensIn" | "tokensOut" | "tokens" | "time" | "askAt"; value: number } | { refused: "agent"; agent: string } | { refused: "no-job"; id: string } | { refused: "state"; id: string; state: JobState; applies: JobState[] } | { refused: "not-at-limit"; id: string } | { refused: "hook"; hook: string; reason: string } | { refused: "connection"; connection: string } | { refused: "part"; part: "tag-check" | "reply-contract" } | { refused: "point"; id: string; call: number } | { refused: "too-large"; agent: string; start: number; room: number };
 ```
 
 ### `JobReply`
@@ -6871,7 +6916,7 @@ export interface JobShownReply {
 
 ### `JobStartAsk`
 
-A job he starts: the agent definition it runs as, what it is to do, what it is given by name, limits of its own, and whether spoilers are open for it.
+A job he starts: the agent definition it runs as, what it is to do, what it is given by name, and limits of its own.
 
 ```ts
 export interface JobStartAsk {
@@ -6885,8 +6930,6 @@ export interface JobStartAsk {
   leave?: string[];
   /** Limits of its own: each holds in place of the setting's for this job. */
   limits?: JobLimitsAsk;
-  /** Whether spoilers are open for it: the Assistant's gated reads and the view talk:gate answer the job by this, as a thread's by its page's gate. Left out, shut. */
-  gate?: boolean;
 }
 ```
 
@@ -8785,6 +8828,51 @@ export interface PlayedReply {
 }
 ```
 
+### `ProfileChange`
+
+A profile renamed (`to`: its new name, which holds no dot and no other profile has) or removed (`to`: null).
+
+```ts
+export interface ProfileChange {
+  profile: string;
+  to: string | null;
+}
+```
+
+### `ProfileChanged`
+
+The profile renamed or removed, and every level whose `profile` named it: renamed, each now names the new name; removed, each is taken back to no profile.
+
+```ts
+export interface ProfileChanged {
+  profile: string;
+  to: string | null;
+  levels: ProfileNaming[];
+}
+```
+
+### `ProfileNaming`
+
+A level whose config file names a profile as the one in force: its level, and where it is in words (every chat, a character's chats, a chat).
+
+```ts
+export interface ProfileNaming {
+  level: LayerLevel;
+  where: string;
+}
+```
+
+### `ProfileNamingReply`
+
+Every level, of every character and every chat whether open or not, whose config file names the profile as the one in force.
+
+```ts
+export interface ProfileNamingReply {
+  profile: string;
+  levels: ProfileNaming[];
+}
+```
+
 ### `PromptClipped`
 
 Lumiverse's own clipping inside RPE's window: how many of the window's messages the prompt does not hold, and why (its memory's summary stands for them, its message limit, or the preset's context size; null where it could not be told).
@@ -8964,7 +9052,7 @@ export interface QuestRecord {
 
 ### `QuestRecordRow`
 
-A quest of the chat as the record holds it, whatever the player may see (the Quests page keeps it behind its spoiler gate): what it is, its stages with their calls, who and where, its stakes, how it was shown to the player and where it came from.
+A quest of the chat as the record holds it, whatever the player may see: what it is, its stages with their calls, who and where, its stakes, how it was shown to the player and where it came from.
 
 ```ts
 export interface QuestRecordRow {
@@ -9516,6 +9604,14 @@ export interface RunShown {
 }
 ```
 
+### `RunSource`
+
+Where one of what an agent runs on comes from: its own setting (`agents.<definition>.connection`, `.model` or `.effort`, at the nearest level that sets it); the profile in force, by the row of its table that named it (`profiles.<profile>.<selector>`, the selector a definition's name, `lane:<lane>`, `tier:<tier>` or `*`); its connection's effort setting (`connections.<connection>.effort`, effort only); its definition's header; the user's default connection (connection only); the connection's own model or effort; or the provider's own (effort only).
+
+```ts
+export type RunSource = { by: "setting" } | { by: "profile"; profile: string; selector: string } | { by: "connection-setting" } | { by: "definition" } | { by: "default" } | { by: "connection" } | { by: "provider" };
+```
+
 ### `RunUsage`
 
 What a run spent, in all, by agent, and by what its agents' calls were for (an agent whose start named none counts in no operation; absent for a run kept before RPH split them).
@@ -9585,7 +9681,7 @@ export interface SentItem {
 
 ### `ServiceHow`
 
-How RPE runs now: under its service (the unit's name) or started by hand, since when, the addresses it listens on, the build it runs, whether its service put the known-good copy back, where a restart stands, and the memory it holds.
+How RPE runs now: under its service (the unit's name) or started by hand, since when, the addresses it listens on, the build it runs, whether its service put the known-good copy back, where a restart stands, the memory it holds, and the room an update needs.
 
 ```ts
 export interface ServiceHow {
@@ -9603,6 +9699,8 @@ export interface ServiceHow {
   fellBack: string | null;
   restart: RestartState;
   memory: ServiceMemory;
+  /** The room an update needs on the data folder's disk, and what it has free now. */
+  room: UpdateRoom;
 }
 ```
 
@@ -9810,14 +9908,15 @@ export interface SessionUncompactAsk {
 
 ### `SetFor`
 
-What a setting set for one connection or one agent at a time is set for here: a connection or an agent definition, the name or id its key writes, the name the page shows, and whether one is in force now by that name.
+What a setting set for one connection, one agent or one row of a profile at a time is set for here: a connection, an agent definition or a profile's row; the name or id its key writes (a profile's row: the profile and the selector, joined by a dot); the name the page shows; whether one is in force now by that name (a profile's row: its selector is `*` or a definition in force); and, for a key with more than one name, each name in turn (the profile, then the selector).
 
 ```ts
 export interface SetFor {
-  kind: "connection" | "definition";
+  kind: "connection" | "definition" | "profile";
   key: string;
   name: string;
   known: boolean;
+  names?: string[];
 }
 ```
 
@@ -9860,6 +9959,18 @@ export interface SettingsWrite {
 }
 ```
 
+### `SettingsWriteMany`
+
+Many keys written at one level in one write of its config file, a chat's or a character's naming the chat (a character's: any chat of that character): each key with its value (null sets `~`), or `remove: true` to take the key away at that level. Each value is checked as one write is; all are written, or none.
+
+```ts
+export interface SettingsWriteMany {
+  level: LayerLevel;
+  chat?: string | null;
+  writes: ({ key: string; value: JsonValue | null; remove?: true })[];
+}
+```
+
 ### `SettingTakes`
 
 One of RPH's shapes of a value: a whole number, at least `least` and at most `most` where it has one; a number, at least `least` where it has one and at most `most` where it has one; one of `values`; yes or no; a line of text that is not blank; a list of names; or a mapping of names, each to one of `values`.
@@ -9876,7 +9987,7 @@ A setting as the Settings page shows it.
 export interface SettingView {
   /** As a config file writes it; one set for a connection or an agent names it. */
   key: string;
-  /** The key as declared, with `<connection>` or `<definition>` where it names one: the same for every connection's or agent's. */
+  /** The key as declared, with `<connection>`, `<definition>`, `<profile>` or `<selector>` where it names one: the same for every connection's, agent's or profile's row. */
   pattern: string;
   /** What the page calls it. */
   name: string;
@@ -9922,6 +10033,28 @@ export interface SettingView {
   advice: Advice[];
   /** A value a file sets that the setting does not take, and why: the default holds in its place. */
   passed: { value: JsonValue; why: string } | null;
+}
+```
+
+### `SettledFile`
+
+A file of the user's whose update he settled since the last update (took it into his file, kept his as it is, or wrote it as he settled it), as RPE keeps it: where it is, and when. One that is gone since is not listed.
+
+```ts
+export interface SettledFile {
+  /** Its path in the view of the chat that holds it, as the file routes take it. */
+  path: string;
+  level: "global" | "character" | "chat";
+  /** A chat whose view names the file by `path`; null for a file of every chat. */
+  chat: string | null;
+  /** Every chat whose view holds the file: none for a file of every chat. */
+  chats: string[];
+  /** The folder of the character (or group) its level is or sits in; null for a file of every chat. */
+  character: string | null;
+  /** For a chat's own file, the chat's folder; null otherwise. */
+  folder: string | null;
+  /** When he settled it, epoch milliseconds. */
+  at: number;
 }
 ```
 
@@ -10222,7 +10355,7 @@ export interface StoragePruneAsk {
 
 ### `StoragePruneReply`
 
-What a prune would take (its places, files and bytes, and the `plan` that stands for exactly that), or, when asked with the plan, took.
+What a prune would take (its places, files and bytes, and the `plan` that stands for exactly that), or, when asked with the plan, took; and how many closed sessions Closed sessions kept keeps where the plan goes by it.
 
 ```ts
 export interface StoragePruneReply {
@@ -10232,6 +10365,8 @@ export interface StoragePruneReply {
   files: number;
   bytes: number;
   items: PruneItem[];
+  /** Where the plan goes by `retention.closedSessions` (of a chat whose setting keeps a number): how many closed sessions that setting keeps, which stay; those spared whatever it says (open, at work, the newest scene's, a sub-agent's) are not counted. Null where the plan goes by no such setting. */
+  sessionsKept: number | null;
 }
 ```
 
@@ -10765,14 +10900,13 @@ export type Takes = SettingTakes | { type: "table"; of: SettingTakes; whole?: tr
 
 ### `TalkChangeWords`
 
-One change a tool call made, as its Undo names it: its id, its kind (the store's op), its own words as GM → Edits words it (null where no line words it: a change of no chat, or of a kind no line tells), whether those words may hold what the player's character does not know (an event's author line; a marker's line is his own, save a realism level set for one person), and the changes of this call that one Undo takes with it (the edit or the unit it was made in), itself first.
+One change a tool call made, as its Undo names it: its id, its kind (the store's op), its own words as GM → Edits words it (null where no line words it: a change of no chat, or of a kind no line tells), and the changes of this call that one Undo takes with it (the edit or the unit it was made in), itself first.
 
 ```ts
 export interface TalkChangeWords {
   change: number;
   op: string;
   words: string | null;
-  secret: boolean;
   with: number[];
 }
 ```
@@ -10787,24 +10921,22 @@ export type TalkEntryShown = { kind: "user"; id: string; at: number; text: strin
 
 ### `TalkMessage`
 
-A message to a thread, and whether spoilers are open in the chat as the page has its gate.
+A message to a thread.
 
 ```ts
 export interface TalkMessage {
   message: string;
-  gate: boolean;
 }
 ```
 
 ### `TalkOpen`
 
-A new thread: the chat it is of (null: of no chat), his first message, and whether spoilers are open in the chat as the page has its gate.
+A new thread: the chat it is of (null: of no chat) and his first message.
 
 ```ts
 export interface TalkOpen {
   chat: string | null;
   message: string;
-  gate: boolean;
 }
 ```
 
@@ -10958,7 +11090,7 @@ export interface TraceDelta {
 What RPH did; each kind's fields are the facts of it.
 
 ```ts
-export type TraceEvent = { kind: "run_started"; run: "turn" | "job" | "talk"; turn?: TurnKind; lead: string } | { kind: "resumed"; run: "turn" | "job" | "talk"; agents: string[]; after: "restart" | "failed" | "stopped" | "limit" | "cancelled"; changed?: { connection?: string; model?: string; effort?: Effort }; back?: { call: number; writes: number }; whole?: false } | { kind: "agent_started"; definition: string; connection: string; model: string; effort?: Effort; set?: Effort; session: string; given: string[]; tools?: { tokens: number; most: number }; judges?: { rule: string; agent: string }; operation?: AgentOperation; for?: string; sent?: SentItem[]; api?: string; resumed?: true } | { kind: "tool_unheld"; tool: string; definition: string; reason: "unregistered" | "shadowed" | "withdrawn" } | { kind: "intent_began" } | { kind: "intent"; text: string } | { kind: "call_started"; call: number; connection: string; model: string; sampling?: Sampling; maxTokens?: number; messages: number; tools: number; request?: string; toolTokens?: number; openingTokens?: number; parts?: RequestPart[]; sinceLast?: number } | { kind: "call_ended"; call: number; model: string; text: string; thinking?: string; toolCalls: ToolCallView[]; stop: string; usage: Usage; ms: number; error?: string; cache?: CallCache } | { kind: "call_failed"; call: number; failure: CallFailureKind; words: string; at: CallBreakPoint; status?: number; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; category?: string; kept?: string } | { kind: "call_fallback"; call: number; failure: CallFailureKind; from: { connection: string; model: string }; to?: { connection: string; model: string }; error?: string } | { kind: "connection_wait"; connection: string; for: "minute" | "place"; ms?: number } | { kind: "waiting"; for: "tool" | "agent"; callId: string; tool: string; ms?: number } | { kind: "connection_stand_in"; named: string; used: string } | { kind: "effort_lowered"; connection: string; model: string; asked: Effort; sent: Effort } | { kind: "warm_unmade"; why: "unreplayable" } | { kind: "tool_started"; callId: string; tool: string; args: JsonValue; via?: "tool_use" } | { kind: "tool_update"; callId: string; tool: string; partial: ToolResult } | { kind: "tool_ended"; callId: string; tool: string; result: ToolResult; clean: boolean; endedRun: boolean; ms: number; permission?: CallPermission; refused?: CallRefusal } | { kind: "rule_fired"; firing: RuleFiring } | { kind: "rule_failed"; rule: string; path: string; why: "time"; length: number } | { kind: "rule_failed"; rule: string; path: string; why: "command"; detail: string } | { kind: "rule_failed"; rule: string; path: string; why: "judge"; detail: string } | { kind: "rule_waiting"; rule: string; path: string; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "connection"; name: string; target: string }; state: "waiting" | "off" } | { kind: "hook"; hook: string; on: HookEvent; outcome: "ok" | "added" | "changed" | "blocked" | "failed" | "timed-out"; ms: number; callId?: string; text?: string } | { kind: "approval_asked"; callId: string; tool: string; lane: string } | { kind: "approval_answered"; callId: string; tool: string; lane: string; answer: { go: true } | { go: false; reason?: string } } | { kind: "prompt_notices"; notices: PromptNotice[]; pictures?: { message: number; count: number }[] } | { kind: "todo"; items: { text: string; done: boolean }[] } | { kind: "limit"; hit: LimitHit } | { kind: "paused"; call: number } | { kind: "resumed"; call: number; ms: number } | { kind: "said"; call: number; text: string } | { kind: "released"; release: Release } | { kind: "reply_part"; part: string; order: number; op: "written" | "rewritten" | "edited"; by: AgentRef; callId: string; length: number; file?: string } | { kind: "progress_missing"; time: number } | { kind: "compacted"; session: string; reason: "would-not-fit" | "refused" | "asked" | "fold"; of: "turns" | "run"; before: number; after: number; keptTurns?: number } | { kind: "window"; action: "let_go" | "note" | "restore" | "handoff"; items: { id: string; tokens: number }[]; sparedTokens: number; costTokens: number } | { kind: "session"; session: string; change: "opened" | "closed" | "forked" | "reopened" | "unreadable"; from?: string; turn?: string; by?: "user"; reason?: string } | { kind: "job"; job: JobView } | { kind: "agent_ended"; status: "done" | "asked" | "limit" | "stopped" | "failed"; limit?: LimitHit; usage: Usage } | { kind: "run_ended"; outcome: RunOutcome };
+export type TraceEvent = { kind: "run_started"; run: "turn" | "job" | "talk"; turn?: TurnKind; lead: string; resumes?: { after: HaltCause; from?: number } } | { kind: "resumed"; run: "turn" | "job" | "talk"; agents: string[]; after: "restart" | "failed" | "stopped" | "limit" | "cancelled"; changed?: { connection?: string; model?: string; effort?: Effort }; back?: { call: number; writes: number }; whole?: false } | { kind: "agent_started"; definition: string; connection: string; model: string; effort?: Effort; set?: Effort; session: string; given: string[]; tools?: { tokens: number; most: number }; judges?: { rule: string; agent: string }; operation?: AgentOperation; for?: string; sent?: SentItem[]; api?: string; resumed?: true } | { kind: "tool_unheld"; tool: string; definition: string; reason: "unregistered" | "shadowed" | "withdrawn" } | { kind: "intent_began" } | { kind: "intent"; text: string } | { kind: "call_started"; call: number; connection: string; model: string; sampling?: Sampling; maxTokens?: number; messages: number; tools: number; request?: string; toolTokens?: number; openingTokens?: number; parts?: RequestPart[]; sinceLast?: number } | { kind: "call_ended"; call: number; model: string; text: string; thinking?: string; toolCalls: ToolCallView[]; stop: string; usage: Usage; ms: number; error?: string; cache?: CallCache } | { kind: "call_failed"; call: number; failure: CallFailureKind; words: string; at: CallBreakPoint; status?: number; tries: number; retries: number; retried: boolean; wait?: number; asked?: number; category?: string; kept?: string } | { kind: "call_fallback"; call: number; failure: CallFailureKind; from: { connection: string; model: string }; to?: { connection: string; model: string }; error?: string } | { kind: "connection_wait"; connection: string; for: "minute" | "place"; ms?: number } | { kind: "waiting"; for: "tool" | "agent"; callId: string; tool: string; ms?: number } | { kind: "connection_stand_in"; named: string; used: string } | { kind: "effort_lowered"; connection: string; model: string; asked: Effort; sent: Effort } | { kind: "warm_unmade"; why: "unreplayable" } | { kind: "tool_started"; callId: string; tool: string; args: JsonValue; via?: "tool_use" } | { kind: "tool_update"; callId: string; tool: string; partial: ToolResult } | { kind: "tool_ended"; callId: string; tool: string; result: ToolResult; clean: boolean; endedRun: boolean; ms: number; permission?: CallPermission; refused?: CallRefusal } | { kind: "rule_fired"; firing: RuleFiring } | { kind: "rule_failed"; rule: string; path: string; why: "time"; length: number } | { kind: "rule_failed"; rule: string; path: string; why: "command"; detail: string } | { kind: "rule_failed"; rule: string; path: string; why: "judge"; detail: string } | { kind: "rule_waiting"; rule: string; path: string; thing: { kind: "hook" | "rule-command" | "command-tool" | "mcp-server" | "http-tool" | "connection"; name: string; target: string }; state: "waiting" | "off" } | { kind: "hook"; hook: string; on: HookEvent; outcome: "ok" | "added" | "changed" | "blocked" | "failed" | "timed-out"; ms: number; callId?: string; text?: string } | { kind: "approval_asked"; callId: string; tool: string; lane: string } | { kind: "approval_answered"; callId: string; tool: string; lane: string; answer: { go: true } | { go: false; reason?: string } } | { kind: "prompt_notices"; notices: PromptNotice[]; pictures?: { message: number; count: number }[] } | { kind: "todo"; items: { text: string; done: boolean }[] } | { kind: "limit"; hit: LimitHit } | { kind: "paused"; call: number } | { kind: "resumed"; call: number; ms: number } | { kind: "said"; call: number; text: string } | { kind: "released"; release: Release } | { kind: "reply_part"; part: string; order: number; op: "written" | "rewritten" | "edited"; by: AgentRef; callId: string; length: number; file?: string } | { kind: "progress_missing"; time: number } | { kind: "compacted"; session: string; reason: "would-not-fit" | "refused" | "asked" | "fold"; of: "turns" | "run"; before: number; after: number; keptTurns?: number } | { kind: "window"; action: "let_go" | "note" | "restore" | "handoff"; items: { id: string; tokens: number }[]; sparedTokens: number; costTokens: number } | { kind: "session"; session: string; change: "opened" | "closed" | "forked" | "reopened" | "unreadable"; from?: string; turn?: string; by?: "user"; reason?: string } | { kind: "job"; job: JobView } | { kind: "agent_ended"; status: "done" | "asked" | "limit" | "stopped" | "failed"; limit?: LimitHit; usage: Usage } | { kind: "run_ended"; outcome: RunOutcome };
 ```
 
 ### `TraceRecord`
@@ -11348,7 +11480,7 @@ export interface TurnReply {
   /** What the kept rows of its calls weigh, whole numbers: each token sent fresh counted 1 and the rest by the weights the settings hold as this is read (`usage.weights.*`, a connection's own over them). Tokens weighed, never money. Null where no row of its calls is kept: a turn played before the rows were, and not read in. */
   weighted: { runs: number; jobs: { [key: string]: number } } | null;
   chat: string;
-  /** The lead's intent record as it was written (plan §10.3); null when it wrote none. Shown behind the spoiler gate. */
+  /** The lead's intent record as it was written (plan §10.3); null when it wrote none. */
   intent: string | null;
   /** What its latest run sent to the chat so far. */
   reply: ReplySoFar;
@@ -11525,6 +11657,17 @@ export interface UpdateProgress {
   /** The build it brings, once its check said it. */
   build: string | null;
   stages: UpdateStage[];
+}
+```
+
+### `UpdateRoom`
+
+The room an update needs, in bytes: one copy of the database with its log (its check starts the new build on one, and the start after the swap takes one before its migrations, never both at once), and what the data folder's disk has free.
+
+```ts
+export interface UpdateRoom {
+  needed: number;
+  free: number;
 }
 ```
 
