@@ -191,12 +191,13 @@ var init_failure = __esm(() => {
 });
 
 // node_modules/rp-harness/src/files/api.ts
-var DEFINITION_FIELDS, BODY_FIELDS, SKILL_FIELDS, SKILL_MODES, RULE_FIELDS, CONFIG_SECTION = "stack", CONFIG_KEYS;
+var DEFINITION_FIELDS, BODY_FIELDS, SKILL_FIELDS, SKILL_MODES, NAME, RULE_FIELDS, CONFIG_SECTION = "stack", CONFIG_KEYS;
 var init_api = __esm(() => {
-  DEFINITION_FIELDS = Object.freeze(["name", "description", "model", "effort", "tools_as", "tools", "out_of_reach", "reads", "given", "purposes", "opening", "starts", "limits", "skills", "writer"]);
+  DEFINITION_FIELDS = Object.freeze(["name", "description", "model", "effort", "tools_as", "tools", "out_of_reach", "reads", "given", "purposes", "opening", "starts", "limits", "skills", "writer", "tier", "lane"]);
   BODY_FIELDS = ["agent", "definition", "plays"];
-  SKILL_FIELDS = ["name", "description"];
-  SKILL_MODES = Object.freeze(["off", "listed", "always", "when"]);
+  SKILL_FIELDS = ["name", "description", "brief"];
+  SKILL_MODES = Object.freeze(["off", "listed", "brief", "always", "when"]);
+  NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
   RULE_FIELDS = ["description", "title", "agents", "needs", "turns", "condition", "case", "scope", "question", "judge", "at", "fact", "command", "every", "repeat", "interrupt", "hold", "skills"];
   CONFIG_KEYS = {
     off: "off",
@@ -216,7 +217,7 @@ var init_agents_words = __esm(() => {
     "agents.<definition>.effort": { name: "Effort", about: "How hard this agent's model reasons, in place of the profile's and its definition's effort: off to max; a level its model does not have is the nearest it has." },
     "connections.<connection>.effort": { name: "Effort on a connection", about: "How hard every agent on this connection reasons, in place of its definition's effort; an agent's own effort setting and the profile in force stand over it." },
     "agents.<definition>.cacheRetention": { name: "Prompt cache retention of an agent", about: "How long a provider is asked to keep the prompts of this agent's calls (none, short, long or auto), in place of its connection's setting and calls.cacheRetention. Without it, those hold." },
-    "agents.<definition>.skills": { name: "Skills", about: "How each skill stands before this agent, by the skill's name, * for every skill not named: off (not shown, not loaded), listed (in its list of skills), always (its whole text in the agent's opening) or when (loaded by name, or put before it by a rule). Each skill not set here is as its definition says." },
+    "agents.<definition>.skills": { name: "Skills", about: "How each skill stands before this agent, by the skill's name, * for every skill not named: off (not shown, not loaded), listed (in its list of skills), brief (its brief in the agent's opening, its whole text on load), always (its whole text in the agent's opening) or when (loaded by name, or put before it by a rule). Each skill not set here is as its definition says." },
     "agents.<definition>.limits.calls": { name: "Calls", about: "Model calls this agent may make in one stretch of its work; past it its work ends at this limit.", below: "At 0 this agent makes no call: its work ends as it starts." },
     "agents.<definition>.limits.tokensIn": { name: "Tokens sent", about: "Tokens this agent's calls may send in one stretch of its work.", below: "At 0 no call of this agent can be sent." },
     "agents.<definition>.limits.tokensOut": { name: "Tokens written", about: "Tokens this agent's model may write in one stretch of its work.", below: "At 0 this agent's model can write nothing." },
@@ -838,7 +839,8 @@ var init_tools_words = __esm(() => {
     "tools.gap.hits": { name: "Hits a gap check takes", about: "Hits gap_check takes from each place it searches when the agent asks for no number." },
     "tools.perCall": { name: "The most one tool call takes", about: "Messages chat_read gives, entries lore_read reads, hits a search asks each place for, and messages a stretch of the chat an agent is given holds." },
     "tools.partTokens": { name: "A part of a text", about: "Tokens a part of a lore entry, a message or a file holds when a reading tool is asked for a part (how part) and names no last line." },
-    "tools.taskReceiptTokens": { name: "A piece's receipt", about: "Tokens of each piece's answer the task tool's answer holds; the whole is kept in a file the receipt names. Without it, each answer is given whole." },
+    "tools.taskReceiptTokens": { name: "A piece's receipt", about: "Tokens of each piece's answer the task tool's answer holds; the whole is kept in a file the receipt names. Where the caller cannot read that file, or without it, each answer is given whole." },
+    "tools.answerReceiptTokens": { name: "An agent's receipt", about: "Tokens of a longer answer of an agent to delegate or agent_message that the caller is given; the whole is kept in a file the receipt names. Where the caller cannot read that file, or without it, each answer is given whole." },
     "tools.reader": { name: "The reader", about: "The agent definition that answers a question a reading tool is asked with: it reads what the tool read, whole, answers once, and nothing of the reading is added to the asker's window. Without it, a question is answered with why it was not." },
     "tools.schemaShownChars": { name: "Schema shown with a call that does not fit", about: "Characters of a tool's schema shown whole in the answer to a call that does not fit it; a longer schema is left out of that answer." },
     "tools.fixedTokens": { name: "Size of an agent's tool list", about: "Tokens an agent's fixed list of tools, as its requests carry it, should stay under; a list over it is marked in the live view and on the Turn page, and still runs." },
@@ -859,6 +861,7 @@ var init_tools = __esm(() => {
     perCall: { key: "tools.perCall", takes: { type: "whole", least: 1 }, default: 100, perConnection: false, at: "perCall" },
     partTokens: { key: "tools.partTokens", takes: { type: "whole", least: 1 }, default: 2000, perConnection: false, at: "partTokens" },
     taskReceipt: { key: "tools.taskReceiptTokens", takes: { type: "whole", least: 0 }, default: 1500, orNone: true, none: "whole", perConnection: false, at: "taskReceiptTokens" },
+    answerReceipt: { key: "tools.answerReceiptTokens", takes: { type: "whole", least: 0 }, default: 1500, orNone: true, none: "whole", perConnection: false, at: "answerReceiptTokens" },
     reader: { key: "tools.reader", takes: { type: "text" }, default: "reader", orNone: true, none: "no reader", perConnection: false, at: "reader" },
     schemaShown: { key: "tools.schemaShownChars", takes: { type: "whole", least: 0 }, default: 600, perConnection: false, at: "schemaShown" },
     fixedTokens: { key: "tools.fixedTokens", takes: { type: "whole", least: 0 }, default: 8000, perConnection: false, at: "fixedTokens" },
@@ -1967,6 +1970,17 @@ function parseDefinition(file, name, replaces, definitions) {
   } else if (h.writer !== undefined && h.writer !== null) {
     problems.push(problemAt(at, line("writer"), "`writer:` names the agent `write_reply` hands the prose to, by its file's name, as one word; as written it is left out."));
   }
+  const named = (key) => {
+    const value = h[key];
+    if (value === undefined || value === null)
+      return;
+    if (typeof value === "string" && NAME.test(value.trim()))
+      return value.trim();
+    problems.push(problemAt(at, line(key), `\`${key}:\` is one name, lower-case words joined by "-" (\`${key === "tier" ? "head" : "record"}\`, \`none\`); ${JSON.stringify(value)} is not, so it is left out and no profile's \`${key}:\` row selects this agent.`));
+    return;
+  };
+  const tier = named("tier");
+  const lane = named("lane");
   const body = parseTemplate(split.body, { ...at, firstLine: split.bodyLine });
   problems.push(...body.problems);
   if (body.template === undefined)
@@ -1997,6 +2011,8 @@ function parseDefinition(file, name, replaces, definitions) {
       limits,
       ...skills !== undefined ? { skills } : {},
       ...writer !== undefined ? { writer } : {},
+      ...tier !== undefined ? { tier } : {},
+      ...lane !== undefined ? { lane } : {},
       instructions: body.template,
       source: { path: file.path, level: file.level, hash: file.hash },
       replaces
@@ -2813,7 +2829,7 @@ function matchOf(query, prefix) {
   return words === null ? null : words.map((word) => prefix ? `"${word}"*` : `"${word}"`).join(" ");
 }
 function tableName(name) {
-  if (!NAME.test(name))
+  if (!NAME2.test(name))
     throw new Error(`An index table's name is lower-case letters, digits and _, starting with a letter: not ${JSON.stringify(name)}.`);
   if (INDEXES.some((index) => name === index || name.startsWith(`${index}_`)))
     throw new Error(`The table ${name} would sit among the index file's own.`);
@@ -2822,18 +2838,18 @@ function tableName(name) {
 function columnsOf(def) {
   const columns = Object.entries(def.columns);
   for (const [column, kind] of columns) {
-    if (!NAME.test(column) || KEY_COLUMNS.includes(column))
+    if (!NAME2.test(column) || KEY_COLUMNS.includes(column))
       throw new Error(`The table ${def.name} cannot have a column ${JSON.stringify(column)}.`);
     if (kind !== "integer" && kind !== "real" && kind !== "blob")
       throw new Error(`The table ${def.name}'s column ${column} holds numbers or bytes, not ${String(kind)}.`);
   }
   return columns;
 }
-var INDEXES, NAME, KEY_COLUMNS, writers, readers, INDEX_TASKS;
+var INDEXES, NAME2, KEY_COLUMNS, writers, readers, INDEX_TASKS;
 var init_thread = __esm(() => {
   init_disk();
   INDEXES = ["messages", "entries", "facts", "beats", "memories"];
-  NAME = /^[a-z][a-z0-9_]{0,62}$/;
+  NAME2 = /^[a-z][a-z0-9_]{0,62}$/;
   KEY_COLUMNS = ["user", "id", "revision", "scope"];
   writers = new Map;
   readers = new Map;
@@ -120632,7 +120648,7 @@ var init_live = __esm(() => {
     ms: N,
     callId: opt2(T5),
     text: opt2(T5)
-  }), shape.object({ kind: shape.literal("approval_asked"), callId: T5, tool: T5, lane: T5 }), shape.object({ kind: shape.literal("approval_answered"), callId: T5, tool: T5, lane: T5, answer: approvalAnswer }), shape.object({ kind: shape.literal("prompt_notices"), notices: shape.list(promptNotice), pictures: opt2(shape.list(shape.object({ message: N, count: N }))) }), shape.object({ kind: shape.literal("todo"), items: shape.list(shape.object({ text: T5, done: shape.yesNo() })) }), shape.object({ kind: shape.literal("limit"), hit: limitHit }), shape.object({ kind: shape.literal("paused"), call: N }), shape.object({ kind: shape.literal("resumed"), call: N, ms: N }), shape.object({ kind: shape.literal("said"), call: N, text: T5 }), shape.object({ kind: shape.literal("released"), release }), shape.object({
+  }), shape.object({ kind: shape.literal("approval_asked"), callId: T5, tool: T5, lane: T5 }), shape.object({ kind: shape.literal("approval_answered"), callId: T5, tool: T5, lane: T5, answer: approvalAnswer }), shape.object({ kind: shape.literal("prompt_notices"), notices: shape.list(promptNotice), pictures: opt2(shape.list(shape.object({ message: N, count: N }))) }), shape.object({ kind: shape.literal("todo"), items: shape.list(shape.object({ text: T5, done: shape.yesNo() })) }), shape.object({ kind: shape.literal("workflow"), workflow: T5, by: shape.oneOf("chosen", "situation"), phase: opt2(T5), situations: opt2(shape.list(T5)), skills: opt2(shape.list(T5)) }), shape.object({ kind: shape.literal("limit"), hit: limitHit }), shape.object({ kind: shape.literal("paused"), call: N }), shape.object({ kind: shape.literal("resumed"), call: N, ms: N }), shape.object({ kind: shape.literal("said"), call: N, text: T5 }), shape.object({ kind: shape.literal("released"), release }), shape.object({
     kind: shape.literal("reply_part"),
     part: T5,
     order: shape.whole({ least: 1 }),
@@ -132355,7 +132371,7 @@ import { readdir as readdir5, readFile as readFile5 } from "fs/promises";
 import { join as join12, relative } from "path";
 function statedNames(statement) {
   const named = statement === null ? [] : Object.keys(statement.files).map((path) => path.split("/")[0] ?? "");
-  return [...new Set([...COVERED, ...named.filter((name) => NAME2.test(name))])];
+  return [...new Set([...COVERED, ...named.filter((name) => NAME3.test(name))])];
 }
 async function coveredFiles(dir, names = COVERED) {
   const found = [];
@@ -132415,11 +132431,11 @@ async function verifyBuild(dir, stated) {
   }
   return { statement, hash };
 }
-var STATEMENT_FILE = "rpe.files.json", COVERED, sha256 = (data) => createHash7("sha256").update(data).digest("hex"), statedHash = (text) => sha256(text), NAME2;
+var STATEMENT_FILE = "rpe.files.json", COVERED, sha256 = (data) => createHash7("sha256").update(data).digest("hex"), statedHash = (text) => sha256(text), NAME3;
 var init_build_statement = __esm(() => {
   init_json();
   COVERED = ["rpe.js", "guidance", "guidance-harness", "ui"];
-  NAME2 = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+  NAME3 = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
 });
 
 // src/app/app-copy.ts
@@ -163032,7 +163048,7 @@ var init_guidance = __esm(() => {
   init_helpers();
   FENCE4 = /^---[ \t]*$/;
   LINE = /^([A-Za-z0-9_-]+):[ \t]?(.*)$/;
-  KINDS4 = ["agents", "skills", "rules", "hooks", "prompts", "tools"];
+  KINDS4 = ["agents", "skills", "rules", "hooks", "prompts", "tools", "workflows"];
 });
 
 // src/turn/runs.ts
@@ -163517,7 +163533,7 @@ function areaOf4(rest) {
     return rest[2] === TURNS_FOLDER ? "turns" : "sessions";
   return "files";
 }
-var MOUNTS, CHATS_FOLDER = "chats", GLOBAL_CONFIG, CHAT_CONFIG = "RPE.yml", CHARACTER_CONFIG = "RPE.yml", FILE_KEYS, NO_CHAT = "~no-chat", NOTES_FOLDER = "persistent-workspace", NOTE_FOLDERS, WORKSPACE_FOLDER = "workspace", SHARED_WORKSPACE = "shared", AGENTS_WORKSPACE = "agents", WORKSPACE_FOLDERS, CAST_WORKSPACE = "cast", SESSIONS_FOLDER = "sessions", JOBS_FOLDER = "jobs", IMPORTED_FOLDER = "imported", TURNS_FOLDER = "turns", TURN_WRITABLE, SESSION_WRITABLE, TURN_TRANSCRIPTS = "transcripts", TURN_TRACE = "trace.jsonl", KEPT_ANSWER_FOLDERS, CHARACTER_DEFINITION = "character", GENERATED_FILES, GLOBAL_FOLDERS, CHARACTER_FOLDERS, CHAT_FOLDERS, NAME_CHARS = 40;
+var MOUNTS, CHATS_FOLDER = "chats", GLOBAL_CONFIG, CHAT_CONFIG = "RPE.yml", CHARACTER_CONFIG = "RPE.yml", FILE_KEYS, NO_CHAT = "~no-chat", NOTES_FOLDER = "persistent-workspace", NOTE_FOLDERS, WORKSPACE_FOLDER = "workspace", SHARED_WORKSPACE = "shared", AGENTS_WORKSPACE = "agents", WORKSPACE_FOLDERS, CAST_WORKSPACE = "cast", SESSIONS_FOLDER = "sessions", JOBS_FOLDER = "jobs", IMPORTED_FOLDER = "imported", TURNS_FOLDER = "turns", TURN_WRITABLE, SESSION_WRITABLE, TURN_TRANSCRIPTS = "transcripts", TURN_TRACE = "trace.jsonl", KEPT_ANSWER_FOLDERS, CHARACTER_DEFINITION = "character", GENERATED_FILES, GLOBAL_FOLDERS, SHIPPED_FOLDERS, CHARACTER_FOLDERS, CHAT_FOLDERS, NAME_CHARS = 40;
 var init_layout2 = __esm(() => {
   init_config();
   MOUNTS = { shipped: "@shipped/", global: "@global/", character: "@character/" };
@@ -163529,9 +163545,10 @@ var init_layout2 = __esm(() => {
   SESSION_WRITABLE = ["scratch"];
   KEPT_ANSWER_FOLDERS = ["cache/results/", "cache/answers/"];
   GENERATED_FILES = ["LORE-INDEX.md", "PROMPT-MAP.md"];
-  GLOBAL_FOLDERS = { agents: ".agents", skills: ".skills", rules: ".rules", hooks: ".hooks", prompts: ".prompts", tools: ".tools" };
-  CHARACTER_FOLDERS = { agents: "agents", rules: "rules", skills: "skills" };
-  CHAT_FOLDERS = { agents: "agents", rules: "rules", skills: "skills", hooks: "hooks" };
+  GLOBAL_FOLDERS = { agents: ".agents", skills: ".skills", rules: ".rules", hooks: ".hooks", prompts: ".prompts", tools: ".tools", workflows: ".workflows" };
+  SHIPPED_FOLDERS = { ...GLOBAL_FOLDERS, workflows: "workflows" };
+  CHARACTER_FOLDERS = { agents: "agents", rules: "rules", skills: "skills", workflows: "workflows" };
+  CHAT_FOLDERS = { agents: "agents", rules: "rules", skills: "skills", hooks: "hooks", prompts: "prompts", tools: "tools", workflows: "workflows" };
 });
 
 // src/tree/shipped.ts
@@ -163767,7 +163784,7 @@ import { lstat as lstat4, readdir as readdir11 } from "fs/promises";
 import { basename as basename5, dirname as dirname13, join as join31 } from "path";
 function treeLayers() {
   return [
-    { level: "shipped", mount: MOUNTS.shipped, folders: { ...GLOBAL_FOLDERS }, config: GLOBAL_CONFIG },
+    { level: "shipped", mount: MOUNTS.shipped, folders: { ...SHIPPED_FOLDERS }, config: GLOBAL_CONFIG },
     { level: "global", mount: MOUNTS.global, folders: { ...GLOBAL_FOLDERS }, config: GLOBAL_CONFIG },
     { level: "character", mount: MOUNTS.character, folders: { ...CHARACTER_FOLDERS }, config: CHARACTER_CONFIG },
     { level: "chat", mount: "", folders: { ...CHAT_FOLDERS }, config: CHAT_CONFIG }
@@ -164211,8 +164228,8 @@ var init_settings12 = __esm(() => {
       default: {},
       takes: { type: "table", of: NAMES2 },
       perConnection: false,
-      name: "Files added for a kind of turn",
-      about: "For each kind of turn (swipe, regenerate, delete), the instruction files added to its briefing beside TURN.md; a nearer level's entry for a kind replaces the farther one's.",
+      name: "Files added for a situation",
+      about: "For each situation of a turn (its kind, such as swipe or regenerate; what happened since, such as an edit or a delete; or one RPE names, such as group), the instruction files added to its briefing beside TURN.md; a nearer level's entry for a situation replaces the farther one's. A workflow names its own situations in its header and needs no entry here.",
       effect: "turn"
     },
     {
@@ -165192,7 +165209,7 @@ var init_catalog2 = __esm(() => {
   OFF_KEY = FILE_KEYS.off;
   LAYERED_KEY = FILE_KEYS.layered;
   PINS_KEY2 = FILE_KEYS.pins;
-  KINDS5 = ["agents", "skills", "rules", "hooks", "prompts", "tools"];
+  KINDS5 = ["agents", "skills", "rules", "hooks", "prompts", "tools", "workflows"];
   FARTHEST_FIRST = ["shipped", "global", "character", "chat"];
   EDITED_ON = { "PROMPT-MAP.md": "Prompt" };
 });
@@ -166586,43 +166603,42 @@ class OwnFiles {
     return file;
   }
   async#changeList(loc, level, key, parse, shown, next) {
-    const layers = treeLayers();
-    const layer = layers.find((l) => l.level === level);
+    const config = await this.#config(loc, level, key);
+    await oneFileAtATime(config.disk, async () => {
+      const spliced = changedList(await readText(config.disk) ?? "", config.path, key, parse, shown, next);
+      if (spliced === null)
+        return;
+      await mkdir17(dirname17(config.disk), { recursive: true });
+      await writeWhole(config.disk, spliced);
+    });
+  }
+  async#config(loc, level, key) {
+    const layer = treeLayers().find((l) => l.level === level);
     if (layer?.config === undefined)
       throw new RouteError(400, `The ${level} level has no config to write \`${key}\` in.`);
     const config = await this.found(loc, viewPath(level, [layer.config]));
     if (config.is === "folder")
       throw new RouteError(409, `${config.path} is a folder.`);
-    await oneFileAtATime(config.disk, async () => {
+    return config;
+  }
+  async carryNames(user, loc, level, off, pins, expect) {
+    const config = await this.#config(loc, level, OFF_KEY);
+    return await oneFileAtATime(config.disk, async () => {
       const text = await readText(config.disk) ?? "";
-      let written;
-      const read = [];
-      try {
-        written = valuesAt2(text, key.split("."), config.path);
-      } catch (error) {
-        throw new RouteError(409, error instanceof Error ? error.message : String(error));
+      if (expect !== undefined) {
+        const now = await hashOf4(config.disk);
+        if (now !== expect)
+          throw new RouteError(409, `${config.path} ${now === null ? "is gone" : "has changed"} since it was read: nothing was written.`, { hash: now });
       }
-      for (const value of written) {
-        const parsed = parse(value);
-        if (parsed === undefined)
-          throw new RouteError(409, `\`${key}\` in ${config.path} is not ${shown}: make it one, then try again.`);
-        for (const item of parsed)
-          if (!read.some((r) => JSON.stringify(r) === JSON.stringify(item)))
-            read.push(item);
-      }
-      const now = next(read);
-      if (written.length <= 1 && JSON.stringify(now) === JSON.stringify(read))
-        return;
-      let spliced;
-      try {
-        spliced = withKeyAt(text, key.split("."), now, config.path);
-      } catch (error) {
-        if (error instanceof LayoutRefused)
-          throw new RouteError(409, error.message);
-        throw error;
-      }
+      const spliced = carriedNamesText(text, config.path, off, pins);
+      if (spliced === text)
+        return null;
+      if (text !== "")
+        await this.#d.versions?.keep(user, writtenKey(this.#d.files, config.disk), heldOf2(Buffer.from(text)), await fileVersionsKeptOf(loc));
       await mkdir17(dirname17(config.disk), { recursive: true });
       await writeWhole(config.disk, spliced);
+      await recordWritten(this.#d.writes, user, writtenKey(this.#d.files, config.disk), this.#d.now());
+      return config.path;
     });
   }
   #yours(at) {
@@ -166683,6 +166699,41 @@ function conflict(error) {
   if (code === "ENOTDIR" || code === "EEXIST")
     throw new RouteError(409, "A file stands where a folder is needed.");
   throw error;
+}
+function changedList(text, where, key, parse, shown, next) {
+  let written;
+  const read = [];
+  try {
+    written = valuesAt2(text, key.split("."), where);
+  } catch (error) {
+    throw new RouteError(409, error instanceof Error ? error.message : String(error));
+  }
+  for (const value of written) {
+    const parsed = parse(value);
+    if (parsed === undefined)
+      throw new RouteError(409, `\`${key}\` in ${where} is not ${shown}: make it one, then try again.`);
+    for (const item of parsed)
+      if (!read.some((r) => JSON.stringify(r) === JSON.stringify(item)))
+        read.push(item);
+  }
+  const now = next(read);
+  if (written.length <= 1 && JSON.stringify(now) === JSON.stringify(read))
+    return null;
+  try {
+    return withKeyAt(text, key.split("."), now, where);
+  } catch (error) {
+    if (error instanceof LayoutRefused)
+      throw new RouteError(409, error.message);
+    throw error;
+  }
+}
+function carriedNamesText(text, where, off, pins) {
+  const layers = treeLayers();
+  const withOffs = changedList(text, where, OFF_KEY, nameList3, "a list of names", (names) => {
+    const carried = names.map((n) => off.get(writtenItem(n, layers)) ?? n);
+    return carried.filter((n, i) => carried.findIndex((m) => writtenItem(m, layers) === writtenItem(n, layers)) === i);
+  }) ?? text;
+  return changedList(withOffs, where, PINS_KEY2, pinRecords, "a list of records, each with a file and an agent", (list) => list.map((p) => ({ ...p, file: pins.get(p.file) ?? p.file }))) ?? withOffs;
 }
 var OFF_LEVELS;
 var init_own_files2 = __esm(() => {
@@ -166745,7 +166796,7 @@ var init_route_kit = __esm(() => {
 });
 
 // src/tree/shapes.ts
-var T15, N7, field6, opt4, nullable5, fileKind, chatQuery, fileProblem, treeFileRow, listedRow, treeListedReply, treeListingReply, treeFileReply, diffRow, treeDiffReply, fileWriteBody, fileSwitchBody, filePinBody, pinsReply, fileWrittenReply, fileRemovedReply, versionRow, fileVersionsReply, versionedFilesReply, ruleBase, ruleView, ruleSwitchBody, ruleSwitchedReply, guidanceKind, folderBody, folderMadeReply, fileMoveBody, fileMovedReply, applyBody, applyReply, ownLevel, mergeConflict, mergedText, fileUpdate, fileUpdatesQuery, settledFile, fileUpdatesReply, updateHow, updateDid, fileUpdateApplyBody, fileUpdateAppliedReply, suggestionState, suggestionFields, suggestionRow, suggestionShown, suggestionsReply, suggestionAcceptBody, suggestionAcceptedReply, suggestionDismissedReply, chatStorageRow, storageReply, noteRow, notesReply, prunedShown, pruneBody, pruneReply, keptFor2, pruneWhat, pruneItemKind, storageKindRow, tidyRun, storageKindsReply, pruneItem, storagePruneBody, storagePruneReply, stackPartRow, stackHandedRow, stackReply, partPreviewBody, partProblem, partPreview, partPreviewReply;
+var T15, N7, field6, opt4, nullable5, fileKind, chatQuery, fileProblem, treeFileRow, listedRow, treeListedReply, treeListingReply, treeFileReply, diffRow, treeDiffReply, fileWriteBody, fileSwitchBody, filePinBody, pinsReply, fileWrittenReply, fileRemovedReply, versionRow, fileVersionsReply, versionedFilesReply, ruleBase, ruleView, ruleSwitchBody, ruleSwitchedReply, guidanceKind, folderBody, folderMadeReply, fileMoveBody, fileMovedReply, applyBody, applyReply, ownLevel, mergeConflict, mergedText, fileUpdate, fileUpdatesQuery, settledFile, moveProblem, movedSettings, fileUpdatesReply, updateHow, updateDid, fileUpdateApplyBody, fileUpdateAppliedReply, suggestionState, suggestionFields, suggestionRow, suggestionShown, suggestionsReply, suggestionAcceptBody, suggestionAcceptedReply, suggestionDismissedReply, chatStorageRow, storageReply, noteRow, notesReply, prunedShown, pruneBody, pruneReply, keptFor2, pruneWhat, pruneItemKind, storageKindRow, tidyRun, storageKindsReply, pruneItem, storagePruneBody, storagePruneReply, stackPartKind, stackPartRow, stackHandedRow, stackReply, partPreviewBody, partProblem, partPreview, partPreviewReply;
 var init_shapes4 = __esm(() => {
   init_app2();
   T15 = shape.text();
@@ -166861,7 +166912,7 @@ var init_shapes4 = __esm(() => {
   ruleView = shape.named("RuleView", "A rule as the Rules page lists it: where it is, whom it is for, how it is triggered, a command rule's command and where its switch stands, whether it is in force and why not, and the farther files it replaces.", ruleBase);
   ruleSwitchBody = shape.named("RuleSwitch", "On or off, at which level, and the chat for the chat's level.", shape.object({ on: shape.yesNo(), level: shape.oneOf("chat", "global"), chat: opt4(T15) }));
   ruleSwitchedReply = shape.named("RuleSwitched", "The rule as it stands after the switch.", shape.object({ rule: ruleView }));
-  guidanceKind = shape.named("GuidanceKind", "A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts or tools.", shape.oneOf("agents", "skills", "rules", "hooks", "prompts", "tools"));
+  guidanceKind = shape.named("GuidanceKind", "A kind of guidance a folder of the tree holds: the agents' definitions, skills, rules, hooks, prompt parts, tools or workflows.", shape.oneOf("agents", "skills", "rules", "hooks", "prompts", "tools", "workflows"));
   folderBody = shape.named("FolderAsk", "A folder of the user's to make, by its path in the chat's view; a chat's level names the chat.", shape.object({ chat: opt4(nullable5(T15)), path: T15 }));
   folderMadeReply = shape.object({ path: field6(T15, "The path of the folder, as the view names it.") });
   fileMoveBody = shape.named("FileMoveAsk", "A file or folder of the user's to rename, move or copy: its path in the chat's view, and the path it goes to, which nothing stands at; a chat's level names the chat.", shape.object({ chat: opt4(nullable5(T15)), from: T15, to: T15 }));
@@ -166899,9 +166950,19 @@ var init_shapes4 = __esm(() => {
       clean: field6(shape.yesNo(), "Whether the update's changes go into the copy with nothing left to settle."),
       conflicts: field6(N7, "How many places would be left to settle."),
       same: field6(shape.yesNo(), "The merge comes out the shipped file itself: applying it takes the copy away, since nothing of the user's would be left in it.")
-    })), "What merging the updates' changes into the copy would come to; null where no merge is offered (`base` false, or `gone`)."),
+    })), "What merging the updates' changes into the copy would come to; null where no merge is offered (`base` false, or `gone`). For a moved file, what merging them into the copy at its new name comes to: the shipped text it was made from, the copy, and the shipped file at the new name."),
     settled: field6(nullable5(N7), "When the user settled it (took the update into it, or chose to keep it as it is), where no update changed the shipped file since; null while it waits."),
-    lines: opt4(shape.list(diffRow), "Asked for one file: what the updates changed of the shipped file, line by line, from the text the copy was made from to the shipped file now."),
+    moved: opt4(shape.object({
+      to: field6(T15, "The new place of the file at the user's own level, in that chat's view; where that level has no place for it, the shipped file at the new name."),
+      shipped: field6(T15, "The shipped file at the new name."),
+      taken: field6(shape.yesNo(), "A file or folder of the user's own stands at the new place already: the copy is not carried over it."),
+      placed: field6(shape.yesNo(), "Whether the user's level has a place for a file of the new name: where it has none, the copy cannot be carried at that level."),
+      configs: field6(shape.list(shape.object({ level: layerLevel, key: shape.oneOf("stack.off", "stack.pins"), entry: T15, to: field6(T15, "What carrying writes in its place: the new name, or for a pin the file at the new place.") })), "Each entry of his own config at the copy's level that names the old item: the level whose config holds it, the key, the entry as written, and what carrying writes in its place."),
+      readBy: field6(shape.list(T15), "The agents whose stacks the copy joins where it stands, as RPH says: what keeping it where it is keeps it for. None where nothing reads it there."),
+      blocked: field6(nullable5(T15), "Why carrying cannot be done now, in RPE's words: the names of his config that carrying would write cannot be written as the config stands (a list that is not a plain list, a layout RPE cannot change without losing his comments). Nothing is carried until he mends it; null where carrying can be done.")
+    }), "Where an update took the shipped file away and the shippers' moves lists move it to a new name: the new place, and what carrying the copy there would take with it. Carrying writes the merge at the new place, carries his config's names, and takes the copy away where it stood, its text kept as an earlier version."),
+    splitInto: opt4(shape.list(T15), "Where the shippers' moves lists split the shipped file into others: the shipped files its parts went to. Said, never carried."),
+    lines: opt4(shape.list(diffRow), "Asked for one file: what the updates changed of the shipped file, line by line, from the text the copy was made from to the shipped file now (for a moved file, to the shipped file at the new name)."),
     merged: opt4(nullable5(mergedText), "Asked for one file: the merged text, with the places left to settle marked; null where no merge is offered.")
   }));
   fileUpdatesQuery = {
@@ -166918,31 +166979,58 @@ var init_shapes4 = __esm(() => {
     folder: field6(nullable5(T15), "For a chat's own file, the chat's folder; null otherwise."),
     at: field6(N7, "When he settled it, epoch milliseconds.")
   }));
-  fileUpdatesReply = shape.named("FileUpdatesReply", "The user's own files that stand behind the shipped files of their names, those he settled among them, how many wait, and what he settled since the last update.", shape.object({
+  moveProblem = shape.named("MoveProblem", "An entry of the shippers' moves lists that is offered nothing, and why: the list does not read (`unread`), an entry is not of the list's shape (`malformed`), a `from` is named twice (`twice`), a chain of moves comes back on itself (`loop`), or the shipped level does not hold the file a move ends at (`missing`).", shape.object({
+    list: field6(T15, "The list, by its path below the shipped level (`moves/rpe.yml`)."),
+    from: field6(nullable5(T15), "The entry's `from`; null for the list as a whole."),
+    kind: shape.oneOf("unread", "malformed", "twice", "loop", "missing"),
+    detail: field6(nullable5(T15), "For `unread`, the parser's words; for `missing`, the file the move ends at; for `malformed` of the list's `moves` or `splits`, that key; null otherwise.")
+  }));
+  movedSettings = shape.named("MovedSettings", "One of the user's configs whose settings name shipped files the shippers' moves lists moved: until he carries them, those settings no longer reach the files under their new names. Carrying them (an apply of the config's path with `carry`) writes each new name in place of the old in one write, the config's old text kept as an earlier version.", shape.object({
+    chat: field6(nullable5(T15), "A chat whose view names the config by `path`, to send with it; null for the global level's."),
+    chats: field6(shape.list(T15), "Every chat whose view holds the config: none for the global level's, one for a chat's, each chat of the character for a character's."),
+    path: field6(T15, "The config's path in that chat's view."),
+    level: ownLevel,
+    character: field6(nullable5(T15), "The folder of the character (or group) its level is or sits in; null for the global level's."),
+    folder: field6(nullable5(T15), "For a chat's config, the chat's folder; null otherwise."),
+    hash: field6(T15, "The SHA-256 of the config now: send it as an apply's `expect`."),
+    names: field6(shape.list(shape.object({
+      key: shape.oneOf("stack.off", "stack.pins"),
+      entry: field6(T15, "The entry as written."),
+      to: field6(T15, "What carrying writes in its place: the new name, or for a pin the file at the new place."),
+      from: field6(T15, "The shipped file the entry names, which moved."),
+      moved: field6(T15, "The shipped file it moved to.")
+    })), "Each setting of the config that names a moved file.")
+  }));
+  fileUpdatesReply = shape.named("FileUpdatesReply", "The user's own files that stand behind the shipped files of their names, those he settled among them, how many wait, what he settled since the last update, and what of the shippers' moves lists is offered nothing.", shape.object({
     waiting: field6(N7, "How many of them wait: are not settled."),
     files: shape.list(fileUpdate),
-    done: field6(shape.list(settledFile), "Every file whose update he settled since the last update that changed a shipped file, oldest first, whether or not it still stands behind; none where one file alone was asked for.")
+    done: field6(shape.list(settledFile), "Every file whose update he settled since the last update that changed a shipped file, oldest first, whether or not it still stands behind; none where one file alone was asked for."),
+    settings: field6(shape.list(movedSettings), "Each config of the user's, at his global level and the levels read, whose settings name shipped files that moved, waiting to be carried to the new names; with `path` naming a config, that one."),
+    moveProblems: field6(shape.list(moveProblem), "Each entry of the shippers' moves lists (`@shipped/moves/*.yml`) that is offered nothing, with why: a copy of the file it names is listed as its shipped file being taken away, with nothing to carry it to.")
   }));
-  updateHow = shape.named("FileUpdateHow", "What is done with an update that waits for a file of the user's: `merge` brings its changes into his file, `shipped` takes his file away so the shipped one is taken, `keep` leaves his as it is, `text` writes a text he settled by hand.", shape.oneOf("merge", "shipped", "keep", "text"));
-  updateDid = shape.oneOf("merged", "shipped", "kept", "written", "none");
+  updateHow = shape.named("FileUpdateHow", "What is done with an update that waits for a file of the user's: `merge` brings its changes into his file, `shipped` takes his file away so the shipped one is taken, `keep` leaves his as it is, `text` writes a text he settled by hand, `carry` takes a moved file's copy to its new name with the update's changes merged in.", shape.oneOf("merge", "shipped", "keep", "text", "carry"));
+  updateDid = shape.oneOf("merged", "shipped", "kept", "written", "carried", "none");
   fileUpdateApplyBody = shape.named("FileUpdateApplyAsk", "One of the user's own files that stands behind the shipped file of its name, and what to do with the update that waits for it.", shape.object({
     chat: opt4(nullable5(T15), "The chat whose view names the file; none for a file of every chat."),
-    path: field6(T15, "The file's path in that view, as the list gives it."),
+    path: field6(T15, "The file's path in that view, as the list gives it; with `carry`, a config's path to carry its settings that name moved files."),
     level: opt4(ownLevel, "The level the user's own file is at, where `path` names another level's file of its name; left out, the file at `path` itself."),
     how: updateHow,
     expect: opt4(T15, "The `hash` the list gave for the file. Nothing is written or removed unless the file is still as it was then: if it has changed since (or is gone), the answer is 409 with `hash`, the file's hash now (null where it is gone). Left out, the file as this call reads it."),
-    text: opt4(T15, "With `text`: the whole text to write, the merge as he settled it.")
+    text: opt4(T15, "With `text`: the whole text to write, the merge as he settled it. With `carry`: the whole text to write at the new name, as he settled it; left out, the merge.")
   }));
   fileUpdateAppliedReply = shape.named("FileUpdateApplied", "What was done with an update that waited for a file of the user's, and how the file stands after it.", shape.object({
     path: T15,
     level: ownLevel,
     chat: field6(nullable5(T15), "A chat whose view names the file; null for a file of every chat."),
-    did: field6(updateDid, "`merged`: the file was written with the update's changes brought into it. `shipped`: the file was taken away and the shipped one is in force (also where a merge came out the shipped file itself, or the copy was never changed). `kept`: the file stands as it was, and the update is settled for it. `written`: the text sent was written. `none`: the merge left places to settle, so nothing was written and `merged` holds the text with them marked."),
-    hash: field6(nullable5(T15), "The file's hash now; null where it was taken away."),
+    did: field6(updateDid, "`merged`: the file was written with the update's changes brought into it. `shipped`: the file was taken away and the shipped one is in force (also where a merge came out the shipped file itself, or the copy was never changed; for a moved file, the shipped file at the new name, `to`). `kept`: the file stands as it was, and the update is settled for it. `written`: the text sent was written. `carried`: a moved file's copy was written at its new name (`to`) with the update's changes, its config names carried, and the copy taken away where it stood. `none`: the merge left places to settle, so nothing was written and `merged` holds the text with them marked."),
+    hash: field6(nullable5(T15), "The file's hash now (for `carried`, the file at the new name's); null where it was taken away."),
     gone: field6(shape.yesNo(), "Whether an update took away the shipped file this one stood in place of: where it did, no file of the name is in force once this one is taken away."),
     version: field6(nullable5(N7), "The earlier version that keeps the file's text as it was before this (its time, as the versions route names it), where this replaced or removed that text; null otherwise."),
-    file: field6(nullable5(treeFileRow), "The file as the listing now shows it; null where it was taken away."),
-    merged: field6(nullable5(mergedText), "For `none`: the merged text with the places to settle marked; null otherwise.")
+    file: field6(nullable5(treeFileRow), "The file as the listing now shows it (for `carried`, the file at the new name); null where it was taken away."),
+    merged: field6(nullable5(mergedText), "For `none`: the merged text with the places to settle marked; null otherwise."),
+    to: opt4(T15, "For a moved file carried or taken away: where the file in force now is, the user's at the new name (`carried`) or the shipped one there (`shipped`)."),
+    names: opt4(N7, "For a moved file carried or taken away: how many entries of the user's config at its level that named the old item now name the new one. For a config's settings carried: how many were."),
+    config: opt4(T15, "For a moved file carried or taken away: the config whose names of the old file were carried to the new one, where any were.")
   }));
   suggestionState = shape.named("SuggestionStatus", "Where an agent's suggestion stands: waiting on the user, accepted, or dismissed.", shape.oneOf("open", "accepted", "dismissed"));
   suggestionFields = {
@@ -167020,16 +167108,17 @@ var init_shapes4 = __esm(() => {
     items: shape.list(pruneItem),
     sessionsKept: field6(nullable5(N7), "Where the plan goes by `retention.closedSessions` (of a chat whose setting keeps a number): how many closed sessions that setting keeps, which stay; those spared whatever it says (open, at work, the newest scene's, a sub-agent's) are not counted. Null where the plan goes by no such setting.")
   }));
+  stackPartKind = shape.named("StackPartKind", "What a part of an agent's stack is: its definition, an instruction file, an always-on rule, the reply contract, a family's guide, a held tool's description, the skills' index, what `opening:` names (`given`), the workflows' index (`workflows`), or a workflow the briefing is handed whole for the situations it names (`workflow`).", shape.oneOf("definition", "instruction", "rule", "contract", "guide", "description", "skills", "given", "workflows", "workflow"));
   stackPartRow = shape.named("StackPartRow", "One part of an agent's stack: its kind, which part, the file it came from, its level, whether it sits in the opening block or comes with the briefing, its text, and the situations that hand it to the briefing; a part left out is listed with why.", shape.object({
-    kind: field6(shape.oneOf("definition", "instruction", "rule", "contract", "guide", "description", "skills", "given"), "What the part is."),
-    part: field6(T15, "Its name as `stack.off` lists name it; for `given`, the item as `opening:` writes it."),
+    kind: field6(stackPartKind, "What the part is."),
+    part: field6(T15, "Its name as `stack.off` lists name it (a workflow's `workflows/<name>`); for `given`, the item as `opening:` writes it."),
     path: field6(T15, "The file it came from; for a part left out as `missing`, where it would be; for `given`, the definition that names it."),
     level: layerLevel,
     hash: opt4(T15, "SHA-256 of the file (for `given`, of its text), lower-case hex; absent for a part left out as `missing`."),
     where: field6(shape.oneOf("opening", "briefing"), "Where it sits, or for a part left out, where it would."),
     left: opt4(shape.oneOf("missing", "off", "empty", "broken", "needs"), "Why it is left out; absent for a part in the stack."),
     text: opt4(T15, "Its text as the agent gets it; absent when left out, and for `given` outside a session."),
-    situations: opt4(shape.list(T15), "For a part the briefing is handed: the situations that add it.")
+    situations: opt4(shape.list(T15), "For a part the briefing is handed: the situations that add it (a workflow's own `situations:` among them).")
   }));
   stackHandedRow = shape.named("StackHandedRow", "One thing an agent is handed whole at the start of each of its runs, after its stack: a name its definition lists in `given:`, or a file pinned for it; for a pin, the file as the view holds it now, or why nothing is handed.", shape.object({
     from: field6(shape.oneOf("definition", "pin"), "Why it is handed: its definition names it in `given:`, or a file is pinned for the agent in a level's config."),
@@ -167272,7 +167361,7 @@ function fileRoutes(kit, files) {
       path: "/api/v1/files-updates",
       access: "page",
       group: "files",
-      does: "The user's own files that stand behind the shipped files of their names: each a copy made from a shipped text that updates have changed since or taken away, so what they brought is not in it and does not reach his agents. For each: where it is, when the update came, how much it changed, whether its changes would merge into the copy cleanly or leave places to settle, whether the copy is the shipped text unchanged, and whether he settled it already. Of the user's own level and the levels of the chat named, or of every chat's with none; only each level's top and its folders of guidance are read. With `path`, one file alone, with the update's changes line by line and the merged text. Nothing is written.",
+      does: "The user's own files that stand behind the shipped files of their names: each a copy made from a shipped text that updates have changed since or taken away, so what they brought is not in it and does not reach his agents. For each: where it is, when the update came, how much it changed, whether its changes would merge into the copy cleanly or leave places to settle, whether the copy is the shipped text unchanged, and whether he settled it already. A copy of a shipped file the shippers' moves lists move to a new name is listed with the new place at its own level and what carrying it there comes to (whether a file of his stands there already, the names of his config it carries, the merge at the new name); one of a file they split, with where its parts went; and what of the lists is offered nothing, with why. Of the user's own level and the levels of the chat named, or of every chat's with none; only each level's top and its folders of guidance are read. With `path`, one file alone, with the update's changes line by line and the merged text. Nothing is written.",
       query: fileUpdatesQuery,
       reply: fileUpdatesReply,
       handle: async ({ user, query }) => await files.updatesWaiting(user, { chat: chatOf3(query.chat), path: query.path, level: query.level })
@@ -167282,7 +167371,7 @@ function fileRoutes(kit, files) {
       path: "/api/v1/files-updates/apply",
       access: "page",
       group: "files",
-      does: "Does with an update that waits for one of the user's own files what he chose: `merge` writes his file with the update's changes brought into it (the text before is kept as an earlier version), and where the merge leaves places to settle writes nothing and answers the merged text with them marked; `shipped` takes his file away so the shipped one is in force, his text kept as an earlier version; `keep` leaves his file as it is and settles the update for it, until a later one changes the shipped file; `text` writes a text he settled by hand. A copy he never changed, and a merge that comes out the shipped file itself, are taken away as `shipped` does. A file that changed since `expect` was read is answered 409 with its `hash` now, and nothing is done.",
+      does: "Does with an update that waits for one of the user's own files what he chose: `merge` writes his file with the update's changes brought into it (the text before is kept as an earlier version), and where the merge leaves places to settle writes nothing and answers the merged text with them marked; `shipped` takes his file away so the shipped one is in force, his text kept as an earlier version; `keep` leaves his file as it is and settles the update for it, until a later one changes the shipped file; `text` writes a text he settled by hand; `carry`, for a copy of a shipped file the shippers' moves lists move to a new name, writes the merge (or with `text` the text he settled) at the new name at his own level, carries his config's names of the old item, and takes the copy away where it stood, its text kept as an earlier version; where the merge leaves places to settle it writes nothing and answers the merged text, and a file of his at the new place is never written over. A copy he never changed, and a merge that comes out the shipped file itself, are taken away as `shipped` does. A file that changed since `expect` was read is answered 409 with its `hash` now, and nothing is done.",
       body: fileUpdateApplyBody,
       reply: fileUpdateAppliedReply,
       handle: async ({ user, body }) => await files.updateApply(user, { chat: chatOf3(body.chat), path: body.path, level: body.level, how: body.how, expect: body.expect, text: body.text })
@@ -167537,48 +167626,6 @@ var init_listing2 = __esm(() => {
   init_layout2();
   init_view10();
 });
-
-// src/tree/standing.ts
-async function rphStanding(reads) {
-  const [external, problems, rules, definitions] = await Promise.all([reads.external(), reads.problems(), reads.rules(), reads.definitions()]);
-  const out = new Map;
-  const at = (path) => {
-    const found = out.get(path) ?? { held: null, problems: [], joins: [], hooks: new Map };
-    out.set(path, found);
-    return found;
-  };
-  for (const p of problems)
-    at(p.path).problems.push(p.line === undefined ? { message: p.message } : { line: p.line, message: p.message });
-  for (const e of external) {
-    if (e.problem !== undefined) {
-      const own = problems.reduce((left, p) => p.path === e.path ? left.replace(p.message, "") : left, e.problem).trim();
-      if (own !== "")
-        at(e.path).problems.push({ message: own });
-    }
-    if (e.kind === "hook")
-      at(e.path).hooks.set(e.name, e.state);
-  }
-  for (const r of rules)
-    if (r.why === "needs" || r.why === "broken")
-      at(r.path).held = r.why;
-  const stacks = await Promise.all(definitions.filter((d) => !d.off).map(async (d) => [d.name, await reads.stack(d.name)]));
-  for (const [agent, stack] of stacks) {
-    for (const e of stack)
-      if (e.left === undefined && e.kind !== "definition" && e.kind !== "given" && !at(e.path).joins.includes(agent))
-        at(e.path).joins.push(agent);
-  }
-  return out;
-}
-function withStanding(entry, standing) {
-  const s = standing.get(entry.path);
-  const guided = entry.item !== null && /^(agents|skills|rules)\//.test(entry.item);
-  const held = s?.held ?? (guided && (s?.problems.length ?? 0) > 0 ? "broken" : null);
-  const hooks = entry.hooks?.map((h) => {
-    const state = s?.hooks.get(h.name);
-    return state === undefined ? h : { ...h, state };
-  });
-  return { ...entry, applies: entry.applies && held === null, held, problems: s?.problems ?? [], joins: s?.joins ?? [], ...hooks === undefined ? {} : { hooks } };
-}
 
 // src/tree/merge.ts
 function plainText2(text) {
@@ -168039,6 +168086,186 @@ var init_merge = __esm(() => {
   VALUES = new WeakMap;
 });
 
+// src/tree/moves.ts
+import { readdir as readdir16, stat as stat12 } from "fs/promises";
+import { join as join42 } from "path";
+var {YAML: YAML3 } = globalThis.Bun;
+function pathOf3(value) {
+  if (typeof value !== "string")
+    return null;
+  const path = value.trim().replace(/^(?:\.\/|\/)+/, "");
+  const names = path.split("/");
+  return path === "" || names.some((n) => n === "" || n === "." || n === "..") ? null : path;
+}
+function movesOf2(lists, holds) {
+  const problems = [];
+  const moves = [];
+  const splits = [];
+  for (const { list, text } of lists) {
+    let doc;
+    try {
+      doc = YAML3.parse(text);
+    } catch (error) {
+      problems.push({ list, from: null, kind: "unread", detail: error instanceof Error ? error.message : String(error) });
+      continue;
+    }
+    if (doc === null || doc === undefined)
+      continue;
+    if (typeof doc !== "object" || Array.isArray(doc)) {
+      problems.push({ list, from: null, kind: "malformed", detail: null });
+      continue;
+    }
+    const { moves: moved, splits: split } = doc;
+    for (const [value, key] of [
+      [moved, "moves"],
+      [split, "splits"]
+    ]) {
+      if (value === undefined || value === null)
+        continue;
+      if (!Array.isArray(value)) {
+        problems.push({ list, from: null, kind: "malformed", detail: key });
+        continue;
+      }
+      for (const item of value) {
+        const record = typeof item === "object" && item !== null && !Array.isArray(item) ? item : {};
+        const from = pathOf3(record.from);
+        if (key === "moves") {
+          const to = pathOf3(record.to);
+          if (from === null || to === null)
+            problems.push({ list, from: from ?? (typeof record.from === "string" ? record.from : null), kind: "malformed", detail: null });
+          else
+            moves.push({ list, from, to });
+        } else {
+          const into = Array.isArray(record.into) ? record.into.map(pathOf3) : null;
+          if (from === null || into === null || into.some((p) => p === null))
+            problems.push({ list, from: from ?? (typeof record.from === "string" ? record.from : null), kind: "malformed", detail: null });
+          else
+            splits.push({ list, from, into: into.filter((p) => p !== null) });
+        }
+      }
+    }
+  }
+  const named = new Map;
+  for (const e of [...moves, ...splits])
+    named.set(e.from, [...named.get(e.from) ?? [], e]);
+  const twice = new Set([...named].filter(([, entries]) => entries.length > 1).map(([from]) => from));
+  for (const from of twice)
+    for (const e of named.get(from) ?? [])
+      problems.push({ list: e.list, from, kind: "twice", detail: null });
+  const step = new Map(moves.filter((m) => !twice.has(m.from)).map((m) => [m.from, m]));
+  const moved = new Map;
+  for (const m of step.values()) {
+    const seen = new Set([m.from]);
+    let to = m.to;
+    let loop = false;
+    for (let next = step.get(to);next !== undefined; next = step.get(to)) {
+      if (seen.has(to)) {
+        loop = true;
+        break;
+      }
+      seen.add(to);
+      to = next.to;
+    }
+    if (loop)
+      problems.push({ list: m.list, from: m.from, kind: "loop", detail: null });
+    else if (!holds(to))
+      problems.push({ list: m.list, from: m.from, kind: "missing", detail: to });
+    else
+      moved.set(m.from, to);
+  }
+  const split = new Map(splits.filter((s) => !twice.has(s.from)).map((s) => [s.from, s.into]));
+  return { moved, split, problems };
+}
+async function readMoves(files) {
+  const shipped = join42(files, SHIPPED_FOLDER);
+  let names;
+  try {
+    names = (await readdir16(join42(shipped, MOVES_FOLDER), { withFileTypes: true })).filter((e) => e.isFile() && e.name.endsWith(".yml")).map((e) => e.name);
+  } catch (error) {
+    if (isMissing(error))
+      return NO_MOVES;
+    throw error;
+  }
+  const lists = await Promise.all(names.sort().map(async (name) => ({ list: `${MOVES_FOLDER}/${name}`, text: await Bun.file(join42(shipped, MOVES_FOLDER, name)).text() })));
+  const ends = [...new Set(movesOf2(lists, () => true).moved.values())];
+  const held = new Set((await Promise.all(ends.map(async (path) => await stat12(join42(shipped, ...path.split("/"))).then((s) => s.isFile(), () => false) ? [path] : []))).flat());
+  return movesOf2(lists, (path) => held.has(path));
+}
+function placeOfShipped(path, level) {
+  const names = path.split("/");
+  const [first, ...below] = names;
+  if (first === undefined)
+    return null;
+  if (below.length === 0)
+    return [first];
+  const layers = treeLayers();
+  const shipped = layers.find((l) => l.level === "shipped");
+  const target = layers.find((l) => l.level === level);
+  if (shipped === undefined || target === undefined)
+    return null;
+  const kind = kindAt(shipped, first) ?? Object.keys(GLOBAL_FOLDERS).find((k) => k === first || GLOBAL_FOLDERS[k] === first);
+  const folder = kind === undefined ? undefined : target.folders[kind];
+  return folder === undefined ? null : [folder, ...below];
+}
+function carryMerge(ask) {
+  return {
+    changes: diffOf(linesOf4(plainText2(ask.base)), linesOf4(plainText2(ask.next)), ask.cells),
+    merged: ask.known ? merge4(ask.base, ask.mine, ask.next, { cells: ask.cells, ...ask.marks === undefined ? {} : { marks: ask.marks } }) : null
+  };
+}
+var MOVES_FOLDER = "moves", NO_MOVES;
+var init_moves2 = __esm(() => {
+  init_disk();
+  init_catalog2();
+  init_defaults();
+  init_layout2();
+  init_merge();
+  init_view10();
+  NO_MOVES = { moved: new Map, split: new Map, problems: [] };
+});
+
+// src/tree/standing.ts
+async function rphStanding(reads) {
+  const [external, problems, rules, definitions] = await Promise.all([reads.external(), reads.problems(), reads.rules(), reads.definitions()]);
+  const out = new Map;
+  const at = (path) => {
+    const found = out.get(path) ?? { held: null, problems: [], joins: [], hooks: new Map };
+    out.set(path, found);
+    return found;
+  };
+  for (const p of problems)
+    at(p.path).problems.push(p.line === undefined ? { message: p.message } : { line: p.line, message: p.message });
+  for (const e of external) {
+    if (e.problem !== undefined) {
+      const own = problems.reduce((left, p) => p.path === e.path ? left.replace(p.message, "") : left, e.problem).trim();
+      if (own !== "")
+        at(e.path).problems.push({ message: own });
+    }
+    if (e.kind === "hook")
+      at(e.path).hooks.set(e.name, e.state);
+  }
+  for (const r of rules)
+    if (r.why === "needs" || r.why === "broken")
+      at(r.path).held = r.why;
+  const stacks = await Promise.all(definitions.filter((d) => !d.off).map(async (d) => [d.name, await reads.stack(d.name)]));
+  for (const [agent, stack] of stacks) {
+    for (const e of stack)
+      if (e.left === undefined && e.kind !== "definition" && e.kind !== "given" && !at(e.path).joins.includes(agent))
+        at(e.path).joins.push(agent);
+  }
+  return out;
+}
+function withStanding(entry, standing) {
+  const s = standing.get(entry.path);
+  const guided = entry.item !== null && /^(agents|skills|rules)\//.test(entry.item);
+  const held = s?.held ?? (guided && (s?.problems.length ?? 0) > 0 ? "broken" : null);
+  const hooks = entry.hooks?.map((h) => {
+    const state = s?.hooks.get(h.name);
+    return state === undefined ? h : { ...h, state };
+  });
+  return { ...entry, applies: entry.applies && held === null, held, problems: s?.problems ?? [], joins: s?.joins ?? [], ...hooks === undefined ? {} : { hooks } };
+}
+
 // src/tree/updates.ts
 function linesApart(a, b, cells) {
   return a === b ? 0 : diffOf(linesOf4(plainText2(a)), linesOf4(plainText2(b)), cells).filter((line) => line.op !== "same").length;
@@ -168116,12 +168343,12 @@ var UPDATE_HOWS;
 var init_updates = __esm(() => {
   init_defaults();
   init_merge();
-  UPDATE_HOWS = ["merge", "shipped", "keep", "text"];
+  UPDATE_HOWS = ["merge", "shipped", "keep", "text", "carry"];
 });
 
 // src/tree/service.ts
-import { readFile as readFile15, stat as stat12 } from "fs/promises";
-import { join as join42 } from "path";
+import { readFile as readFile15, stat as stat13 } from "fs/promises";
+import { join as join43 } from "path";
 async function readFound(loc, at, ask) {
   if (at.is !== "file")
     throw new RouteError(404, `The tree has no file ${at.path}.`);
@@ -168155,23 +168382,37 @@ async function viewNameOf(loc, key) {
     if (level === "global" && (names[0] === CHATS_FOLDER || names[0] === SHIPPED_FOLDER))
       continue;
     const found = await locate2(loc, viewPath(level, names.slice(base.length)));
-    if (found.ok && found.at.disk === join42(loc.files, ...names))
+    if (found.ok && found.at.disk === join43(loc.files, ...names))
       return { path: found.at.path, level, gone: found.at.is !== "file" };
   }
   return null;
+}
+function carriedPins(names) {
+  return new Map(names.flatMap((n) => n.key === "stack.pins" ? [[n.entry, n.to]] : []));
+}
+function stoppedPartway(old, c, written, error) {
+  const cause = error instanceof Error ? error.message : String(error);
+  const file = written.find((w) => w.what === "file");
+  const names = written.find((w) => w.what === "names");
+  const left = [...c.config !== null && names === undefined ? [{ path: c.config, what: "names" }] : [], { path: old, what: "copy" }];
+  const wrote = [...file === undefined ? [] : [`${file.path}, the file at the new name`], ...names === undefined ? [] : [`the names in ${names.path}`]].join(" and ");
+  const notDone = [...c.config !== null && names === undefined ? [`the names in ${c.config} were not carried`] : [], `${old} was not taken away and stands as it is`].join("; ");
+  const finish = [`take ${old} away`, ...c.config !== null && names === undefined ? [`carry the names in ${c.config}`] : []].join(" and ");
+  const back = [...file === undefined ? [] : [`take ${file.path} away`], ...names === undefined ? [] : [`put ${names.path} back from its earlier version`]].join(" and ");
+  return new RouteError(error instanceof RouteError ? error.status : 500, `Carrying ${old} stopped partway: ${cause} Written: ${wrote}. Not done: ${notDone}. Nothing of yours is lost. To finish, ${finish}; to undo it, ${back}.`, { partway: { written: written.map((w) => ({ path: w.path, what: w.what })), left } });
 }
 async function* ownGuidance(loc, level) {
   const base = levelBase(loc, level);
   const layer = treeLayers().find((l) => l.level === level);
   if (base === null || layer === undefined)
     return;
-  const top = join42(loc.files, ...base);
+  const top = join43(loc.files, ...base);
   const file = (rest, disk) => ({ path: viewPath(level, rest), level, rest, disk, kind: kindOf3(level, rest), is: "file" });
   for (const e of await entriesOf3(loc, level, [], top)) {
     if (!e.folder)
-      yield file([e.name], join42(top, e.name));
+      yield file([e.name], join43(top, e.name));
     else if (kindAt(layer, e.name) !== undefined) {
-      for await (const f of walk5(loc, level, [e.name], join42(top, e.name), Number.POSITIVE_INFINITY))
+      for await (const f of walk5(loc, level, [e.name], join43(top, e.name), Number.POSITIVE_INFINITY))
         if (!f.folder)
           yield file(f.rest, f.disk);
     }
@@ -168231,7 +168472,104 @@ function yourFiles(kit) {
       throw new RouteError(404, `${at.path} has no version kept at ${ask.at}.`);
     return { path: at.path, gone: at.is !== "file", versions: kept, version };
   };
-  const behindOf = async (user, where, at, kept, judged, marks) => {
+  const namesIn = (text, where, level, moves) => {
+    const layers = treeLayers();
+    let offs;
+    let pins;
+    try {
+      offs = valuesAt2(text, OFF_KEY.split("."), where);
+      pins = valuesAt2(text, PINS_KEY2.split("."), where);
+    } catch {
+      return [];
+    }
+    const names = [];
+    for (const entry of offs.flatMap((v) => nameList3(v) ?? [])) {
+      const move = moves.find((m) => m.from === writtenItem(entry, layers));
+      if (move !== undefined)
+        names.push({ level, key: "stack.off", entry, to: move.item, move });
+    }
+    for (const pin of pins.flatMap((v) => pinRecords(v) ?? [])) {
+      const move = moves.find((m) => m.from === writtenItem(pin.file, layers));
+      if (move === undefined)
+        continue;
+      const pinned = layers.find((l) => l.mount !== "" && pinPath(pin.file).startsWith(l.mount))?.level ?? "chat";
+      const rest = pinned === "shipped" ? move.to.split("/") : placeOfShipped(move.to, pinned);
+      if (rest !== null)
+        names.push({ level, key: "stack.pins", entry: pin.file, to: viewPath(pinned, rest), move });
+    }
+    return names;
+  };
+  const configOf = async (loc, level) => {
+    const config = treeLayers().find((l) => l.level === level)?.config;
+    const found = config === undefined ? null : await locate2(loc, viewPath(level, [config]));
+    if (found === null || !found.ok || found.at.is !== "file" || found.at.disk === null)
+      return null;
+    const data = await readFile15(found.at.disk).catch((error) => {
+      if (isMissing(error))
+        return null;
+      throw error;
+    });
+    if (data === null)
+      return null;
+    const held = heldOf2(data);
+    return { at: found.at, disk: found.at.disk, text: held.text, hash: held.hash };
+  };
+  const settingsAt = async (where, level, kept) => {
+    if (kept.renamed.length === 0 || level === "shipped")
+      return null;
+    const config = await configOf(where.loc, level);
+    if (config === null)
+      return null;
+    const names = namesIn(config.text, config.at.path, level, kept.renamed);
+    if (names.length === 0)
+      return null;
+    return {
+      chat: level === "global" ? null : where.chat,
+      chats: where.chats,
+      path: config.at.path,
+      level,
+      character: level === "global" ? null : where.loc.character,
+      folder: level === "chat" ? where.loc.chat : null,
+      hash: config.hash,
+      names: names.map((n) => ({ key: n.key, entry: n.entry, to: n.to, from: viewPath("shipped", n.move.path.split("/")), moved: viewPath("shipped", n.move.to.split("/")) }))
+    };
+  };
+  const carryOf = async (user, where, at, item, to, standing, mine, cells, marks, readers) => {
+    const shipped = viewPath("shipped", to.split("/"));
+    const theirs = await locate2(where.loc, shipped);
+    const next = (theirs.ok && theirs.at.is === "file" && theirs.at.disk !== null ? await readText(theirs.at.disk) : null) ?? "";
+    const rest = placeOfShipped(to, at.level);
+    const layer = treeLayers().find((l) => l.level === at.level);
+    const target = rest === null || layer === undefined ? null : itemOf5(layer, rest, kindOf3(at.level, rest));
+    const place = rest === null || target === null ? null : await locate2(where.loc, viewPath(at.level, rest));
+    const placed = place !== null && place.ok && target !== null;
+    const readBy = readers ? (await shown(user, where.chat, where.loc, at.path))?.joins ?? [] : [];
+    return {
+      to: placed && rest !== null ? viewPath(at.level, rest) : shipped,
+      rest: placed ? rest : null,
+      shipped,
+      next,
+      taken: placed && place !== null && place.ok && place.at.is !== "none",
+      item: { from: item, to: placed ? target : null },
+      ...await (async () => {
+        const config = placed && target !== null ? await configOf(where.loc, at.level) : null;
+        const configs = config === null || target === null ? [] : namesIn(config.text, config.at.path, at.level, [{ path: "", to, from: item, item: target }]).map(({ move: _, ...name }) => name);
+        if (config === null || target === null || configs.length === 0)
+          return { configs, config: null, blocked: null };
+        try {
+          carriedNamesText(config.text, config.at.path, new Map([[item, target]]), carriedPins(configs));
+          return { configs, config: config.at.path, blocked: null };
+        } catch (error) {
+          if (!(error instanceof RouteError))
+            throw error;
+          return { configs, config: config.at.path, blocked: error.message };
+        }
+      })(),
+      readBy,
+      ...carryMerge({ base: standing.base, known: standing.known, mine, next, cells, marks })
+    };
+  };
+  const behindOf = async (user, where, at, kept, judged, marks, readers) => {
     const layer = treeLayers().find((l) => l.level === at.level);
     const item = layer === undefined || at.level === "shipped" || !userMayWrite(at.level, at.rest, at.kind) ? null : itemOf5(layer, at.rest, at.kind);
     const place = item === null ? null : placeAt2(at.level, at.rest, "shipped");
@@ -168244,7 +168582,7 @@ function yourFiles(kit) {
     const { layered, cells, alike } = await judged();
     if (!item.includes("/") && layered.has(item))
       return null;
-    const mine = await Promise.all([readFile15(at.disk), stat12(at.disk)]).catch((error) => {
+    const mine = await Promise.all([readFile15(at.disk), stat13(at.disk)]).catch((error) => {
       if (isMissing(error))
         return null;
       throw error;
@@ -168259,19 +168597,42 @@ function yourFiles(kit) {
     if (standing === null)
       return null;
     const settled = kept.settled.get(key);
-    return { ...where, at, level: at.level, key, shipped, hash: held.hash, standing, settled: settled !== undefined && settled.seen >= last.seq ? settled.at : null };
+    const below = place.join("/");
+    const movedTo = standing.theirs === null ? kept.moves.moved.get(below) : undefined;
+    const split = kept.moves.split.get(below);
+    return {
+      ...where,
+      at,
+      level: at.level,
+      key,
+      shipped,
+      hash: held.hash,
+      standing,
+      settled: settled !== undefined && settled.seen >= last.seq ? settled.at : null,
+      ...movedTo === undefined ? {} : { carry: await carryOf(user, where, at, item, movedTo, standing, held.text, cells, marks, readers) },
+      ...split === undefined ? {} : { splitInto: split.map((path) => viewPath("shipped", path.split("/"))) }
+    };
   };
-  const behindAll = async (user, chat, marks) => {
-    const kept = { standing: defaultStanding(deps.db, user), settled: settledOf(deps.db, user) };
-    if (kept.standing.updates.size === 0)
-      return [];
+  const keptOf = async (user) => {
+    const moves = await readMoves(deps.files);
+    const layers = treeLayers();
+    const renamed = await Promise.all([...moves.moved].map(async ([path, to]) => await stat13(join43(deps.files, SHIPPED_FOLDER, ...path.split("/"))).then((s) => s.isFile(), () => false) ? [] : [{ path, to, from: writtenItem(path, layers), item: writtenItem(to, layers) }]));
+    return { standing: defaultStanding(deps.db, user), settled: settledOf(deps.db, user), moves, renamed: renamed.flat() };
+  };
+  const behindAll = async (user, chat, marks, kept) => {
     const out = [];
+    const settings = [];
+    if (kept.standing.updates.size === 0)
+      return { behind: out, settings };
     const scan = async (where, level, judged) => {
       for await (const at of ownGuidance(where.loc, level)) {
-        const behind = await behindOf(user, where, at, kept, judged, marks);
+        const behind = await behindOf(user, where, at, kept, judged, marks, true);
         if (behind !== null)
           out.push(behind);
       }
+      const named = await settingsAt(where, level, kept);
+      if (named !== null)
+        settings.push(named);
     };
     const shared = { files: deps.files, character: null, chat: null };
     await scan({ loc: shared, chat: null, chats: [] }, "global", judging(shared));
@@ -168285,9 +168646,9 @@ function yourFiles(kit) {
       }
       await scan({ loc, chat: c.chat, chats: [c.chat] }, "chat", judging(loc));
     }
-    return out;
+    return { behind: out, settings };
   };
-  const behindAt = async (user, ask, marks) => {
+  const behindAt = async (user, ask, marks, readers) => {
     const loc = own.locationOf(user, ask.chat);
     const named = await own.found(loc, viewPathOf(ask.path));
     const level = ask.level === undefined ? named.level : levelOf2(ask.level, OWN_LEVELS, ask.chat);
@@ -168296,11 +168657,16 @@ function yourFiles(kit) {
     if (at === null || at.is !== "file" || !userMayWrite(at.level, at.rest, at.kind))
       throw new RouteError(404, `You have no file of your own of the name of ${named.path} at the ${level} level.`);
     const chats = at.level === "chat" && ask.chat !== null ? [ask.chat] : at.level === "character" ? deps.chats.placed(user).filter((c) => c.deleted === null && c.character === loc.character).map((c) => c.chat) : [];
-    const kept = { standing: defaultStanding(deps.db, user), settled: settledOf(deps.db, user) };
-    return { loc, at, behind: await behindOf(user, { loc, chat: at.level === "global" ? null : ask.chat, chats }, at, kept, judging(loc), marks) };
+    const where = { loc, chat: at.level === "global" ? null : ask.chat, chats };
+    const kept = await keptOf(user);
+    const config = at.rest.length === 1 && treeLayers().find((l) => l.level === at.level)?.config === at.rest[0];
+    return { loc, at, behind: config ? null : await behindOf(user, where, at, kept, judging(loc), marks, readers), settings: config ? await settingsAt(where, at.level, kept) : null };
   };
   const updateOf = (b, detail) => {
-    const { changes, merged, theirs } = b.standing;
+    const { carry } = b;
+    const changes = carry?.changes ?? b.standing.changes;
+    const merged = carry === undefined ? b.standing.merged : carry.merged;
+    const theirs = carry?.next ?? b.standing.theirs;
     return {
       chat: b.chat,
       chats: b.chats,
@@ -168308,12 +168674,12 @@ function yourFiles(kit) {
       level: b.level,
       character: b.level === "global" ? null : b.loc.character,
       folder: b.level === "chat" ? b.loc.chat : null,
-      shipped: theirs === null ? null : b.shipped,
+      shipped: b.standing.theirs === null ? null : b.shipped,
       hash: b.hash,
       at: b.standing.at,
       since: b.standing.since,
       updates: b.standing.updates,
-      gone: theirs === null,
+      gone: b.standing.theirs === null,
       arrived: b.standing.arrived,
       untouched: b.standing.untouched,
       base: b.standing.known,
@@ -168321,6 +168687,8 @@ function yourFiles(kit) {
       removed: changes.filter((line) => line.op === "removed").length,
       merge: merged === null ? null : { clean: merged.clean, conflicts: merged.conflicts.length, same: merged.text === theirs },
       settled: b.settled,
+      ...carry === undefined ? {} : { moved: { to: carry.to, shipped: carry.shipped, taken: carry.taken, placed: carry.rest !== null, configs: carry.configs, readBy: carry.readBy, blocked: carry.blocked } },
+      ...b.splitInto === undefined ? {} : { splitInto: b.splitInto },
       ...detail ? { lines: changes, merged: merged === null ? null : { text: merged.text, conflicts: merged.conflicts } } : {}
     };
   };
@@ -168344,6 +168712,27 @@ function yourFiles(kit) {
       }
     }
     return out;
+  };
+  const carrySettings = async (user, loc, at, settings, chat, expect) => {
+    const layers = treeLayers();
+    const off = new Map(settings.names.flatMap((n) => n.key === "stack.off" ? [[writtenItem(n.entry, layers), n.to]] : []));
+    const pins = carriedPins(settings.names.map((n) => ({ ...n, level: settings.level })));
+    const written = await own.carryNames(user, loc, settings.level, off, pins, expect ?? settings.hash);
+    if (written !== null)
+      await kit.written(user, chat, written, settings.level);
+    const now = await configOf(loc, settings.level);
+    return {
+      path: at.path,
+      level: settings.level,
+      chat: settings.chat,
+      did: "carried",
+      hash: now?.hash ?? null,
+      gone: false,
+      version: versions.list(user, writtenKey(deps.files, at.disk)).find((v) => v.hash === settings.hash)?.at ?? null,
+      file: await shown(user, chat, loc, at.path),
+      merged: null,
+      names: settings.names.length
+    };
   };
   return {
     shown,
@@ -168399,7 +168788,7 @@ function yourFiles(kit) {
       if (entry.shipped === null || shipped === null)
         return diff;
       const standing = defaultStanding(deps.db, user);
-      const since = new Set(updatesSince(standing.updates.get(entry.shipped) ?? [], standing.written.get(writtenKey(deps.files, at.disk)), (await stat12(at.disk)).mtimeMs).map((u) => u.seq));
+      const since = new Set(updatesSince(standing.updates.get(entry.shipped) ?? [], standing.written.get(writtenKey(deps.files, at.disk)), (await stat13(at.disk)).mtimeMs).map((u) => u.seq));
       const texts = defaultUpdateTexts(deps.db, user, entry.shipped);
       const changes = texts.flatMap((u, i) => since.has(u.seq) && !u.removed ? [{ at: u.at, before: u.before ?? "", after: texts[i + 1]?.before ?? shipped }] : []);
       const first = changes[0];
@@ -168572,16 +168961,28 @@ function yourFiles(kit) {
     },
     async updatesWaiting(user, ask) {
       const marks = ask.marks ?? PAGE_MARKS;
-      const one = ask.path === undefined ? null : (await behindAt(user, { chat: ask.chat, path: ask.path, level: ask.level }, marks)).behind;
-      const files = ask.path === undefined ? (await behindAll(user, ask.chat, marks)).map((b) => updateOf(b, false)) : one === null ? [] : [updateOf(one, true)];
-      return { waiting: files.filter((f) => f.settled === null).length, files, done: ask.path === undefined ? await settledSince(user, ask.chat) : [] };
+      const kept = await keptOf(user);
+      if (ask.path !== undefined) {
+        const one = await behindAt(user, { chat: ask.chat, path: ask.path, level: ask.level }, marks, true);
+        const files = one.behind === null ? [] : [updateOf(one.behind, true)];
+        return { waiting: files.filter((f) => f.settled === null).length, files, done: [], moveProblems: [...kept.moves.problems], settings: one.settings === null ? [] : [one.settings] };
+      }
+      const all = await behindAll(user, ask.chat, marks, kept);
+      const files = all.behind.map((b) => updateOf(b, false));
+      return { waiting: files.filter((f) => f.settled === null).length, files, done: await settledSince(user, ask.chat), moveProblems: [...kept.moves.problems], settings: all.settings };
     },
     async updateApply(user, ask) {
-      const { loc, at, behind } = await behindAt(user, ask, ask.marks ?? PAGE_MARKS);
+      const { loc, at, behind, settings } = await behindAt(user, ask, ask.marks ?? PAGE_MARKS, false);
+      if (settings !== null) {
+        if (ask.how !== "carry")
+          throw new RouteError(409, `What waits for ${at.path} is its settings that name shipped files that moved: carry them to the new names.`);
+        return await carrySettings(user, loc, at, settings, ask.chat, ask.expect);
+      }
       if (behind === null)
         throw new RouteError(409, `No update waits for ${at.path}: it does not stand behind the shipped file of its name.`);
-      const { standing, key, hash: before } = behind;
-      const answered = async (did, hash) => ({
+      const { standing, key, hash: before, carry } = behind;
+      const offered = carry === undefined ? standing.merged : carry.merged;
+      const answered = async (did, hash, moved) => ({
         path: at.path,
         level: behind.level,
         chat: behind.chat,
@@ -168589,8 +168990,9 @@ function yourFiles(kit) {
         hash,
         gone: standing.theirs === null,
         version: did === "kept" || did === "none" ? null : versions.list(user, key).find((v) => v.hash === before)?.at ?? null,
-        file: did === "shipped" ? null : await shown(user, ask.chat, loc, at.path),
-        merged: did === "none" && standing.merged !== null ? { text: standing.merged.text, conflicts: standing.merged.conflicts } : null
+        file: did === "shipped" ? null : await shown(user, ask.chat, loc, did === "carried" && moved !== undefined ? moved.to : at.path),
+        merged: did === "none" && offered !== null ? { text: offered.text, conflicts: offered.conflicts } : null,
+        ...moved
       });
       const takeShipped = async () => {
         await own.remove(user, loc, at, false, ask.expect ?? before);
@@ -168603,6 +169005,41 @@ function yourFiles(kit) {
         await kit.written(user, ask.chat, at.path, at.level);
         return await answered(did, heldOf2(Buffer.from(text)).hash);
       };
+      const carryTo = async (c, text) => {
+        if (c.rest === null || c.item.to === null)
+          throw new RouteError(409, `The ${behind.level} level has no place for ${c.shipped}, so ${at.path} cannot be carried there: keep it where it is, or take it away.`);
+        const place = await own.found(loc, c.to);
+        if (place.is !== "none")
+          throw new RouteError(409, `${c.to} is a ${place.is} of yours already, so ${at.path} is not carried over it: move it or take it away, then carry this one; or keep this one where it is, or take it away.`);
+        const expect = ask.expect ?? before;
+        const now = await hashOf4(at.disk);
+        if (now !== expect)
+          throw new RouteError(409, `${at.path} ${now === null ? "is gone" : "has changed"} since it was read: nothing was carried.`, { hash: now });
+        if (c.blocked !== null)
+          throw new RouteError(409, `${c.blocked} So nothing was carried: ${at.path} stays where it is, and nothing was written. Mend that in ${c.config ?? "the config"}, then carry it again.`);
+        const written = [];
+        if (text !== null) {
+          await own.writeAsUser(user, loc, c.to, behind.level, text);
+          written.push({ path: c.to, what: "file" });
+        }
+        let config = null;
+        try {
+          config = c.configs.length === 0 ? null : await own.carryNames(user, loc, behind.level, new Map([[c.item.from, c.item.to]]), carriedPins(c.configs));
+          if (config !== null)
+            written.push({ path: config, what: "names" });
+          await own.remove(user, loc, at, false, expect);
+        } catch (error) {
+          if (written.length === 0)
+            throw error;
+          throw stoppedPartway(at.path, c, written, error);
+        } finally {
+          for (const w of written)
+            await kit.written(user, ask.chat, w.path, behind.level);
+        }
+        await kit.written(user, ask.chat, at.path, at.level);
+        const moved = { to: text === null ? c.shipped : c.to, names: c.configs.length, ...config === null ? {} : { config } };
+        return text === null ? await answered("shipped", null, moved) : await answered("carried", heldOf2(Buffer.from(text)).hash, moved);
+      };
       if (ask.how === "keep") {
         await recordSettled(deps.writes, user, key, deps.now());
         return await answered("kept", before);
@@ -168614,8 +169051,24 @@ function yourFiles(kit) {
           throw new RouteError(400, "A text settled by hand is sent as `text`.");
         return await write(ask.text, "written");
       }
-      if (standing.theirs === null)
+      if (ask.how === "carry") {
+        if (carry === undefined)
+          throw new RouteError(409, `No moves list moves the shipped file ${at.path} stands in place of, so there is no new name to carry it to.`);
+        if (ask.text !== undefined)
+          return await carryTo(carry, ask.text);
+        if (standing.untouched || carry.merged?.clean === true && carry.merged.text === carry.next)
+          return await carryTo(carry, null);
+        if (carry.merged === null)
+          throw new RouteError(409, `${at.path} is not made from any shipped text RPE has a record of, so RPE cannot bring the update's changes into it at ${carry.to}: carry it with a text you settle by hand, keep it where it is, or take it away.`);
+        if (!carry.merged.clean)
+          return await answered("none", before);
+        return await carryTo(carry, carry.merged.text);
+      }
+      if (standing.theirs === null) {
+        if (carry !== undefined)
+          throw new RouteError(409, `An update moved the shipped file ${at.path} stands in place of to ${carry.shipped}: carry yours to ${carry.to}, keep it where it is, or take it away.`);
         throw new RouteError(409, `An update took away the shipped file ${at.path} stands in place of, so there is nothing to bring into it: take yours away too, or keep it.`);
+      }
       if (standing.untouched)
         return await takeShipped();
       if (standing.merged === null)
@@ -168626,7 +169079,7 @@ function yourFiles(kit) {
     },
     async standingBehind(user, changed) {
       const paths = new Set(changed.map((path) => `${MOUNTS.shipped}${path}`));
-      return (await behindAll(user, null, PAGE_MARKS)).filter((b) => b.settled === null && paths.has(b.shipped)).length;
+      return (await behindAll(user, null, PAGE_MARKS, await keptOf(user))).behind.filter((b) => b.settled === null && paths.has(b.shipped)).length;
     }
   };
 }
@@ -168634,11 +169087,13 @@ var OWN_LEVELS, PAGE_MARKS;
 var init_service = __esm(() => {
   init_app2();
   init_disk();
+  init_yaml();
   init_catalog2();
   init_defaults();
   init_files2();
   init_layout2();
   init_listing2();
+  init_moves2();
   init_own_files2();
   init_ranged();
   init_route_kit();
@@ -168651,8 +169106,8 @@ var init_service = __esm(() => {
 });
 
 // src/tree/kinds.ts
-import { lstat as lstat7, readdir as readdir16, stat as stat13 } from "fs/promises";
-import { join as join43 } from "path";
+import { lstat as lstat7, readdir as readdir17, stat as stat14 } from "fs/promises";
+import { join as join44 } from "path";
 function add3(t, bytes, at, count = 1) {
   t.count += count;
   t.bytes += bytes;
@@ -168660,11 +169115,11 @@ function add3(t, bytes, at, count = 1) {
     t.oldest = at;
 }
 async function tally(loc, level, totals, key) {
-  const base = level === "global" ? loc.files : join43(loc.files, ...level === "shipped" ? [SHIPPED_FOLDER] : [CHATS_FOLDER, loc.character ?? "", ...level === "chat" ? [loc.chat ?? ""] : []]);
+  const base = level === "global" ? loc.files : join44(loc.files, ...level === "shipped" ? [SHIPPED_FOLDER] : [CHATS_FOLDER, loc.character ?? "", ...level === "chat" ? [loc.chat ?? ""] : []]);
   for await (const e of walk5(loc, level, [], base, Number.POSITIVE_INFINITY)) {
     if (e.folder)
       continue;
-    const info = await stat13(e.disk).catch(() => null);
+    const info = await stat14(e.disk).catch(() => null);
     if (info === null)
       continue;
     if (level === "shipped") {
@@ -168698,12 +169153,12 @@ async function tally(loc, level, totals, key) {
 async function filesBelow(disk, into) {
   let names;
   try {
-    names = await readdir16(disk);
+    names = await readdir17(disk);
   } catch {
     return;
   }
   for (const name of names) {
-    const at = join43(disk, name);
+    const at = join44(disk, name);
     const info = await lstat7(at).catch(() => null);
     if (info === null)
       continue;
@@ -168715,16 +169170,16 @@ async function filesBelow(disk, into) {
 }
 async function jobSessions(files) {
   const out = empty2();
-  const sessions = join43(files, JOBS_FOLDER, SESSIONS_FOLDER);
+  const sessions = join44(files, JOBS_FOLDER, SESSIONS_FOLDER);
   for (const id of await folderNames(sessions)) {
     const one = empty2();
-    await filesBelow(join43(sessions, id), one);
+    await filesBelow(join44(sessions, id), one);
     add3(out, one.bytes, one.oldest);
   }
   return out;
 }
 async function emptySessionFolders(files, chats, user) {
-  const roots = [join43(files, JOBS_FOLDER, SESSIONS_FOLDER), ...chats.placed(user).map((c) => join43(files, CHATS_FOLDER, c.character, c.folder, SESSIONS_FOLDER))];
+  const roots = [join44(files, JOBS_FOLDER, SESSIONS_FOLDER), ...chats.placed(user).map((c) => join44(files, CHATS_FOLDER, c.character, c.folder, SESSIONS_FOLDER))];
   return (await Promise.all(roots.map((root) => emptyFolders(root)))).flat();
 }
 async function storageKinds(deps, user) {
@@ -168747,13 +169202,13 @@ async function storageKinds(deps, user) {
     add3(t.whole ? whole : pruned, t.bytes, t.oldest);
   const bare = empty2();
   for (const folder of await emptySessionFolders(deps.files, deps.chats, user))
-    add3(bare, 0, (await stat13(folder).catch(() => null))?.mtimeMs ?? null);
+    add3(bare, 0, (await stat14(folder).catch(() => null))?.mtimeMs ?? null);
   const global = await treeSettingsOf(none);
   const keep = await keepSettingsOf(none);
   const versionsKept = await versionsKeptOf(none);
   const versions = deps.db.query("SELECT count(*) AS n, COALESCE(sum(COALESCE(length(before), 0) + COALESCE(length(after), 0) + COALESCE(length(text), 0)), 0) AS bytes, min(at) AS oldest FROM note_version WHERE user = ?").get(user);
   const suggestions = deps.db.query("SELECT count(*) AS n, COALESCE(sum(length(text) + length(reason)), 0) AS bytes, min(at) AS oldest FROM suggestion WHERE user = ?").get(user);
-  const database = deps.db.filename === "" || deps.db.filename === ":memory:" ? 0 : await stat13(deps.db.filename).then((s) => s.size, () => 0) + await stat13(`${deps.db.filename}-wal`).then((s) => s.size, () => 0);
+  const database = deps.db.filename === "" || deps.db.filename === ":memory:" ? 0 : await stat14(deps.db.filename).then((s) => s.size, () => 0) + await stat14(`${deps.db.filename}-wal`).then((s) => s.size, () => 0);
   const backups = await listBackups(deps.backups);
   const ofBackups = (kind) => {
     const t = empty2();
@@ -168842,10 +169297,10 @@ var init_kinds2 = __esm(() => {
 });
 
 // src/tree/storage.ts
-import { stat as stat14 } from "fs/promises";
-import { join as join44 } from "path";
+import { stat as stat15 } from "fs/promises";
+import { join as join45 } from "path";
 async function sizeOf5(path) {
-  return await stat14(path).then((s) => s.size, () => 0);
+  return await stat15(path).then((s) => s.size, () => 0);
 }
 async function* sized(loc, at) {
   if (at.is !== "folder" || at.disk === null)
@@ -168928,7 +169383,7 @@ async function treeStorage(deps, user, page) {
     if (k === undefined || deps.now() - k.checked > page.staleMs)
       deps.measurer.request(user, row.chat);
     const areas = k?.areas ?? { notes: 0, workspace: 0, turns: 0, sessions: 0, files: 0 };
-    return { chat: row.chat, folder: join44(row.character, row.folder), bytes: areas.notes + areas.workspace + areas.turns + areas.sessions + areas.files, areas, deleted: row.deleted, rows: shares.chats.get(row.chat) ?? 0, measured: k?.checked ?? null };
+    return { chat: row.chat, folder: join45(row.character, row.folder), bytes: areas.notes + areas.workspace + areas.turns + areas.sessions + areas.files, areas, deleted: row.deleted, rows: shares.chats.get(row.chat) ?? 0, measured: k?.checked ?? null };
   });
   const globalNotes = await levelBytes(none, `@global/${NOTES_FOLDER}/`);
   return { chats, next, global: await levelBytes(none, "@global/") - globalNotes, globalNotes, shipped: await levelBytes(none, "@shipped/"), database, rest: shares.rest };
@@ -171551,9 +172006,9 @@ var init_view11 = __esm(() => {
 
 // src/play/service.ts
 import { readFile as readFile16 } from "fs/promises";
-import { join as join45 } from "path";
+import { join as join46 } from "path";
 async function playAnswers(guidance) {
-  return readPart(await readFile16(join45(guidance, ".prompts", `${PLAY_ANSWERS}.md`), "utf8"), `.prompts/${PLAY_ANSWERS}.md`);
+  return readPart(await readFile16(join46(guidance, ".prompts", `${PLAY_ANSWERS}.md`), "utf8"), `.prompts/${PLAY_ANSWERS}.md`);
 }
 function answerWords2(part, line, fields = {}, codes = {}) {
   const said = Object.fromEntries(Object.entries(codes).map(([name, list]) => [name, [...new Set(list.map((code) => own2(part.keys, code) ?? code))]]));
@@ -172134,9 +172589,9 @@ var init_service2 = __esm(() => {
 
 // src/turn/card-words.ts
 import { readFile as readFile17 } from "fs/promises";
-import { join as join46 } from "path";
+import { join as join47 } from "path";
 async function engineAnswers(guidance) {
-  return Lines.parse(await readFile17(join46(guidance, ".prompts", `${ANSWERS_PART}.md`), "utf8"), `.prompts/${ANSWERS_PART}.md`);
+  return Lines.parse(await readFile17(join47(guidance, ".prompts", `${ANSWERS_PART}.md`), "utf8"), `.prompts/${ANSWERS_PART}.md`);
 }
 function changeSaid(part, registry, world, state, change) {
   const way = wayOf(change);
@@ -173028,6 +173483,127 @@ var init_scan = __esm(() => {
   };
 });
 
+// src/adapter/lumiverse/books.ts
+async function attachedBooks(reads, chatId, at = {}) {
+  const chat = await reads.chat(chatId);
+  if (chat === null)
+    return [];
+  const out = [];
+  const push = (id) => {
+    if (typeof id === "string" && id !== "" && !out.includes(id))
+      out.push(id);
+  };
+  const speaker = at.speaker !== undefined && at.speaker !== null && at.speaker !== "" ? at.speaker : chat.character;
+  for (const character of await bookCharacters(reads, chat, speaker)) {
+    for (const id of characterBooks((await reads.character(character))?.extensions))
+      push(id);
+  }
+  if (chat.metadata.temporary !== true)
+    push((await personaOf(reads, at.persona ?? null))?.book);
+  const own = chat.metadata.chat_world_book_ids;
+  if (Array.isArray(own))
+    for (const id of own)
+      push(id);
+  const global = (await reads.setting("globalWorldBooks"))?.value;
+  if (Array.isArray(global))
+    for (const id of global)
+      push(id);
+  return out;
+}
+function groupChat(chat) {
+  return chat.metadata.group === true || chat.metadata.group === 1;
+}
+async function bookCharacters(reads, chat, active) {
+  const meta = chat.metadata;
+  const fallback = active === null ? [] : [active];
+  if (!groupChat(chat))
+    return fallback;
+  const card = meta.group_card_mode;
+  const lore = meta.group_lorebook_mode;
+  const mode = lore === "active_character" || lore === "all_unmuted" || lore === "all" ? lore : card === "merge" ? "all" : card === "merge_ignore_muted" ? "all_unmuted" : "active_character";
+  if (mode === "active_character")
+    return fallback;
+  const muted = new Set(mode === "all_unmuted" && Array.isArray(meta.muted_character_ids) ? meta.muted_character_ids : []);
+  const ids = Array.isArray(meta.character_ids) ? meta.character_ids : [];
+  const members = [...new Set(ids.filter((id) => typeof id === "string" && id !== "" && !muted.has(id)))];
+  const present = [];
+  for (const id of members)
+    if (await reads.character(id) !== null)
+      present.push(id);
+  return present.length > 0 ? present : fallback;
+}
+function characterBooks(extensions) {
+  if (!isRecord(extensions))
+    return [];
+  if (Array.isArray(extensions.world_book_ids))
+    return extensions.world_book_ids.filter((id) => typeof id === "string" && id !== "");
+  return typeof extensions.world_book_id === "string" && extensions.world_book_id !== "" ? [extensions.world_book_id] : [];
+}
+async function personaOf(reads, asked) {
+  if (asked !== null) {
+    const persona = await reads.persona(asked);
+    if (persona !== null)
+      return persona;
+  }
+  const active = (await reads.setting("activePersonaId"))?.value;
+  if (typeof active === "string" && active !== "") {
+    const persona = await reads.persona(active);
+    if (persona !== null)
+      return persona;
+  }
+  return await reads.defaultPersona();
+}
+async function listBooks(reads, chatId) {
+  const [books, characters, chat] = await Promise.all([reads.books(), reads.characters(), chatId === null ? null : reads.chat(chatId)]);
+  const own = chat?.metadata.chat_world_book_ids;
+  const attached = new Set(Array.isArray(own) ? own.filter((id) => typeof id === "string") : []);
+  const brought = new Set(characters.flatMap((c) => characterBooks(c.extensions)));
+  return books.filter((b) => b.metadata[ENGINE_BOOK_MARK] !== true).map((b) => ({
+    id: b.id,
+    name: b.name,
+    attached: attached.has(b.id),
+    character: brought.has(b.id) || typeof b.metadata.source_character_id === "string" && b.metadata.source_character_id !== "",
+    added: b.createdAt > 0 ? b.createdAt : null
+  })).sort((a, b) => Number(b.attached) - Number(a.attached) || a.name.localeCompare(b.name));
+}
+function loreBooks(reads, user, feed) {
+  return {
+    attached: async (asker, chat, at) => asker === user ? await attachedBooks(reads, chat, at) : [],
+    book: async (asker, id) => asker === user ? await reads.book(id) : null,
+    entries: async (asker, book) => asker === user ? await reads.entries(book) : [],
+    entry: async (asker, id, book) => asker === user ? await reads.entry(id, book) : null,
+    list: async (asker, chat) => asker === user ? await listBooks(reads, chat) : [],
+    ...feed === undefined ? {} : { found: async (asker, books, words, limit) => asker === user ? await feed.foundEntries(books, words, limit) : [] }
+  };
+}
+var ENGINE_BOOK_MARK = "lumi_rp_engine";
+var init_books2 = __esm(() => {
+  init_json();
+});
+
+// src/turn/situations.ts
+async function readSituations(deps, scope) {
+  const [chat, facts] = await Promise.all([deps.reads.chat(scope.chat), deps.facts(scope, Object.values(SITUATION_FACTS))]);
+  const record = StoryRecord.read(deps.store, scope.user, storyAt(deps.store.user(scope.user), scope.chat, scope.turn));
+  return { chat, record, facts };
+}
+function situationsOf(read, asks) {
+  return [
+    ...read.chat !== null && groupChat(read.chat) ? ["group"] : [],
+    ...asks.pressed ? ["request"] : [],
+    ...asks.prefill !== undefined ? ["prefill"] : [],
+    ...read.record.of("premise").length === 0 ? ["no-premise"] : [],
+    ...(read.facts[SITUATION_FACTS.baseOlder]?.count ?? 0) > 0 ? ["base-older"] : [],
+    ...(read.facts[SITUATION_FACTS.growth]?.count ?? 0) > 0 ? ["growth"] : []
+  ];
+}
+var SITUATION_FACTS;
+var init_situations = __esm(() => {
+  init_books2();
+  init_record4();
+  SITUATION_FACTS = { baseOlder: "cast.base.older", growth: "cast.growth.proposed" };
+});
+
 // src/turn/thinking-out.ts
 class ThinkingOut {
   #to;
@@ -173620,21 +174196,25 @@ ${begun.id}`, stopped.length);
         const writes = tag.target.message !== null && (tag.kind === "new" || tag.kind === "swipe" || tag.kind === "regenerate");
         const kind = resuming !== null ? begun.kind : tag.kind;
         const at = { kind, speaker: tag.speaker.name, message: target, writing: writes ? tag.target.message : null, keep: tagged.cut.keep?.id ?? null, limits, notGiven: left, cut: tagged.cut, held: { texts: tagged.lore.map((l) => l.text), parent: begun.parent } };
-        const [{ blocks: briefing, loreMap, activated, scene, storyTime, notGiven }, { items: since, told }] = await Promise.all([this.#briefing(reads, guidance, scope, at, steps, settings), this.#since(reads, user, named ?? begun, found)]);
+        const [{ blocks: briefing, loreMap, activated, scene, storyTime, notGiven }, { items: since, told }, situated] = await Promise.all([this.#briefing(reads, guidance, scope, at, steps, settings), this.#since(reads, user, named ?? begun, found), this.#situated(reads, scope)]);
         run.notGiven = notGiven;
         const asking = tag.kind === "continue" || resuming !== null ? [] : this.#d.requests.forTurn(user, chat, replaced === null ? null : earlierAttempts);
         const said = (line) => line === undefined || line.trim() === "" ? [] : [line];
+        let pressed = false;
         const asked = asking.flatMap((r) => {
           if (r.kind !== "panel") {
             const { choice, words: typed } = r.asked;
-            return said(lines(notices)?.line(r.kind === "depth" ? "depth_asked" : "swipe_asked", { [r.kind === "depth" ? "depth" : "mode"]: choice, ...typed !== null && typed.trim() !== "" ? { words: typed } : {} }));
+            return said(lines(notices)?.line(r.kind === "depth" ? "depth_asked" : "swipe_asked", { ...r.kind === "depth" ? { depth: choice, workflow: choice } : { mode: choice }, ...typed !== null && typed.trim() !== "" ? { words: typed } : {} }));
           }
           const tap = r.asked;
           const values = Object.entries(tap.values).map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
           const pass = timelapseOperation(tap.action, tap.values);
           const how = pass !== null ? { pass: JSON.stringify(pass) } : { ...tap.action !== null ? { action: tap.action } : {}, ...values.length > 0 ? { values: values.join(", ") } : {} };
-          return said(lines(notices)?.line("panel_request", { what: tap.what, from: tap.from, ...tap.on !== null ? { on: tap.on } : {}, ...how, ...r.played ? { sent: true } : {} }));
+          const line = said(lines(notices)?.line("panel_request", { what: tap.what, from: tap.from, ...tap.on !== null ? { on: tap.on } : {}, ...how, ...r.played ? { sent: true } : {} }));
+          pressed ||= line.length > 0;
+          return line;
         });
+        const situations = situationsOf(situated, { pressed, prefill });
         const typed = tagged.feedback;
         if (typed?.found === "separated")
           asked.push(...said(lines(notices)?.line("feedback_typed", { text: typed.text, position: typed.position })));
@@ -173657,6 +174237,7 @@ ${begun.id}`, stopped.length);
           carry: settings.carry,
           since,
           ...asked.length > 0 ? { asked } : {},
+          ...situations.length > 0 ? { situations } : {},
           ...settings.choiceStands && scene !== null && standingLetGo(scene).length > 0 ? { letGo: standingLetGo(scene) } : {},
           ...prefill !== undefined ? { prefill } : {},
           ...sampling !== undefined ? { presetSampling: sampling } : {},
@@ -174016,7 +174597,8 @@ ${turn}`) ?? 0;
         const found = { steps, notices: lines(notices), guidance, last, again: true, replaced: null, hiddenReadable: settings.hiddenReadable, editedBudget: settings.editedBudget, deleted: { budget: settings.deletedBudget, words: settings.deletedWords }, notAppliedBudget: settings.notAppliedBudget, jobBudget: settings.jobBudget, jobReport: settings.jobReport, tokens: tokenCount2(settings.charsPerToken), tell: settings.taps.tell };
         const limits = () => this.#leadLimits(scope, settings.lead);
         const at = { kind: run.kind, speaker: null, message: null, writing: null, keep: this.#d.prompts.keptFrom(user, turn.id), limits, notGiven: [], cut: { notices: [], clipped: null }, held: null };
-        const [{ blocks: briefing, notGiven }, { items, told }] = await Promise.all([this.#briefing(reads, guidance, scope, at, steps, settings), this.#since(reads, user, turn, found)]);
+        const [{ blocks: briefing, notGiven }, { items, told }, situated] = await Promise.all([this.#briefing(reads, guidance, scope, at, steps, settings), this.#since(reads, user, turn, found), this.#situated(reads, scope)]);
+        const situations = situationsOf(situated, { pressed: false });
         run.notGiven = notGiven;
         const asked = lines(notices)?.line("settle_asked");
         request = {
@@ -174028,7 +174610,8 @@ ${turn}`) ?? 0;
           prompt: [],
           briefing,
           carry: settings.carry,
-          since: asked === undefined || asked.trim() === "" ? items : [...items, { kind: "request", text: asked }]
+          since: asked === undefined || asked.trim() === "" ? items : [...items, { kind: "request", text: asked }],
+          ...situations.length > 0 ? { situations } : {}
         };
         if (told.length > 0)
           await this.#d.writes.run((db) => this.#d.since.told(db, user, turn.id, told), "keeping what a turn was told");
@@ -174477,6 +175060,9 @@ ${parent}`);
     const { state } = await this.#d.store.offThread(() => store.stateAt(turn));
     const world = clockRecorded(state) ? this.#d.store.env.worlds(state.world.revision) : undefined;
     return world === undefined ? null : { clock: state.world.clock, text: formatClock(calendarOf(world), state.world.clock) };
+  }
+  #situated(reads, scope) {
+    return readSituations({ store: this.#d.store, reads, facts: (at, names) => this.#d.facts.read(at, names) }, scope);
   }
   async#since(reads, user, turn, found) {
     const { steps, notices, guidance, last, again, replaced, hiddenReadable, editedBudget, deleted, notAppliedBudget } = found;
@@ -175232,6 +175818,7 @@ var init_turns = __esm(() => {
   init_record7();
   init_request();
   init_scan();
+  init_situations();
   init_settings13();
   init_since();
   init_stage2();
@@ -176623,7 +177210,11 @@ function parseSkill(file, name, replaces) {
     problems.push(problemAt(at, fieldLine(split.lines, "description") ?? 2, "It needs a description: the one line the skills' index shows, which is how an agent knows when to load it. Until it has one it is not in the index."));
     return { problems };
   }
-  return { skill: { name, description: h.description.trim(), body: split.body, source: { path: file.path, level: file.level, hash: file.hash }, replaces }, problems };
+  const brief = typeof h.brief === "string" && h.brief.trim() !== "" ? h.brief.trim() : undefined;
+  if (h.brief !== undefined && h.brief !== null && brief === undefined) {
+    problems.push(problemAt(at, fieldLine(split.lines, "brief") ?? 2, "`brief:` is a few lines of text: what the skill holds and when to load it whole. As written it is left out, and an agent it stands before in brief is given its description."));
+  }
+  return { skill: { name, description: h.description.trim(), ...brief !== undefined ? { brief } : {}, body: split.body, source: { path: file.path, level: file.level, hash: file.hash }, replaces }, problems };
 }
 var SKILLS_PART = "skills";
 var init_skills = __esm(() => {
@@ -177651,12 +178242,17 @@ class Tree {
       if (found.stopped !== undefined)
         this.problems.push({ path, level: layer.level, message: `The host stopped listing this folder ${stoppedWhy(found.stopped)}, so the files past where it stopped are not loaded.` });
       const prefix = path === "" || path.endsWith("/") ? path : `${path}/`;
-      return found.hits.flatMap((hit) => {
+      const refs = found.hits.flatMap((hit) => {
         if (hit.type !== "file" || !hit.path.startsWith(prefix))
           return [];
         const name = nameOf12(listing, hit.path.slice(prefix.length));
         return name === undefined ? [] : [{ ref: { name, path: hit.path, level: layer.level }, yours: hit.kind === "yours" }];
       });
+      if (listing !== "manifests" || MANIFEST_LEVELS.includes(layer.level))
+        return refs;
+      for (const { ref } of refs)
+        this.problems.push({ path: ref.path, level: ref.level, message: "A tool that runs a command or calls out (a `.json` manifest, or `mcp.json`) is read at the shipped and global levels only, so this file is not read. A tool's description (`.md`) is read here." });
+      return [];
     }));
     const listed = { yours: new Map, others: new Map };
     for (const refs of perLevel) {
@@ -177802,13 +178398,107 @@ class Tree {
     return config;
   }
 }
-var KINDS6, LEVEL_ORDER, WORDED, RESERVED = "examples";
+var KINDS6, MANIFEST_LEVELS, LEVEL_ORDER, WORDED, RESERVED = "examples";
 var init_tree2 = __esm(() => {
   init_api();
   init_header();
-  KINDS6 = ["agents", "skills", "rules", "hooks", "prompts", "tools"];
+  KINDS6 = ["agents", "skills", "rules", "hooks", "prompts", "tools", "workflows"];
+  MANIFEST_LEVELS = ["shipped", "global"];
   LEVEL_ORDER = ["shipped", "global", "character", "chat"];
   WORDED = ["prompts", "tools", "rules"];
+});
+
+// node_modules/rp-harness/src/files/workflows.ts
+function oneLine(value) {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+function parseWorkflow(file, name, replaces) {
+  const at = { path: file.path, level: file.level };
+  const split = splitHeader(file.text, at);
+  const problems = [...split.problems];
+  const h = split.has ? split.header : {};
+  if (h === undefined)
+    return { problems };
+  const line = (key) => fieldLine(split.lines, key);
+  let when;
+  if (h.when !== undefined && h.when !== null) {
+    when = oneLine(h.when);
+    if (when === undefined)
+      problems.push(problemAt(at, line("when"), "`when:` is one line that says when the workflow fits, which its index shows; as written it is left out, and the workflow is not listed."));
+  }
+  let situations;
+  const named = nameList(h.situations);
+  if (named === undefined)
+    problems.push(problemAt(at, line("situations"), "`situations:` is a list of the situations that hand the workflow to the briefing whole, `[edit, saved-differs]`; as written it is left out, and it is handed for none."));
+  else if (named.length > 0)
+    situations = [...new Set(named)];
+  const phases = [];
+  if (h.phases !== undefined && h.phases !== null) {
+    if (!isMapping2(h.phases))
+      problems.push(problemAt(at, line("phases"), "`phases:` maps each phase, by its name, to its one line, `get: <one line>`, or to its line and the skills it gives whole, `moment: { line: <one line>, skills: [sandbox] }`; as written it is left out."));
+    else {
+      const written = new WrittenItems(split.lines, "phases");
+      for (const [phase, value] of Object.entries(h.phases)) {
+        const phaseLine = written.find(phase, true) ?? written.field;
+        if (!NAME.test(phase)) {
+          problems.push(problemAt(at, phaseLine, `The phase ${JSON.stringify(phase)} needs a name of lower-case words joined by "-" (\`settle\`, \`write-up\`); it is left out.`));
+          continue;
+        }
+        const plain = oneLine(value);
+        if (plain !== undefined) {
+          phases.push({ name: phase, line: plain });
+          continue;
+        }
+        const mapped = isMapping2(value) ? oneLine(value.line) : undefined;
+        if (!isMapping2(value) || mapped === undefined) {
+          problems.push(problemAt(at, phaseLine, `The phase ${phase} needs its one line, \`${phase}: <one line>\`, or \`${phase}: { line: <one line>, skills: [a, b] }\`; it is left out.`));
+          continue;
+        }
+        for (const key of Object.keys(value)) {
+          if (!PHASE_KEYS.includes(key))
+            problems.push(problemAt(at, phaseLine, `The phase ${phase} holds \`${key}\`, which is not read: a phase holds ${PHASE_KEYS.join(" and ")}.`));
+        }
+        const skills = nameList(value.skills);
+        if (skills === undefined)
+          problems.push(problemAt(at, phaseLine, `The phase ${phase}'s \`skills:\` is a list of skills by name, \`[a, b]\`; as written it is left out, and the phase gives none.`));
+        phases.push({ name: phase, line: mapped, ...skills !== undefined && skills.length > 0 ? { skills: [...new Set(skills)] } : {} });
+      }
+    }
+  }
+  return {
+    workflow: {
+      name,
+      ...when !== undefined ? { when } : {},
+      ...situations !== undefined ? { situations } : {},
+      phases,
+      header: h,
+      body: split.body,
+      source: { path: file.path, level: file.level, hash: file.hash },
+      replaces
+    },
+    problems
+  };
+}
+function workflowText(workflow) {
+  return workflow.body.replace(/^\n+/, "").trimEnd();
+}
+function workflowView(workflow) {
+  return {
+    name: workflow.name,
+    path: workflow.source.path,
+    level: workflow.source.level,
+    replaces: workflow.replaces.map((r) => ({ level: r.level, path: r.path })),
+    ...workflow.when !== undefined ? { when: workflow.when } : {},
+    ...workflow.situations !== undefined ? { situations: [...workflow.situations] } : {},
+    phases: workflow.phases.map((p) => ({ name: p.name, line: p.line, ...p.skills !== undefined ? { skills: [...p.skills] } : {} })),
+    header: workflow.header
+  };
+}
+var PHASE_KEYS;
+var init_workflows = __esm(() => {
+  init_api();
+  init_header();
+  PHASE_KEYS = ["line", "skills"];
 });
 
 // node_modules/rp-harness/src/files/guidance.ts
@@ -177893,6 +178583,18 @@ class TreeGuidance {
       return { item: skill, problems };
     });
   }
+  #workflow(name) {
+    return this.#found("workflows", name, (file, replaces) => {
+      const { workflow, problems } = parseWorkflow(file, name, replaces);
+      return { item: workflow, problems };
+    });
+  }
+  #workflowsInForce() {
+    return this.#once("workflows", async () => {
+      const names = [...(await this.#tree.found("workflows")).keys()].sort();
+      return (await Promise.all(names.map((n) => this.#workflow(n)))).flatMap((found) => found === undefined || found.off || found.item === undefined ? [] : [found.item]);
+    });
+  }
   #part(kind, name) {
     const rendered = this.#options.rendered;
     return this.#found(kind, name, (file, replaces) => {
@@ -177962,7 +178664,7 @@ class TreeGuidance {
     }
     const kind = key.slice(0, slash);
     const name = key.slice(slash + 1);
-    const found = kind === "agents" ? await this.#definition(name) : kind === "skills" ? await this.#skill(name) : kind === "prompts" || kind === "tools" ? await this.#part(kind, name) : undefined;
+    const found = kind === "agents" ? await this.#definition(name) : kind === "skills" ? await this.#skill(name) : kind === "workflows" ? await this.#workflow(name) : kind === "prompts" || kind === "tools" ? await this.#part(kind, name) : undefined;
     return found === undefined ? undefined : found.item !== undefined && !found.off;
   }
   #ruleStates() {
@@ -178022,7 +178724,7 @@ class TreeGuidance {
     });
   }
   async problems() {
-    const [lists, config] = await Promise.all([Promise.all(["instructions", "agents", "skills", "prompts", "tools", "examples", "manifests"].map(async (l) => [l, [...(await this.#tree.found(l)).keys()]])), this.#tree.config()]);
+    const [lists, config] = await Promise.all([Promise.all(["instructions", "agents", "skills", "prompts", "tools", "examples", "manifests", "workflows"].map(async (l) => [l, [...(await this.#tree.found(l)).keys()]])), this.#tree.config()]);
     const loads = [this.#ruleStates(), this.#mappedToNobody(), this.#pinned(), this.hooks()];
     for (const [listing, names] of lists) {
       for (const name of names) {
@@ -178034,6 +178736,8 @@ class TreeGuidance {
           loads.push(this.#skill(name));
         else if (listing === "examples")
           loads.push(this.#rule("examples", name));
+        else if (listing === "workflows")
+          loads.push(this.#workflow(name));
         else if (listing === "manifests")
           loads.push(name === MCP2 ? this.#mcp() : this.#manifest(name));
         else
@@ -178119,7 +178823,10 @@ class TreeGuidance {
         given: [...d.given],
         ...d.purposes !== undefined ? { purposes: Object.fromEntries(Object.entries(d.purposes).map(([purpose, names]) => [purpose, [...names]])) } : {},
         ...d.starts !== undefined ? { starts: [...d.starts] } : {},
-        ...d.writer !== undefined ? { writer: d.writer } : {}
+        ...d.writer !== undefined ? { writer: d.writer } : {},
+        ...d.tier !== undefined ? { tier: d.tier } : {},
+        ...d.lane !== undefined ? { lane: d.lane } : {},
+        outOfReach: [...d.outOfReach]
       });
     }
     return out;
@@ -178321,6 +179028,12 @@ ${entry}`, async () => {
         }
         for (const [name, situations] of added)
           entries.push(...(await this.#instructionEntries(name, "briefing")).map((e) => ({ ...e, situations })));
+        for (const workflow of await this.#workflowsInForce()) {
+          const these = wanted === undefined ? workflow.situations : workflow.situations?.filter((s) => wanted.includes(s));
+          if (these === undefined || these.length === 0)
+            continue;
+          entries.push({ part: itemKey("workflows", workflow.name), kind: "workflow", where: "briefing", path: workflow.source.path, level: workflow.source.level, hash: workflow.source.hash, replaces: workflow.replaces, text: workflowText(workflow), situations: these });
+        }
         entries.push(...await this.#ruleEntries(agent, "briefing", wanted));
       }
     }
@@ -178332,11 +179045,18 @@ ${entry}`, async () => {
     const names = [...(await this.#tree.found("skills")).keys()].sort();
     return (await Promise.all(names.map((n) => this.#skill(n)))).flatMap((found) => {
       const skill = found?.item;
-      return found === undefined || skill === undefined || found.off ? [] : [{ name: skill.name, description: skill.description, source: skill.source, replaces: skill.replaces }];
+      return found === undefined || skill === undefined || found.off ? [] : [{ name: skill.name, description: skill.description, ...skill.brief !== undefined ? { brief: skill.brief } : {}, source: skill.source, replaces: skill.replaces }];
     });
   }
   async skill(name) {
     const found = await this.#skill(name);
+    return found === undefined || found.off ? undefined : found.item;
+  }
+  async workflows() {
+    return (await this.#workflowsInForce()).map(({ body: _, ...entry }) => entry);
+  }
+  async workflow(name) {
+    const found = await this.#workflow(name);
     return found === undefined || found.off ? undefined : found.item;
   }
   part(name) {
@@ -178486,6 +179206,7 @@ var init_guidance2 = __esm(() => {
   init_skills();
   init_stack();
   init_tree2();
+  init_workflows();
   BEFORE_DEFINITION = ["ALL-AGENTS", RULES3, "AGENTS", "WORLD", "SIMULATION", "WRITING"];
   AFTER_DEFINITION = ["TURN", "PRESET"];
 });
@@ -273735,84 +274456,6 @@ var init_compact = __esm(() => {
   init_carry3();
 });
 
-// node_modules/rp-harness/src/tools/base/other.ts
-async function skillsIndex(guidance, canLoad, standing) {
-  const skills = await guidance.skills();
-  const listed = canLoad ? skills.filter((skill) => standing(skill.name) === "listed") : [];
-  const loaded = await skillsWhole(guidance, skills.flatMap((skill) => standing(skill.name) === "always" ? [skill.name] : []));
-  if (listed.length === 0 && loaded.length === 0)
-    return "";
-  return skillsLaidOut(guidance, { ...listed.length > 0 ? { listed: true, skills: listed.map(({ name, description }) => ({ name, description })) } : {}, ...loaded.length > 0 ? { loaded } : {} });
-}
-function skillLoad(deps) {
-  const own = deps.texts.get(SKILL_LOAD);
-  return {
-    name: SKILL_LOAD,
-    family: "skills",
-    tier: "read",
-    description: own?.description ?? "",
-    parameters: argumentsOf({ name: { type: "string" } }, ["name"], own),
-    async run(args, ctx) {
-      const name = (text15(fieldsOf7(args), "name") ?? "").trim();
-      const [words, skill, definition] = await Promise.all([wordsOf12(deps.guidance), name === "" ? undefined : deps.guidance.skill(name), deps.guidance.definition(ctx.agent.definition)]);
-      if (skill === undefined)
-        return answer2(words("no_skill", { name }), true);
-      const mode = skillStanding(skill.name, definition?.skills, deps.skills(ctx.agent.definition)).mode;
-      if (mode === "off")
-        return answer2((await noticesOf2(deps.guidance))("skill_off", { name: skill.name }), true);
-      const before = mode === "always" && (await deps.guidance.part(SKILLS_PART))?.format === "template" || deps.skillsGiven?.(ctx.agent).includes(skill.name) === true;
-      if (before)
-        return answer2((await noticesOf2(deps.guidance))("skill_before", { name: skill.name }));
-      return answer2(skill.body);
-    }
-  };
-}
-function suggest(deps) {
-  const own = deps.texts.get("suggest");
-  return {
-    name: "suggest",
-    family: "suggestions",
-    tier: "read",
-    description: own?.description ?? "",
-    parameters: argumentsOf({ file: { type: "string" }, lore: { type: "string" }, new_lore: { type: "boolean" }, text: { type: "string" }, reason: { type: "string" }, book: { type: "string" }, title: { type: "string" }, keys: { type: "array", items: { type: "string" } }, was: { type: "string" } }, ["text", "reason"], own),
-    async run(args, ctx) {
-      const at = await inChat(deps.guidance, ctx, "suggest");
-      if ("answer" in at)
-        return at.answer;
-      const given = fieldsOf7(args);
-      const file = text15(given, "file")?.trim() || undefined;
-      const lore = text15(given, "lore")?.trim() || undefined;
-      const targets = [...file !== undefined ? [{ file }] : [], ...lore !== undefined ? [{ lore }] : [], ...given["new_lore"] === true ? [{ newLore: true }] : []];
-      const words = await wordsOf12(deps.guidance);
-      const [target] = targets;
-      if (target === undefined || targets.length > 1)
-        return answer2(words("suggest_target"), true);
-      if (lore !== undefined && (await deps.env.lore.read(at.scope, [lore], ctx.agent)).length === 0)
-        return answer2(words("no_entry", { id: lore }), true);
-      let handed = target;
-      if (file !== undefined) {
-        const read = await deps.env.files.read(ctx.scope, file, { start: 1, end: 1 });
-        if (read.status === "refused")
-          return answer2((await noticesOf2(deps.guidance))(`refused_${read.reason}`, { path: read.path, writable: read.writable }), true);
-        handed = { file: read.path };
-      }
-      const book = text15(given, "book")?.trim() || undefined;
-      const title = text15(given, "title")?.trim() || undefined;
-      const keys = textsOf2(given["keys"]).map((key) => key.trim()).filter((key) => key !== "");
-      const draft = "newLore" in handed ? { ...book !== undefined ? { book } : {}, ...title !== undefined ? { title } : {}, ...keys.length > 0 ? { keys } : {} } : {};
-      const was = "lore" in handed ? text15(given, "was") : undefined;
-      const filed = await deps.env.events.suggestion(at.scope, ctx.agent, { target: handed, text: text15(given, "text") ?? "", reason: text15(given, "reason") ?? "", ...Object.keys(draft).length > 0 ? { draft } : {}, ...was !== undefined && was !== "" ? { was } : {} });
-      return filed.kept ? answer2(words("suggested")) : answer2(words("suggest_full", { most: filed.openMost }), true);
-    }
-  };
-}
-var SKILL_LOAD = "skill_load";
-var init_other = __esm(() => {
-  init_definitions();
-  init_skills();
-  init_deps();
-});
-
 // node_modules/rp-harness/src/tools/search/reach.ts
 class Reach {
   #byName;
@@ -273866,14 +274509,14 @@ function cut3(text) {
 }
 function worth2(term, name, family, description) {
   if (name.some((part) => part.startsWith(term)))
-    return NAME3;
+    return NAME4;
   if (family.some((part) => part.startsWith(term)))
     return FAMILY20;
   if (description.some((word) => word.startsWith(term)))
     return DESCRIPTION;
   return 0;
 }
-var NAME3 = 3, FAMILY20 = 2, DESCRIPTION = 1, plainRank = (tools, words) => {
+var NAME4 = 3, FAMILY20 = 2, DESCRIPTION = 1, plainRank = (tools, words) => {
   const terms = [...new Set(cut3(words))];
   const whole = new Set(words.toLowerCase().split(/[\s,;]+/));
   const scored = tools.map((tool) => {
@@ -273946,6 +274589,42 @@ async function wordsOf13(guidance) {
   const lines = part?.format === "lines" ? part : undefined;
   return (name, fields) => lines?.line(name, fields);
 }
+function guideText(part) {
+  const text = part?.format === "template" ? part.render().text.trim() : "";
+  return text === "" ? undefined : text;
+}
+async function guideOf(name, reach, view, guidance, words) {
+  const holds = async (tool) => tool.name === TOOL_SEARCH || tool.name === TOOL_USE ? reach.fixed.includes(tool.name) : (await view.standing(tool)).at !== "unreached";
+  const tool = reach.tools.find((one) => one.name === name);
+  if (tool !== undefined) {
+    if (!await holds(tool))
+      return;
+    const file = guideText(await guidance.tool(`${name}${GUIDE}`));
+    if (file !== undefined)
+      return { said: words("guide_whole", { name, guide: file }), of: "guide" };
+    return { said: words("guide_whole", { name, guide: declarationOf2(tool, words) }), of: "declaration" };
+  }
+  const members = reach.tools.filter((one) => one.family === name);
+  if (!(await Promise.all(members.map(holds))).some(Boolean))
+    return;
+  const family = guideText(await guidance.tool(name));
+  return family === undefined ? undefined : { said: words("guide", { family: name, guide: family }), of: "family" };
+}
+function declarationOf2(tool, words) {
+  const schema = tool.parameters;
+  const object = typeof schema === "object" && schema !== null && !Array.isArray(schema) ? schema : {};
+  const properties = typeof object.properties === "object" && object.properties !== null && !Array.isArray(object.properties) ? object.properties : {};
+  const needed = new Set(Array.isArray(object.required) ? object.required : []);
+  const untyped = words("untyped") ?? "";
+  const argumentLines = Object.entries(properties).map(([argument, inner]) => {
+    const described = typeof inner === "object" && inner !== null && !Array.isArray(inner) && typeof inner.description === "string" ? inner.description : undefined;
+    return words("guide_argument", { name: argument, optional: !needed.has(argument), takes: takes4(inner, untyped), ...described !== undefined ? { words: described } : {} });
+  }).filter((line) => line !== undefined && line !== "");
+  return [tool.description.trim(), argumentLines.join(`
+`)].filter((part) => part !== "").join(`
+
+`);
+}
 function toolSearch(deps) {
   const own = deps.texts.get(TOOL_SEARCH);
   const guides = deps.guidesGiven ?? guidesInMemory();
@@ -273954,14 +274633,20 @@ function toolSearch(deps) {
     family: FAMILY21,
     tier: "read",
     description: own?.description ?? "",
-    parameters: argumentsOf({ words: { type: "string" }, limit: { type: "integer", minimum: 1 } }, ["words"], own),
+    parameters: argumentsOf({ words: { type: "string" }, limit: { type: "integer", minimum: 1 }, guide: { type: "string" } }, [], own),
     async run(args, ctx) {
       const given = fieldsOf7(args);
       const asked = (text15(given, "words") ?? "").trim();
+      const named = (text15(given, "guide") ?? "").trim();
       const [words, reach] = await Promise.all([wordsOf13(deps.guidance), deps.reach.of(ctx.agent)]);
-      if (asked === "")
+      if (asked === "" && named === "")
         return answer2(words("no_words"), true);
       const view = new Reach(reach, deps.switches, ctx.scope.user);
+      const guide = named === "" ? undefined : await guideOf(named, reach, view, deps.guidance, words) ?? { said: words("guide_none", { name: named }), of: undefined };
+      const guideDetails = guide === undefined ? {} : { guide: named, given: guide.of ?? null };
+      if (asked === "")
+        return { ...answer2(guide?.said, guide?.of === undefined), details: guideDetails };
+      const asideGuide = guide?.said === undefined || guide.said === "" ? [] : [guide.said];
       const standings = await Promise.all(reach.tools.map((tool) => view.standing(tool)));
       const waitingOn = new Map;
       const covered = [];
@@ -273996,16 +274681,20 @@ ${thing.name}`;
       ].filter((line) => line !== undefined && line !== "");
       const fixedFamilies = new Set(reach.tools.filter((tool) => reach.fixed.includes(tool.name)).map((tool) => tool.family));
       const guided = await guides.given(ctx.agent);
-      const families = [...new Set(shown.map((tool) => tool.family))].filter((family) => !fixedFamilies.has(family) && !reach.tools.some((tool) => tool.name === family));
-      const read = await Promise.all(families.filter((family) => !guided.has(family)).map(async (family) => ({ family, part: await deps.guidance.tool(family) })));
-      const fresh = read.flatMap(({ family, part }) => part?.format === "template" ? [{ family, text: part.render().text.trim() }] : []).filter(({ text }) => text !== "");
+      const families = [...new Set(shown.map((tool) => tool.family))].filter((family) => !fixedFamilies.has(family) && !reach.tools.some((tool) => tool.name === family) && !(guide?.of === "family" && family === named));
+      const read = await Promise.all(families.filter((family) => !guided.has(family)).map(async (family) => ({ family, text: guideText(await deps.guidance.tool(family)) })));
+      const fresh = read.flatMap(({ family, text }) => text === undefined ? [] : [{ family, text }]);
       if (fresh.length > 0)
         await guides.add(ctx.agent, fresh.map(({ family }) => family));
       const guideLines = [...fresh.map(({ family, text }) => words("guide", { family, guide: text })), ...families.filter((family) => guided.has(family)).map((family) => words("guide_given", { family }))].filter((line) => line !== undefined && line !== "");
-      const details = { found: shown.map((tool) => tool.name), waiting: [...waiting.values()].map((thing) => thing.name), guides: fresh.map(({ family }) => family) };
-      if (shown.length === 0 && waiting.size === 0)
-        return { ...answer2(words("none_found", { words: asked })), details };
-      const said = [...lines.length === 0 ? [] : [lines.join(`
+      const details = { found: shown.map((tool) => tool.name), waiting: [...waiting.values()].map((thing) => thing.name), guides: fresh.map(({ family }) => family), ...guideDetails };
+      if (shown.length === 0 && waiting.size === 0) {
+        const none = [...asideGuide, ...[words("none_found", { words: asked })].filter((line) => line !== undefined && line !== "")];
+        return { ...answer2(none.length === 0 ? undefined : none.join(`
+
+`)), details };
+      }
+      const said = [...asideGuide, ...lines.length === 0 ? [] : [lines.join(`
 `)], ...guideLines];
       return { ...answer2(said.length === 0 ? undefined : said.join(`
 
@@ -274039,7 +274728,7 @@ function toolUse(deps) {
     }
   };
 }
-var SEARCH_PART = "tool-search", FAMILY21 = "tools";
+var SEARCH_PART = "tool-search", FAMILY21 = "tools", GUIDE = ".guide";
 var init_tools8 = __esm(() => {
   init_fit();
 });
@@ -274053,6 +274742,207 @@ var init_search4 = __esm(() => {
   init_tools8();
   init_tools8();
   SEARCH_TOOLS = [TOOL_SEARCH, TOOL_USE];
+});
+
+// node_modules/rp-harness/src/tools/base/other.ts
+async function skillsIndex(guidance, canLoad, standing) {
+  const skills = await guidance.skills();
+  const listed = canLoad ? skills.filter((skill) => standing(skill.name) === "listed") : [];
+  const briefed = skills.flatMap((skill) => standing(skill.name) === "brief" ? [{ name: skill.name, brief: skill.brief ?? skill.description, ...canLoad ? { load: true } : {} }] : []);
+  const loaded = await skillsWhole(guidance, skills.flatMap((skill) => standing(skill.name) === "always" ? [skill.name] : []));
+  if (listed.length === 0 && briefed.length === 0 && loaded.length === 0)
+    return "";
+  return skillsLaidOut(guidance, {
+    ...listed.length > 0 ? { listed: true, skills: listed.map(({ name, description }) => ({ name, description })) } : {},
+    ...briefed.length > 0 ? { briefed } : {},
+    ...loaded.length > 0 ? { loaded } : {}
+  });
+}
+function skillLoad(deps) {
+  const own = deps.texts.get(SKILL_LOAD);
+  return {
+    name: SKILL_LOAD,
+    family: "skills",
+    tier: "read",
+    description: own?.description ?? "",
+    parameters: argumentsOf({ name: { type: "string" } }, ["name"], own),
+    async run(args, ctx) {
+      const name = (text15(fieldsOf7(args), "name") ?? "").trim();
+      const [words, skill, definition] = await Promise.all([wordsOf12(deps.guidance), name === "" ? undefined : deps.guidance.skill(name), deps.guidance.definition(ctx.agent.definition)]);
+      if (skill === undefined)
+        return answer2(words("no_skill", { name }), true);
+      const mode = skillStanding(skill.name, definition?.skills, deps.skills(ctx.agent.definition)).mode;
+      if (mode === "off")
+        return answer2((await noticesOf2(deps.guidance))("skill_off", { name: skill.name }), true);
+      const before = mode === "always" && (await deps.guidance.part(SKILLS_PART))?.format === "template" || deps.skillsGiven?.(ctx.agent).includes(skill.name) === true;
+      if (before)
+        return answer2((await noticesOf2(deps.guidance))("skill_before", { name: skill.name }));
+      return answer2(skill.body);
+    }
+  };
+}
+function suggest(deps) {
+  const own = deps.texts.get("suggest");
+  return {
+    name: "suggest",
+    family: "suggestions",
+    tier: "read",
+    description: own?.description ?? "",
+    parameters: argumentsOf({ file: { type: "string" }, lore: { type: "string" }, new_lore: { type: "boolean" }, text: { type: "string" }, reason: { type: "string" }, book: { type: "string" }, title: { type: "string" }, keys: { type: "array", items: { type: "string" } }, was: { type: "string" } }, ["text", "reason"], own),
+    async run(args, ctx) {
+      const at = await inChat(deps.guidance, ctx, "suggest");
+      if ("answer" in at)
+        return at.answer;
+      const given = fieldsOf7(args);
+      const file = text15(given, "file")?.trim() || undefined;
+      const lore = text15(given, "lore")?.trim() || undefined;
+      const targets = [...file !== undefined ? [{ file }] : [], ...lore !== undefined ? [{ lore }] : [], ...given["new_lore"] === true ? [{ newLore: true }] : []];
+      const words = await wordsOf12(deps.guidance);
+      const [target] = targets;
+      if (target === undefined || targets.length > 1)
+        return answer2(words("suggest_target"), true);
+      if (lore !== undefined && (await deps.env.lore.read(at.scope, [lore], ctx.agent)).length === 0)
+        return answer2(words("no_entry", { id: lore }), true);
+      let handed = target;
+      if (file !== undefined) {
+        const read = await deps.env.files.read(ctx.scope, file, { start: 1, end: 1 });
+        if (read.status === "refused")
+          return answer2((await noticesOf2(deps.guidance))(`refused_${read.reason}`, { path: read.path, writable: read.writable }), true);
+        handed = { file: read.path };
+      }
+      const book = text15(given, "book")?.trim() || undefined;
+      const title = text15(given, "title")?.trim() || undefined;
+      const keys = textsOf2(given["keys"]).map((key) => key.trim()).filter((key) => key !== "");
+      const draft = "newLore" in handed ? { ...book !== undefined ? { book } : {}, ...title !== undefined ? { title } : {}, ...keys.length > 0 ? { keys } : {} } : {};
+      const was = "lore" in handed ? text15(given, "was") : undefined;
+      const filed = await deps.env.events.suggestion(at.scope, ctx.agent, { target: handed, text: text15(given, "text") ?? "", reason: text15(given, "reason") ?? "", ...Object.keys(draft).length > 0 ? { draft } : {}, ...was !== undefined && was !== "" ? { was } : {} });
+      return filed.kept ? answer2(words("suggested")) : answer2(words("suggest_full", { most: filed.openMost }), true);
+    }
+  };
+}
+var SKILL_LOAD = "skill_load";
+var init_other = __esm(() => {
+  init_definitions();
+  init_skills();
+  init_deps();
+});
+
+// node_modules/rp-harness/src/tools/base/workflow.ts
+class WorkflowRuns {
+  #by = new Map;
+  #of(agent) {
+    let kept = this.#by.get(agent.id);
+    if (kept === undefined) {
+      kept = { loaded: new Set, skills: new Set };
+      this.#by.set(agent.id, kept);
+    }
+    return kept;
+  }
+  chosen(agent) {
+    return this.#by.get(agent.id)?.chosen;
+  }
+  loaded(agent, name) {
+    return this.#by.get(agent.id)?.loaded.has(name) === true;
+  }
+  choose(agent, name) {
+    const kept = this.#of(agent);
+    kept.chosen = name;
+    kept.loaded.add(name);
+  }
+  skillsGiven(agent) {
+    return [...this.#by.get(agent.id)?.skills ?? []];
+  }
+  gave(agent, names) {
+    const kept = this.#of(agent);
+    for (const name of names)
+      kept.skills.add(name);
+  }
+}
+async function workflowsIndex(guidance) {
+  const listed = (await guidance.workflows()).filter((workflow) => workflow.when !== undefined);
+  if (listed.length === 0)
+    return "";
+  const part = await guidance.part(WORKFLOWS_PART);
+  if (part?.format !== "template")
+    return "";
+  const workflows = listed.map((workflow) => ({
+    name: workflow.name,
+    when: workflow.when,
+    ...workflow.phases.length > 0 ? { phases: workflow.phases.map((phase) => phase.name).join(", "), steps: workflow.phases.map((phase) => ({ name: phase.name, line: phase.line, ...phase.skills !== undefined ? { skills: phase.skills } : {} })) } : {}
+  }));
+  return part.render({ workflows }).text.replace(/^\n+/, "").trimEnd();
+}
+function workflowTool(deps, own) {
+  const file = deps.texts.get(WORKFLOW);
+  const { guidance } = deps;
+  return {
+    name: WORKFLOW,
+    family: WORKFLOW,
+    tier: "read",
+    description: file?.description ?? "",
+    parameters: argumentsOf({ name: { type: "string" }, phase: { type: "string" } }, [], file),
+    async run(args, ctx) {
+      const given = fieldsOf7(args);
+      const named = text15(given, "name")?.trim() || undefined;
+      const phase = text15(given, "phase")?.trim() || undefined;
+      const agent = ctx.agent;
+      const words = await linesOf9(guidance, WORKFLOW_PART);
+      const names = async () => (await guidance.workflows()).map((workflow) => workflow.name);
+      const chosen = own.runs.chosen(agent);
+      const target = named ?? chosen;
+      if (target === undefined)
+        return answer2(words(phase === undefined ? "nothing_named" : "none_chosen", { names: await names() }), true);
+      const workflow = await guidance.workflow(target);
+      if (workflow === undefined)
+        return answer2(words("not_found", { name: target, names: await names() }), true);
+      const phases = workflow.phases.map((p) => p.name);
+      const entered = phase === undefined ? undefined : workflow.phases.find((p) => p.name === phase);
+      if (phase !== undefined && entered === undefined)
+        return answer2(words("no_phase", { name: workflow.name, phase, phases }), true);
+      const out = [];
+      if (named !== undefined && (entered === undefined || named !== chosen)) {
+        const handed = own.handed?.(agent).includes(workflow.name) === true;
+        const before = handed || own.runs.loaded(agent, workflow.name);
+        own.runs.choose(agent, workflow.name);
+        own.traced?.(agent, { kind: "workflow", workflow: workflow.name, by: "chosen" });
+        if (before)
+          out.push(words("already", { name: workflow.name, ...handed ? { handed: true } : {}, ...phases.length > 0 ? { phases } : {} }));
+        else {
+          out.push(words("loaded", { name: workflow.name, ...phases.length > 0 ? { phases } : {} }));
+          out.push(workflow.body.replace(/^\n+/, "").trimEnd());
+          const listed = workflow.phases.flatMap((p) => words("phase_listed", { phase: p.name, line: p.line, ...p.skills !== undefined ? { skills: p.skills } : {} }) ?? []);
+          if (listed.length > 0)
+            out.push(listed.join(`
+`));
+        }
+      }
+      if (entered !== undefined) {
+        const skills = entered.skills ?? [];
+        const [definition, part] = skills.length > 0 ? await Promise.all([guidance.definition(agent.definition), guidance.part(SKILLS_PART)]) : [];
+        const choices = skills.length > 0 ? deps.skills(agent.definition) : undefined;
+        const rules = deps.skillsGiven?.(agent) ?? [];
+        const phased = own.runs.skillsGiven(agent);
+        const isBefore = (skill) => part?.format === "template" && skillStanding(skill, definition?.skills, choices).mode === "always" || rules.includes(skill) || phased.includes(skill);
+        const whole = await skillsWhole(guidance, skills.filter((skill) => !isBefore(skill)));
+        const gave = whole.map((skill) => skill.name);
+        const before = skills.filter(isBefore);
+        own.runs.gave(agent, gave);
+        own.traced?.(agent, { kind: "workflow", workflow: workflow.name, by: "chosen", phase: entered.name, ...gave.length > 0 ? { skills: gave } : {} });
+        out.push(words("phase", { name: workflow.name, phase: entered.name, line: entered.line, ...gave.length > 0 ? { skills: gave } : {}, ...before.length > 0 ? { before } : {} }));
+        if (whole.length > 0)
+          out.push(await skillsLaidOut(guidance, { loaded: whole }));
+      }
+      const said = joined5(out.flatMap((line) => line === undefined ? [] : [line]));
+      return answer2(said === "" ? undefined : said);
+    }
+  };
+}
+var WORKFLOW = "workflow", WORKFLOWS_PART = "workflows", WORKFLOW_PART = "workflow";
+var init_workflow = __esm(() => {
+  init_attachments();
+  init_definitions();
+  init_skills();
+  init_deps();
 });
 
 // node_modules/rp-harness/src/harness/opening.ts
@@ -274143,6 +275033,10 @@ async function openingOf(o) {
   const skillsPart = skills === "" ? undefined : await guidance.part(SKILLS_PART);
   if (skillsPart !== undefined)
     parts.push(filePart("skills", `prompts/${SKILLS_PART}`, skillsPart.source, skills));
+  const workflows = o.tools.some((tool) => tool.name === WORKFLOW) ? await workflowsIndex(guidance) : "";
+  const workflowsPart = workflows === "" ? undefined : await guidance.part(WORKFLOWS_PART);
+  if (workflowsPart !== undefined)
+    parts.push(filePart("workflows", `prompts/${WORKFLOWS_PART}`, workflowsPart.source, workflows));
   for (const ref of definition?.opening ?? []) {
     const at = { kind: "given", part: ref, path: definition?.source.path ?? "", level: definition?.source.level ?? "chat", where: "opening" };
     if (o.items === undefined) {
@@ -274161,14 +275055,21 @@ async function openingOf(o) {
     if (entry.where === "briefing")
       parts.push(partOf5(entry, entry.text));
   const text = joined5(parts.flatMap((part) => part.where === "opening" && part.kind !== "description" && part.left === undefined && part.text !== undefined ? [part.text] : []));
-  return { text, parts, stack, front, snapshot: snapshot(o.agent, front), skills, ...contract !== undefined ? { contract } : {} };
+  return { text, parts, stack, front, snapshot: snapshot(o.agent, front), skills, workflows, ...contract !== undefined ? { contract } : {} };
 }
 function changedText(made, now, notices) {
   const files = changesText(changes(made.snapshot, now.front), notices);
+  const workflows = workflowsChangedText(made.workflows, now.workflows, notices);
   if (now.skills === (made.skills ?? ""))
-    return files;
+    return joined5([files, workflows]);
   const line = notices?.format === "lines" ? notices.line("skills_changed", now.skills !== "" ? { listed: true } : {}) : undefined;
-  return joined5([files, line ?? "", now.skills]);
+  return joined5([files, line ?? "", now.skills, workflows]);
+}
+function workflowsChangedText(made, now, notices) {
+  if (now === (made ?? ""))
+    return "";
+  const line = notices?.format === "lines" ? notices.line("workflows_changed", now !== "" ? { listed: true } : {}) : undefined;
+  return joined5([line ?? "", now]);
 }
 function guidanceChange(made, now) {
   const files = changes(made.snapshot, now.front);
@@ -274223,6 +275124,7 @@ async function leadOpening(o) {
     text: block.text,
     snapshot: block.snapshot,
     ...block.skills !== "" ? { skills: block.skills } : {},
+    ...block.workflows !== "" ? { workflows: block.workflows } : {},
     tools: [...definition.tools],
     given: [...definition.given],
     ...opened.length > 0 ? { items: opened } : {},
@@ -274243,6 +275145,7 @@ var init_opening = __esm(() => {
   init_stack();
   init_skills();
   init_other();
+  init_workflow();
   init_registry();
   init_search4();
   init_means();
@@ -275524,7 +276427,7 @@ class Team {
     this.#d.delegated?.(parent, { call, id: made.ref.id, session: made.session });
     this.#working(1);
     const work = this.#begin(member, { messages: [] }, { parent: member.parent, given: made.given, sent: made.sent }, ctx.signal, free);
-    return this.#hold(this.#end(member, work, ctx.signal, made.reports, loaded).finally(back));
+    return this.#hold(this.#end(member, work, ctx.signal, made.reports, loaded, { agent: ctx.agent, callId: ctx.callId }).finally(back));
   }
   async goOn(call, was, by, parent, signal, work) {
     const loaded = await this.#load(by.definition);
@@ -275546,7 +276449,7 @@ class Team {
     this.#d.delegated?.(parent, { call, id: made.ref.id, session: made.session });
     this.#working(1);
     const begun = this.#begin(member, { messages }, { parent, given: made.given, sent: made.sent, resumed: true }, signal, free);
-    return this.#hold(this.#end(member, begun, signal, made.reports, loaded));
+    return this.#hold(this.#end(member, begun, signal, made.reports, loaded, { agent: by, callId: parent.call }));
   }
   async task(call, ctx) {
     const d = this.#d;
@@ -276027,7 +276930,7 @@ class Team {
         d.env.log.warn(failed, { path, error: error instanceof Error ? error.message : String(error) });
       }
     }
-    const named = kept !== undefined && keptReaches(await d.env.files.places(d.trace.scope, ctx.agent), kept) ? kept : undefined;
+    const named = kept !== undefined && await this.#reads(ctx.agent, kept) ? kept : undefined;
     const most = named === undefined ? undefined : d.receiptTokens?.();
     const started = wholes.filter((whole) => whole !== undefined).length;
     const said = [words("task", { count: pieces.length, started }) ?? "", ...alone ? [words("notes_none") ?? ""] : []];
@@ -276063,6 +276966,52 @@ class Team {
       ...kept !== undefined ? { kept } : {},
       details: { task: pieces.map((one) => ({ agent: one.made?.ref.id ?? one.handle ?? one.agent, ...one.piece.name !== undefined ? { name: one.piece.name } : {}, status: one.outcome?.status ?? "not_started" })) }
     };
+  }
+  async#reads(agent, path) {
+    const d = this.#d;
+    const [definition, places] = await Promise.all([d.guidance.definition(agent.definition), d.env.files.places(d.trace.scope, agent)]);
+    const tools = definition?.tools ?? [];
+    const holds = tools.includes(FILE_READ) || tools.includes(TOOL_USE) && !(definition?.outOfReach ?? []).includes(FILES_FAMILY2);
+    return holds && keptReaches(places, path);
+  }
+  async#receipted(ref, outcome, result, caller, loaded) {
+    const d = this.#d;
+    const most = d.answerReceiptTokens?.();
+    if (outcome.status !== "done" || most === undefined)
+      return result;
+    const ratio = d.terms(caller.agent.definition).charsPerToken;
+    const text = outcome.text;
+    const shown = receiptOf2(text, most * ratio);
+    if (shown.length >= text.length)
+      return result;
+    const places = await d.env.files.places(d.trace.scope);
+    const path = `${places.turn ?? places.session}cache/answers/${fileName2(caller.callId)}.md`;
+    const failed = "An agent's answer could not be kept whole; its caller is given it whole.";
+    let kept;
+    try {
+      const written = await d.env.files.write(d.trace.scope, path, { op: "write", text: text.endsWith(`
+`) ? text : `${text}
+` }, "harness");
+      if (written.status === "written")
+        kept = written.path;
+      else
+        d.env.log.warn(failed, { path, status: written.status });
+    } catch (error) {
+      d.env.log.warn(failed, { path, error: error instanceof Error ? error.message : String(error) });
+    }
+    if (kept === undefined)
+      return result;
+    if (!await this.#reads(caller.agent, kept))
+      return { ...result, kept };
+    const whole = text.split(`
+`);
+    const cut = shown.split(`
+`);
+    const next = whole[cut.length - 1]?.trimEnd() === cut.at(-1) ? cut.length + 1 : cut.length;
+    const fields = fieldsOf9(ref);
+    const used = outcome.usage;
+    const line = loaded.words("receipt", { ...fields, calls: used.calls, sent: used.input, written: used.output, file: kept, from: 1, to: whole.length, tokens: tokensOf(text, ratio), shown: tokensOf(shown, ratio), next });
+    return { ...result, content: [{ type: "text", text: joined5([loaded.words("answered", fields) ?? "", line ?? "", shown]) }], kept };
   }
   async preview(call, ctx, as) {
     const d = this.#d;
@@ -276166,7 +277115,7 @@ class Team {
     const work = this.#begin(member, { message: joined5([member.before?.() ?? "", again.text, call.message]) }, { parent, sent: again.sent, ...member.for !== undefined ? { for: member.for } : {} }, signal, free);
     if (call.consent !== undefined)
       await this.#consent(member, call.consent, ctx);
-    return this.#end(member, work, signal, again.reports, loaded);
+    return this.#end(member, work, signal, again.reports, loaded, { agent: ctx.agent, callId: ctx.callId });
   }
   async#again(member, call, loaded) {
     const own = await this.#load(member.ref.definition);
@@ -276306,8 +277255,9 @@ class Team {
     signal.addEventListener("abort", stop, { once: true });
     return { work, untrack, stop };
   }
-  async#end(member, begun, signal, reports, loaded) {
-    return this.#result(member.ref, await this.#ended(member, begun, signal), reports, loaded);
+  async#end(member, begun, signal, reports, loaded, caller) {
+    const outcome = await this.#ended(member, begun, signal);
+    return this.#receipted(member.ref, outcome, this.#result(member.ref, outcome, reports, loaded), caller, loaded);
   }
   async#ended(member, begun, signal) {
     let outcome;
@@ -276395,7 +277345,7 @@ class Team {
     }
   }
 }
-var BRIEF_PART = "delegate-brief", JOB_BRIEF_PART = "job-brief", QUESTION_PART = "question", LINES_PART2 = "delegation", GIVEN_PART2 = "given", QUESTION_MARK = "question";
+var BRIEF_PART = "delegate-brief", JOB_BRIEF_PART = "job-brief", QUESTION_PART = "question", LINES_PART2 = "delegation", GIVEN_PART2 = "given", QUESTION_MARK = "question", FILE_READ = "file_read", FILES_FAMILY2 = "files";
 var init_team = __esm(() => {
   init_files3();
   init_prompt2();
@@ -276407,6 +277357,7 @@ var init_team = __esm(() => {
   init_tools7();
   init_registry();
   init_files11();
+  init_search4();
   init_opening();
   init_means();
   init_attachments();
@@ -278457,13 +279408,16 @@ var init_searches = __esm(() => {
 
 // node_modules/rp-harness/src/tools/base/index.ts
 function baseTools(deps) {
+  const workflows = deps.workflows ?? { runs: new WorkflowRuns };
+  const withPhases = { ...deps, skillsGiven: (agent) => [...deps.skillsGiven?.(agent) ?? [], ...workflows.runs.skillsGiven(agent)] };
   return [
     chatRead(deps),
     chatSearch(deps),
     loreRead(deps),
     loreSearch2(deps),
     gapCheck(deps),
-    skillLoad(deps),
+    skillLoad(withPhases),
+    workflowTool(deps, workflows),
     suggest(deps),
     archiveSearch(deps, deps.env.stores),
     webSearch(deps, deps.web)
@@ -278476,9 +279430,11 @@ var init_base2 = __esm(() => {
   init_lore5();
   init_other();
   init_searches();
+  init_workflow();
   init_deps();
   init_other();
-  BASE_TOOLS = ["chat_read", "chat_search", "lore_read", "lore_search", "gap_check", "skill_load", "suggest", "archive_search", "web_search"];
+  init_workflow();
+  BASE_TOOLS = ["chat_read", "chat_search", "lore_read", "lore_search", "gap_check", "skill_load", WORKFLOW, "suggest", "archive_search", "web_search"];
 });
 
 // node_modules/rp-harness/src/tools/window.ts
@@ -278612,7 +279568,7 @@ function ownTools(d) {
     agentDrop(d.team, texts.get("agent_drop")),
     jobStart(d.jobs, texts.get(JOB_START), settings.jobs.perRun, d.team),
     ...jobTools(d.jobs, texts, settings.perCall),
-    ...baseTools({ env, guidance, texts, skills: (definition) => settings.agents[definition]?.skills, ids: () => d.ids(), gapHits: settings.gapHits, perCall: settings.perCall, sizes, ...env.web !== undefined ? { web: env.web } : {}, ...d.keepLore !== undefined ? { keepLore: d.keepLore } : {}, ...d.keptSessions !== undefined ? { keptSessions: d.keptSessions } : {}, ...d.skillsGiven !== undefined ? { skillsGiven: d.skillsGiven } : {} }),
+    ...baseTools({ env, guidance, texts, skills: (definition) => settings.agents[definition]?.skills, ids: () => d.ids(), gapHits: settings.gapHits, perCall: settings.perCall, sizes, ...env.web !== undefined ? { web: env.web } : {}, ...d.keepLore !== undefined ? { keepLore: d.keepLore } : {}, ...d.keptSessions !== undefined ? { keptSessions: d.keptSessions } : {}, ...d.skillsGiven !== undefined ? { skillsGiven: d.skillsGiven } : {}, ...d.workflows !== undefined ? { workflows: d.workflows } : {} }),
     promptTool({ prompt: () => d.prompt(), guidance, texts, env, reading }),
     promptMapWrite({ prompt: () => d.prompt(), guidance, texts, env, reading, signatureHead: settings.signatureHead, ...d.sceneMap !== undefined ? { sceneMap: d.sceneMap } : {} }),
     ...searchTools({
@@ -293391,6 +294347,7 @@ async function prepareJob(core, ask) {
     windows,
     runnerOf: (agent) => [...working].find((entry) => entry.runner.agent.id === agent.id)?.runner,
     receiptTokens: () => settings.taskReceiptTokens,
+    answerReceiptTokens: () => settings.answerReceiptTokens,
     reader: () => settings.reader ?? undefined,
     ...core.seats !== undefined ? {
       loops: { child: async () => seated?.loops.child(), fork: async (callId) => seated?.loops.fork(callId), kept: async () => seated?.loops.kept?.() },
@@ -293424,7 +294381,7 @@ async function prepareJob(core, ask) {
     ...jobTools(core.jobs, own, settings.perCall),
     promptTool({ prompt, guidance, texts: own, env, reading: { sizes } }),
     promptMapWrite({ prompt, guidance, texts: own, env, reading: { sizes }, signatureHead: settings.signatureHead }),
-    ...baseTools({ env, guidance, texts: own, skills: (definition) => settings.agents[definition]?.skills, skillsGiven: (agent) => rules.skillsGiven(agent), ids: () => core.ids(), gapHits: settings.gapHits, perCall: settings.perCall, sizes, ...env.web !== undefined ? { web: env.web } : {} }),
+    ...baseTools({ env, guidance, texts: own, skills: (definition) => settings.agents[definition]?.skills, skillsGiven: (agent) => rules.skillsGiven(agent), workflows: { runs: new WorkflowRuns, traced: (agent, event) => trace.event(agent, undefined, event) }, ids: () => core.ids(), gapHits: settings.gapHits, perCall: settings.perCall, sizes, ...env.web !== undefined ? { web: env.web } : {} }),
     ...searchTools({
       reach: {
         of: async (agent) => {
@@ -293681,7 +294638,7 @@ class TagParser {
   #pending = "";
   constructor(tags) {
     for (const [role, name] of Object.entries(tags)) {
-      if (!NAME4.test(name))
+      if (!NAME5.test(name))
         throw new Error(`The reply contract's tag name for the ${role} is "${name}", which is not a name a tag can have.`);
     }
     if (tags.reply === tags.intent)
@@ -293757,9 +294714,9 @@ function outsideTags(text, tags) {
   const parser = new TagParser(tags);
   return [...parser.push(text), ...parser.end()].flatMap((part) => part.kind === "text" && part.role === undefined ? [part.text] : []).join("");
 }
-var NAME4;
+var NAME5;
 var init_tags = __esm(() => {
-  NAME4 = /^[A-Za-z_][\w.-]*$/;
+  NAME5 = /^[A-Za-z_][\w.-]*$/;
 });
 
 // node_modules/rp-harness/src/jobs/tagcheck.ts
@@ -297752,12 +298709,12 @@ var init_seat = __esm(() => {
 
 // node_modules/rp-harness/src/durable/seats.ts
 import { existsSync as existsSync19, mkdirSync as mkdirSync3, realpathSync, statSync as statSync4 } from "fs";
-import { basename as basename8, dirname as dirname19, join as join48 } from "path";
+import { basename as basename8, dirname as dirname19, join as join49 } from "path";
 function realFile(file, make) {
   if (make)
     mkdirSync3(dirname19(file), { recursive: true });
   try {
-    return join48(realpathSync.native(dirname19(file)), basename8(file));
+    return join49(realpathSync.native(dirname19(file)), basename8(file));
   } catch {
     return file;
   }
@@ -299432,6 +300389,8 @@ class Turn {
   #desk = new ReplyDesk;
   #guides = new Map;
   #todos = new TodoLists;
+  #workflowRuns = new WorkflowRuns;
+  #workflowsHanded = [];
   #working = new Set;
   #pending = new Set;
   #parents = new Map;
@@ -299790,6 +300749,7 @@ class Turn {
       windows,
       runnerOf: (agent) => agent.id === this.#lead.id ? this.#leadRunner : undefined,
       receiptTokens: () => this.#settings.taskReceiptTokens,
+      answerReceiptTokens: () => this.#settings.answerReceiptTokens,
       reader: () => this.#settings.reader ?? undefined,
       cache: () => ({ inPlay: this.#inPlay }),
       ...this.#seat !== undefined ? { loops: this.#seat.seat.teamLoops() } : {},
@@ -300120,10 +301080,11 @@ class Turn {
     if (layout === undefined)
       return;
     const req = this.#req;
-    const situations = [...new Set([req.kind, ...req.since.map((item) => item.kind)])];
+    const situations = this.#situations();
     const block = await this.#leadBlock(guidance, definition, contract, opening, situations);
     const added = joined6(block.parts.flatMap((part) => part.where === "briefing" && part.left === undefined && part.text !== undefined ? [part.text] : []));
-    const changed = this.#guidanceChanged;
+    this.#handedWorkflows(block);
+    const changed = joined6([this.#guidanceChanged, workflowsChangedText(opening.workflows, block.workflows, await guidance.part("notices"))]);
     const rulesDue = joined6(due);
     const noticesText = this.#prompt === undefined ? [] : noticeLines(this.#prompt, await noticeWords(guidance));
     const hostParts = {};
@@ -300155,6 +301116,16 @@ class Turn {
     };
     const text = layout.render(fields).text;
     return text.trim() === "" ? undefined : text;
+  }
+  #situations() {
+    const req = this.#req;
+    return [...new Set([req.kind, ...req.since.map((item) => item.kind), ...req.situations ?? []])];
+  }
+  #handedWorkflows(block) {
+    const handed = block.parts.filter((part) => part.kind === "workflow" && part.where === "briefing" && part.left === undefined && part.text !== undefined);
+    this.#workflowsHanded = handed.map((part) => part.part.slice(part.part.indexOf("/") + 1));
+    for (const [at, part] of handed.entries())
+      this.#trace.event(this.#lead, undefined, { kind: "workflow", workflow: this.#workflowsHanded[at], by: "situation", ...part.situations !== undefined ? { situations: [...part.situations] } : {} });
   }
   async#leadBlock(guidance, definition, contract, opening, situations) {
     const registry = this.#registry;
@@ -300333,7 +301304,12 @@ class Turn {
       guidesGiven: this.#guidesGiven(),
       ...this.#windows !== undefined ? { windows: this.#windows } : {},
       loreKept: (id) => this.#loreKept(id),
-      skillsGiven: (agent) => this.#rules?.skillsGiven(agent) ?? []
+      skillsGiven: (agent) => this.#rules?.skillsGiven(agent) ?? [],
+      workflows: {
+        runs: this.#workflowRuns,
+        traced: (agent, event) => this.#trace.event(agent, this.#parents.get(agent.id), event),
+        handed: (agent) => agent.id === this.#lead.id ? this.#workflowsHanded : []
+      }
     });
   }
   #loreKept(id) {
@@ -301232,6 +302208,8 @@ var init_turn2 = __esm(() => {
   init_pull();
   init_opening();
   init_own2();
+  init_workflow();
+  init_opening();
   init_prompt4();
   init_agent_run();
   init_judge();
@@ -301533,7 +302511,7 @@ function decidingLevel(levels, definition, entry) {
 }
 async function definitionSkills(host, scope) {
   const guidance = loadGuidance2(host.files, scope);
-  const [views, skills, rules, settings, levels] = await Promise.all([guidance.definitions(), guidance.skills(), guidance.rules(), readSettings(guidance, host, scope), settingLevels(guidance, host, scope)]);
+  const [views, skills, rules, workflows, settings, levels] = await Promise.all([guidance.definitions(), guidance.skills(), guidance.rules(), guidance.workflows(), readSettings(guidance, host, scope), settingLevels(guidance, host, scope)]);
   const out = [];
   for (const view of views) {
     const definition = await guidance.definition(view.name);
@@ -301551,7 +302529,8 @@ async function definitionSkills(host, scope) {
         skill: skill.name,
         mode: standing.mode,
         from,
-        rules: own.filter((rule) => rule.skills?.includes(skill.name) === true).map((rule) => ({ name: rule.name, path: rule.path, level: rule.level, trigger: rule.trigger ?? "always" }))
+        rules: own.filter((rule) => rule.skills?.includes(skill.name) === true).map((rule) => ({ name: rule.name, path: rule.path, level: rule.level, trigger: rule.trigger ?? "always" })),
+        phases: !definition.tools.includes(WORKFLOW) ? [] : workflows.flatMap((workflow) => workflow.phases.flatMap((phase) => phase.skills?.includes(skill.name) === true ? [{ workflow: workflow.name, phase: phase.name, path: workflow.source.path, level: workflow.source.level }] : []))
       });
     }
   }
@@ -301560,6 +302539,7 @@ async function definitionSkills(host, scope) {
 var init_skills6 = __esm(() => {
   init_files3();
   init_definitions();
+  init_workflow();
   init_settings();
 });
 
@@ -302419,6 +303399,18 @@ function createHarness(env, options = {}) {
       return;
     })) };
   };
+  const blockFor = async (scope, agent) => {
+    const { guidance, settings, registry } = await registryOf(scope);
+    const [definition, contract] = await Promise.all([guidance.definition(agent), guidance.part("reply-contract")]);
+    const lead = definition?.given.includes("briefing") === true ? template(contract) : undefined;
+    const form = lead === undefined || definition === undefined ? undefined : formFor(settings, await connectionOf2(layer.api, scope, definition, env.log, settings)).form;
+    const tools = definition === undefined ? [] : await worded2(registry.hold(definition.tools).tools, guidance.as(agent));
+    const own = await ownFolderOf(env.files, scope, { id: agent, definition: agent }, tools);
+    const block = await openingOf({ guidance, agent, definition, tools, isTool: (name) => registry.has(name), skills: settings.agents[agent]?.skills, ...lead !== undefined && form !== undefined ? { contract: { part: lead, form } } : {}, ...own !== undefined ? { own } : {} });
+    return { block, tools, settings, registry };
+  };
+  const openedOf = async (scope, agent) => core.sessions.of(scope).openings.get(agent) ?? await book.with(scope, (file) => keptOpening(file.log, agent));
+  const declarationOf = (tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters });
   return {
     kept() {
       const files = book.heldNow();
@@ -302583,16 +303575,7 @@ function createHarness(env, options = {}) {
           return { ...view, runsOn: { ...run, sent, ...limits !== undefined ? { limits: limitsWritten(limits) } : {} } };
         }));
       },
-      stack: async (scope, agent) => {
-        const { guidance, settings, registry } = await registryOf(scope);
-        const [definition, contract] = await Promise.all([guidance.definition(agent), guidance.part("reply-contract")]);
-        const lead = definition?.given.includes("briefing") === true ? template(contract) : undefined;
-        const form = lead === undefined || definition === undefined ? undefined : formFor(settings, await connectionOf2(layer.api, scope, definition, env.log, settings)).form;
-        const tools = definition === undefined ? [] : registry.hold(definition.tools).tools;
-        const own = await ownFolderOf(env.files, scope, { id: agent, definition: agent }, tools);
-        const block = await openingOf({ guidance, agent, definition, tools, isTool: (name) => registry.has(name), skills: settings.agents[agent]?.skills, ...lead !== undefined && form !== undefined ? { contract: { part: lead, form } } : {}, ...own !== undefined ? { own } : {} });
-        return block.parts;
-      },
+      stack: async (scope, agent) => (await blockFor(scope, agent)).block.parts,
       apply: async (scope) => {
         const leads = await book.with(scope, (file) => file.log.openings().map((entry) => entry.lead));
         if (leads.length === 0)
@@ -302623,16 +303606,34 @@ function createHarness(env, options = {}) {
       },
       declared: async (scope, agent) => {
         const { guidance, settings, registry } = await registryOf(scope);
-        const opening = core.sessions.of(scope).openings.get(agent) ?? await book.with(scope, (file) => keptOpening(file.log, agent));
+        const opening = await openedOf(scope, agent);
         const held = opening !== undefined ? registry.opened(opening.tools, opening.declared, async () => ({ content: [], error: true })).tools : await worded2(registry.hold((await guidance.definition(agent))?.tools ?? []).tools, guidance.as(agent));
-        const tools = held.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }));
+        const tools = held.map(declarationOf);
         return { tools, tokens: tokensOf(JSON.stringify(tools), settings.tokens.charsPerToken), most: settings.fixedTokens };
       },
       tools: async (scope) => {
         const { registry } = await registryOf(scope);
         return registry.all().map(({ name, family, from }) => ({ name, family, from })).sort((a, b) => a.name.localeCompare(b.name));
       },
-      skills: (scope) => definitionSkills(env, scope)
+      skills: (scope) => definitionSkills(env, scope),
+      workflows: async (scope) => (await loadGuidance2(env.files, scope).workflows()).map(workflowView),
+      handed: async (scope, agent) => {
+        const [{ block, tools, settings, registry }, opened] = await Promise.all([blockFor(scope, agent), openedOf(scope, agent)]);
+        const per = settings.tokens.charsPerToken;
+        const sized = (text) => ({ chars: text.length, tokens: tokensOf(text, per) });
+        const parts = block.parts.flatMap((part) => {
+          if (part.left !== undefined || part.kind === "description")
+            return [];
+          const chars = part.text?.length ?? (part.kind === "given" ? opened?.items?.find((item) => item.name === part.part)?.chars ?? 0 : 0);
+          return [{ kind: part.kind, part: part.part, path: part.path, level: part.level, where: part.where, ...part.situations !== undefined ? { situations: [...part.situations] } : {}, chars, tokens: Math.ceil(chars / per) }];
+        });
+        const declarations = tools.map(declarationOf);
+        const list = tools.map((tool, i) => ({ name: tool.name, family: tool.family, ...sized(JSON.stringify(declarations[i])) }));
+        const opening = { parts, ...sized(block.text) };
+        const whole = sized(JSON.stringify(declarations));
+        const kept = opened === undefined ? undefined : { opening: tokensOf(opened.text, per), tools: tokensOf(JSON.stringify(registry.opened(opened.tools, opened.declared, async () => ({ content: [], error: true })).tools.map(declarationOf)), per) };
+        return { agent, opening, tools: { list, ...whole, most: settings.fixedTokens }, total: opening.tokens + whole.tokens, ...kept !== undefined ? { kept } : {} };
+      }
     },
     models: layer.api,
     promptMap: promptMapApi(env),
@@ -302661,6 +303662,7 @@ var init_harness2 = __esm(() => {
   init_hooks2();
   init_files3();
   init_definitions();
+  init_workflows();
   init_model5();
   init_tokens();
   init_prompt4();
@@ -303986,61 +304988,364 @@ var init_connections3 = __esm(() => {
 });
 
 // src/shared/definition-file.ts
-function splitFile3(text) {
+function parts(text) {
   const source = (text.startsWith("\uFEFF") ? text.slice(1) : text).replace(/\r\n?/g, `
 `);
   const open = OPEN4.exec(source);
-  if (open === null)
-    return { header: [], body: source, hasHeader: false };
+  const close = open === null ? null : CLOSE2.exec(source.slice(open[0].length));
+  if (open === null || close === null)
+    return { head: "", lines: [], fence: "", body: source, hasHeader: false };
   const rest = source.slice(open[0].length);
-  const close = CLOSE2.exec(rest);
-  if (close === null)
-    return { header: [], body: source, hasHeader: false };
-  const header = rest.slice(0, close.index).split(`
-`);
-  return { header: close.index === 0 ? [] : header, body: rest.slice(close.index + close[0].length), hasHeader: true };
+  return {
+    head: open[0],
+    lines: close.index === 0 ? [] : rest.slice(0, close.index).split(`
+`),
+    fence: close[0].slice(close[1].length),
+    body: rest.slice(close.index + close[0].length),
+    hasHeader: true
+  };
 }
-function listLine(names) {
-  return `[${names.join(", ")}]`;
+function extent2(lines, start, margin, dashAtMargin) {
+  let end = start + 1;
+  for (let j = start + 1;j < lines.length; j++) {
+    const line = lines[j];
+    if (isBlank2(line) || isComment(line))
+      continue;
+    const at = indentOf3(line);
+    if (at > margin || dashAtMargin && at === margin && /^-(?:[ \t]|$)/.test(line.slice(at)))
+      end = j + 1;
+    else
+      break;
+  }
+  return end;
 }
-function isBlockField(header, name) {
-  const at = header.findIndex((line) => FIELD.exec(line)?.[1] === name);
-  if (at < 0)
-    return false;
-  const next = header[at + 1];
-  return next !== undefined && /^[ \t]+\S/.test(next) && /:\s*$/.test(header[at]);
+function spans(lines) {
+  const out = [];
+  for (let i = 0;i < lines.length; i++) {
+    const field = FIELD.exec(lines[i]);
+    if (field === null)
+      continue;
+    const end = extent2(lines, i, 0, true);
+    out.push({ name: field[1], start: i, end });
+    i = end - 1;
+  }
+  return out;
 }
-function rewrite(text, set, body) {
-  const file = splitFile3(text);
-  const header = [...file.header];
-  const kept = [];
-  for (const [name, value] of Object.entries(set)) {
-    const at = header.findIndex((line) => FIELD.exec(line)?.[1] === name);
-    if (at >= 0 && isBlockField(header, name)) {
-      kept.push(name);
+function uncommented(line, from = 0) {
+  let quote;
+  for (let i = from;i < line.length; i++) {
+    const c = line.charAt(i);
+    if (quote !== undefined) {
+      if (quote === '"' && c === "\\")
+        i++;
+      else if (c === quote)
+        quote = undefined;
       continue;
     }
-    if (at >= 0) {
-      if (value === null)
-        header.splice(at, 1);
-      else
-        header[at] = `${name}: ${value}`;
-    } else if (value !== null) {
-      header.push(`${name}: ${value}`);
+    if ((c === '"' || c === "'") && (i === from || /[\s[{,:]/.test(line.charAt(i - 1))))
+      quote = c;
+    else if (c === "#" && (i === from || /[ \t]/.test(line.charAt(i - 1))))
+      return line.slice(from, i).trimEnd();
+  }
+  return line.slice(from).trimEnd();
+}
+function scalar(text) {
+  const t = text.trim();
+  if (t.startsWith('"')) {
+    try {
+      const value = JSON.parse(t);
+      if (typeof value === "string")
+        return value;
+    } catch {}
+    throw new Unread;
+  }
+  if (t.startsWith("'")) {
+    if (!t.endsWith("'") || t.length < 2)
+      throw new Unread;
+    return t.slice(1, -1).replace(/''/g, "'");
+  }
+  if (t === "" || /^(?:null|Null|NULL|~)$/.test(t))
+    return null;
+  if (/^[[{|>&*!%@`]/.test(t))
+    throw new Unread;
+  if (/^(?:true|True|TRUE)$/.test(t))
+    return true;
+  if (/^(?:false|False|FALSE)$/.test(t))
+    return false;
+  if (/^[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?$/.test(t))
+    return Number(t);
+  if (NOT_TEXT.test(t))
+    throw new Unread;
+  return t;
+}
+function name(text) {
+  const value = scalar(text);
+  if (typeof value !== "string")
+    throw new Unread;
+  return value;
+}
+function cut4(text) {
+  const inner = text.trim();
+  const closer = CLOSES2[inner.charAt(0)];
+  if (closer === undefined || !inner.endsWith(closer))
+    throw new Unread;
+  const items = [];
+  const closers = [];
+  let quote;
+  let from = 1;
+  for (let i = 1;i < inner.length - 1; i++) {
+    const c = inner.charAt(i);
+    if (quote !== undefined) {
+      if (quote === '"' && c === "\\")
+        i++;
+      else if (c === quote && quote === "'" && inner.charAt(i + 1) === "'")
+        i++;
+      else if (c === quote)
+        quote = undefined;
+      continue;
+    }
+    if ((c === '"' || c === "'") && inner.slice(from, i).trim() === "")
+      quote = c;
+    else if (CLOSES2[c] !== undefined)
+      closers.push(CLOSES2[c]);
+    else if (c === "]" || c === ")" || c === "}") {
+      if (closers.pop() !== c)
+        throw new Unread;
+    } else if (c === "," && closers.length === 0) {
+      items.push(inner.slice(from, i).trim());
+      from = i + 1;
     }
   }
-  const out = `---
-${header.join(`
-`)}${header.length === 0 ? "" : `
-`}---
-${body ?? file.body}`;
-  return { text: out, kept };
+  if (quote !== undefined || closers.length > 0)
+    throw new Unread;
+  const last = inner.slice(from, -1).trim();
+  if (last !== "")
+    items.push(last);
+  if (items.some((item) => item === ""))
+    throw new Unread;
+  return items;
 }
-var OPEN4, CLOSE2, FIELD;
+function flowList(text) {
+  return cut4(text).map(name);
+}
+function flowMap(text) {
+  const map = {};
+  for (const entry of cut4(text)) {
+    const key = KEY3.exec(entry);
+    if (key === null)
+      throw new Unread;
+    const value = entry.slice(key[0].length).trim();
+    const read = value.startsWith("[") ? flowList(value) : scalar(value);
+    if (read === null)
+      throw new Unread;
+    map[name(key[1])] = read;
+  }
+  return map;
+}
+function valueOf3(lines, from, allowMap) {
+  const own = uncommented(lines[0], from).trim();
+  const content = lines.slice(1).filter((line) => !isBlank2(line) && !isComment(line));
+  if (own !== "") {
+    if (own.startsWith("[") || allowMap && own.startsWith("{")) {
+      const text = [own, ...lines.slice(1).map((line) => uncommented(line).trim())].join(" ");
+      return own.startsWith("[") ? flowList(text) : flowMap(text);
+    }
+    if (content.length > 0)
+      throw new Unread;
+    return scalar(own);
+  }
+  if (content.length === 0)
+    return null;
+  if (/^-(?:[ \t]|$)/.test(content[0].trimStart()))
+    return blockList(content);
+  if (!allowMap)
+    throw new Unread;
+  return blockMap(lines.slice(1));
+}
+function blockList(content) {
+  const at = indentOf3(content[0]);
+  return content.map((line) => {
+    if (indentOf3(line) !== at || !/^-(?:[ \t]|$)/.test(line.slice(at)))
+      throw new Unread;
+    return name(uncommented(line, at + 1));
+  });
+}
+function entries5(lines) {
+  const first = lines.find((line) => !isBlank2(line) && !isComment(line));
+  if (first === undefined)
+    return [];
+  const margin = indentOf3(first);
+  const out = [];
+  for (let i = 0;i < lines.length; i++) {
+    const line = lines[i];
+    if (isBlank2(line) || isComment(line))
+      continue;
+    const key = indentOf3(line) === margin ? KEY3.exec(line.slice(margin)) : null;
+    if (key === null)
+      throw new Unread;
+    const end = extent2(lines, i, margin, true);
+    out.push({ key: name(key[1]), start: i, end, keyEnd: margin + key[0].length });
+    i = end - 1;
+  }
+  return out;
+}
+function blockMap(lines) {
+  const map = {};
+  for (const entry of entries5(lines)) {
+    const value = valueOf3(lines.slice(entry.start, entry.end), entry.keyEnd, false);
+    if (value === null || typeof value === "object" && !Array.isArray(value))
+      throw new Unread;
+    map[entry.key] = value;
+  }
+  return map;
+}
+function fieldValue(lines, span) {
+  const own = lines.slice(span.start, span.end);
+  const field = FIELD.exec(own[0]);
+  try {
+    return valueOf3(own, field === null ? 0 : field[0].length, true);
+  } catch (error) {
+    if (error instanceof Unread)
+      return;
+    throw error;
+  }
+}
+function same4(a, b) {
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object")
+    return a === b;
+  if (Array.isArray(a) || Array.isArray(b))
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => item === b[i]);
+  const am = a;
+  const bm = b;
+  const keys = Object.keys(am);
+  return keys.length === Object.keys(bm).length && keys.every((key) => Object.hasOwn(bm, key) && same4(am[key], bm[key]));
+}
+function blockPlain(text) {
+  return text !== "" && text === text.trim() && !/[\n\r\t]/.test(text) && !/^[[\]{}#&*!|>'"%@`,]/.test(text) && !/^[-?:](?:\s|$)/.test(text) && !/:(?:\s|$)/.test(text) && !/\s#/.test(text) && !NOT_TEXT.test(text);
+}
+function flowPlain(text) {
+  if (!blockPlain(text))
+    return false;
+  const closers = [];
+  for (const c of text) {
+    if (CLOSES2[c] !== undefined)
+      closers.push(CLOSES2[c]);
+    else if (c === "]" || c === ")" || c === "}") {
+      if (closers.pop() !== c)
+        return false;
+    } else if (c === "," && closers.length === 0)
+      return false;
+  }
+  return closers.length === 0;
+}
+function keyText(key) {
+  return /^[A-Za-z_][A-Za-z0-9_-]*$/.test(key) ? key : JSON.stringify(key);
+}
+function trailing(line, from) {
+  const value = uncommented(line, from);
+  const rest = line.slice(from + value.length);
+  return /^[ \t]+#/.test(rest) ? rest : "";
+}
+function valueLines(lead, value, old, from, indent) {
+  const comment = old !== undefined && old.length === 1 ? trailing(old[0], from) : "";
+  if (!Array.isArray(value)) {
+    const scalar = value;
+    return [`${lead} ${typeof scalar === "string" && !blockPlain(scalar) ? JSON.stringify(scalar) : String(scalar)}${comment}`];
+  }
+  const items = value;
+  const wasBlock = old !== undefined && uncommented(old[0], from).trim() === "" && old.slice(1).some((line) => /^[ \t]*-(?:[ \t]|$)/.test(line));
+  if (items.length === 0 || !wasBlock && (items.every(flowPlain) || !items.every(blockPlain))) {
+    return [`${lead} [${items.map((item) => flowPlain(item) ? item : JSON.stringify(item)).join(", ")}]${comment}`];
+  }
+  return [`${lead}${comment}`, ...items.map((item) => `${indent}- ${blockPlain(item) ? item : JSON.stringify(item)}`)];
+}
+function mapLines2(field, value, old, from) {
+  const keys = Object.keys(value);
+  if (keys.length === 0)
+    return [`${field}: {}`];
+  let kept;
+  if (old !== undefined && uncommented(old[0], from).trim() === "") {
+    try {
+      const inner = old.slice(1);
+      const found = entries5(inner);
+      const margin = found.length === 0 ? "  " : /^[ \t]*/.exec(inner[found[0].start])?.[0] ?? "  ";
+      const out = [old[0]];
+      let at = 0;
+      for (const entry of found) {
+        out.push(...inner.slice(at, entry.start));
+        at = entry.end;
+        if (!Object.hasOwn(value, entry.key))
+          continue;
+        const own = inner.slice(entry.start, entry.end);
+        const was = valueOf3(own, entry.keyEnd, false);
+        if (was !== null && same4(was, value[entry.key]))
+          out.push(...own);
+        else
+          out.push(...valueLines(own[0].slice(0, entry.keyEnd), value[entry.key], own, entry.keyEnd, `${margin}  `));
+      }
+      out.push(...inner.slice(at));
+      const known = new Set(found.map((entry) => entry.key));
+      for (const key of keys)
+        if (!known.has(key))
+          out.push(...valueLines(`${margin}${keyText(key)}:`, value[key], undefined, 0, `${margin}  `));
+      kept = out;
+    } catch (error) {
+      if (!(error instanceof Unread))
+        throw error;
+    }
+  }
+  return kept ?? [`${field}:`, ...keys.flatMap((key) => valueLines(`  ${keyText(key)}:`, value[key], undefined, 0, "    "))];
+}
+function fieldLines(field, value, old) {
+  const from = old === undefined ? 0 : FIELD.exec(old[0])?.[0].length ?? 0;
+  if (typeof value === "object" && !Array.isArray(value))
+    return mapLines2(field, value, old, from);
+  const indent = old?.slice(1).find((line) => /^[ \t]*-(?:[ \t]|$)/.test(line))?.match(/^[ \t]*/)?.[0] ?? "  ";
+  return valueLines(old === undefined ? `${field}:` : old[0].slice(0, from), value, old, from, indent);
+}
+function written3(file, set, body) {
+  const source = parts(file);
+  let lines = source.lines;
+  for (const [field, value] of Object.entries(set)) {
+    const span = spans(lines).find((s) => s.name === field);
+    if (span === undefined) {
+      if (value !== null)
+        lines = [...lines, ...fieldLines(field, value, undefined)];
+      continue;
+    }
+    if (value === null) {
+      lines = [...lines.slice(0, span.start), ...lines.slice(span.end)];
+      continue;
+    }
+    const was = fieldValue(lines, span);
+    if (was !== undefined && same4(was, value))
+      continue;
+    const old = lines.slice(span.start, span.end);
+    lines = [...lines.slice(0, span.start), ...fieldLines(field, value, was === undefined ? undefined : old), ...lines.slice(span.end)];
+  }
+  const text = body ?? source.body;
+  if (!source.hasHeader)
+    return `---
+${lines.map((line) => `${line}
+`).join("")}---
+${text}`;
+  const fence = text !== "" && !source.fence.endsWith(`
+`) ? `${source.fence}
+` : source.fence;
+  return `${source.head}${lines.map((line) => `${line}
+`).join("")}${fence}${text}`;
+}
+var OPEN4, CLOSE2, FIELD, KEY3, NOT_TEXT, CLOSES2, isComment = (line) => /^[ \t]*#/.test(line), isBlank2 = (line) => /^[ \t]*$/.test(line), indentOf3 = (line) => /^[ \t]*/.exec(line)?.[0].length ?? 0, Unread, rewrite;
 var init_definition_file = __esm(() => {
   OPEN4 = /^---[ \t]*\n/;
   CLOSE2 = /(^|\n)---[ \t]*(\n|$)/;
-  FIELD = /^([A-Za-z][A-Za-z0-9_-]*):/;
+  FIELD = /^([A-Za-z][A-Za-z0-9_-]*)[ \t]*:(?=[ \t]|$)/;
+  KEY3 = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#'"[\]{},:][^:#]*?)[ \t]*:(?=[ \t]|$)/;
+  NOT_TEXT = /^(?:true|True|TRUE|false|False|FALSE|null|Null|NULL|~|[-+]?(?:\d[\d_]*)?\.?\d+(?:[eE][-+]?\d+)?|0x[0-9a-fA-F]+|0o[0-7]+|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/;
+  CLOSES2 = { "[": "]", "(": ")", "{": "}" };
+  Unread = class Unread extends Error {
+  };
+  rewrite = written3;
 });
 
 // src/turn/given-routes.ts
@@ -304213,9 +305518,9 @@ var init_definitions2 = __esm(() => {
           const given = names4(args.given);
           const set = {
             ...typeof args.model === "string" ? { model: text19(args.model) === "" ? null : text19(args.model) } : {},
-            ...tools === null ? {} : { tools: listLine(tools) },
-            ...reads === null ? {} : { reads: listLine(reads) },
-            ...given === null ? {} : { given: listLine(given) }
+            ...tools === null ? {} : { tools },
+            ...reads === null ? {} : { reads },
+            ...given === null ? {} : { given }
           };
           const body = typeof args.body === "string" ? args.body : undefined;
           if (Object.keys(set).length === 0 && body === undefined)
@@ -304225,16 +305530,14 @@ var init_definitions2 = __esm(() => {
             if (row === undefined)
               return call.reply().line("agent_unknown", { agent: name }).fail();
             const file = await readWhole(files, call.scope.user, chat, row.path);
-            const { text: made, kept } = rewrite(file.text, set, body);
+            const made = rewrite(file.text, set, body);
             const registry = tools === null || call.chat === null ? null : new Set((await agents.tools(call.scope.user, call.chat, name)).registered.map((t) => t.name));
             const unregistered = tools === null || registry === null ? [] : tools.filter((t) => !registry.has(t));
             const written = await files.write(call.scope.user, { chat, path: row.path, level: call.level ?? "global", text: made, expect: file.hash });
             const reply = call.reply().line("agent_saved", { agent: name, path: written.path, level: written.level });
-            if (kept.length > 0)
-              reply.line("agent_kept", { kept: kept.join(", ") });
             if (unregistered.length > 0)
               reply.line("agent_unregistered", { tools: unregistered.join(", ") });
-            reply.data({ agent: name, path: written.path, level: written.level, kept, unregistered, before: { model: row.model ?? null, tools: [...row.tools], reads: [...row.reads], given: [...row.given] } });
+            reply.data({ agent: name, path: written.path, level: written.level, unregistered, before: { model: row.model ?? null, tools: [...row.tools], reads: [...row.reads], given: [...row.given] } });
             return receipt(reply, { changed: [written.path], changes: [] });
           });
         }
@@ -304433,8 +305736,8 @@ var init_docs_rank = __esm(() => {
 });
 
 // src/assistant/tools/docs-sources.ts
-import { readdir as readdir18, readFile as readFile19 } from "fs/promises";
-import { join as join49 } from "path";
+import { readdir as readdir19, readFile as readFile19 } from "fs/promises";
+import { join as join50 } from "path";
 import { fileURLToPath as fileURLToPath6 } from "url";
 function linesOf11(text) {
   const lines = text.split(`
@@ -304446,7 +305749,7 @@ function linesOf11(text) {
 async function markdownBelow(folder) {
   let names;
   try {
-    names = await readdir18(folder, { recursive: true });
+    names = await readdir19(folder, { recursive: true });
   } catch {
     return null;
   }
@@ -304459,7 +305762,7 @@ async function readSource2(source, folder) {
   const docs = [];
   for (const name of names) {
     try {
-      const text = await readFile19(join49(folder, name), "utf8");
+      const text = await readFile19(join50(folder, name), "utf8");
       docs.push({ name: `${source}/${name}`, source, text, lines: linesOf11(text).length });
     } catch {}
   }
@@ -304496,7 +305799,7 @@ class DocsCorpus {
     const kept = this.#lumiverse.get(named);
     if (kept !== undefined && keptMs > 0 && now - kept.at < keptMs)
       return kept.corpus;
-    const [user, developer] = [await readSource2("lumiverse-user", join49(named, LUMIVERSE_SETS[0].folder)), await readSource2("lumiverse-developer", join49(named, LUMIVERSE_SETS[1].folder))];
+    const [user, developer] = [await readSource2("lumiverse-user", join50(named, LUMIVERSE_SETS[0].folder)), await readSource2("lumiverse-developer", join50(named, LUMIVERSE_SETS[1].folder))];
     const more = [...user ?? [], ...developer ?? []];
     const corpus = user === null && developer === null ? { docs: own.docs, sections: own.sections, lumiverse: { state: "missing", folder: named } } : { docs: [...own.docs, ...more], sections: [...own.sections, ...sectionsOfDocs(more)], lumiverse: { state: "read", folder: named, user: user?.length ?? 0, developer: developer?.length ?? 0 } };
     this.#lumiverse.set(named, { at: now, corpus });
@@ -312358,6 +313661,16 @@ function marksOf4(call) {
 function markFields3(marks) {
   return { open: `${MERGE_MARKS.open} ${marks.mine}`.trimEnd(), middle: MERGE_MARKS.middle, close: `${MERGE_MARKS.close} ${marks.theirs}`.trimEnd() };
 }
+function namesOf10(settings) {
+  return settings.names.map((n) => `${n.key} ${n.entry} (${n.from}, moved to ${n.moved}) \u2192 ${n.to}`).join("; ");
+}
+function movedFields(file) {
+  const moved = file.moved;
+  if (moved === undefined)
+    return null;
+  const names = moved.configs.map((c) => `${c.key} ${c.entry} \u2192 ${c.to}`);
+  return { to: moved.to, shipped_to: moved.shipped, taken: moved.taken, placed: moved.placed, any_names: names.length > 0, names: names.join("; "), any_readers: moved.readBy.length > 0, read_by: moved.readBy.join(", ") };
+}
 var fileUpdatesList, fileUpdateApply, updateTools;
 var init_yourfiles_updates = __esm(() => {
   init_kit();
@@ -312379,18 +313692,39 @@ var init_yourfiles_updates = __esm(() => {
         const marks = marksOf4(call);
         const reply = call.reply();
         if (path !== undefined && path !== "") {
-          const one = (await files.updatesWaiting(call.scope.user, { chat, path, marks })).files[0];
+          const read = await files.updatesWaiting(call.scope.user, { chat, path, marks });
+          const one = read.files[0];
+          const named = read.settings[0];
+          if (named !== undefined)
+            return reply.line("settings_read", { path: named.path, level: named.level, hash: named.hash, n: named.names.length, one: named.names.length === 1, names: namesOf10(named) }).data(jsonOf(named));
           if (one === undefined)
             return reply.line("update_none_for", { path });
           const places = one.merged?.conflicts.length ?? 0;
-          return reply.line("update_read", { path: one.path, level: one.level, hash: one.hash, added: one.added, removed: one.removed, gone: one.gone, arrived: one.arrived, untouched: one.untouched, offered: one.merge !== null, clean: one.merge?.clean === true, same: one.merge?.same === true, n: places, one: places === 1, settled: one.settled !== null, ...markFields3(marks) }).data(jsonOf(one));
+          const moved = movedFields(one);
+          reply.line("update_read", { path: one.path, level: one.level, hash: one.hash, added: one.added, removed: one.removed, gone: one.gone, arrived: one.arrived, untouched: one.untouched, offered: one.merge !== null, clean: one.merge?.clean === true, same: one.merge?.same === true, n: places, one: places === 1, settled: one.settled !== null, ...markFields3(marks) });
+          if (moved !== null)
+            reply.line("update_read_moved", { path: one.path, ...moved });
+          if (one.splitInto !== undefined)
+            reply.line("update_read_split", { path: one.path, parts: one.splitInto.join(", ") });
+          return reply.data(jsonOf(one));
         }
         const everywhere = flagOf(args, "all") || chat === null;
         const listed = await files.updatesWaiting(call.scope.user, { chat: everywhere ? null : chat, marks });
-        if (listed.files.length === 0)
+        const configs = listed.settings.length;
+        if (listed.files.length === 0 && configs === 0)
           return reply.line("updates_none", { everywhere });
         const settled = listed.files.length - listed.waiting;
-        return reply.line("updates_listed", { n: listed.files.length, one: listed.files.length === 1, waiting: listed.waiting, one_waiting: listed.waiting === 1, settled, any_settled: settled > 0, everywhere }).data(jsonOf(listed));
+        const moved = listed.files.filter((f) => f.moved !== undefined && f.settled === null).length;
+        const problems = listed.moveProblems.length;
+        if (listed.files.length > 0)
+          reply.line("updates_listed", { n: listed.files.length, one: listed.files.length === 1, waiting: listed.waiting, one_waiting: listed.waiting === 1, settled, any_settled: settled > 0, everywhere });
+        if (moved > 0)
+          reply.line("updates_moved", { n: moved, one: moved === 1 });
+        if (configs > 0)
+          reply.line("settings_moved", { n: configs, one: configs === 1, configs: listed.settings.map((c) => `${c.path} (${namesOf10(c)})`).join("; ") });
+        if (problems > 0)
+          reply.line("moves_problems", { n: problems, one: problems === 1 });
+        return reply.data(jsonOf(listed));
       });
     }
   };
@@ -312413,14 +313747,15 @@ var init_yourfiles_updates = __esm(() => {
         const marks = marksOf4(call);
         const done = await files.updateApply(call.scope.user, { chat: call.chat, path: textOf12(args, "path") ?? "", how, expect: textOf12(args, "hash"), ...text === undefined ? {} : { text }, marks });
         const problems = problemsOf2(done.file);
-        const said = { path: done.path, level: done.level, hash: done.hash ?? "", version: done.version ?? 0, kept_version: done.version !== null, gone: done.gone, found: problems.length > 0, n_problems: problems.length, one_problem: problems.length === 1 };
-        const data = { path: done.path, level: done.level, did: done.did, hash: done.hash, version: done.version, gone: done.gone, ...problems.length === 0 ? {} : { problems } };
+        const names = done.names ?? 0;
+        const said = { path: done.path, level: done.level, hash: done.hash ?? "", version: done.version ?? 0, kept_version: done.version !== null, gone: done.gone, found: problems.length > 0, n_problems: problems.length, one_problem: problems.length === 1, to: done.to ?? "", names, any_names: names > 0, one_name: names === 1, config: done.config ?? "" };
+        const data = { path: done.path, level: done.level, did: done.did, hash: done.hash, version: done.version, gone: done.gone, ...done.to === undefined ? {} : { to: done.to, names }, ...done.config === undefined ? {} : { config: done.config }, ...problems.length === 0 ? {} : { problems } };
         if (done.did === "none") {
           const places = done.merged?.conflicts.length ?? 0;
-          return reply.line("update_unsettled", { ...said, n: places, one: places === 1, ...markFields3(marks) }).data(jsonOf({ ...data, merged: done.merged }));
+          return reply.line("update_unsettled", { ...said, n: places, one: places === 1, carry: how === "carry", ...markFields3(marks) }).data(jsonOf({ ...data, merged: done.merged }));
         }
-        const lines = { merged: "update_merged", shipped: "update_shipped", kept: "update_kept", written: "update_written" };
-        return receipt(reply.line(lines[done.did], { ...said, asked_merge: how === "merge" }).data(data), { changed: [done.path], changes: [] });
+        const lines = { merged: "update_merged", shipped: done.to === undefined ? "update_shipped" : "update_shipped_moved", kept: "update_kept", written: "update_written", carried: done.to === undefined ? "settings_carried" : "update_carried" };
+        return receipt(reply.line(lines[done.did], { ...said, asked_merge: how === "merge" || how === "carry" }).data(data), { changed: [done.path, ...done.did === "carried" && done.to !== undefined ? [done.to] : [], ...done.config === undefined ? [] : [done.config]], changes: [] });
       });
     }
   };
@@ -312672,7 +314007,7 @@ var init_holders2 = __esm(() => {
 });
 
 // src/lore/made.ts
-function namesOf10(raw) {
+function namesOf11(raw) {
   const list = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
   return list.flatMap((n) => typeof n === "string" && n.trim() !== "" ? [n.trim()] : []);
 }
@@ -312686,14 +314021,14 @@ function madeOf4(deps) {
       if (item.part !== "canon" || item.dropped)
         continue;
       const text = typeof item.fields.text === "string" ? item.fields.text.trim() : "";
-      const who = namesOf10(item.fields.who);
+      const who = namesOf11(item.fields.who);
       if (text !== "" && who.length > 0)
         out.push({ kind: "canon", title: who.join(", "), keys: who, facts: { text, who: who.join(", ") } });
     }
     const here = placeAt(deps.store, user, chat, null);
     if (here !== null) {
       for (const place of madePlaces(here.world)) {
-        const aliases = namesOf10(place.fields.aliases);
+        const aliases = namesOf11(place.fields.aliases);
         const described = baseAt(here, place.id, null).text?.trim() ?? "";
         const inside = here.ctx.world.places[place.parent]?.name ?? place.parent;
         out.push({ kind: "place", title: place.name, keys: [...new Set([place.name, ...aliases])], facts: { name: place.name, kind: place.made.as, inside, ...described === "" ? {} : { description: described } } });
@@ -313066,7 +314401,7 @@ async function withMeaning(deps, scope, place, query, words, entries, mayKnow, m
   const taken = new Set(words.map((h) => h.ref));
   const more = near.flatMap((ref) => {
     const e = read.get(ref);
-    return e === undefined || taken.has(ref) || !mayKnow(ref) ? [] : [{ ref, title: e.title, snippet: cut4(e.snippet, most), how: "meaning" }];
+    return e === undefined || taken.has(ref) || !mayKnow(ref) ? [] : [{ ref, title: e.title, snippet: cut5(e.snippet, most), how: "meaning" }];
   });
   return [...words, ...more.slice(0, room)];
 }
@@ -313102,7 +314437,7 @@ function stateSearcher(deps) {
       const env = deps.store.env;
       const most = await deps.snippet(scope);
       const known = mayKnowInState(deps, scope, state, query);
-      const words = eachName(query, (name) => stateScan.search(state, env, name, { limit: query.limit }).filter((h) => known(h.ref)).map((h) => ({ ref: h.ref, title: h.name, snippet: cut4([h.what, h.matched, h.where].filter((x) => x !== undefined && x !== "").join(" \xB7 "), most), how: "words" })));
+      const words = eachName(query, (name) => stateScan.search(state, env, name, { limit: query.limit }).filter((h) => known(h.ref)).map((h) => ({ ref: h.ref, title: h.name, snippet: cut5([h.what, h.matched, h.where].filter((x) => x !== undefined && x !== "").join(" \xB7 "), most), how: "words" })));
       return await withMeaning(deps, scope, "state", query, words, () => stateEntries(state, env), known, most);
     }
   };
@@ -313173,15 +314508,15 @@ function storySearcher(deps) {
           const found = textsOf3(item).find(meets);
           if (found === undefined)
             continue;
-          hits.push({ ref: `story:${item.id}`, title: itemTitle(item), snippet: cut4(found, most), how: "words" });
+          hits.push({ ref: `story:${item.id}`, title: itemTitle(item), snippet: cut5(found, most), how: "words" });
         }
         if (plays === undefined) {
           for (const o of slice.overlays)
             if (meets(o.note))
-              hits.push({ ref: `overlay:${o.entry}:${o.turn}`, title: o.entry, snippet: cut4(o.note, most), how: "words" });
+              hits.push({ ref: `overlay:${o.entry}:${o.turn}`, title: o.entry, snippet: cut5(o.note, most), how: "words" });
           for (const h of slice.horizon)
             if (meets(h.at))
-              hits.push({ ref: `horizon:${h.at}`, title: h.at, snippet: cut4(h.at, most), how: "words" });
+              hits.push({ ref: `horizon:${h.at}`, title: h.at, snippet: cut5(h.at, most), how: "words" });
         }
         return hits.slice(0, query.limit);
       });
@@ -313197,7 +314532,7 @@ function storySearcher(deps) {
     }
   };
 }
-var LIVED, wordsOf14 = (s) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w !== ""), cut4 = (text, most) => text.length <= most ? text : text.slice(0, most), itemTitle = (item) => typeof item.fields.title === "string" ? item.fields.title : typeof item.fields.name === "string" ? item.fields.name : item.id;
+var LIVED, wordsOf14 = (s) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w !== ""), cut5 = (text, most) => text.length <= most ? text : text.slice(0, most), itemTitle = (item) => typeof item.fields.title === "string" ? item.fields.title : typeof item.fields.name === "string" ? item.fields.name : item.id;
 var init_searchers = __esm(() => {
   init_place_names();
   init_player_events();
@@ -313588,9 +314923,9 @@ var init_talk3 = __esm(() => {
 
 // src/turn/trace.ts
 import { appendFile as appendFile2, mkdir as mkdir19 } from "fs/promises";
-import { join as join50 } from "path";
+import { join as join51 } from "path";
 async function readLines3(folder, name, takes, log) {
-  const file = Bun.file(join50(folder, name));
+  const file = Bun.file(join51(folder, name));
   if (!await file.exists())
     return [];
   const rows = [];
@@ -313736,7 +315071,7 @@ function turnTrace(deps) {
       if (folder === null)
         return;
       await mkdir19(folder, { recursive: true });
-      await appendFile2(join50(folder, TURN_TRACE), `${JSON.stringify(withoutTraffic(record))}
+      await appendFile2(join51(folder, TURN_TRACE), `${JSON.stringify(withoutTraffic(record))}
 `, "utf8");
     });
     at.tail = next.catch(() => {
@@ -314204,7 +315539,7 @@ var noUsage = () => ({ calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 
   COALESCE(sum(CASE WHEN json_extract(c.cache, '$.asked') = 'long' THEN c.cache_write ELSE 0 END), 0) AS cacheWriteLong, COALESCE(sum(c.output), 0) AS output, COALESCE(sum(c.reasoning), 0) AS reasoning`, nothingSpent = () => ({ calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0, output: 0, reasoning: 0, weighted: 0 }), whole24 = (sum) => ({ ...sum, weighted: Math.round(sum.weighted) }), countedOf = (c) => ({ calls: 1, input: c.input, cacheRead: c.cacheRead, cacheWrite: c.cacheWrite, cacheWriteLong: c.cache?.asked === "long" ? c.cacheWrite : 0, output: c.output, reasoning: c.reasoning ?? 0 });
 
 // src/turn/lane.ts
-import { join as join51 } from "path";
+import { join as join52 } from "path";
 function servedFiles(owner, make, written) {
   let made = null;
   const now = () => {
@@ -314490,7 +315825,7 @@ ${e.text}` })))
     file: {
       folder: (user, chat) => {
         const folders = chats.folders(user, chat);
-        return folders === null ? null : join51(app.paths.files, CHATS_FOLDER, folders.character, folders.chat);
+        return folders === null ? null : join52(app.paths.files, CHATS_FOLDER, folders.character, folders.chat);
       },
       lines: (at) => loreLines(loadGuidance(files, chatLevels(at)))
     },
@@ -314785,6 +316120,7 @@ ${e.text}` })))
     due,
     migrated: options.migrated,
     sources,
+    facts,
     search: memorySearch,
     live: app.live,
     reads: () => options.lumiverse()?.reads ?? null,
@@ -317582,7 +318918,7 @@ function replyRoom(body) {
 function generationOf(tag) {
   return { id: tag.generation, type: LUMIVERSE_TYPE[tag.kind], target: tag.target, speaker: tag.speaker, model: null };
 }
-function pathOf3(tag) {
+function pathOf4(tag) {
   return tag.messages.flatMap((m) => m.history === true && m.source !== undefined ? [{ id: m.source.id, index: m.source.index, swipe: null, user: m.role === "user", hash: m.hash }] : []).sort((a, b) => a.index - b.index);
 }
 function windowPath(tag, rows) {
@@ -317660,7 +318996,7 @@ async function receive(tag, body, own, signal) {
   const generation = generationOf(tag);
   let following = null;
   const follows = () => {
-    const listed = pathOf3(tag);
+    const listed = pathOf4(tag);
     return following ??= own.start({ user: tag.user, chat: tag.chat, path: listed, point: pointOf(generation, listed) }, signal).then((start) => start.at);
   };
   if (tag.cut.answered)
@@ -317673,7 +319009,7 @@ async function receive(tag, body, own, signal) {
       return windowPath(tag, read);
     };
     const span = () => {
-      const listed = pathOf3(tag);
+      const listed = pathOf4(tag);
       return listed.length === 0 ? 0 : listed.at(-1).index - listed[0].index + 1;
     };
     keep = await own.window({ user: tag.user, chat: tag.chat, generation, path, follows, span }, signal);
@@ -318784,101 +320120,6 @@ var init_lumiverse_calls = __esm(() => {
   init_session();
 });
 
-// src/adapter/lumiverse/books.ts
-async function attachedBooks(reads, chatId, at = {}) {
-  const chat = await reads.chat(chatId);
-  if (chat === null)
-    return [];
-  const out = [];
-  const push = (id) => {
-    if (typeof id === "string" && id !== "" && !out.includes(id))
-      out.push(id);
-  };
-  const speaker = at.speaker !== undefined && at.speaker !== null && at.speaker !== "" ? at.speaker : chat.character;
-  for (const character of await bookCharacters(reads, chat, speaker)) {
-    for (const id of characterBooks((await reads.character(character))?.extensions))
-      push(id);
-  }
-  if (chat.metadata.temporary !== true)
-    push((await personaOf(reads, at.persona ?? null))?.book);
-  const own = chat.metadata.chat_world_book_ids;
-  if (Array.isArray(own))
-    for (const id of own)
-      push(id);
-  const global = (await reads.setting("globalWorldBooks"))?.value;
-  if (Array.isArray(global))
-    for (const id of global)
-      push(id);
-  return out;
-}
-async function bookCharacters(reads, chat, active) {
-  const meta = chat.metadata;
-  const fallback = active === null ? [] : [active];
-  if (meta.group !== true && meta.group !== 1)
-    return fallback;
-  const card = meta.group_card_mode;
-  const lore = meta.group_lorebook_mode;
-  const mode = lore === "active_character" || lore === "all_unmuted" || lore === "all" ? lore : card === "merge" ? "all" : card === "merge_ignore_muted" ? "all_unmuted" : "active_character";
-  if (mode === "active_character")
-    return fallback;
-  const muted = new Set(mode === "all_unmuted" && Array.isArray(meta.muted_character_ids) ? meta.muted_character_ids : []);
-  const ids = Array.isArray(meta.character_ids) ? meta.character_ids : [];
-  const members = [...new Set(ids.filter((id) => typeof id === "string" && id !== "" && !muted.has(id)))];
-  const present = [];
-  for (const id of members)
-    if (await reads.character(id) !== null)
-      present.push(id);
-  return present.length > 0 ? present : fallback;
-}
-function characterBooks(extensions) {
-  if (!isRecord(extensions))
-    return [];
-  if (Array.isArray(extensions.world_book_ids))
-    return extensions.world_book_ids.filter((id) => typeof id === "string" && id !== "");
-  return typeof extensions.world_book_id === "string" && extensions.world_book_id !== "" ? [extensions.world_book_id] : [];
-}
-async function personaOf(reads, asked) {
-  if (asked !== null) {
-    const persona = await reads.persona(asked);
-    if (persona !== null)
-      return persona;
-  }
-  const active = (await reads.setting("activePersonaId"))?.value;
-  if (typeof active === "string" && active !== "") {
-    const persona = await reads.persona(active);
-    if (persona !== null)
-      return persona;
-  }
-  return await reads.defaultPersona();
-}
-async function listBooks(reads, chatId) {
-  const [books, characters, chat] = await Promise.all([reads.books(), reads.characters(), chatId === null ? null : reads.chat(chatId)]);
-  const own = chat?.metadata.chat_world_book_ids;
-  const attached = new Set(Array.isArray(own) ? own.filter((id) => typeof id === "string") : []);
-  const brought = new Set(characters.flatMap((c) => characterBooks(c.extensions)));
-  return books.filter((b) => b.metadata[ENGINE_BOOK_MARK] !== true).map((b) => ({
-    id: b.id,
-    name: b.name,
-    attached: attached.has(b.id),
-    character: brought.has(b.id) || typeof b.metadata.source_character_id === "string" && b.metadata.source_character_id !== "",
-    added: b.createdAt > 0 ? b.createdAt : null
-  })).sort((a, b) => Number(b.attached) - Number(a.attached) || a.name.localeCompare(b.name));
-}
-function loreBooks(reads, user, feed) {
-  return {
-    attached: async (asker, chat, at) => asker === user ? await attachedBooks(reads, chat, at) : [],
-    book: async (asker, id) => asker === user ? await reads.book(id) : null,
-    entries: async (asker, book) => asker === user ? await reads.entries(book) : [],
-    entry: async (asker, id, book) => asker === user ? await reads.entry(id, book) : null,
-    list: async (asker, chat) => asker === user ? await listBooks(reads, chat) : [],
-    ...feed === undefined ? {} : { found: async (asker, books, words, limit) => asker === user ? await feed.foundEntries(books, words, limit) : [] }
-  };
-}
-var ENGINE_BOOK_MARK = "lumi_rp_engine";
-var init_books2 = __esm(() => {
-  init_json();
-});
-
 // src/adapter/lumiverse/lore-check.ts
 async function candidatesOf2(reads, tag) {
   const out = [];
@@ -318959,7 +320200,7 @@ function createLoreCheck(deps) {
     if (byExtension && verdict === null) {
       try {
         const generation = generationOf(tag);
-        const path = pathOf3(tag);
+        const path = pathOf4(tag);
         verdict = await deps.receipt({ user: tag.user, chat: tag.chat, path, point: pointOf(generation, path), entries: candidates }, signal);
         from = "now";
       } catch (error) {
@@ -319146,7 +320387,7 @@ function streamedReply(run, meta, signal, life) {
       send(chunk({ content: text }, null));
     },
     progress(line) {
-      const text = oneLine(line);
+      const text = oneLine2(line);
       if (ended || text === "")
         return;
       thinking(`${lineEnded ? "" : `
@@ -319170,7 +320411,7 @@ function streamedReply(run, meta, signal, life) {
     error(message, kept) {
       if (ended)
         return;
-      const text = oneLine(kept ?? "");
+      const text = oneLine2(kept ?? "");
       if (thought && life.turn && text !== "")
         thinking(`${lineEnded ? "" : `
 `}${text}
@@ -319211,7 +320452,7 @@ async function wholeReply(run, meta, signal) {
         content += text;
     },
     progress(line) {
-      const text = oneLine(line);
+      const text = oneLine2(line);
       if (!ended && text !== "")
         reasoning += `${reasoning === "" || reasoning.endsWith(`
 `) ? "" : `
@@ -319252,7 +320493,7 @@ async function wholeReply(run, meta, signal) {
   };
   return new Response(JSON.stringify({ id: meta.id, object: "chat.completion", created: meta.created, model: meta.model, choices: [{ index: 0, message, finish_reason: reason }], ...usage ? { usage } : {} }), { status: 200, headers: { "content-type": "application/json" } });
 }
-var COMMENT_MS = 5000, oneLine = (text) => text.replace(/\s*\n\s*/g, " ").trim();
+var COMMENT_MS = 5000, oneLine2 = (text) => text.replace(/\s*\n\s*/g, " ").trim();
 
 // src/adapter/lumiverse/provider.ts
 function error3(status, message) {
@@ -320944,7 +322185,7 @@ function agentsRoutes(deps) {
       path: "/api/v1/agents/skills",
       access: "page",
       group: "agents",
-      does: "How each skill in force stands before each definition's agents in a chat, for the Agents page's grid: the mode in force and what says so (a setting at a level, the definition's header, or the default), the rules that put it before an agent, each skill's description, level and size in tokens, and whether each definition can load skills.",
+      does: "How each skill in force stands before each definition's agents in a chat, for the Agents page's grid: the mode in force and what says so (a setting at a level, the definition's header, or the default), the rules that put it before an agent and the workflows' phases that give it whole, each skill's description, level, size in tokens and its brief's size, and whether each definition can load skills.",
       query: { chat: chatQuery2 },
       reply: skillsReply,
       handle: async ({ user, query }) => {
@@ -320963,13 +322204,53 @@ function agentsRoutes(deps) {
           cells
         };
       }
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/agents/workflows",
+      access: "page",
+      group: "agents",
+      does: "Every workflow in force for a chat, or for none, by name: its file and level, what it replaces, when it fits, the situations that hand it to the briefing, its phases with the skills each gives, and its header as written.",
+      query: { chat: chatQuery2 },
+      reply: workflowsReply,
+      handle: async ({ user, query }) => ({ chat: query.chat ?? null, workflows: await deps.definitions.workflows(deps.scope(user, query.chat ?? null)) })
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/agents/handed",
+      access: "page",
+      group: "agents",
+      does: "What every definition in force for a chat, or for none, is handed before it does anything, in tokens: its opening block, its fixed list against the most the user allows, their sum, and a lead's kept block and list where its session is open.",
+      query: { chat: chatQuery2 },
+      reply: handedAllReply,
+      handle: async ({ user, query }) => {
+        const chat = query.chat ?? null;
+        const at = deps.scope(user, chat);
+        const each = await Promise.all((await deps.definitions.list(at)).map((d) => deps.definitions.handed(at, d.name)));
+        return {
+          chat,
+          most: each[0]?.tools.most ?? null,
+          agents: each.map((h) => ({ agent: h.agent, opening: h.opening.tokens, tools: h.tools.tokens, total: h.total, ...h.kept !== undefined ? { kept: h.kept } : {} }))
+        };
+      }
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/agents/:agent/handed",
+      access: "page",
+      group: "agents",
+      does: "What an agent is handed before it does anything in a chat, part by part: each part of its opening with its characters and tokens (those the briefing is handed for a situation listed with their situations, not counted), the block whole, each tool of its fixed list and the list whole against the most the user allows, their sum, and a lead's kept block and list where its session is open.",
+      query: { chat: chatQuery2 },
+      reply: handed,
+      handle: ({ user, params, query }) => deps.definitions.handed(deps.scope(user, query.chat ?? null), params.agent)
     })
   ];
 }
-var T34, N18, opt16, nullable15, toolsAs, definitionLimits, runSource, runsOn, agentShown, agentsReply, registeredTool, toolsReply, skillMode, skillCell, skillsReply, LOADS, chatQuery2;
+var T34, N18, opt16, nullable15, toolsAs, definitionLimits, runSource, runsOn, agentShown, agentsReply, registeredTool, toolsReply, skillMode, skillCell, skillsReply, workflowView2, workflowsReply, handed, handedAllReply, LOADS, chatQuery2;
 var init_routes9 = __esm(() => {
   init_app2();
   init_live();
+  init_shapes4();
   T34 = shape.text();
   N18 = shape.number();
   opt16 = shape.optional;
@@ -320989,7 +322270,7 @@ var init_routes9 = __esm(() => {
     messages: opt16(N18)
   }));
   runSource = shape.named("RunSource", "Where one of what an agent runs on comes from: its own setting (`agents.<definition>.connection`, `.model` or `.effort`, at the nearest level that sets it); the profile in force, by the row of its table that named it (`profiles.<profile>.<selector>`, the selector a definition's name, `lane:<lane>`, `tier:<tier>` or `*`); its connection's effort setting (`connections.<connection>.effort`, effort only); its definition's header; the user's default connection (connection only); the connection's own model or effort; or the provider's own (effort only).", shape.union(shape.object({ by: shape.literal("setting") }), shape.object({ by: shape.literal("profile"), profile: T34, selector: T34 }), shape.object({ by: shape.literal("connection-setting") }), shape.object({ by: shape.literal("definition") }), shape.object({ by: shape.literal("default") }), shape.object({ by: shape.literal("connection") }), shape.object({ by: shape.literal("provider") })));
-  runsOn = shape.named("DefinitionRun", "What a definition runs on, resolved among the user's connections for the chat it is listed for, each of the three field by field: the connection (its own setting, else the profile in force's nearest row that names one, else its header's `model:`, else his default), the model on it (its own setting, else the profile's, else the connection's own), and the effort it thinks at (its own setting, else the profile's, else the setting for its connection, else its definition's, else its connection's own); the level its model is really sent for that effort (the nearest it has where it has none so high; null where its provider's own default stands or no connection resolves); the limits it is held to (its header's, each one the settings set standing over it; absent where none holds); where each of the three comes from; and the profile in force for the chat (null where none is named, or the name is no profile).", shape.object({
+  runsOn = shape.named("DefinitionRun", "What a definition runs on, resolved among the user's connections for the chat it is listed for, each of the three field by field: the connection (its own setting, else the profile in force's nearest row that names one, else its header's `model:`, else his default), the model on it (its own setting, else the profile's, else the connection's own), and the effort it thinks at (its own setting, else the profile's, else the setting for its connection, else its definition's, else its connection's own); the level its model is really sent for that effort (where it differs from the one set: the nearest level its model takes, up or down, or off where its model does not think; null where its provider's own default stands or no connection resolves); the limits it is held to (its header's, each one the settings set standing over it; absent where none holds); where each of the three comes from; and the profile in force for the chat (null where none is named, or the name is no profile).", shape.object({
     connection: nullable15(shape.object({ id: T34, name: T34 })),
     model: nullable15(T34),
     effort: nullable15(effort),
@@ -320998,7 +322279,7 @@ var init_routes9 = __esm(() => {
     from: shape.object({ connection: runSource, model: runSource, effort: runSource }),
     profile: nullable15(T34)
   }));
-  agentShown = shape.named("AgentShown", "A definition in force for a chat, as RPH lists it: its file and level, the farther files it replaces, whether it is switched off, its profile, effort and limits as its header says them, how its tools are offered, its fixed tools, the instruction files it reads, what it is given at a run's start and what it is given for each purpose a start may name, the definition its reply goes to a writer through, and what it runs on.", shape.object({
+  agentShown = shape.named("AgentShown", "A definition in force for a chat, as RPH lists it: its file and level, the farther files it replaces, whether it is switched off, its profile, effort and limits as its header says them, how its tools are offered, its fixed tools and the families its search does not reach, the instruction files it reads, what it is given at a run's start and what it is given for each purpose a start may name, the definition its reply goes to a writer through, its tier and lane as its header names them, and what it runs on.", shape.object({
     name: T34,
     description: T34,
     path: T34,
@@ -321015,6 +322296,9 @@ var init_routes9 = __esm(() => {
     purposes: opt16(shape.record(shape.list(T34))),
     starts: opt16(shape.list(T34)),
     writer: opt16(T34),
+    tier: opt16(T34),
+    lane: opt16(T34),
+    outOfReach: shape.list(T34),
     runsOn
   }));
   agentsReply = shape.named("AgentsReply", "Every definition in force for a chat, or for none: the shipped and global levels as a new chat takes them.", shape.object({ chat: nullable15(T34), agents: shape.list(agentShown) }));
@@ -321026,19 +322310,47 @@ var init_routes9 = __esm(() => {
     most: N18,
     registered: shape.list(registeredTool)
   }));
-  skillMode = shape.named("SkillMode", "How a skill stands before an agent: not shown and not loaded (`off`), in its list of skills (`listed`), its whole text in the agent's opening (`always`), or loaded by name or put before it by a rule (`when`).", shape.oneOf("off", "listed", "always", "when"));
-  skillCell = shape.named("DefinitionSkill", "How one skill stands before one definition's agents, as a run reads it: its mode; what says so, the first that names it (the setting `agents.<definition>.skills`'s entry for it at a level, the definition's `skills:` entry for it, the setting's `*`, the header's `*`; else the default, `listed`), with the entry (the skill's name or `*`) and the file that decides it; and the rules in force for the definition that put the skill before it when they fire.", shape.object({
+  skillMode = shape.named("SkillMode", "How a skill stands before an agent: not shown and not loaded (`off`), in its list of skills (`listed`), a few lines of it in every call and its whole text on load (`brief`), its whole text in the agent's opening (`always`), or loaded by name or put before it by a rule (`when`).", shape.oneOf("off", "listed", "always", "when", "brief"));
+  skillCell = shape.named("DefinitionSkill", "How one skill stands before one definition's agents, as a run reads it: its mode; what says so, the first that names it (the setting `agents.<definition>.skills`'s entry for it at a level, the definition's `skills:` entry for it, the setting's `*`, the header's `*`; else the default, `listed`), with the entry (the skill's name or `*`) and the file that decides it; the rules in force for the definition that put the skill before it when they fire; and, for a definition that holds `workflow`, the phases of workflows in force that give it whole.", shape.object({
     definition: T34,
     skill: T34,
     mode: skillMode,
     from: shape.union(shape.object({ by: shape.literal("setting"), entry: T34, level: layerLevel, path: T34 }), shape.object({ by: shape.literal("header"), entry: T34, level: layerLevel, path: T34 }), shape.object({ by: shape.literal("default") })),
-    rules: shape.list(shape.object({ name: T34, path: T34, level: layerLevel, trigger: shape.oneOf("always", "pattern", "question", "moment", "command", "interval") }))
+    rules: shape.list(shape.object({ name: T34, path: T34, level: layerLevel, trigger: shape.oneOf("always", "pattern", "question", "moment", "command", "interval") })),
+    phases: shape.list(shape.object({ workflow: T34, phase: T34, path: T34, level: layerLevel }))
   }));
-  skillsReply = shape.named("AgentSkillsReply", "How each skill in force stands before each definition's agents in a chat (or for none: the shipped and global levels a new chat takes), for the Agents page's grid: each skill with its description, the level of its file, and its whole text's size in tokens at the chat's characters to a token (what `always` adds to every call of an agent); each definition with whether it can load skills (it holds `skill_load` or `tool_use`); and a cell for each definition and skill, as RPH reads it.", shape.object({
+  skillsReply = shape.named("AgentSkillsReply", "How each skill in force stands before each definition's agents in a chat (or for none: the shipped and global levels a new chat takes), for the Agents page's grid: each skill with its description, the level of its file, its whole text's size in tokens at the chat's characters to a token (what `always` adds to every call of an agent), and its brief's size where it has a `brief:` (what `brief` adds to every call); each definition with whether it can load skills (it holds `skill_load` or `tool_use`); and a cell for each definition and skill, as RPH reads it.", shape.object({
     chat: nullable15(T34),
-    skills: shape.list(shape.object({ name: T34, description: T34, level: layerLevel, tokens: N18 })),
+    skills: shape.list(shape.object({ name: T34, description: T34, level: layerLevel, tokens: N18, briefTokens: opt16(N18) })),
     definitions: shape.list(shape.object({ name: T34, loads: shape.yesNo() })),
     cells: shape.list(skillCell)
+  }));
+  workflowView2 = shape.named("WorkflowView", "A workflow in force for a chat (its file `<name>.md` in a level's workflows folder, the nearest of its name): its name, file and level, the farther files it replaces, when it fits (listed in the index; absent, never listed), the situations that hand it to the briefing whole, its phases in order (each a name, one line, and the skills it gives whole), and every field of its header as written, a host's own among them.", shape.object({
+    name: T34,
+    path: T34,
+    level: layerLevel,
+    replaces: shape.list(shape.object({ level: layerLevel, path: T34 })),
+    when: opt16(T34),
+    situations: opt16(shape.list(T34)),
+    phases: shape.list(shape.object({ name: T34, line: T34, skills: opt16(shape.list(T34)) })),
+    header: shape.record(shape.json())
+  }));
+  workflowsReply = shape.named("AgentWorkflowsReply", "Every workflow in force for a chat, or for none: the shipped and global levels a new chat takes.", shape.object({ chat: nullable15(T34), workflows: shape.list(workflowView2) }));
+  handed = shape.named("Handed", "What an agent is handed before it does anything, as a run starting now would hand it, counted as RPH counts a call at the chat's characters to a token: each part of its opening block in order (a part the briefing is handed for a situation listed with its situations and not counted), the block whole as a call's `openingTokens` counts it; each tool of its fixed list and the list whole as a call's `toolTokens` counts it, against the most the user allows (`tools.fixedTokens`); their sum; and for a lead whose session in the chat is open, what its kept block and list come to, which its runs send until Apply now or a new session.", shape.object({
+    agent: T34,
+    opening: shape.object({
+      parts: shape.list(shape.object({ kind: stackPartKind, part: T34, path: T34, level: layerLevel, where: shape.oneOf("opening", "briefing"), situations: opt16(shape.list(T34)), chars: N18, tokens: N18 })),
+      chars: N18,
+      tokens: N18
+    }),
+    tools: shape.object({ list: shape.list(shape.object({ name: T34, family: T34, chars: N18, tokens: N18 })), chars: N18, tokens: N18, most: N18 }),
+    total: N18,
+    kept: opt16(shape.object({ opening: N18, tools: N18 }))
+  }));
+  handedAllReply = shape.named("AgentsHandedReply", "What every definition in force for a chat (or for none) is handed before it does anything, in tokens, for the Agents page's table: its opening block, its fixed list (to hold against `most`, the user's `tools.fixedTokens`), their sum, and for a lead whose session in the chat is open what its kept block and list come to. `most` is null where no definition is in force.", shape.object({
+    chat: nullable15(T34),
+    most: nullable15(N18),
+    agents: shape.list(shape.object({ agent: T34, opening: N18, tools: N18, total: N18, kept: opt16(shape.object({ opening: N18, tools: N18 })) }))
   }));
   LOADS = ["skill_load", "tool_use"];
   chatQuery2 = opt16(shape.text({ blank: false }), "The chat whose stack of definitions is read; left out, the shipped level and the user's own.");
@@ -322055,7 +323367,10 @@ function readProposals(raw, source) {
 function snake(key) {
   return key.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").replace(/^(\d)/, "x$1").slice(0, 64);
 }
-function fieldValue(def, value, known) {
+function proposalKey(key) {
+  return SNAKE.test(key) ? key : snake(key);
+}
+function fieldValue2(def, value, known) {
   switch (def.type) {
     case "number":
     case "duration":
@@ -322109,7 +323424,7 @@ function checkProposals(world, registry, raw, mode, max, sources, drops = new Ma
   const drop = (why, fields) => addDrop(drops, why, fields);
   const byKey = new Map;
   for (const p of raw) {
-    const key = SNAKE.test(p.key) ? p.key : snake(p.key);
+    const key = proposalKey(p.key);
     if (!key || !safeKey(key)) {
       drop("no_id");
       continue;
@@ -322174,7 +323489,7 @@ function checkProposals(world, registry, raw, mode, max, sources, drops = new Ma
       const fields = {};
       for (const [f, raw] of Object.entries(isRecord(v.fields) ? v.fields : {})) {
         const def = safeKey(f) && hasOwn(defs, f) ? defs[f] : undefined;
-        const checked = def ? fieldValue(def, raw, known) : undefined;
+        const checked = def ? fieldValue2(def, raw, known) : undefined;
         if (checked === undefined)
           notes.push(say("build_dropped_field_f", { f }));
         else
@@ -322291,12 +323606,15 @@ function names6(v, max, count) {
   }
   return out.slice(0, count);
 }
+function indexGroup(p) {
+  const v = isRecord(p.value) ? p.value : {};
+  return typeof v.title === "string" ? loreTerm(v.title) : p.key;
+}
 function checkIndexProposals(world, raw, max, drops = new Map) {
   const drop = (why, fields) => addDrop(drops, why, fields);
   const chosen = new Map;
   for (const p of raw) {
-    const v = isRecord(p.value) ? p.value : {};
-    const group = typeof v.title === "string" ? loreTerm(v.title) : p.key;
+    const group = indexGroup(p);
     if (chosen.has(group))
       drop("replaced_title");
     chosen.delete(group);
@@ -323250,15 +324568,31 @@ function stringsOf(v) {
 function droppedBy(before, after, say) {
   return [...after].flatMap(([key, d]) => d.count > (before.get(key)?.count ?? 0) ? [{ why: sayOr(say, `dropped_${d.why}`, d.fields), count: d.count - (before.get(key)?.count ?? 0) }] : []);
 }
+function makers() {
+  const made = new Map;
+  return (proposals, by, say) => {
+    const over = new Map;
+    for (const { same, shown } of proposals) {
+      if (same === "")
+        continue;
+      const was = made.get(same);
+      if (was !== undefined && was !== by && !over.has(shown))
+        over.set(shown, was);
+      made.set(same, by);
+    }
+    return over.size === 0 ? {} : { replaced: [...over].map(([id, agent]) => sayOr(say, "propose_replaced", { id, agent })) };
+  };
+}
 function proposing2(from, mode, review, given, fields) {
   const raw = [];
+  const made = makers();
   let calls = 0;
   let last = null;
   const draft = async () => last = await from.worlds.worlds.working(from.world, from.user);
   return {
     given,
     fields,
-    async propose(args, say) {
+    async propose(args, say, by) {
       const doc = await draft();
       const call = `call${++calls}`;
       const fresh = readProposals(args.proposals, call).map((p) => ({ ...p, source: p.source === call ? mode === "import" ? "lore" : "refine" : p.source }));
@@ -323267,7 +324601,8 @@ function proposing2(from, mode, review, given, fields) {
       raw.push(...fresh);
       const after = new Map;
       const kept = review(doc, raw, after);
-      return { answer: { read: fresh.length, standing: kept.length, dropped: droppedBy(before, after, say) }, unusable: fresh.length === 0 };
+      const replaced = made(fresh.map((p) => ({ same: `${p.collection}:${proposalKey(p.key)}`, shown: proposalKey(p.key) })), by, say);
+      return { answer: { read: fresh.length, standing: kept.length, dropped: droppedBy(before, after, say), ...replaced }, unusable: fresh.length === 0 };
     },
     proposals: () => last === null ? [] : review(last, raw, new Map),
     end(_cut, say) {
@@ -323374,6 +324709,7 @@ var init_kinds4 = __esm(() => {
       const cut = typeof from.input.cut === "number" ? from.input.cut : 0;
       const draft = await from.worlds.worlds.working(from.world, from.user);
       const raw = [];
+      const made = makers();
       let calls = 0;
       let last = draft;
       return {
@@ -323386,7 +324722,7 @@ var init_kinds4 = __esm(() => {
           text
         },
         fields: { chars: text.length },
-        async propose(args, say) {
+        async propose(args, say, by) {
           last = await from.worlds.worlds.working(from.world, from.user);
           const fresh = readIndexProposals(args.entries, `call${++calls}`);
           const before = new Map;
@@ -323394,7 +324730,8 @@ var init_kinds4 = __esm(() => {
           raw.push(...fresh);
           const after = new Map;
           const kept = checkIndexProposals(last, raw, from.limits.proposals, after);
-          return { answer: { read: fresh.length, standing: kept.length, dropped: droppedBy(before, after, say) }, unusable: fresh.length === 0 };
+          const replaced = made(fresh.map((p) => ({ same: indexGroup(p), shown: isRecord(p.value) && typeof p.value.title === "string" ? p.value.title : p.key })), by, say);
+          return { answer: { read: fresh.length, standing: kept.length, dropped: droppedBy(before, after, say), ...replaced }, unusable: fresh.length === 0 };
         },
         proposals: () => checkIndexProposals(last, raw, from.limits.proposals),
         end(_cut, say) {
@@ -323417,16 +324754,18 @@ var init_kinds4 = __esm(() => {
       const draft = await from.worlds.worlds.working(from.world, from.user);
       const request = readMapRequest(draft, from.input);
       let best = null;
+      const made = makers();
       return {
         given: mapGiven(draft, request),
         fields: { place: request.scope, map: request.mapId },
-        async propose(args, say) {
+        async propose(args, say, by) {
           const doc = await from.worlds.worlds.working(from.world, from.user);
           const answer = readMapAnswer(doc, request, args.map ?? null);
           const errors = answer.problems.filter((p) => p.severity === "error");
           if (answer.map !== null)
             best = { ...answer, map: answer.map };
-          return { answer: { map: answer.map !== null, errors: problemLines(errors, say), warnings: problemLines(answer.problems.filter((p) => p.severity !== "error"), say) }, unusable: answer.map === null };
+          const replaced = answer.map === null ? {} : made([{ same: request.mapId, shown: request.mapId }], by, say);
+          return { answer: { map: answer.map !== null, errors: problemLines(errors, say), warnings: problemLines(answer.problems.filter((p) => p.severity !== "error"), say), ...replaced }, unusable: answer.map === null };
         },
         proposals: (say) => best === null ? [] : [mapProposal(request, best, say)],
         end(_cut, say) {
@@ -323458,13 +324797,15 @@ var init_kinds4 = __esm(() => {
       if (pass.batch.owners.length === 0)
         throw new Error(loreCutMessage(scope, pass.cut, from.limits.loreTokens) ?? "no one has a sheet field or a lore entry to go on: write about their days in the lore or their sheets first");
       let candidates = [];
+      const made = makers();
       return {
         given: routineGiven(scope, pass),
         fields: { people: pass.batch.owners.length },
-        async propose(args, say) {
+        async propose(args, say, by) {
           const check = checkRoutineReply(scope, pass.batch, args, say);
           candidates = laterOver(candidates, check.candidates);
-          return { answer: { ...check.problem === null ? {} : { problem: sayOr(say, `unusable_${check.problem.why}`, check.problem.fields) }, read: check.candidates.length, toFix: check.fixable }, unusable: check.problem !== null };
+          const replaced = made(check.candidates.map((c) => ({ same: sameKey(c), shown: `${c.owner}: ${c.block?.id ?? c.schedule?.id ?? c.label}` })), by, say);
+          return { answer: { ...check.problem === null ? {} : { problem: sayOr(say, `unusable_${check.problem.why}`, check.problem.fields) }, read: check.candidates.length, toFix: check.fixable, ...replaced }, unusable: check.problem !== null };
         },
         proposals: () => finishRoutines(scope, candidates).slice(0, from.limits.proposals),
         end(_cut, say) {
@@ -323614,7 +324955,7 @@ class ModelJobs {
     const lines = linesOf14(await userGuidance(this.deps.rph.files, user).part(BUILD_JOBS_PART));
     if (live === null)
       return { content: [{ type: "text", text: lines?.line("propose_no_job") ?? JSON.stringify({ proposed: false }) }], error: true };
-    const { answer, unusable } = await live.run.propose(objectOf3(args), (line, fields) => lines?.line(line, fields));
+    const { answer, unusable } = await live.run.propose(objectOf3(args), (line, fields) => lines?.line(line, fields), agent.id);
     live.calls += 1;
     const proposals = live.run.proposals((line, fields) => lines?.line(line, fields));
     live.job.report(1 - 1 / (live.calls + 1), { proposals });
@@ -324455,7 +325796,7 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       access: "page",
       group: "lore",
       does: "One of his books' entries, for the pin picker and the lore editor: in the book's order, each with its LRE fields, its secret marks and the revision a write must name.",
-      reply: shape.object({ entries: field13(entries5, "The entries.") }),
+      reply: shape.object({ entries: field13(entries6, "The entries.") }),
       handle: async ({ params, user }) => ({ entries: await owner.entries(user, params.book) })
     }),
     route({
@@ -324465,7 +325806,7 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       group: "lore",
       does: "Sets one entry's own LRE fields (its visibility, links and aliases; null takes them off) on his press, checked against the revision the page read: the rest of its extension data and an earlier build's secrecy fields stay as they are, and nothing else of the entry is written. A write on an entry that changed since is refused as a conflict. Kept with the entry before and after, so it can be put back.",
       body: shape.object({ fields: field13(shape.json(), "The fields as an object, or null to take them off."), revision: field13(shape.whole({ least: 0 }), "The revision the page read the entry at.") }),
-      reply: shape.object({ entries: field13(entries5, "The book's entries as read after.") }),
+      reply: shape.object({ entries: field13(entries6, "The book's entries as read after.") }),
       handle: async ({ params, body, user }) => ({ entries: await owner.fields(user, { book: params.book, entry: params.entry, fields: body.fields, revision: body.revision }) })
     }),
     route({
@@ -324475,7 +325816,7 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
       group: "lore",
       does: "Make secret and Make public on one entry, on his press, checked against the revision the page read: the change is written as secret marks into the entry's text and nothing else of it. A write on an entry that changed since is refused as a conflict. Kept with the entry before and after, so it can be put back.",
       body: shape.object({ change: field13(shape.json(), "The change: secret, add, names or public, with the names it gives."), revision: field13(shape.whole({ least: 0 }), "The revision the page read the entry at.") }),
-      reply: shape.object({ entries: field13(entries5, "The book's entries as read after.") }),
+      reply: shape.object({ entries: field13(entries6, "The book's entries as read after.") }),
       handle: async ({ params, body, user }) => ({ entries: await ops.mark(user, params.book, params.entry, body.change, body.revision) })
     }),
     route({
@@ -324542,7 +325883,7 @@ function loreRoutes(lore, index, owner = loreOwner(lore, index), ops = buildLore
     step("restore", "Restore secrecy as it was: every entry in the undo copy goes back as it stood before the move, byte for byte, after what he changed since is kept in the copy.")
   ];
 }
-var T38, field13, opt18, LORE_BOOKS_PATH2 = "/api/v1/build/lore/books", LORE_PINS_PATH = "/api/v1/build/lore/pins", LORE_SAVE_PATH = "/api/v1/chats/:chat/lore/save", LORE_INDEX_PATH2 = "/api/v1/build/lore/index", SECRECY_BOOKS_PATH = "/api/v1/build/secrecy/books", entries5;
+var T38, field13, opt18, LORE_BOOKS_PATH2 = "/api/v1/build/lore/books", LORE_PINS_PATH = "/api/v1/build/lore/pins", LORE_SAVE_PATH = "/api/v1/chats/:chat/lore/save", LORE_INDEX_PATH2 = "/api/v1/build/lore/index", SECRECY_BOOKS_PATH = "/api/v1/build/secrecy/books", entries6;
 var init_routes10 = __esm(() => {
   init_app2();
   init_marks();
@@ -324551,7 +325892,7 @@ var init_routes10 = __esm(() => {
   T38 = shape.text();
   field13 = shape.field;
   opt18 = shape.optional;
-  entries5 = shape.named("BookEntries", "A book's entries in its order: each with its title, whether it is switched off, its length, the revision a write must name, LRE's fields, its secret marks and what starts like one that can't be read.", shape.json());
+  entries6 = shape.named("BookEntries", "A book's entries in its order: each with its title, whether it is switched off, its length, the revision a write must name, LRE's fields, its secret marks and what starts like one that can't be read.", shape.json());
 });
 
 // src/build/area.ts
@@ -324752,7 +326093,7 @@ function numberOf(text, what) {
     throw new RouteError(404, `There is no ${what} ${text}.`);
   return Number(text);
 }
-function written3(outcome) {
+function written4(outcome) {
   if ("written" in outcome)
     return outcome.written;
   if ("refused" in outcome)
@@ -324771,7 +326112,7 @@ function proposalOwner(proposals) {
     async approve(user, id, edit) {
       const number = numberOf(id, "proposal");
       const outcome = await proposals.approve(user, number, { ...edit.text === undefined ? {} : { text: edit.text }, ...edit.title === undefined ? {} : { title: edit.title }, ...edit.keys === undefined ? {} : { keys: edit.keys }, ...edit.book === undefined ? {} : { book: edit.book } });
-      const write = written3(outcome);
+      const write = written4(outcome);
       const proposal = proposals.one(user, number);
       if (proposal === null)
         throw new Error(`The proposal ${number} was approved and cannot be read back.`);
@@ -324790,7 +326131,7 @@ function proposalOwner(proposals) {
     },
     async putBack(user, id) {
       const number = numberOf(id, "write");
-      const write = written3(await proposals.putBack(user, number));
+      const write = written4(await proposals.putBack(user, number));
       const of = write.of === null ? null : proposals.writeOne(user, write.of);
       if (of === null)
         throw new Error(`The write ${number} was put back and cannot be read back.`);
@@ -325094,7 +326435,7 @@ var init_answers2 = __esm(() => {
 
 // src/migrate/page.ts
 import { existsSync as existsSync20, readdirSync as readdirSync2, readFileSync as readFileSync4, statSync as statSync5 } from "fs";
-import { dirname as dirname20, join as join52 } from "path";
+import { dirname as dirname20, join as join53 } from "path";
 function summaryOf3(report) {
   return {
     mode: report.mode,
@@ -325204,22 +326545,22 @@ function migrationPage(input) {
   if (out.run !== null)
     out.run.counts.offRpe = out.offRpe.filter((c) => !c.done).length;
   const tree = input.tree;
-  const at = (path) => tree !== undefined && existsSync20(join52(tree.files, path));
+  const at = (path) => tree !== undefined && existsSync20(join53(tree.files, path));
   const own = report.carried?.ownFiles ?? null;
   const pins = report.carried?.pins ?? null;
   if (own !== null && own.guidance > 0)
     out.waiting.push({ kind: "guidance", path: `${IMPORTED2}/GUIDANCE.md`, done: at("AGENTS.md") });
   if (tree !== undefined) {
-    for (const id of idsIn2(join52(tree.files, IMPORTED2, IMPORTED_AGENTS), true)) {
+    for (const id of idsIn2(join53(tree.files, IMPORTED2, IMPORTED_AGENTS), true)) {
       out.waiting.push({ kind: "agent", id, path: `${IMPORTED2}/${IMPORTED_AGENTS}/${id}.md`, done: at(`${tree.agents}/${id}.md`), pins: (pins?.forOwn ?? []).filter((p) => p.agent === id).map((p) => p.file), deadTools: (own?.deadTools ?? []).filter((t) => t.agent === id).map((t) => t.tool) });
     }
-    for (const id of idsIn2(join52(tree.files, IMPORTED2, IMPORTED_SKILLS), false))
+    for (const id of idsIn2(join53(tree.files, IMPORTED2, IMPORTED_SKILLS), false))
       out.waiting.push({ kind: "skill", id, path: `${IMPORTED2}/${IMPORTED_SKILLS}/${id}/SKILL.md`, done: at(`${tree.skills}/${id}/SKILL.md`) });
   }
   for (const c of report.carried?.modelChoices ?? []) {
     if (c.carried !== null)
       continue;
-    const file = c.to === null || tree === undefined ? null : join52(tree.files, IMPORTED2, c.to.path);
+    const file = c.to === null || tree === undefined ? null : join53(tree.files, IMPORTED2, c.to.path);
     const model = file === null ? null : headerModel(file);
     out.waiting.push({ kind: "connection", where: c.where, connection: c.connection, agent: c.to?.agent ?? null, path: c.to === null ? null : `${IMPORTED2}/${c.to.path}`, done: model !== null && model !== "default" });
   }
@@ -325454,7 +326795,7 @@ var init_shapes7 = __esm(() => {
 });
 
 // src/migrate/switch-on.ts
-import { join as join53 } from "path";
+import { join as join54 } from "path";
 function targetOf3(path, folders) {
   if (path === `${IMPORTED2}/GUIDANCE.md`)
     return "AGENTS.md";
@@ -325468,11 +326809,11 @@ async function switchOn2(path, deps) {
   const to = targetOf3(path, deps.folders);
   if (to === null)
     throw new SwitchOnRefused(path, `only your GUIDANCE.md and your agents and skills under ${IMPORTED2}/ are switched on`);
-  const attached = await readText(join53(deps.root, path));
+  const attached = await readText(join54(deps.root, path));
   if (attached === null)
     throw new SwitchOnRefused(path, "the file is not there");
   for (const [level, base] of [["global", deps.root], ["shipped", deps.shipped]]) {
-    const held = await readText(join53(base, to));
+    const held = await readText(join54(base, to));
     if (held !== null)
       return { switched: false, from: path, to, inForce: { level, text: held }, attached };
   }
@@ -325491,7 +326832,7 @@ var init_switch_on = __esm(() => {
 });
 
 // src/migrate/routes.ts
-import { join as join54 } from "path";
+import { join as join55 } from "path";
 import { dirname as dirname21 } from "path";
 function withModel(text, connection) {
   const head = /^---\n([\s\S]*?)\n---/.exec(text);
@@ -325623,7 +326964,7 @@ function migrationActs(deps) {
       const folders = needs2(presses?.folders, "the file tree's folders");
       const write = needs2(presses?.writeAsUser, "the file tree's writer");
       try {
-        return await switchOn2(path, { root: deps.paths.files, shipped: join54(deps.paths.files, SHIPPED_FOLDER), folders, write: (path, text) => write(user, path, text) });
+        return await switchOn2(path, { root: deps.paths.files, shipped: join55(deps.paths.files, SHIPPED_FOLDER), folders, write: (path, text) => write(user, path, text) });
       } catch (error) {
         if (error instanceof SwitchOnRefused)
           throw new RouteError(400, error.message);
@@ -325637,7 +326978,7 @@ function migrationActs(deps) {
         throw new RouteError(400, `${agent} names no agent of yours.`);
       const written = [];
       for (const path of [`${IMPORTED2}/${IMPORTED_AGENTS}/${agent}.md`, `${folders.agents}/${agent}.md`]) {
-        const text = await readText(join54(deps.paths.files, path));
+        const text = await readText(join55(deps.paths.files, path));
         if (text !== null)
           written.push(await write(user, path, withModel(text, connection)));
       }
@@ -328735,7 +330076,12 @@ function compose(options = {}) {
         const guidance = loadGuidance(made().files, scope(user, chat ?? NO_CHAT));
         const count = tokenCount2((await settings(user, chat ?? NO_CHAT)).charsPerToken);
         const found = await Promise.all(names.map(async (name) => [name, await guidance.skill(name)]));
-        return new Map(found.flatMap(([name, skill]) => skill === undefined ? [] : [[name, { description: skill.description, level: skill.source.level, tokens: count(skill.body) }]]));
+        return new Map(found.flatMap(([name, skill]) => {
+          if (skill === undefined)
+            return [];
+          const brief = typeof skill.header.brief === "string" ? skill.header.brief.trim() : "";
+          return [[name, { description: skill.description, level: skill.source.level, tokens: count(skill.body), ...brief !== "" ? { briefTokens: count(brief) } : {} }]];
+        }));
       }
     })),
     bootstrapArea({
@@ -328818,10 +330164,10 @@ var init_compose = __esm(() => {
 });
 
 // src/app/commands/tree-layout.ts
-import { readdir as readdir19 } from "fs/promises";
-import { join as join55 } from "path";
+import { readdir as readdir20 } from "fs/promises";
+import { join as join56 } from "path";
 async function toolsIn(folder) {
-  const names = await readdir19(folder).catch(() => []);
+  const names = await readdir20(folder).catch(() => []);
   return names.flatMap((name) => /\.(md|json)$/.test(name) ? [name.replace(/\.(md|json)$/, "")] : []);
 }
 function notesOf2(db, files) {
@@ -328837,11 +330183,11 @@ function treeLayout() {
     tables: TREE_TABLES,
     chatFolder: async (db, files, user, chat, names) => {
       const at = await new TreeChats(db, { run: async (write) => write(db) }, files).place(user, chat, names);
-      return join55(CHATS_FOLDER, at.character, at.chat);
+      return join56(CHATS_FOLDER, at.character, at.chat);
     },
     recordVersion: (db, files, user, chat, turn, path, before, after, by, at, stands) => notesOf2(db, files).recordVersion(user, chat, turn, path, before, after, by, at, stands),
     forgetVersions: (db, files, user, chat) => notesOf2(db, files).forgetCarried(user, chat),
-    toolNames: async (files) => [...new Set((await Promise.all([SHIPPED_GUIDANCE, RPE_GUIDANCE, files].map((root) => toolsIn(join55(root, GLOBAL_FOLDERS.tools))))).flat())]
+    toolNames: async (files) => [...new Set((await Promise.all([SHIPPED_GUIDANCE, RPE_GUIDANCE, files].map((root) => toolsIn(join56(root, GLOBAL_FOLDERS.tools))))).flat())]
   };
 }
 var init_tree_layout = __esm(() => {
@@ -328911,9 +330257,9 @@ var init_migrate2 = __esm(() => {
 });
 
 // src/app/run-record.ts
-import { join as join56 } from "path";
+import { join as join57 } from "path";
 async function readRun2(root) {
-  const text = await readText(join56(root, RUN_FILE));
+  const text = await readText(join57(root, RUN_FILE));
   if (text === null)
     return null;
   try {
@@ -328937,14 +330283,14 @@ function isEnding(value) {
   return why === "restart" || why === "stop" || why === "update" && typeof to === "string" || why === "failed" && typeof error === "string";
 }
 async function beginRun(root, build, started) {
-  await writeWhole(join56(root, RUN_FILE), `${JSON.stringify({ build, started, ending: null })}
+  await writeWhole(join57(root, RUN_FILE), `${JSON.stringify({ build, started, ending: null })}
 `);
 }
 async function endRun2(root, ending, at) {
   const run = await readRun2(root);
   if (run === null)
     return;
-  await writeWhole(join56(root, RUN_FILE), `${JSON.stringify({ ...run, ending: { ...ending, at } })}
+  await writeWhole(join57(root, RUN_FILE), `${JSON.stringify({ ...run, ending: { ...ending, at } })}
 `);
 }
 function startedLine(previous, build, service, fresh) {
@@ -329220,7 +330566,7 @@ import { dirname as dirname22 } from "path";
 function fieldOf4(error, name) {
   return Reflect.get(error, name);
 }
-function pathOf4(error) {
+function pathOf5(error) {
   const named = fieldOf4(error, "path");
   if (typeof named === "string" && named !== "")
     return named;
@@ -329233,7 +330579,7 @@ function raisedBy(error) {
   const syscall = fieldOf4(error, "syscall");
   if (typeof code !== "string" || !/^E[A-Z0-9]+$/.test(code))
     return null;
-  return { code, path: pathOf4(error), syscall: typeof syscall === "string" ? syscall : null };
+  return { code, path: pathOf5(error), syscall: typeof syscall === "string" ? syscall : null };
 }
 function cannotOpenDatabase(error) {
   return error instanceof Error && (fieldOf4(error, "code") === "SQLITE_CANTOPEN" || error.message === "unable to open database file");
@@ -329321,7 +330667,7 @@ var init_left = __esm(() => {
 
 // src/app/commands/lumiverse-folder.ts
 import { existsSync as existsSync24, realpathSync as realpathSync2, statSync as statSync7 } from "fs";
-import { basename as basename9, dirname as dirname23, join as join57 } from "path";
+import { basename as basename9, dirname as dirname23, join as join58 } from "path";
 function lumiverseFolderOf(appFile) {
   let real;
   try {
@@ -329335,7 +330681,7 @@ function lumiverseFolderOf(appFile) {
   if (basename9(dirname23(real)) !== "dist" || basename9(repo) !== "repo" || basename9(extensions) !== "extensions")
     return null;
   const data = dirname23(extensions);
-  const database = join57(data, LUMIVERSE_DATABASE);
+  const database = join58(data, LUMIVERSE_DATABASE);
   return { data, identifier: basename9(identifierFolder), database: existsSync24(database) && statSync7(database).isFile() ? database : null };
 }
 var LUMIVERSE_DATABASE = "lumiverse.db";
@@ -329653,7 +330999,7 @@ function groupsOf2(env) {
     return answer;
   };
 }
-function stat17(path) {
+function stat18(path) {
   try {
     const s = statSync8(path);
     return { uid: s.uid, gid: s.gid, mode: s.mode };
@@ -329673,7 +331019,7 @@ async function changeable(path, uid, groupOf) {
   const found = [];
   let below = null;
   for (let at = realpathSync3(path);; at = dirname24(at)) {
-    const entry = stat17(at);
+    const entry = stat18(at);
     const sticky = entry !== null && below !== null && (entry.mode & STICKY) !== 0 && (entry.uid === uid || entry.uid === 0) && (below.uid === uid || below.uid === 0);
     if (entry !== null && !sticky && !await onlyTheirs(entry, uid, groupOf)) {
       found.push({ path: at, entry });
@@ -330221,5 +331567,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "65fd8c5b", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "b4292264", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }
