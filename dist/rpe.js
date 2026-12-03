@@ -103135,13 +103135,20 @@ function travel2(registry, from, to, act) {
   const lacking = [...new Set(moving.map((id) => fe[id].kind).filter((kind) => kindDef(registry, to.doc, kind) === undefined))].sort();
   if (lacking.length > 0)
     return { code: "missing_kinds", values: { kinds: lacking, reality: to.id } };
-  const idOf = new Map(moving.map((id) => [id, act.as?.[id] ?? id]));
+  const idOf = new Map;
+  for (const id of moving) {
+    const self2 = act.as?.[id] === undefined && act.toSelves === true ? act.selves?.(id) : undefined;
+    if (self2 === null)
+      return { code: "self_unclear", values: { id, reality: to.id } };
+    idOf.set(id, act.as?.[id] ?? self2 ?? id);
+  }
+  const common = from.doc.id === to.doc.id ? act.common : undefined;
   const back = new Set;
   for (const [id, target] of idOf) {
     const there = own2(te, target);
     if (there === undefined)
       continue;
-    if (awayTo(there) !== from.id)
+    if (!ownSelf(there, target, id, from.id, common) && act.selves?.(id) !== target)
       return { code: "id_taken", values: { id: target, reality: to.id } };
     back.add(id);
   }
@@ -103191,6 +103198,12 @@ function travel2(registry, from, to, act) {
     to: { ...to.world, entities: toEntities },
     moved: moving.map((id) => ({ id, as: idOf.get(id), made: !back.has(id) }))
   };
+}
+function ownSelf(there, target, id, fromId, common) {
+  const went = awayTo(there);
+  if (went === null)
+    return target === id && common?.(id) === true;
+  return went === fromId || awayAs(target, there) === id;
 }
 function broughtBack(registry, leaves, returns, here, now) {
   const defined = kindFields(registry, returns, here.kind);
@@ -105073,7 +105086,76 @@ function realitiesOf(state, worlds) {
   });
   return [top, ...rest];
 }
+function inCommon(state, a, b, worlds, took) {
+  const made = (r) => inReality(state, r)?.reality?.opened?.from?.reality;
+  const line = (start) => {
+    const out = [start];
+    for (let r = made(start);r !== undefined && !out.includes(r); r = made(r))
+      out.push(r);
+    return out;
+  };
+  let shared;
+  const gather = () => {
+    const la = line(a);
+    const lb = line(b);
+    const meet = la.find((r) => lb.includes(r));
+    const copies = (l) => meet === undefined ? l.slice(0, -1) : l.slice(0, l.indexOf(meet));
+    const sets = [...copies(la), ...copies(lb)].map((r) => took?.(r) ?? new Set);
+    if (meet === undefined)
+      for (const root of [la.at(-1), lb.at(-1)])
+        sets.push(new Set(Object.keys(worlds(inReality(state, root)?.world.revision ?? "")?.entities ?? {})));
+    const [first, ...rest] = [...sets].sort((x, y) => x.size - y.size);
+    return new Set([...first ?? []].filter((id) => rest.every((s) => s.has(id))));
+  };
+  return (id) => (shared ??= gather()).has(id);
+}
+function selfIn(state, from, to) {
+  let ends;
+  const follow = () => {
+    const held = new Map;
+    const entities = (r) => {
+      let e = held.get(r);
+      if (e === undefined)
+        held.set(r, e = inReality(state, r)?.world.entities ?? {});
+      return e;
+    };
+    const at = new Map;
+    let broken = false;
+    for (const [left, self2] of Object.entries(entities(to))) {
+      if (awayTo(self2) === null)
+        continue;
+      let reality = to;
+      let id = left;
+      let now = self2;
+      const seen = new Set;
+      for (let went = awayTo(now);went !== null && now !== undefined; went = awayTo(now)) {
+        if (seen.has(`${reality}\x00${id}`))
+          now = undefined;
+        else {
+          seen.add(`${reality}\x00${id}`);
+          id = awayAs(id, now) ?? id;
+          reality = went;
+          now = own2(entities(reality), id);
+        }
+      }
+      if (now === undefined)
+        broken = true;
+      else if (reality === from)
+        at.set(id, [...at.get(id) ?? [], left]);
+    }
+    return { at, broken };
+  };
+  return (id) => {
+    ends ??= follow();
+    const found = ends.at.get(id) ?? [];
+    if (found.length === 1)
+      return found[0];
+    return found.length > 1 || ends.broken ? null : undefined;
+  };
+}
 var init_realities2 = __esm(() => {
+  init_pack_kit();
+  init_scope();
   init_types();
 });
 
@@ -105617,7 +105699,7 @@ function travelOp(env, state, item) {
     return { applied: false, reports: [noWorld(fromDoc ? to.world.revision : from.world.revision)] };
   let done;
   try {
-    done = travel2(env.registry, { id: fromId, world: from.world, doc: fromDoc }, { id: toId, world: to.world, doc: toDoc }, { who, at, ...carry === undefined ? {} : { carry }, as });
+    done = travel2(env.registry, { id: fromId, world: from.world, doc: fromDoc }, { id: toId, world: to.world, doc: toDoc }, { who, at, ...carry === undefined ? {} : { carry }, as, selves: selfIn(state, fromId, toId), common: inCommon(state, fromId, toId, env.worlds, env.took) });
   } catch (e) {
     return { applied: false, reports: [failed(env, item.op, e, item)] };
   }
@@ -109130,7 +109212,8 @@ class Store {
           const chat = this.db.query("SELECT chat FROM turn WHERE user = ? AND id = ?").get(user, f.turn)?.chat;
           this.handlerFailed({ op: f.op, error: f.error, user, ...chat === undefined ? {} : { chat }, turn: f.turn, change: f.change });
         },
-        reality: (change) => this.realityOf(user, change)
+        reality: (change) => this.realityOf(user, change),
+        took: (reality) => this.tookAt(user, reality)
       };
       this.envs.set(user, env);
     }
@@ -109532,6 +109615,11 @@ class Store {
   realityOf(user, change) {
     const row = this.db.query("SELECT state FROM snapshot WHERE user = ? AND node = ? AND kind = 'reality'").get(user, `change:${change}`);
     return row === null ? undefined : sliceOf2(this.readSnapshot(user, row.state).state);
+  }
+  tookAt(user, reality) {
+    const row = this.db.query("SELECT c.id FROM snapshot s JOIN change c ON c.id = CAST(substr(s.node, 8) AS INTEGER) AND c.user = s.user WHERE s.user = ? AND s.node >= 'change:' AND s.node < 'change;' AND s.kind = 'reality' AND c.op = ? AND json_extract(c.value, '$.id') = ? ORDER BY c.id LIMIT 1").get(user, STORE_OPS.realityOpen, reality);
+    const slice = row === null ? undefined : this.realityOf(user, row.id);
+    return slice === undefined ? undefined : new Set(Object.keys(slice.world.entities));
   }
   dropRealities(user) {
     this.db.run("DELETE FROM snapshot WHERE user = ?1 AND kind = 'reality' AND NOT EXISTS (SELECT 1 FROM change c WHERE c.id = CAST(substr(snapshot.node, 8) AS INTEGER) AND c.user = ?1)", [user]);
@@ -161567,6 +161655,8 @@ function travelRefused(o, to, code, values) {
       return { line: "store_not_carried", fields: { ...at, thing: name(v.thing) } };
     case "id_taken":
       return { line: "store_id_taken", fields: { ...at, id: textOf2(v.id), reality: realityText(to) } };
+    case "self_unclear":
+      return { line: "store_self_unclear", fields: { ...at, who: name(v.id), reality: realityText(to) } };
     default:
       return { line: "not_applicable", fields: { ...at, code } };
   }
@@ -161577,6 +161667,7 @@ var init_realities3 = __esm(() => {
   init_tiers();
   init_realities();
   init_scope();
+  init_realities2();
   init_types();
   init_fixed();
   init_kit();
@@ -161690,16 +161781,30 @@ var init_realities3 = __esm(() => {
         }
       }
       const asSaid = o.args.as;
-      const as = typeof asSaid === "string" && asSaid.trim() !== "" && who.length === 1 ? { [who[0]]: asSaid.trim() } : isRecord(asSaid) ? Object.fromEntries(Object.entries(asSaid).filter((e) => typeof e[1] === "string" && e[1] !== "")) : {};
-      const act = travel2(r.registry, { id: from, world: o.draft.w.state, doc: r.doc }, { id: to.id, world: there.state.world, doc: there.doc }, { who, at: place.id, ...carry !== undefined ? { carry } : {}, as });
+      const as = {};
+      if (typeof asSaid === "string" && asSaid.trim() !== "" && who.length === 1)
+        as[who[0]] = asSaid.trim();
+      else if (isRecord(asSaid)) {
+        for (const [said, id] of Object.entries(asSaid)) {
+          if (typeof id !== "string" || id.trim() === "")
+            continue;
+          const found = find(o, "as", "entity", false, said);
+          if (isUnread2(found))
+            return found;
+          as[found.id] = id.trim();
+        }
+      }
+      const common = inCommon(r.whole, from, to.id, o.call.deps.env.worlds, o.call.deps.env.took);
+      const act = travel2(r.registry, { id: from, world: o.draft.w.state, doc: r.doc }, { id: to.id, world: there.state.world, doc: there.doc }, { who, at: place.id, ...carry !== undefined ? { carry } : {}, as, selves: selfIn(r.whole, from, to.id), toSelves: true, common });
       if ("code" in act)
         return travelRefused(o, to, act.code, act.values);
       const scene = o.args.scene === true;
-      o.draft.recordStoreOp(o.n, o.op, "engine", o.prov, { op: STORE_OPS.travel, value: { who, from, to: to.id, at: place.id, ...carry !== undefined ? { carry } : {}, ...Object.keys(as).length > 0 ? { as } : {}, ...scene ? { scene: true } : {} } });
+      const taken = Object.fromEntries(act.moved.filter((m) => m.as !== m.id).map((m) => [m.id, m.as]));
+      o.draft.recordStoreOp(o.n, o.op, "engine", o.prov, { op: STORE_OPS.travel, value: { who, from, to: to.id, at: place.id, ...carry !== undefined ? { carry } : {}, ...Object.keys(taken).length > 0 ? { as: taken } : {}, ...scene ? { scene: true } : {} } });
       const went = act.moved.filter((m) => who.includes(m.id));
       const carried = act.moved.filter((m) => !who.includes(m.id));
       const fromText = realityText(open.find((x) => x.id === from) ?? { id: from, name: "" });
-      o.reply.line("travelled", { n: o.n, op: o.op, who: textOf2(went.map((m) => named2(r, m.id))), from: fromText, to: realityText(to), at: `${place.name} [${place.id}]`, carried: textOf2(carried.map((m) => named2(r, m.id))), ...scene ? { scene: true } : {} });
+      o.reply.line("travelled", { n: o.n, op: o.op, who: textOf2(went.map((m) => named2(r, m.id))), from: fromText, to: realityText(to), at: `${place.name} [${place.id}]`, carried: textOf2(carried.map((m) => named2(r, m.id))), back: textOf2(went.filter((m) => !m.made).map((m) => named2(there, m.as))), ...scene ? { scene: true } : {} });
       o.after(() => ({ travelled: { from, to: to.id, at: place.id, moved: act.moved.map((m) => ({ id: m.id, ...m.as !== m.id ? { as: m.as } : {}, made: m.made })), ...scene ? { scene: true } : {} } }));
       return;
     }
@@ -337104,5 +337209,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "c6ef3c95", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "8a060be9", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }
