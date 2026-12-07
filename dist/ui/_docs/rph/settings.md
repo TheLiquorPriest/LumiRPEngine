@@ -6,8 +6,9 @@ level's value stands over a farther one's. `~` sets none where a setting takes i
 does not take is logged and its default holds; a key RPH does not read, in a section where it reads
 others, is logged, but the host's own (`Environment.settingKeys`). `<connection>` stands for a
 connection's name or id, `<definition>` for an agent definition's name, `<profile>` for a profile's
-name and `<selector>` for what a profile's row is for (a definition's name, `lane:<lane>`,
-`tier:<tier>` or `*`).
+name, `<selector>` for what a profile's row is for (a definition's name, `lane:<lane>`,
+`tier:<tier>` or `*`) and `<key>` for a standing session's key (`gm`, `character:<id>`,
+`ensemble:<slug>`; a key with a colon is quoted in YAML: `"character:c-12": { profile: night }`).
 
 Every key follows one convention. Its first part is its group, the section it is shown in. Every part
 is lowerCamel. A time or a size ends with its unit (`Ms`, `Seconds`, `Minutes`, `Hours`, `Days`,
@@ -16,7 +17,8 @@ beside the number; under `limits` the names are the things limited (`limits.turn
 names what it counts. A ceiling is `max<Thing>`, a floor `min<Thing>`; how many run at the same time
 is `atOnce`. A value set for one connection is `connections.<connection>.` and the key it stands for
 there; one set for one agent, `agents.<definition>.` and its key; one set in a profile's row,
-`profiles.<profile>.<selector>.` and its key.
+`profiles.<profile>.<selector>.` and its key; one set for one standing session, `standing.<key>.` and
+its key.
 
 A host lists these from `rp-harness/helpers` (`SETTINGS`: each key, what it takes, its default, its
 name and what it is for) and checks a value with `checkSettingValue`; RPE shows them on its Settings
@@ -59,8 +61,10 @@ words say after "`~`:".
 | `agents.<definition>.connection` | text | as the profile in force, else its definition, says | all | **Connection.** The connection this agent runs on, by its name or id, in place of the profile's and its definition's; default for your default connection. `~`: as the profile in force, else its definition, says. |
 | `agents.<definition>.model` | text | as the profile in force, else its connection's own | all | **Model.** The model this agent is sent on its connection, by the model's id, in place of the profile's and the connection's own. `~`: its connection's own. |
 | `agents.<definition>.effort` | off \\| minimal \\| low \\| medium \\| high \\| xhigh \\| max | as the profile in force, its connection's effort setting, else its definition, says | all | **Effort.** How hard this agent's model reasons, in place of the profile's and its definition's effort: off to max; a level its model does not have is the nearest it has. `~`: its connection's. |
-| `agents.<definition>.cacheRetention` | none \\| short \\| long \\| auto | as its connection's, else calls.cacheRetention | all | **Prompt cache retention of an agent.** How long a provider is asked to keep the prompts of this agent's calls (none, short, long or auto), in place of its connection's setting and calls.cacheRetention. Without it, those hold. |
+| `agents.<definition>.cacheRetention` | none \\| short \\| long \\| auto | as its connection's, else calls.cacheRetention | all | **Prompt cache retention of an agent.** How long a provider is asked to keep the prompts of this agent's calls (none, short, long or auto), in place of its connection's setting and calls.cacheRetention. Without it, those hold; except that an agent that holds no tool, and is neither the lead, the writer nor a standing session, asks for none, since it answers in one call that nothing reads again. Name a retention here to have such an agent's prompt kept all the same. |
 | `agents.<definition>.skills` | names, each off \\| listed \\| brief \\| always \\| when, or `~` | as its definition says | all | **Skills.** How each skill stands before this agent, by the skill's name, * for every skill not named: off (not shown, not loaded), listed (in its list of skills), brief (its brief in the agent's opening, its whole text on load), always (its whole text in the agent's opening) or when (loaded by name, or put before it by a rule). Each skill not set here is as its definition says. The levels merge it skill by skill: the nearest that names a skill decides it, and an entry none of the five is passed over. `~`: every skill as its definition says, whatever a farther level sets. |
+| `agents.<definition>.jobs.profile` | text | no profile of its own | all | **Profile as a job's agent.** The profile this agent runs on as a job's first agent: its rows set the agent's connection, model and effort, over the agent's own settings and the profile in force; what its rows leave unset is as for every agent. A name no profile has is no profile. `~`: no profile of its own. |
+| `agents.<definition>.jobs.atOnce` | whole ≥ 1 | no limit of its own | all | **Jobs of this agent at once.** Jobs whose first agent is this agent that run at the same time, across all your chats; a job started past it waits for a place. Jobs at once still counts every job. `~`: no limit of its own. |
 | `agents.<definition>.limits.calls` | whole ≥ 0 | as its definition says | all | **Calls.** Model calls this agent may make in one stretch of its work; past it its work ends at this limit. `~`: no limit. Below 1: At 0 this agent makes no call: its work ends as it starts. |
 | `agents.<definition>.limits.tokensIn` | whole ≥ 0 | as its definition says | all | **Tokens sent.** Tokens this agent's calls may send in one stretch of its work. `~`: no limit. Below 1: At 0 no call of this agent can be sent. |
 | `agents.<definition>.limits.tokensOut` | whole ≥ 0 | as its definition says | all | **Tokens written.** Tokens this agent's model may write in one stretch of its work. `~`: no limit. Below 1: At 0 this agent's model can write nothing. |
@@ -85,12 +89,17 @@ A profile is a named table of rows, each for the agents its selector names, each
 agent's connection, model and effort; `profile` names the one in force, in the global file for every
 chat or in a chat's for that chat alone. Each of the three is resolved on its own, nearest first:
 
-- connection: `agents.<definition>.connection`; the profile in force, its nearest row that names one
-  (the definition's own row, then `lane:<lane>`, `tier:<tier>`, `*`); the definition's `model:`; your
-  default connection.
-- model: `agents.<definition>.model`; the profile's nearest row that names one; the connection's own.
-- effort: `agents.<definition>.effort`; the profile's nearest row that names one;
-  `connections.<connection>.effort`; the definition's `effort:`; the connection's own.
+- connection: for a standing session's stretch, the profile its `standing.<key>.profile` names, its
+  nearest row that names one; for a job's first agent, the one its `agents.<definition>.jobs.profile`
+  names, likewise (a job whose agent stands is its session's stretch: the session's profile first,
+  then the job's); `agents.<definition>.connection`; the profile in force, its nearest row that names
+  one (the definition's own row, then `lane:<lane>`, `tier:<tier>`, `*`); the definition's `model:`;
+  your default connection.
+- model: the session's and the job's profiles, as for the connection; `agents.<definition>.model`;
+  the profile's nearest row that names one; the connection's own.
+- effort: the session's and the job's profiles, as for the connection; `agents.<definition>.effort`;
+  the profile's nearest row that names one; `connections.<connection>.effort`; the definition's
+  `effort:`; the connection's own.
 
 A row that leaves a field unset, or sets it to `~`, hands it to the next row. A `profile` that names
 no table is no profile. A definition whose header has no lane or tier is selected by no `lane:` or
@@ -112,6 +121,16 @@ new name wherever `profile` names the old; and removes one by deleting its table
 | `profiles.<profile>.<selector>.model` | text | as the profile's next row says | global | **Model of a profile's row.** The model, by its id, the agents this row is for are sent on their connection while the profile is in force, in place of the connection's own; an agent's own setting stands over it. |
 | `profiles.<profile>.<selector>.effort` | off \\| minimal \\| low \\| medium \\| high \\| xhigh \\| max | as the profile's next row says | global | **Effort of a profile's row.** How hard the agents this row is for reason while the profile is in force, off to max, over their connection's effort setting and their definition's effort; an agent's own setting stands over it. |
 
+## `standing`
+
+A standing session's own settings, by its key, in the global file for that session in every chat or
+in a chat's for that chat alone. A session's profile stands over its agent's own settings and the
+profile in force, field by field (see `profile` and `profiles`).
+
+| Key | Takes | Default | Levels | What it is |
+|---|---|---|---|---|
+| `standing.<key>.profile` | text | no profile of its own | global, chat | **Profile of a session.** The profile this standing session runs on, by the session's key (gm, character:<id>, ensemble:<slug>): its rows set the session's connection, model and effort, over the agent's own settings and the profile in force; what its rows leave unset is as for every agent. Set in your global file for every chat, or in a chat's for that chat alone; a name no profile has is no profile. `~`: no profile of its own. |
+
 ## `connections`
 
 | Key | Takes | Default | Levels | What it is |
@@ -122,7 +141,7 @@ new name wherever `profile` names the old; and removes one by deleting its table
 | `connections.<connection>.throttles.requestsPerMinute` | whole ≥ 1 | no limit | shipped, global | **Requests a minute on a connection.** Calls sent on this connection over any minute, across every agent, turn and job; one past it waits for room. |
 | `connections.<connection>.throttles.tokensPerMinute` | whole ≥ 1 | no limit | shipped, global | **Tokens a minute on a connection.** Tokens sent and written on this connection over any minute; a call waits for room, and one bigger than the whole minute is not made. |
 | `connections.<connection>.throttles.atOnce` | whole ≥ 1 | as every connection | shipped, global | **Calls at once on a connection.** Calls on this connection under way at the same time; one past it waits in line, first come first served. |
-| `connections.<connection>.cacheRetention` | none \\| short \\| long \\| auto | as calls.cacheRetention says | shipped, global | **Prompt cache retention on a connection.** How long this connection's provider is asked to keep a prompt, in place of calls.cacheRetention; an agent's own setting stands over it. Without it, calls.cacheRetention holds. |
+| `connections.<connection>.cacheRetention` | none \\| short \\| long \\| auto | as calls.cacheRetention says | shipped, global | **Prompt cache retention on a connection.** How long this connection's provider is asked to keep a prompt, in place of calls.cacheRetention; an agent's own setting stands over it. Without it, calls.cacheRetention holds. An agent that answers in one call (it holds no tool, and is neither the lead, the writer nor a standing session) asks for none whatever this says, unless its own setting names a retention. |
 | `connections.<connection>.reply.form` | tags \\| two-step | as reply.form says | all | **Reply form of a connection.** The reply form of this connection, in place of the one every connection takes. |
 | `connections.<connection>.rules.interrupt` | stop \\| remind | as rules.interrupt says | all | **A stream rule that interrupts, on a connection.** Stop or remind, for one connection whose stopped reply cannot go on cleanly. |
 
@@ -179,9 +198,9 @@ new name wherever `profile` names the old; and removes one by deleting its table
 | `calls.retryOn.other` | true or false | true | shipped, global | **Retry on any other failure.** A call that failed in a way none of the kinds above names is made again. No credit, a key refused, a request the provider calls invalid or too long, and a call never sent are never made again; a request the provider refused under its own policy is made again as the retries of a refused call say. |
 | `calls.refusalRetries` | whole ≥ 0 | 1 | shipped, global | **Retries of a refused call.** Times a call whose request the provider refused under its own policy is made again as it is, whatever the other retry settings say; each try counts as a call against every limit. Then the run goes on on the connection for refused calls, where one is named, or ends on the refusal. |
 | `calls.refusalFallback` | text | none: the run ends on the refusal | shipped, global | **Connection for refused calls.** The connection, by its name or id, a call is made on once the provider refused its request under its own policy and its retries are spent; the rest of that agent's run goes on there, with that connection's own model, and the thinking the first model wrote is not sent to it. None: the run ends on the refusal. |
-| `calls.cacheRetention` | none \\| short \\| long \\| auto | auto | shipped, global | **Prompt cache retention.** How long a provider is asked to keep a prompt in its cache: none, short, long or auto. Auto asks the long lifetime of the front that turns share while the chat is in play (its last two turns began within that lifetime of each other) and the short one otherwise, and the short one of what changes each turn; on an API that takes one lifetime for the whole request, the long one while the chat is in play. |
+| `calls.cacheRetention` | none \\| short \\| long \\| auto | auto | shipped, global | **Prompt cache retention.** How long a provider is asked to keep a prompt in its cache: none, short, long or auto. Auto asks the long lifetime of the front that turns share while the chat is in play (its last two turns began within that lifetime of each other) and the short one otherwise, and the short one of what changes each turn; on an API that takes one lifetime for the whole request, the long one while the chat is in play. An agent that answers in one call (it holds no tool, and is neither the lead, the writer nor a standing session) asks for none, unless its own setting names a retention. |
 | `calls.cacheFront` | true or false | true | shipped, global | **Cache mark at the shared front.** A turn's request carries a cache mark at the end of what it shares with the request the session's previous turn sent, so that the next turn reads that front from the provider's cache and does not write it again. On the APIs that take such marks. |
-| `calls.cacheWarm` | true or false | true | shipped, global | **Warm read before the cache lapses.** An agent's request is read once more, asked for one token, when its call has run, or it has waited on others, to within the margin of the cache's lifetime: its next call then still reads the cache. The read is traced and counted as its own operation, warm. |
+| `calls.cacheWarm` | true or false | true | shipped, global | **Warm read before the cache lapses.** An agent's request is read once more, asked for one token, when its call has run, or it has waited on others, to within the margin of the cache's lifetime: its next call then still reads the cache. A turn's writer is read so between the parts of a reply too, for as long as the reply is not released. The read is traced and counted as its own operation, warm. |
 | `calls.cacheWarmMarginSeconds` | whole ≥ 1 | a tenth of the lifetime, ten seconds at least | shipped, global | **Margin of a warm read.** Seconds before the cache's lifetime ends at which the warm read is made. Without it, the model layer's own rule: at nine tenths of the lifetime, ten seconds before its end at least. |
 | `calls.toolRefusalMinutes` | whole ≥ 0 | 60 | shipped, global | **Native tools tried again after.** Minutes a connection's model that refused native tools is offered them as text; then native tools are tried again. |
 | `calls.effortRefusalMinutes` | whole ≥ 0 | 60 | shipped, global | **Refused thinking level tried again after.** Minutes a connection's model that refused a thinking level is sent the next level down it has at once; then the refused level is tried again. |
@@ -199,6 +218,7 @@ new name wherever `profile` names the old; and removes one by deleting its table
 | `embedding.connection` | text | no search by meaning | shipped, global | **Embedding connection.** The connection, by its name or id, that makes the vectors a search by meaning compares; none: nothing is searched by meaning. Its provider must offer embeddings (OpenAI, Google Gemini, Mistral, an OpenAI-compatible server). |
 | `embedding.model` | text | none named | shipped, global | **Embedding model.** The model on the embedding connection that makes the vectors, such as text-embedding-3-small; the connection's own chat model makes none. |
 | `embedding.batch` | whole ≥ 1 | 64 | shipped, global | **Texts per embedding request.** Texts sent in one request for their vectors; more go in further requests. |
+| `embedding.inputTokens` | whole ≥ 1, or `~` | 8000 | shipped, global | **Tokens of one text embedded.** Tokens of one text sent to the embedding model, counted at the setting's characters per token. A longer text is embedded from its start; the text itself is kept whole where it is stored and shown, and the log says which text was cut. Set it to what your embedding model takes of one text, or less: its provider says how much. Where the model still refuses a text for its length, that text is cut to half and sent again. None: each text is sent whole. `~`: each text sent whole. |
 
 ## `tokens`
 

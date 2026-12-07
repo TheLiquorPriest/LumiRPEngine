@@ -216,8 +216,10 @@ var init_agents_words = __esm(() => {
     "agents.<definition>.model": { name: "Model", about: "The model this agent is sent on its connection, by the model's id, in place of the profile's and the connection's own." },
     "agents.<definition>.effort": { name: "Effort", about: "How hard this agent's model reasons, in place of the profile's and its definition's effort: off to max; a level its model does not have is the nearest it has." },
     "connections.<connection>.effort": { name: "Effort on a connection", about: "How hard every agent on this connection reasons, in place of its definition's effort; an agent's own effort setting and the profile in force stand over it." },
-    "agents.<definition>.cacheRetention": { name: "Prompt cache retention of an agent", about: "How long a provider is asked to keep the prompts of this agent's calls (none, short, long or auto), in place of its connection's setting and calls.cacheRetention. Without it, those hold." },
+    "agents.<definition>.cacheRetention": { name: "Prompt cache retention of an agent", about: "How long a provider is asked to keep the prompts of this agent's calls (none, short, long or auto), in place of its connection's setting and calls.cacheRetention. Without it, those hold; except that an agent that holds no tool, and is neither the lead, the writer nor a standing session, asks for none, since it answers in one call that nothing reads again. Name a retention here to have such an agent's prompt kept all the same." },
     "agents.<definition>.skills": { name: "Skills", about: "How each skill stands before this agent, by the skill's name, * for every skill not named: off (not shown, not loaded), listed (in its list of skills), brief (its brief in the agent's opening, its whole text on load), always (its whole text in the agent's opening) or when (loaded by name, or put before it by a rule). Each skill not set here is as its definition says." },
+    "agents.<definition>.jobs.profile": { name: "Profile as a job's agent", about: "The profile this agent runs on as a job's first agent: its rows set the agent's connection, model and effort, over the agent's own settings and the profile in force; what its rows leave unset is as for every agent. A name no profile has is no profile." },
+    "agents.<definition>.jobs.atOnce": { name: "Jobs of this agent at once", about: "Jobs whose first agent is this agent that run at the same time, across all your chats; a job started past it waits for a place. Jobs at once still counts every job." },
     "agents.<definition>.limits.calls": { name: "Calls", about: "Model calls this agent may make in one stretch of its work; past it its work ends at this limit.", below: "At 0 this agent makes no call: its work ends as it starts." },
     "agents.<definition>.limits.tokensIn": { name: "Tokens sent", about: "Tokens this agent's calls may send in one stretch of its work.", below: "At 0 no call of this agent can be sent." },
     "agents.<definition>.limits.tokensOut": { name: "Tokens written", about: "Tokens this agent's model may write in one stretch of its work.", below: "At 0 this agent's model can write nothing." },
@@ -234,7 +236,7 @@ var init_agents_words = __esm(() => {
 
 // node_modules/rp-harness/src/harness/settings/entry.ts
 function isNamed(part) {
-  return part === CONNECTION2 || part === DEFINITION || part === PROFILE || part === SELECTOR;
+  return part === CONNECTION2 || part === DEFINITION || part === PROFILE || part === SELECTOR || part === KEY2;
 }
 function keyParts(key, names) {
   let at = 0;
@@ -277,16 +279,17 @@ function worded(entries, words) {
   }
   return frozen(out);
 }
-var CONNECTION2 = "<connection>", DEFINITION = "<definition>", PROFILE = "<profile>", SELECTOR = "<selector>";
+var CONNECTION2 = "<connection>", DEFINITION = "<definition>", PROFILE = "<profile>", SELECTOR = "<selector>", KEY2 = "<key>";
 
 // node_modules/rp-harness/src/harness/settings/agents.ts
-var EFFORTS, OWN, LIMIT, NO_LIMIT = "no limit", AS_ITS_DEFINITION = "as its definition says", AGENTS;
+var EFFORTS, OWN, LIMIT, JOBS, NO_LIMIT = "no limit", AS_ITS_DEFINITION = "as its definition says", AGENTS;
 var init_agents = __esm(() => {
   init_api();
   init_agents_words();
   EFFORTS = { off: true, minimal: true, low: true, medium: true, high: true, xhigh: true, max: true };
   OWN = `agents.${DEFINITION}`;
   LIMIT = `${OWN}.limits`;
+  JOBS = `${OWN}.jobs`;
   AGENTS = worded({
     runsOn: { key: `${OWN}.connection`, takes: { type: "text" }, default: null, orNone: true, none: "as the profile in force, else its definition, says", perConnection: false, at: `${OWN}.connection` },
     model: { key: `${OWN}.model`, takes: { type: "text" }, default: null, orNone: true, none: "its connection's own", unset: "as the profile in force, else its connection's own", perConnection: false, at: `${OWN}.model`, noneKept: true },
@@ -294,6 +297,8 @@ var init_agents = __esm(() => {
     connection: { key: `connections.${CONNECTION2}.effort`, takes: { type: "oneOf", values: Object.keys(EFFORTS) }, default: null, orNone: true, none: "as each agent's definition says", perConnection: true, at: `efforts.${CONNECTION2}` },
     cacheRetention: { key: `${OWN}.cacheRetention`, takes: { type: "oneOf", values: ["none", "short", "long", "auto"] }, default: null, orNone: true, none: "as its connection's, else calls.cacheRetention", perConnection: false, at: `${OWN}.cacheRetention` },
     skills: { key: `${OWN}.skills`, takes: { type: "choices", values: SKILL_MODES }, default: null, orNone: true, none: AS_ITS_DEFINITION, perConnection: false, at: `${OWN}.skills` },
+    jobsProfile: { key: `${JOBS}.profile`, takes: { type: "text" }, default: null, orNone: true, none: "no profile of its own", perConnection: false, at: `${JOBS}.profile` },
+    jobsAtOnce: { key: `${JOBS}.atOnce`, takes: { type: "whole", least: 1 }, default: null, orNone: true, none: "no limit of its own", perConnection: false, at: `${JOBS}.atOnce` },
     calls: { key: `${LIMIT}.calls`, takes: { type: "whole", least: 0 }, advise: { below: 1 }, default: null, orNone: true, none: NO_LIMIT, unset: AS_ITS_DEFINITION, perConnection: false, at: `${LIMIT}.calls`, noneKept: true },
     tokensIn: { key: `${LIMIT}.tokensIn`, takes: { type: "whole", least: 0 }, advise: { below: 1 }, default: null, orNone: true, none: NO_LIMIT, unset: AS_ITS_DEFINITION, perConnection: false, at: `${LIMIT}.tokensIn`, noneKept: true },
     tokensOut: { key: `${LIMIT}.tokensOut`, takes: { type: "whole", least: 0 }, advise: { below: 1 }, default: null, orNone: true, none: NO_LIMIT, unset: AS_ITS_DEFINITION, perConnection: false, at: `${LIMIT}.tokensOut`, noneKept: true },
@@ -500,10 +505,10 @@ var init_jobs_words = __esm(() => {
 });
 
 // node_modules/rp-harness/src/harness/settings/jobs.ts
-var NO_LIMIT2 = "no limit", NONE_OF_ITS_OWN = "no limit of its own", JOBS;
+var NO_LIMIT2 = "no limit", NONE_OF_ITS_OWN = "no limit of its own", JOBS2;
 var init_jobs = __esm(() => {
   init_jobs_words();
-  JOBS = worded({
+  JOBS2 = worded({
     atOnce: { key: "jobs.atOnce", takes: { type: "whole", least: 1 }, default: 2, perConnection: false, at: "jobs.atOnce" },
     perDay: { key: "jobs.perDay", takes: { type: "whole", least: 0 }, advise: { below: 1 }, default: null, orNone: true, none: NO_LIMIT2, perConnection: false, at: "jobs.perDay" },
     perRun: { key: "jobs.perRun", takes: { type: "whole", least: 0 }, default: null, orNone: true, none: NO_LIMIT2, perConnection: false, at: "jobs.perRun" },
@@ -606,10 +611,10 @@ var init_models_words = __esm(() => {
     "calls.retryOn.other": { name: "Retry on any other failure", about: "A call that failed in a way none of the kinds above names is made again. No credit, a key refused, a request the provider calls invalid or too long, and a call never sent are never made again; a request the provider refused under its own policy is made again as the retries of a refused call say." },
     "calls.refusalRetries": { name: "Retries of a refused call", about: "Times a call whose request the provider refused under its own policy is made again as it is, whatever the other retry settings say; each try counts as a call against every limit. Then the run goes on on the connection for refused calls, where one is named, or ends on the refusal." },
     "calls.refusalFallback": { name: "Connection for refused calls", about: "The connection, by its name or id, a call is made on once the provider refused its request under its own policy and its retries are spent; the rest of that agent's run goes on there, with that connection's own model, and the thinking the first model wrote is not sent to it. None: the run ends on the refusal." },
-    "calls.cacheRetention": { name: "Prompt cache retention", about: "How long a provider is asked to keep a prompt in its cache: none, short, long or auto. Auto asks the long lifetime of the front that turns share while the chat is in play (its last two turns began within that lifetime of each other) and the short one otherwise, and the short one of what changes each turn; on an API that takes one lifetime for the whole request, the long one while the chat is in play." },
-    "connections.<connection>.cacheRetention": { name: "Prompt cache retention on a connection", about: "How long this connection's provider is asked to keep a prompt, in place of calls.cacheRetention; an agent's own setting stands over it. Without it, calls.cacheRetention holds." },
+    "calls.cacheRetention": { name: "Prompt cache retention", about: "How long a provider is asked to keep a prompt in its cache: none, short, long or auto. Auto asks the long lifetime of the front that turns share while the chat is in play (its last two turns began within that lifetime of each other) and the short one otherwise, and the short one of what changes each turn; on an API that takes one lifetime for the whole request, the long one while the chat is in play. An agent that answers in one call (it holds no tool, and is neither the lead, the writer nor a standing session) asks for none, unless its own setting names a retention." },
+    "connections.<connection>.cacheRetention": { name: "Prompt cache retention on a connection", about: "How long this connection's provider is asked to keep a prompt, in place of calls.cacheRetention; an agent's own setting stands over it. Without it, calls.cacheRetention holds. An agent that answers in one call (it holds no tool, and is neither the lead, the writer nor a standing session) asks for none whatever this says, unless its own setting names a retention." },
     "calls.cacheFront": { name: "Cache mark at the shared front", about: "A turn's request carries a cache mark at the end of what it shares with the request the session's previous turn sent, so that the next turn reads that front from the provider's cache and does not write it again. On the APIs that take such marks." },
-    "calls.cacheWarm": { name: "Warm read before the cache lapses", about: "An agent's request is read once more, asked for one token, when its call has run, or it has waited on others, to within the margin of the cache's lifetime: its next call then still reads the cache. The read is traced and counted as its own operation, warm." },
+    "calls.cacheWarm": { name: "Warm read before the cache lapses", about: "An agent's request is read once more, asked for one token, when its call has run, or it has waited on others, to within the margin of the cache's lifetime: its next call then still reads the cache. A turn's writer is read so between the parts of a reply too, for as long as the reply is not released. The read is traced and counted as its own operation, warm." },
     "calls.cacheWarmMarginSeconds": { name: "Margin of a warm read", about: "Seconds before the cache's lifetime ends at which the warm read is made. Without it, the model layer's own rule: at nine tenths of the lifetime, ten seconds before its end at least." },
     "calls.toolRefusalMinutes": { name: "Native tools tried again after", about: "Minutes a connection's model that refused native tools is offered them as text; then native tools are tried again." },
     "calls.effortRefusalMinutes": { name: "Refused thinking level tried again after", about: "Minutes a connection's model that refused a thinking level is sent the next level down it has at once; then the refused level is tried again." },
@@ -619,7 +624,8 @@ var init_models_words = __esm(() => {
     "throttles.atOnce": { name: "Calls at once on any connection", about: "Calls under way at the same time on each connection that sets no number of its own." },
     "embedding.connection": { name: "Embedding connection", about: "The connection, by its name or id, that makes the vectors a search by meaning compares; none: nothing is searched by meaning. Its provider must offer embeddings (OpenAI, Google Gemini, Mistral, an OpenAI-compatible server)." },
     "embedding.model": { name: "Embedding model", about: "The model on the embedding connection that makes the vectors, such as text-embedding-3-small; the connection's own chat model makes none." },
-    "embedding.batch": { name: "Texts per embedding request", about: "Texts sent in one request for their vectors; more go in further requests." }
+    "embedding.batch": { name: "Texts per embedding request", about: "Texts sent in one request for their vectors; more go in further requests." },
+    "embedding.inputTokens": { name: "Tokens of one text embedded", about: "Tokens of one text sent to the embedding model, counted at the setting's characters per token. A longer text is embedded from its start; the text itself is kept whole where it is stored and shown, and the log says which text was cut. Set it to what your embedding model takes of one text, or less: its provider says how much. Where the model still refuses a text for its length, that text is cut to half and sent again. None: each text is sent whole." }
   };
 });
 
@@ -664,7 +670,8 @@ var init_models = __esm(() => {
     atOnce: { key: "throttles.atOnce", takes: { type: "whole", least: 1 }, default: null, orNone: true, none: NO_LIMIT4, perConnection: false, levels: SHARED, at: "model.throttles.atOnce" },
     embeddingConnection: { key: "embedding.connection", takes: { type: "text" }, default: null, orNone: true, none: "no search by meaning", perConnection: false, levels: SHARED, at: "model.embedding.connection" },
     embeddingModel: { key: "embedding.model", takes: { type: "text" }, default: null, orNone: true, none: "none named", perConnection: false, levels: SHARED, at: "model.embedding.model" },
-    embeddingBatch: { key: "embedding.batch", takes: { type: "whole", least: 1 }, default: 64, perConnection: false, levels: SHARED, at: "model.embedding.batch" }
+    embeddingBatch: { key: "embedding.batch", takes: { type: "whole", least: 1 }, default: 64, perConnection: false, levels: SHARED, at: "model.embedding.batch" },
+    embeddingInputTokens: { key: "embedding.inputTokens", takes: { type: "whole", least: 1 }, default: 8000, orNone: true, none: "each text sent whole", perConnection: false, levels: SHARED, at: "model.embedding.inputTokens" }
   }, MODELS_WORDS);
 });
 
@@ -680,12 +687,13 @@ var init_profiles_words = __esm(() => {
 });
 
 // node_modules/rp-harness/src/harness/settings/profiles.ts
-function profileInForce(settings) {
-  const name = settings.profile;
+function profileNamed(settings, name) {
   return name !== undefined && Object.hasOwn(settings.profiles, name) ? name : null;
 }
-function profiled(settings, definition, field) {
-  const profile = profileInForce(settings);
+function profileInForce(settings) {
+  return profileNamed(settings, settings.profile);
+}
+function profiled(settings, profile, definition, field) {
   if (profile === null)
     return;
   const rows = settings.profiles[profile];
@@ -699,31 +707,44 @@ function profiled(settings, definition, field) {
   }
   return;
 }
+function placed(settings, definition, at, field) {
+  if (at === undefined)
+    return;
+  const session = at.key !== undefined && Object.hasOwn(settings.standing, at.key) ? settings.standing[at.key]?.profile : undefined;
+  const job = at.job === true ? ownOf(settings, definition)?.jobs?.profile : undefined;
+  return profiled(settings, profileNamed(settings, session), definition, field) ?? profiled(settings, profileNamed(settings, job), definition, field);
+}
 function ownOf(settings, definition) {
   return definition.name !== undefined && Object.hasOwn(settings.agents, definition.name) ? settings.agents[definition.name] : undefined;
 }
-function agentConnection(settings, definition) {
+function agentConnection(settings, definition, at) {
   const own = ownOf(settings, definition)?.connection;
-  const named = own !== undefined ? { value: own, from: { by: "setting" } } : profiled(settings, definition, "connection") ?? (definition.model !== undefined ? { value: definition.model, from: { by: "definition" } } : undefined);
+  const named = placed(settings, definition, at, "connection") ?? (own !== undefined ? { value: own, from: { by: "setting" } } : profiled(settings, profileInForce(settings), definition, "connection") ?? (definition.model !== undefined ? { value: definition.model, from: { by: "definition" } } : undefined));
   if (named === undefined)
     return { value: null, from: { by: "default" } };
   return { value: named.value === "default" ? null : named.value, from: named.from };
 }
-function agentModel(settings, definition, connection) {
+function agentModel(settings, definition, connection, at) {
+  const first = placed(settings, definition, at, "model");
+  if (first !== undefined)
+    return first;
   const ownModel = { value: connection?.model ?? null, from: { by: "connection" } };
   const own = ownOf(settings, definition);
   if (own !== undefined && Object.hasOwn(own, "model"))
     return own.model === null || own.model === undefined ? ownModel : { value: own.model, from: { by: "setting" } };
-  return profiled(settings, definition, "model") ?? ownModel;
+  return profiled(settings, profileInForce(settings), definition, "model") ?? ownModel;
 }
-function agentEffort(settings, definition, connection) {
+function agentEffort(settings, definition, connection, at) {
+  const first = placed(settings, definition, at, "effort");
+  if (first !== undefined)
+    return first;
   const keys = connection === undefined ? [] : [connection.id, connection.name].filter((key) => key !== null);
   const set = keys.map((key) => Object.hasOwn(settings.efforts, key) ? settings.efforts[key] : undefined).find((effort) => effort !== undefined);
   const onConnection = () => set !== undefined ? { value: set, from: { by: "connection-setting" } } : connection?.effort !== undefined ? { value: connection.effort, from: { by: "connection" } } : { value: null, from: { by: "provider" } };
   const own = ownOf(settings, definition);
   if (own !== undefined && Object.hasOwn(own, "effort"))
     return own.effort === null || own.effort === undefined ? onConnection() : { value: own.effort, from: { by: "setting" } };
-  const fromProfile = profiled(settings, definition, "effort");
+  const fromProfile = profiled(settings, profileInForce(settings), definition, "effort");
   if (fromProfile !== undefined)
     return fromProfile;
   if (set === undefined && definition.effort !== undefined)
@@ -917,6 +938,25 @@ var init_sessions = __esm(() => {
     carriedResult: { key: "sessions.carriedResultTokens", takes: { type: "whole", least: 0 }, default: 300, orNone: true, none: "each answer whole", perConnection: false, at: "sessions.carriedResult" },
     unwrittenMost: { key: "sessions.maxUnwrittenMiB", takes: { type: "whole", least: 1 }, default: 64, perConnection: false, levels: ["shipped", "global"], at: "sessions.unwrittenMost" }
   }, SESSIONS_WORDS);
+});
+
+// node_modules/rp-harness/src/harness/settings/standing-words.ts
+var STANDING_WORDS;
+var init_standing_words = __esm(() => {
+  STANDING_WORDS = {
+    "standing.<key>.profile": { name: "Profile of a session", about: "The profile this standing session runs on, by the session's key (gm, character:<id>, ensemble:<slug>): its rows set the session's connection, model and effort, over the agent's own settings and the profile in force; what its rows leave unset is as for every agent. Set in your global file for every chat, or in a chat's for that chat alone; a name no profile has is no profile." }
+  };
+});
+
+// node_modules/rp-harness/src/harness/settings/standing.ts
+var LEVELS, OWN2, STANDING;
+var init_standing = __esm(() => {
+  init_standing_words();
+  LEVELS = ["global", "chat"];
+  OWN2 = `standing.${KEY2}`;
+  STANDING = worded({
+    profile: { key: `${OWN2}.profile`, takes: { type: "text" }, default: null, orNone: true, none: "no profile of its own", perConnection: false, levels: LEVELS, at: `standing.${KEY2}.profile` }
+  }, STANDING_WORDS);
 });
 
 // node_modules/rp-harness/src/harness/settings/talk-words.ts
@@ -1328,11 +1368,12 @@ var init_settings = __esm(() => {
   init_tools();
   init_resume();
   init_sessions();
+  init_standing();
   init_talk();
   init_trace();
   init_usage();
   init_profiles();
-  GROUPS = [LIMITS, AGENTS, PROFILES, USAGE, JOBS, MODELS, CALLS, REPLY, TOOLS, MCP, HOOKS, RULES, TRACE, PROMPT, COMPACTION, SESSIONS, RESUME, DURABLE, TALK];
+  GROUPS = [LIMITS, AGENTS, PROFILES, STANDING, USAGE, JOBS2, MODELS, CALLS, REPLY, TOOLS, MCP, HOOKS, RULES, TRACE, PROMPT, COMPACTION, SESSIONS, RESUME, DURABLE, TALK];
   GONE = { ...TRACE_GONE };
   SETTINGS = listOf2(GROUPS);
   DEFAULT_SETTINGS = settingsFrom(GROUPS, []);
@@ -1514,6 +1555,9 @@ function textOf(v) {
   if (isObject(v))
     return Object.hasOwn(v, ".") ? textOf(v["."]) : "";
   return "";
+}
+function listOnce(items) {
+  return { ".": [...items] };
 }
 function lookup(path, contexts) {
   if (path === ".")
@@ -2436,6 +2480,236 @@ function mergedLineSet(general, own) {
   return { names: [...general.names, ...own.names.filter((name) => !general.lines.has(name))], lines };
 }
 
+// node_modules/rp-harness/src/agents/attachments.ts
+function thingOf(block) {
+  return block.thing ?? `given:${marksOff(block.name)}`;
+}
+function firstOff(ref) {
+  return ref.startsWith(FIRST_MARK) ? ref.slice(FIRST_MARK.length) : ref;
+}
+function marksOff(ref) {
+  const first = firstOff(ref);
+  return first.startsWith(AT_HAND_MARK) ? first.slice(AT_HAND_MARK.length) : first;
+}
+function headed(items) {
+  return items.map(({ name, text }) => ({ name: marksOff(name), text }));
+}
+function atHandOf(ref) {
+  return firstOff(ref).startsWith(AT_HAND_MARK);
+}
+function kindOf(ref) {
+  if (ref.startsWith("file:") && ref.length > "file:".length)
+    return { kind: "file", path: ref.slice("file:".length) };
+  if (ref.startsWith("lore:") && ref.length > "lore:".length)
+    return { kind: "lore", id: ref.slice("lore:".length) };
+  if (ref.startsWith("prompt:"))
+    return { kind: "prompt" };
+  if (ref.startsWith("reply:") && ref.length > "reply:".length)
+    return { kind: "reply" };
+  const shared = SHARED2.exec(ref);
+  if (shared?.[1] !== undefined)
+    return { kind: "shared", name: shared[1], ...shared[2] !== undefined ? { part: shared[2] } : {} };
+  if (WINDOW.test(ref))
+    return { kind: "window" };
+  const inner = HISTORY.exec(ref)?.[1]?.trim();
+  if (inner !== undefined) {
+    const last = LAST.exec(inner);
+    if (last?.[1] !== undefined)
+      return { kind: "chat", stretch: { last: Number(last[1]) } };
+    const between = BETWEEN.exec(inner);
+    if (between?.[1] !== undefined && between[2] !== undefined)
+      return { kind: "chat", stretch: { from: Number(between[1]), to: Number(between[2]) } };
+    if (NAMED.test(inner))
+      return { kind: "chat", stretch: { named: inner } };
+  }
+  return { kind: "host" };
+}
+function joined(texts) {
+  return texts.map((text) => text.trimEnd()).filter((text) => text.trim() !== "").join(`
+
+`);
+}
+async function startedRef(files, scope, ref) {
+  const kind = kindOf(ref);
+  if (kind.kind !== "file")
+    return ref;
+  const turn = (await files.places(scope)).turn;
+  for (const path of [kind.path, ...turn === undefined || kind.path.startsWith(turn) ? [] : [`${turn}${kind.path}`]]) {
+    const read = await files.read(scope, path, { start: 1, end: 1 }).catch(() => {
+      return;
+    });
+    if (read?.status === "read" || read?.status === "missing" && read.folder === true)
+      return `file:${path}`;
+  }
+  return ref;
+}
+async function attach(deps, reader, wanted) {
+  const { env, scope, lines } = deps;
+  const seen = new Set;
+  const later = deps.moment.stretch !== undefined && !deps.moment.stretch.first;
+  const list = wanted.filter((item) => {
+    if (later && item.ref.startsWith(FIRST_MARK))
+      return false;
+    if (seen.has(item.ref))
+      return false;
+    seen.add(item.ref);
+    return true;
+  });
+  let turnFolder;
+  const folderText = async (path) => {
+    const found = await env.files.find(scope, { by: "glob", pattern: "**", path, limit: deps.most });
+    if (found.status !== "found")
+      return;
+    const head = lines?.line("folder", { path, ...found.hits.length === 0 ? { empty: true } : {} });
+    const files = found.hits.map((hit) => lines?.line("folder_file", { path: hit.path, ...hit.bytes !== undefined ? { bytes: hit.bytes } : {} }));
+    const more = found.stopped?.limit === undefined ? undefined : lines?.line("folder_more", { max: found.stopped.limit.max });
+    return [head, ...files, more].filter((line) => line !== undefined && line !== "").join(`
+`);
+  };
+  const at = async (path) => {
+    const read = await env.files.read(scope, path);
+    if (read.status === "read")
+      return read.text;
+    if (read.status !== "missing")
+      return;
+    return read.folder === true ? await folderText(read.path) : null;
+  };
+  const fileText = async (path) => {
+    const found = await at(path);
+    if (found !== null)
+      return found;
+    turnFolder ??= env.files.places(scope).then((places) => places.turn);
+    const turn = await turnFolder;
+    if (turn === undefined || path.startsWith(turn))
+      return;
+    return await at(`${turn}${path}`) ?? undefined;
+  };
+  const chatText = async (scope, stretch) => {
+    let range;
+    if ("named" in stretch) {
+      const { ranges } = await env.chat.info(scope);
+      range = Object.hasOwn(ranges, stretch.named) ? ranges[stretch.named] : undefined;
+    } else if ("last" in stretch) {
+      const { length } = await env.chat.info(scope);
+      range = { from: Math.max(0, length - stretch.last), to: length };
+    } else
+      range = { from: stretch.from, to: stretch.to + 1 };
+    if (range === undefined || range.to <= range.from)
+      return;
+    const messages = [];
+    for (let from = range.from;from < range.to; ) {
+      const to = Math.min(range.to, from + Math.max(1, deps.most));
+      const page = await env.chat.read(scope, { from, to });
+      messages.push(...page);
+      if (page.length < to - from)
+        break;
+      from = to;
+    }
+    if (messages.length === 0)
+      return;
+    const laid = messages.map((message) => lines?.line("chat_message", {
+      index: message.index,
+      id: message.id,
+      role: message.role,
+      name: message.name,
+      ...message.text !== undefined ? { text: message.text } : {},
+      ...message.hidden === true ? { hidden: true } : {},
+      ...message.summarized === true ? { summarized: true } : {},
+      ...message.story === false ? { outside_story: true } : {}
+    }) ?? "");
+    return joined(laid);
+  };
+  const loreText = async (scope, id) => {
+    const [entry] = await env.lore.read(scope, [id], reader);
+    if (entry === undefined)
+      return;
+    const head = lines?.line("lore_entry", { id: entry.id, title: entry.title, source: entry.source, keys: entry.keys }) ?? "";
+    const { knowing } = entry;
+    const known = knowing?.by === "characters" ? lines?.line("lore_known_by", { names: knowing.names }) : knowing?.by === "gate" ? lines?.line("lore_gate", { gate: knowing.gate, ...knowing.open ? { open: true } : {} }) : undefined;
+    return joined([head, known ?? "", entry.text]);
+  };
+  const reads = { file: "file_read", chat: "chat_read", prompt: "prompt" };
+  const own = async ({ ref: written, from }) => {
+    const ref = marksOff(written);
+    const kind = kindOf(ref);
+    if (deps.hands !== undefined && from === "delegate" && (kind.kind === "file" || kind.kind === "chat" || kind.kind === "prompt") && !deps.hands.holds(reads[kind.kind]))
+      return { own: true, text: undefined, withheld: true };
+    try {
+      switch (kind.kind) {
+        case "file":
+          return { own: true, text: await fileText(kind.path) };
+        case "chat":
+          return { own: true, text: scope.chat === undefined ? undefined : await chatText(scope, kind.stretch) };
+        case "lore":
+          return { own: true, text: scope.chat === undefined ? undefined : await loreText(scope, kind.id) };
+        case "prompt":
+          return { own: true, text: await deps.slice?.(ref, reader) };
+        case "reply":
+          return { own: true, text: deps.draft?.(ref) };
+        case "shared":
+          return { own: true, text: await deps.windows?.(kind.name, kind.part, reader) };
+        case "window": {
+          const text = deps.window?.(ref);
+          return text !== undefined ? { own: true, text } : { own: false };
+        }
+        case "host":
+          return { own: false };
+      }
+    } catch (error) {
+      env.log.warn("Something an agent was to be given could not be read.", { agent: reader.id, ref, error: error instanceof Error ? error.message : String(error) });
+      return { own: true, text: undefined };
+    }
+  };
+  const kinds = await Promise.all(list.map(async (item) => {
+    const kind = deps.atHand === true && atHandOf(item.ref) ? KIND_SLICES.exec(marksOff(item.ref))?.[1]?.toLowerCase() : undefined;
+    return kind === undefined || deps.slices === undefined ? undefined : { kind, slices: await deps.slices(kind, reader) };
+  }));
+  const found = await Promise.all(list.map((item, at) => kinds[at] !== undefined ? Promise.resolve({ own: true, text: undefined }) : own(item)));
+  const refs = list.map((item, at) => ({ ref: marksOff(item.ref), from: item.from, own: found[at]?.own ?? false }));
+  const moment = deps.hands !== undefined && list.some((item) => item.from === "delegate") ? { ...deps.moment, handedBy: deps.hands.plays } : deps.moment;
+  let hosted = [];
+  if (refs.length > 0) {
+    try {
+      hosted = await env.events.attachments(scope, reader, refs, moment);
+    } catch (error) {
+      env.log.error("The host could not be told what an agent is given, or give its part of it.", { agent: reader.id, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  const given = { blocks: [], missing: [], withheld: [] };
+  for (const [at, item] of list.entries()) {
+    const mine = found[at];
+    const name = marksOff(item.ref);
+    const atHand = deps.atHand === true && atHandOf(item.ref) ? { atHand: true } : {};
+    const kind = kinds[at];
+    if (kind !== undefined) {
+      if (kind.slices.length === 0)
+        given.missing.push(item.ref);
+      for (const slice of kind.slices)
+        given.blocks.push({ name: slice.name, text: slice.text, thing: slice.name, ...slice.title !== undefined ? { title: slice.title } : {}, slice: kind.kind, of: item.ref, ...atHand });
+      continue;
+    }
+    const host = mine?.own === true ? undefined : hosted.find((block) => block.name === name);
+    const text = mine?.own === true ? mine.text : host?.text;
+    if (mine?.own === true && mine.withheld === true)
+      given.withheld.push(item.ref);
+    else if (text === undefined)
+      given.missing.push(item.ref);
+    else
+      given.blocks.push({ name: item.ref, text, ...atHand, ...host?.adds === true ? { adds: true } : {} });
+  }
+  return given;
+}
+var HISTORY, LAST, BETWEEN, NAMED, WINDOW, SHARED2, KIND_SLICES, FIRST_MARK = "first:", AT_HAND_MARK = "at-hand:";
+var init_attachments = __esm(() => {
+  HISTORY = /^chat:history\[(.+)\]$/;
+  LAST = /^-(\d+):$/;
+  BETWEEN = /^#(\d+)\.\.#(\d+)$/;
+  NAMED = /^[\w-]+$/;
+  WINDOW = /^(?:call:.+|work:.+\.\..+|briefing:.+|given:.+|carry)$/;
+  SHARED2 = /^window:([^/]+)(?:\/(.+))?$/;
+  KIND_SLICES = /^prompt:kind\(\s*([a-z]+)\s*\)$/i;
+});
+
 // node_modules/rp-harness/src/helpers.ts
 var init_helpers = __esm(() => {
   init_settings();
@@ -2447,6 +2721,7 @@ var init_helpers = __esm(() => {
   init_template();
   init_shipped();
   init_cache();
+  init_attachments();
 });
 
 // src/iface/texts.ts
@@ -8851,7 +9126,7 @@ function liveLoreIdOfWiFact(factIdText) {
 function isWitnessRef(ref) {
   return /^witness:[0-9a-f]{10}$/.test(ref);
 }
-var FIDELITIES, WORLD_MINDS_KEYS, DEFAULT_FIDELITY_WEIGHTS, DEFAULT_FIDELITY_THRESHOLDS, DEFAULT_MINDS_MEMORY, DEFAULT_WORLD_MINDS, MINDS_RANGES, num3 = (v, [lo, hi], fallback) => typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi ? v : fallback, whole2 = (v, range, fallback) => Math.round(num3(v, range, fallback)), wholeOrNone = (v, range, fallback) => v === "none" ? "none" : typeof v === "number" && Number.isFinite(v) && v >= range[0] && v <= range[1] ? Math.round(v) : fallback, obj = (v) => isRecord(v) ? v : {}, AUTHORED_FACT_KINDS, MIND_PURPOSES, DEFAULT_MIND_READS, KNOWLEDGE_DEFAULTS, KNOWLEDGE_RANGES, KNOWLEDGE_LIMITS, KNOWLEDGE_TEXT_IDS, MIND_TEXT_LENGTHS, MIND_LIST_COUNTS, MIND_LENGTH_DEFAULTS, MIND_LENGTH_RANGES, MINDS_PRESETS, MINDS_DEFAULTS, MIND_PROMPT_MAX = 20000, PLAN_KINDS, PLAN_PRIORITY, COMMITMENT_KINDS, COMMITMENT_STATUSES, MIND_APPROACHES, MINDS_KEEP, FACT_KINDS, FACT_TRUTHS, HOLDING_HOWS, HOLDING_BELIEFS, escapePart = (s) => s.replace(/%/g, "%25").replace(/:/g, "%3A"), unescapePart = (s) => s.replace(/%(25|3A)/gi, (m) => m === "%25" ? "%" : ":"), LIVE_BOOK_LORE, MINDS_EVENTS, KNOWLEDGE_CHANGES, MINDS_SLOT = "minds", KNOWLEDGE_SLOT = "knowledge", KNOWN_PANEL = "minds.known";
+var FIDELITIES, WORLD_MINDS_KEYS, DEFAULT_FIDELITY_WEIGHTS, DEFAULT_FIDELITY_THRESHOLDS, DEFAULT_MINDS_MEMORY, DEFAULT_WORLD_MINDS, MINDS_RANGES, num3 = (v, [lo, hi], fallback) => typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi ? v : fallback, whole2 = (v, range, fallback) => Math.round(num3(v, range, fallback)), wholeOrNone = (v, range, fallback) => v === "none" ? "none" : typeof v === "number" && Number.isFinite(v) && v >= range[0] && v <= range[1] ? Math.round(v) : fallback, obj = (v) => isRecord(v) ? v : {}, AUTHORED_FACT_KINDS, MIND_PURPOSES, DEFAULT_MIND_READS, KNOWLEDGE_DEFAULTS, KNOWLEDGE_RANGES, KNOWLEDGE_LIMITS, KNOWLEDGE_TEXT_IDS, MIND_TEXT_LENGTHS, MIND_LIST_COUNTS, MIND_LENGTH_DEFAULTS, MIND_LENGTH_RANGES, MINDS_PRESETS, MINDS_DEFAULTS, MIND_PROMPT_MAX = 20000, PLAN_KINDS, PLAN_PRIORITY, COMMITMENT_KINDS, COMMITMENT_STATUSES, MIND_APPROACHES, MINDS_KEEP, FACT_KINDS, FACT_TRUTHS, HOLDING_HOWS, HOLDING_BELIEFS, escapePart = (s) => s.replace(/%/g, "%25").replace(/:/g, "%3A"), unescapePart = (s) => s.replace(/%(25|3A)/gi, (m) => m === "%25" ? "%" : ":"), LIVE_BOOK_LORE, MINDS_EVENTS, KNOWLEDGE_CHANGES, MINDS_SLOT = "minds", KNOWLEDGE_SLOT = "knowledge";
 var init_minds = __esm(() => {
   init_json();
   FIDELITIES = ["live", "near", "far", "background"];
@@ -11652,7 +11927,7 @@ function farRoute(route) {
   const walk = route.modes.walk;
   return walk === undefined || walk.minutes > INTERIOR_WALK_MINUTES;
 }
-function joined(parts, part) {
+function joined2(parts, part) {
   let rep = part;
   for (let next = parts.get(rep);next !== undefined && next !== rep; next = parts.get(rep))
     rep = next;
@@ -11680,7 +11955,7 @@ function spreadPlaces(world) {
       if (farRoute(r))
         out.add(place);
       else
-        parts.set(joined(parts, fromPart), joined(parts, toPart));
+        parts.set(joined2(parts, fromPart), joined2(parts, toPart));
     }
   }
   const partsOf = new Map;
@@ -11694,7 +11969,7 @@ function spreadPlaces(world) {
       partsOf.set(p.parent, [p.id]);
   }
   for (const [place, parts] of joins) {
-    if (new Set((partsOf.get(place) ?? []).map((part) => joined(parts, part))).size > 1)
+    if (new Set((partsOf.get(place) ?? []).map((part) => joined2(parts, part))).size > 1)
       out.add(place);
   }
   spreadOf.set(world, out);
@@ -13929,7 +14204,7 @@ function entityArg(ctx, v) {
   const e = own2(ctx.state.entities, id);
   return e ? [id, e] : null;
 }
-var LEVELS, ENGINE_PACK = "engine", ENGINE_EVENTS, noop = () => {
+var LEVELS2, ENGINE_PACK = "engine", ENGINE_EVENTS, noop = () => {
   return;
 }, events, enginePack;
 var init_engine_pack = __esm(() => {
@@ -13955,7 +14230,7 @@ var init_engine_pack = __esm(() => {
   init_outputs();
   init_world_draft();
   init_materialize();
-  LEVELS = [0, 1, 2, 3, 4];
+  LEVELS2 = [0, 1, 2, 3, 4];
   ENGINE_EVENTS = {
     fired: "engine.fired",
     signal: "engine.signal",
@@ -14244,7 +14519,7 @@ var init_engine_pack = __esm(() => {
           for (const [d, v] of Object.entries(levels)) {
             const domain = DOMAINS.find((x) => x === d);
             const area = domain ? DOMAIN_LABEL[domain] : d;
-            const level = LEVELS.find((n) => n === v);
+            const level = LEVELS2.find((n) => n === v);
             clauses.push(v === null ? say("ev_entity_level_cleared", { area }) : say("ev_entity_level", { area, level: String(v), ...level !== undefined ? { label: LEVEL_LABEL[level] } : {} }));
           }
         return clauses.length === 0 ? "" : say("ev_entity", { name: own2(ctx.state.entities, str3(e, "entity"))?.name ?? str3(e, "entity"), clauses: listOf(clauses) });
@@ -15916,7 +16191,7 @@ function reject6(code, reason) {
   return { code, reason };
 }
 function madePlacesOf(state) {
-  const v = state.packs[SLICE5]?.[KEY2];
+  const v = state.packs[SLICE5]?.[KEY4];
   return isRecord(v) ? v : NONE2;
 }
 function madePlaces(state) {
@@ -16203,7 +16478,7 @@ function settlePlaceFact(ctx, p) {
 function placeFactEntity(p) {
   return typeof p.entity === "string" && p.entity.trim() !== "" ? p.entity.trim() : null;
 }
-var PLACE_EVENT = "space.place", SLICE5 = "space", KEY2 = "places", ALIASES_MAX = 8, NONE2, BASES, PLAYED, ORIGIN, PLAYED_PARTS, AREA_TAGS, ROOM_WORDS;
+var PLACE_EVENT = "space.place", SLICE5 = "space", KEY4 = "places", ALIASES_MAX = 8, NONE2, BASES, PLAYED, ORIGIN, PLAYED_PARTS, AREA_TAGS, ROOM_WORDS;
 var init_places_in_play = __esm(() => {
   init_json();
   init_org();
@@ -19713,6 +19988,136 @@ function writtenTime(cal, now, said, offsetAt = () => 0) {
   const local = now + offset;
   return (tomorrow ? clockAt(cal, dateAt(cal, local).dayIndex + 1, minute) : nextTimeOfDay(cal, local, minute)) - offset;
 }
+function namesOf4(short, full) {
+  const out = new Map;
+  for (const list of [short, full])
+    for (const [i, name] of list.entries())
+      if (!out.has(plain2(name)))
+        out.set(plain2(name), i);
+  return out;
+}
+function shownDate(cal, said) {
+  const months = namesOf4(cal.system.monthNames, cal.system.fullMonthNames);
+  const weekdays = namesOf4(cal.system.weekdayNames, cal.system.fullWeekdayNames);
+  const words = said.toLowerCase().replace(/[^a-z0-9:\-]+/g, " ").trim();
+  const at = new RegExp(`^(?:(${anyOf(weekdays.keys())}) )?(\\d{1,2}) (${anyOf(months.keys())}) (-?\\d{1,6})(?: (?:at )?(\\d{1,2})(?::(\\d{2}))?(?::(\\d{2}))? ?(am|pm)?)?$`).exec(words);
+  if (at === null)
+    return null;
+  const [, weekday, dayText, monthText, yearText, hourText, minuteText, secondText, half] = at;
+  const month = (months.get(monthText ?? "") ?? -1) + 1;
+  const year = Number(yearText);
+  const day = Number(dayText);
+  if (month < 1 || day < 1 || day > cal.system.monthLength(year, month))
+    return null;
+  const abs = cal.system.abs(year, month, day);
+  if (weekday !== undefined && weekdays.get(weekday) !== cal.system.weekday(abs))
+    return null;
+  let minute = 0;
+  if (hourText !== undefined) {
+    const hour = Number(hourText);
+    const within = Number(minuteText ?? 0);
+    const second = Number(secondText ?? 0);
+    if (within > 59 || second > 59)
+      return null;
+    if (half !== undefined) {
+      if (hour < 1 || hour > 12)
+        return null;
+      minute = hour % 12 * 60 + within + (half === "pm" ? 720 : 0);
+    } else {
+      if (minuteText === undefined || hour > 23)
+        return null;
+      minute = hour * 60 + within;
+    }
+    minute += second / 60;
+  }
+  return { dayIndex: abs - cal.epochAbs, minute };
+}
+function dayPartStart(cal, words) {
+  const part = cal.dayParts.find((p) => plain2(p.id) === words || plain2(p.label) === words);
+  return part === undefined ? null : parseHHMM(part.start);
+}
+function timeOnDay(cal, words) {
+  const hour = /^at (\d{1,2})$/.exec(words);
+  if (hour !== null)
+    return Number(hour[1]) <= 23 ? Number(hour[1]) * 60 : null;
+  return writtenMinute(cal, words.replace(/^(?:at |in the |during the )/, "").replace(WRITTEN_LEAD, ""));
+}
+function writtenCalendarSpan(words) {
+  const m = new RegExp(`^(${longestFirst(Object.keys(WRITTEN_COUNTS))}|\\d+) (month|year)s?$`).exec(words);
+  if (m === null)
+    return null;
+  const count = WRITTEN_COUNTS[m[1] ?? ""] ?? Number(m[1]);
+  return count > 0 ? { count, unit: m[2] === "year" ? "year" : "month" } : null;
+}
+function writtenPast(cal, now, said, offsetAt = () => 0) {
+  const offset = offsetAt(now);
+  const local = now + offset;
+  const today = dateAt(cal, local);
+  const world = (reading) => reading - offsetAt(reading);
+  const read = (() => {
+    const stamp = clockOfStamp(cal, said);
+    if (stamp !== null)
+      return world(stamp);
+    const date = /^\s*(-?\d{1,6})-(\d{2})-(\d{2})\s*$/.exec(said);
+    if (date !== null) {
+      const [year, month, day] = [Number(date[1]), Number(date[2]), Number(date[3])];
+      if (month < 1 || month > cal.system.months || day < 1 || day > cal.system.monthLength(year, month))
+        return null;
+      return world(clockAt(cal, dayIndexOf(cal, year, month, day), 0));
+    }
+    const shown = shownDate(cal, said);
+    if (shown !== null)
+      return world(clockPlus(clockAt(cal, shown.dayIndex, 0), shown.minute));
+    const words = said.toLowerCase().replace(/([ap])\.\s?m\.?/g, "$1m").replace(/[^a-z0-9:.]+/g, " ").replace(/\.+(?= |$)/g, "").trim().replace(/\b(?:a |an )?half (?:an? )?hour\b/g, "30 minutes").replace(/\b(?:a |an )?quarter (?:of )?(?:an? )?hour\b/g, "15 minutes");
+    const lastSpan = /^last (week|month|year)$/.exec(words);
+    const gone = lastSpan !== null ? ["", `a ${lastSpan[1]}`] : /^(.+) (?:ago|earlier|before)$/.exec(words);
+    if (gone !== null) {
+      const length = gone[1] ?? "";
+      const span = writtenSpan(length);
+      if (span !== null)
+        return clockPlus(now, -span);
+      const counted = writtenCalendarSpan(length);
+      if (counted === null)
+        return null;
+      const back = counted.unit === "year" ? counted.count * cal.system.months : counted.count;
+      const index = today.year * cal.system.months + (today.month - 1) - back;
+      const year = Math.floor(index / cal.system.months);
+      const month = index - year * cal.system.months + 1;
+      const day = Math.min(today.day, cal.system.monthLength(year, month));
+      return world(clockPlus(clockAt(cal, dayIndexOf(cal, year, month, day), today.minuteOfDay), today.second / 60));
+    }
+    const onDay = (day, time) => {
+      const minute = time === undefined ? 0 : timeOnDay(cal, time);
+      return minute === null ? null : world(clockAt(cal, day, minute));
+    };
+    const yesterday = /^(the day before )?yesterday(?: (.+))?$/.exec(words);
+    if (yesterday !== null)
+      return onDay(today.dayIndex - (yesterday[1] === undefined ? 1 : 2), yesterday[2]);
+    const weekdays = namesOf4(cal.system.weekdayNames, cal.system.fullWeekdayNames);
+    const weekday = new RegExp(`^(?:on |last )?(${anyOf(weekdays.keys())})(?: (.+))?$`).exec(words);
+    if (weekday !== null) {
+      const wanted = weekdays.get(weekday[1] ?? "");
+      for (let back = 1;wanted !== undefined && back <= cal.system.weekdayNames.length; back++)
+        if (cal.system.weekday(cal.epochAbs + today.dayIndex - back) === wanted)
+          return onDay(today.dayIndex - back, weekday[2]);
+      return null;
+    }
+    if (words === "today" || words === "earlier today")
+      return world(clockAt(cal, today.dayIndex, 0));
+    const thisPart = words === "tonight" ? "night" : /^this (.+)$/.exec(words)?.[1];
+    if (thisPart !== undefined) {
+      const start = dayPartStart(cal, thisPart);
+      return start === null ? null : world(clockAt(cal, today.dayIndex, start));
+    }
+    const lastPart = /^last (.+)$/.exec(words)?.[1];
+    const minute = lastPart !== undefined ? dayPartStart(cal, lastPart) : writtenMinute(cal, words.replace(WRITTEN_LEAD, ""));
+    if (minute === null)
+      return null;
+    const sameDay = clockAt(cal, today.dayIndex, minute);
+    return world(sameDay <= local ? sameDay : clockAt(cal, today.dayIndex - 1, minute));
+  })();
+  return read !== null && read <= now ? read : null;
+}
 function parseOverrides(v) {
   const out = {};
   if (!isRecord(v))
@@ -19977,7 +20382,7 @@ function buildMontage(reg, world, before, after, events, granularity) {
     bands
   };
 }
-var DEFAULT_SCENE_TYPE = "conversation", ENGINE_SCENE_TYPES, DEFAULT_HORIZON, COMMITMENT_TARGETS, IDLE, SHIFT, NEXT_DAY_PART_GAP = 180, SPAN_COUNTS, SPAN_UNITS, longestFirst = (words) => [...words].sort((a, b) => b.length - a.length).join("|"), plain2 = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(), SPAN_TERM, SPAN_NOT_BEFORE, SPAN_NOT_AFTER, SPAN_CONTEXT = 24, STATED_TIME, PART_LEADS, COMMITMENT_SPAN, VAGUE_SPANS, VAGUE_SPAN, ANCHOR_WORDS, ANCHOR_PARTS, ANCHOR_SPAN, WRITTEN_COUNTS, WRITTEN_UNITS, WRITTEN_TERM, WRITTEN_LEAD, WRITTEN_CLOCK;
+var DEFAULT_SCENE_TYPE = "conversation", ENGINE_SCENE_TYPES, DEFAULT_HORIZON, COMMITMENT_TARGETS, IDLE, SHIFT, NEXT_DAY_PART_GAP = 180, SPAN_COUNTS, SPAN_UNITS, longestFirst = (words) => [...words].sort((a, b) => b.length - a.length).join("|"), plain2 = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(), SPAN_TERM, SPAN_NOT_BEFORE, SPAN_NOT_AFTER, SPAN_CONTEXT = 24, STATED_TIME, PART_LEADS, COMMITMENT_SPAN, VAGUE_SPANS, VAGUE_SPAN, ANCHOR_WORDS, ANCHOR_PARTS, ANCHOR_SPAN, WRITTEN_COUNTS, WRITTEN_UNITS, WRITTEN_TERM, WRITTEN_LEAD, WRITTEN_CLOCK, anyOf = (names) => longestFirst([...names].map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 var init_time = __esm(() => {
   init_json();
   init_finance();
@@ -51262,7 +51667,7 @@ function writeRegard(state, from, to, anchor, entry) {
   const prev = relationOf(state, from, to) ?? {};
   const fields = { ...prev, ...anchor };
   if (entry)
-    fields.history = [...Array.isArray(prev.history) ? prev.history.slice(-(HISTORY - 1)) : [], entry];
+    fields.history = [...Array.isArray(prev.history) ? prev.history.slice(-(HISTORY2 - 1)) : [], entry];
   entity.relations = entity.relations.filter((r) => !(r.type === "regard" && r.to === to));
   entity.relations.push({ type: "regard", to, fields });
 }
@@ -51336,7 +51741,7 @@ function fadingIn(ctx, span) {
   }
   return out.sort((x, y) => x.at - y.at || x.from.localeCompare(y.from) || x.to.localeCompare(y.to) || x.axis.localeCompare(y.axis));
 }
-var DEFAULT_AXES, DEFAULT_BANDS, APPRAISALS, HISTORY = 8, CHAT_FOR = "minutes > 0 ? minutes : 15", appraise = (ctx, from, to, appraisal, why, mutual) => appraiseWith(ctx, from, to, appraisal, why, mutual, false), regardEvent, GROUP_KINDS, KINSHIP, relationshipsPack, core_default7;
+var DEFAULT_AXES, DEFAULT_BANDS, APPRAISALS, HISTORY2 = 8, CHAT_FOR = "minutes > 0 ? minutes : 15", appraise = (ctx, from, to, appraisal, why, mutual) => appraiseWith(ctx, from, to, appraisal, why, mutual, false), regardEvent, GROUP_KINDS, KINSHIP, relationshipsPack, core_default7;
 var init_core7 = __esm(() => {
   init_pack_kit();
   init_scope();
@@ -52587,7 +52992,7 @@ function planBlock(ctx, who, { p, played }, start, end) {
   const place = p.where !== null && own2(ctx.world.places, p.where) ? p.where : p.kind === "rest" ? homeOf(ctx, who) : null;
   return { start, end, label: played.label, activity: p.kind === "visit" && p.with.length > 0 ? "socialize" : played.activity, place, reason: played.reason ?? say("reason_their_own_plan"), kind: "plan", plan: p.id, option: `plan:${p.id}` };
 }
-function placed(ctx, who, l, tier, a, stronger) {
+function placed2(ctx, who, l, tier, a, stronger) {
   if (tight(l))
     return planBlock(ctx, who, l, l.from, l.p.when.to);
   const cal = calendarOf(ctx.world);
@@ -52660,7 +53065,7 @@ function commitments(ctx, who, start, end) {
   const laid = [];
   const blocks = [];
   for (const l of plans) {
-    const block = placed(ctx, who, l, tier, a, blocks);
+    const block = placed2(ctx, who, l, tier, a, blocks);
     if (!block || block.start >= l.until)
       continue;
     const kept = block.end > l.until ? { ...block, end: l.until } : block;
@@ -53228,7 +53633,7 @@ var init_story = __esm(() => {
 });
 
 // src/packs/castlife/core/usual.ts
-function joined2(words) {
+function joined3(words) {
   return listOf(words);
 }
 function weekdaysPhrase(cal, days) {
@@ -53239,7 +53644,7 @@ function weekdaysPhrase(cal, days) {
     return "weekdays";
   if (set.join() === "0,6")
     return "weekends";
-  return `on ${joined2(set.map((d) => weekdayName(cal, d)))}`;
+  return `on ${joined3(set.map((d) => weekdayName(cal, d)))}`;
 }
 function blockDays(cal, d) {
   if (!d)
@@ -53258,7 +53663,7 @@ function blockDays(cal, d) {
   if (d.birthday === "friend")
     parts.push(say("feed_on_a_friends_birthday"));
   if (d.seasons)
-    parts.push(`in ${joined2(d.seasons)}`);
+    parts.push(`in ${joined3(d.seasons)}`);
   if (d.weather)
     parts.push(say("feed_in_weather_weather", { weather: d.weather }));
   return parts.filter((p) => p !== "").join(", ");
@@ -57611,7 +58016,7 @@ function claimOf(ctx, fact) {
   const f = str18(fact) ? own2(readKnowledge(ctx.state).facts, fact) : undefined;
   return f ? `\u201C${f.claim}\u201D` : "a fact";
 }
-function namesOf4(ctx, who) {
+function namesOf5(ctx, who) {
   return listOf(ids(who) ? who.map((id) => nameOf7(ctx, id)) : []);
 }
 function learnedWitness(d) {
@@ -57942,11 +58347,11 @@ var init_events2 = __esm(() => {
       const h = learnedHolding(d);
       const who = ids(d.who) ? d.who : [];
       if (!isHolding(h))
-        return say("mind_learned", { who: namesOf4(ctx, who), claim: claimOf(ctx, d.fact) });
-      const kept = h.keptFrom === "everyone" ? say("mind_kept_everyone") : h.keptFrom && h.keptFrom.length > 0 ? say("mind_kept_from", { who: namesOf4(ctx, h.keptFrom) }) : null;
+        return say("mind_learned", { who: namesOf5(ctx, who), claim: claimOf(ctx, d.fact) });
+      const kept = h.keptFrom === "everyone" ? say("mind_kept_everyone") : h.keptFrom && h.keptFrom.length > 0 ? say("mind_kept_from", { who: namesOf5(ctx, h.keptFrom) }) : null;
       const how = h.how === "told" && h.by !== null ? say("mind_told_by", { who: nameOf7(ctx, h.by) }) : howWords(h.how);
       const parts = [how, beliefWords(h.belief), say("mind_sure", { pct: Math.round(h.confidence * 100) }), kept].filter((p) => p !== null && p !== "");
-      return say("mind_holds", { who: namesOf4(ctx, who), ...who.length === 1 ? { one: true } : {}, claim: claimOf(ctx, d.fact), parts: parts.join(", ") });
+      return say("mind_holds", { who: namesOf5(ctx, who), ...who.length === 1 ? { one: true } : {}, claim: claimOf(ctx, d.fact), parts: parts.join(", ") });
     }
   };
   forgetting = {
@@ -57972,7 +58377,7 @@ var init_events2 = __esm(() => {
           delete k.holdings[who];
       }
     },
-    describe: (e, ctx, viewer) => viewer !== undefined ? "" : say("mind_forgot", { who: namesOf4(ctx, e.data.who), ...ids(e.data.who) && e.data.who.length === 1 ? { one: true } : {}, claim: claimOf(ctx, e.data.fact) })
+    describe: (e, ctx, viewer) => viewer !== undefined ? "" : say("mind_forgot", { who: namesOf5(ctx, e.data.who), ...ids(e.data.who) && e.data.who.length === 1 ? { one: true } : {}, claim: claimOf(ctx, e.data.fact) })
   };
   keeping = {
     type: MINDS_EVENTS.keep,
@@ -58005,7 +58410,7 @@ var init_events2 = __esm(() => {
       const keptFrom = keptFromOf(d.keptFrom, String(d.who));
       if (keptFrom === null)
         return say("mind_keeps_none", { name, claim: claimOf(ctx, d.fact) });
-      return say("mind_keeps", { name, claim: claimOf(ctx, d.fact), from: keptFrom === "everyone" ? say("mind_everyone") : namesOf4(ctx, keptFrom) });
+      return say("mind_keeps", { name, claim: claimOf(ctx, d.fact), from: keptFrom === "everyone" ? say("mind_everyone") : namesOf5(ctx, keptFrom) });
     }
   };
   settling = {
@@ -58655,49 +59060,6 @@ var init_knowledge_section = __esm(() => {
   init_state();
 });
 
-// src/packs/minds/core/known.ts
-function buildKnownView(ctx) {
-  const { world, state, registry: reg } = ctx;
-  const slice = readSlice(state);
-  if (!knowledgeTracked(slice))
-    return { tracking: false, items: [] };
-  const facts = factsOf(slice);
-  const cal = calendarOf(world);
-  const secrets = unrevealedSecrets(reg, world, state);
-  const hidden = hiddenNameCheck(reg, world, state, world.pov, { stages: false });
-  const name = (id) => povMayKnow(reg, world, state, id) ? own2(state.entities, id)?.name ?? id : "someone";
-  const worded = (text) => findLeaks(text, secrets).length > 0 || hidden(text) ? say("mind_unworded") : text;
-  const secret = worldSecrets(ctx);
-  const sure = knowledgeThreshold(slice);
-  const items = Object.entries(holdingsOf(slice, world.pov)).sort(([a, x], [b, y]) => y.since.at - x.since.at || (a < b ? -1 : 1)).map(([fact, h]) => {
-    const f = own2(facts, fact);
-    return {
-      key: hashParts("lre.known", fact),
-      claim: secret(fact, f) && !revealsFact(fact, h, sure) ? say("mind_unworded") : worded(applyMarks(f ? factText(world, f, fact) : "", { world, state }, "omit")),
-      how: h.how,
-      byName: h.by === null ? null : name(h.by),
-      sinceText: formatClock(cal, h.since.at),
-      belief: h.belief,
-      confidence: h.confidence,
-      suspicion: isSuspicion(h, sure),
-      open: f?.truth === "open",
-      keptFrom: h.keptFrom === undefined ? null : h.keptFrom === "everyone" ? "everyone" : h.keptFrom.map(name)
-    };
-  }).filter((item) => item.claim.trim() !== "");
-  return { tracking: true, items };
-}
-var init_known = __esm(() => {
-  init_minds();
-  init_secret_marks();
-  init_calendar();
-  init_pack_kit();
-  init_player_events();
-  init_visibility();
-  init_knowledge();
-  init_knowledge_section();
-  init_state();
-});
-
 // src/packs/minds/core/lint.ts
 function configIssues(world, registry) {
   const raw = world.minds;
@@ -58997,7 +59359,6 @@ var init_core12 = __esm(() => {
   init_fidelity();
   init_knowledge_channels();
   init_knowledge_section();
-  init_known();
   init_lint();
   init_section();
   init_state();
@@ -59023,7 +59384,6 @@ var init_core12 = __esm(() => {
       r.query("minds.knowing", () => KNOWLEDGE_DEFAULTS);
       r.renderer({ slot: MINDS_SLOT, label: "What the characters' minds are on", render: (ctx) => mindLines(ctx).map((l) => l.line) });
       r.renderer({ slot: KNOWLEDGE_SLOT, label: "Who knows what", render: (ctx) => knowledgeLines(ctx, "player").map((l) => l.text), feed: knowledgeLines });
-      r.view({ panel: KNOWN_PANEL, build: (ctx) => buildKnownView(ctx) });
       r.effect(knowEffect);
       for (const channel of KNOWLEDGE_CHANNELS)
         r.proposal(channel);
@@ -65179,14 +65539,14 @@ function modifiersOf(ctx, rules, who, given = [], wants = () => true) {
   add(given, "given", say("d20_given"));
   return out;
 }
-function namesOf5(to) {
+function namesOf6(to) {
   return to.split(",").map((s) => s.trim()).filter((s) => s !== "");
 }
 function bears(to, names) {
   return names.some((n) => n === to || n.startsWith(`${to}.`));
 }
 function stacked(ctx, rules, who, to, filter, given = []) {
-  const names = namesOf5(to);
+  const names = namesOf6(to);
   const mods = modifiersOf(ctx, rules, who, given, (t) => bears(t, names)).filter((m) => m.limit !== true && m.value !== 0 && (filter === undefined || filter.types.includes(m.type ?? "untyped") === filter.keep));
   const stack = new Set(rules.bonuses.stack);
   const best = new Map;
@@ -65314,7 +65674,7 @@ function termMods(ctx, rules, who, n, vars) {
     return String(runProgram(p, env) ?? "");
   };
   const to = arg(1);
-  const filter = n.name === "bonus" ? undefined : { types: namesOf5(arg(2)), keep: n.name === "bonus_only" };
+  const filter = n.name === "bonus" ? undefined : { types: namesOf6(arg(2)), keep: n.name === "bonus_only" };
   return stacked(ctx, rules, who, to, filter);
 }
 function explain(ctx, rules, who, name, given = {}, bindings = {}) {
@@ -65426,8 +65786,8 @@ var init_functions = __esm(() => {
     score: withRules(0, (ctx, rules, [who, ability]) => scoreOf2(ctx, rules, str24(who), str24(ability))),
     mod: withRules(0, (ctx, rules, [who, ability]) => modOf(ctx, rules, str24(who), str24(ability))),
     bonus: withRules(0, (ctx, rules, [who, to]) => sumOf(stacked(ctx, rules, str24(who), str24(to)))),
-    bonus_without: withRules(0, (ctx, rules, [who, to, types]) => sumOf(stacked(ctx, rules, str24(who), str24(to), { types: namesOf5(str24(types)), keep: false }))),
-    bonus_only: withRules(0, (ctx, rules, [who, to, types]) => sumOf(stacked(ctx, rules, str24(who), str24(to), { types: namesOf5(str24(types)), keep: true }))),
+    bonus_without: withRules(0, (ctx, rules, [who, to, types]) => sumOf(stacked(ctx, rules, str24(who), str24(to), { types: namesOf6(str24(types)), keep: false }))),
+    bonus_only: withRules(0, (ctx, rules, [who, to, types]) => sumOf(stacked(ctx, rules, str24(who), str24(to), { types: namesOf6(str24(types)), keep: true }))),
     limit: withRules(null, (ctx, rules, [who, name, otherwise]) => limitOf2(ctx, rules, str24(who), str24(name)) ?? otherwise ?? null),
     levels: withRules(0, (ctx, _rules, [who]) => levelsOf(ctx, str24(who))),
     class_level: withRules(0, (ctx, _rules, [who, cls]) => own2(classesOf2(ctx, str24(who)), str24(cls)) ?? 0),
@@ -65667,7 +66027,7 @@ function settle5(s, who) {
     told: say("d20_state", { ...on.length > 0 ? { on: on.map(label).join(", ") } : {}, ...off.length > 0 ? { off: off.map(label).join(", ") } : {}, ...moved !== null ? { life: moved } : {} })
   });
 }
-function joined3(parts, by) {
+function joined4(parts, by) {
   return { words: parts.map((p) => p.words).filter((x) => x !== "").join(by), shown: parts.map((p) => p.shown).filter((x) => x !== "").join(by) };
 }
 function toldOf(said) {
@@ -65708,7 +66068,7 @@ function harmOne(s, who, amount, nonlethal, rng) {
     }
   }
   settle5(s, who);
-  return { from: hp.now, to: s.number(who, rules.hp.field), ...joined3(parts, ", ") };
+  return { from: hp.now, to: s.number(who, rules.hp.field), ...joined4(parts, ", ") };
 }
 function stoppedBy(s, who, types, physical) {
   const mods = stacked(s.ctx, s.rules, who, ["reduction", ...types.map((t) => `resist.${t}`)].join(","));
@@ -66174,7 +66534,7 @@ function upkeep(base, who, rng) {
   }
   settle5(s, who);
   if (told.length > 0)
-    s.record(D20_EVENTS.upkeep, { who, ...toldOf(joined3(told, "; ")) });
+    s.record(D20_EVENTS.upkeep, { who, ...toldOf(joined4(told, "; ")) });
   return s.events;
 }
 var DIE = "1d20", PERCENT = "1d100", text6 = (v) => typeof v === "string" ? v.trim() : typeof v === "number" ? String(v) : "", yes = (v) => v === true || v === "true", ids2 = (v) => Array.isArray(v) ? v.filter((x) => typeof x === "string" && x !== "") : typeof v === "string" && v !== "" ? v.split(",").map((s) => s.trim()).filter((s) => s !== "") : [], plain4 = (words) => ({ words, shown: words }), check2 = (s, who, p, rng, ruled) => {
@@ -66294,7 +66654,7 @@ var DIE = "1d20", PERCENT = "1d100", text6 = (v) => typeof v === "string" ? v.tr
         told.push(plain4(say("d20_area_roll", { natural, bonus: signed(bonus), ...plan.rollParts !== "" ? { parts: plan.rollParts } : {}, ...spent ? { boost: spent.words } : {}, total, defence: shot.defence, outcome: say(`d20_outcome_${hits ? "hit" : "miss"}`) })));
       }
       if (!hits) {
-        s.record(D20_EVENTS.attack, { who, target, with: w.label, ...toldOf(joined3(told, "; ")), ...notes.length > 0 ? { notes: notes.join("; ") } : {} });
+        s.record(D20_EVENTS.attack, { who, target, with: w.label, ...toldOf(joined4(told, "; ")), ...notes.length > 0 ? { notes: notes.join("; ") } : {} });
         return null;
       }
     }
@@ -66313,7 +66673,7 @@ var DIE = "1d20", PERCENT = "1d100", text6 = (v) => typeof v === "string" ? v.tr
       const hit = (harm) => say("d20_area_hit", { who: s.name(one), save: sv.words, damage: dmg.words, ...stop.words !== "" ? { stopped: stop.words } : {}, harm });
       told.push({ words: hit(h.words), shown: hit(h.shown) });
     }
-    s.record(D20_EVENTS.attack, { who, target, with: w.label, ...toldOf(joined3(told, "; ")), ...notes.length > 0 ? { notes: notes.join("; ") } : {} });
+    s.record(D20_EVENTS.attack, { who, target, with: w.label, ...toldOf(joined4(told, "; ")), ...notes.length > 0 ? { notes: notes.join("; ") } : {} });
     return null;
   }
   plan.offsets.forEach((offset, n) => {
@@ -66363,11 +66723,11 @@ var DIE = "1d20", PERCENT = "1d100", text6 = (v) => typeof v === "string" ? v.tr
       const stop = stoppedBy(s, target, types, true);
       const amount = Math.max(0, dmg.total - stop.amount);
       const h = harmOne(s, target, amount, nonlethal, r.fork("harm"));
-      line = joined3([plain4(words), plain4(dmg.words), plain4(stop.words), { words: h.words, shown: h.shown }], "; ");
+      line = joined4([plain4(words), plain4(dmg.words), plain4(stop.words), { words: h.words, shown: h.shown }], "; ");
     }
     told.push({ words: say("d20_attack_one", { n: n + 1, words: line.words }), shown: say("d20_attack_one", { n: n + 1, words: line.shown }) });
   });
-  s.record(D20_EVENTS.attack, { who, target, with: w.label, ...toldOf(joined3(told, " ")), ...notes.length > 0 ? { notes: notes.join("; ") } : {} });
+  s.record(D20_EVENTS.attack, { who, target, with: w.label, ...toldOf(joined4(told, " ")), ...notes.length > 0 ? { notes: notes.join("; ") } : {} });
   return null;
 }, harm = (s, who, p, rng) => {
   const rules = s.rules;
@@ -66401,7 +66761,7 @@ var DIE = "1d20", PERCENT = "1d100", text6 = (v) => typeof v === "string" ? v.tr
     amount = Math.max(0, amount - stop.amount);
     const h = harmOne(s, one, amount, yes(p.nonlethal), rng.fork(`harm:${one}`));
     parts.push({ words: h.words, shown: h.shown });
-    s.record(D20_EVENTS.harm, { who: one, amount, ...rolled.dice !== null ? { dice: rolled.dice, rolled: rolled.total } : {}, ...type !== "" ? { type } : {}, ...yes(p.nonlethal) ? { nonlethal: true } : {}, ...one !== who ? { by: who } : {}, ...text6(p.why) !== "" ? { why: text6(p.why) } : {}, ...toldOf(joined3(parts, ", ")) });
+    s.record(D20_EVENTS.harm, { who: one, amount, ...rolled.dice !== null ? { dice: rolled.dice, rolled: rolled.total } : {}, ...type !== "" ? { type } : {}, ...yes(p.nonlethal) ? { nonlethal: true } : {}, ...one !== who ? { by: who } : {}, ...text6(p.why) !== "" ? { why: text6(p.why) } : {}, ...toldOf(joined4(parts, ", ")) });
   }
   return null;
 }, heal = (s, who, p, rng) => {
@@ -66435,7 +66795,7 @@ var DIE = "1d20", PERCENT = "1d100", text6 = (v) => typeof v === "string" ? v.tr
     }
   }
   settle5(s, who);
-  const said = joined3(parts, ", ");
+  const said = joined4(parts, ", ");
   s.record(D20_EVENTS.heal, { who, ...rolled.dice !== null ? { dice: rolled.dice, rolled: rolled.total } : {}, ...toldOf(said.words !== "" ? said : plain4(say("d20_nothing_changed"))), ...text6(p.why) !== "" ? { why: text6(p.why) } : {} });
   return null;
 }, condition = (s, who, p) => {
@@ -66884,11 +67244,11 @@ function fieldsOf3(e, ctx, player) {
     if (key === "save" && typeof v === "string" && rules !== null)
       return saveLabel(rules, v);
     if (typeof v === "string")
-      return own2(NAMED, key) && own2(ctx.state.entities, v) ? labelOf(ctx, v) : v;
+      return own2(NAMED2, key) && own2(ctx.state.entities, v) ? labelOf(ctx, v) : v;
     if (typeof v === "number" || typeof v === "boolean")
       return v;
     if (Array.isArray(v))
-      return v.map((x) => typeof x === "string" && own2(NAMED, key) && own2(ctx.state.entities, x) ? labelOf(ctx, x) : typeof x === "string" || typeof x === "number" ? String(x) : "").filter((x) => x !== "").join(", ");
+      return v.map((x) => typeof x === "string" && own2(NAMED2, key) && own2(ctx.state.entities, x) ? labelOf(ctx, x) : typeof x === "string" || typeof x === "number" ? String(x) : "").filter((x) => x !== "").join(", ");
     return null;
   };
   for (const [key, v] of Object.entries(e.data)) {
@@ -66912,12 +67272,12 @@ function record4(type) {
     ...own2(ROLLS, type) ? { irreversible: "roll" } : { reverse: () => [] }
   };
 }
-var NAMED, ROLLS, D20_RECORDS;
+var NAMED2, ROLLS, D20_RECORDS;
 var init_records2 = __esm(() => {
   init_d20();
   init_pack_kit();
   init_model4();
-  NAMED = { who: true, target: true, item: true, by: true, aided: true, vs: true };
+  NAMED2 = { who: true, target: true, item: true, by: true, aided: true, vs: true };
   ROLLS = { [D20_EVENTS.check]: true, [D20_EVENTS.save]: true, [D20_EVENTS.attack]: true, [D20_EVENTS.harm]: true, [D20_EVENTS.heal]: true, [D20_EVENTS.upkeep]: true, [D20_EVENTS.advance]: true };
   D20_RECORDS = Object.values(D20_EVENTS).map(record4);
 });
@@ -102379,13 +102739,13 @@ function profileChoices(raw) {
       out[path] = choice;
   return out;
 }
-function kindOf(world, packKinds, id) {
+function kindOf2(world, packKinds, id) {
   return hasOwn(world.kinds, id) ? world.kinds[id] : hasOwn(packKinds, id) ? packKinds[id] : undefined;
 }
 function upChain(world, packKinds, kind, visit) {
   let id = kind;
   for (let guard = 0;id !== undefined && guard < 32; guard++) {
-    const def = kindOf(world, packKinds, id);
+    const def = kindOf2(world, packKinds, id);
     if (!def)
       return;
     const found = visit(id, def);
@@ -103217,6 +103577,22 @@ function broughtBack(registry, leaves, returns, here, now) {
       delete out[field];
   }
   return out;
+}
+function kindsNotDefined(registry, world, doc) {
+  const kinds = new Set;
+  const things = [];
+  const known = new Map;
+  for (const id of Object.keys(world.entities).sort()) {
+    const kind = world.entities[id].kind;
+    let defined = known.get(kind);
+    if (defined === undefined)
+      known.set(kind, defined = kindDef(registry, doc, kind) !== undefined);
+    if (defined)
+      continue;
+    kinds.add(kind);
+    things.push(id);
+  }
+  return { kinds: [...kinds].sort(), things };
 }
 var HOLDING, holderIn = (e) => e?.relations.find((r) => r.type === "in")?.to;
 var init_realities = __esm(() => {
@@ -104949,7 +105325,7 @@ function byAgent(change) {
 function bySomeone(change) {
   return byAgent(change) || change.by === PERSON_BY;
 }
-var LANES, STANDINGS, PRECISIONS, SOURCES, STORE_OPS, PERSON_BY = "player", FIRST_REALITY = "r1", StoreInputError, JoinedTurnError, StoreSchemaError;
+var LANES, STANDINGS, PRECISIONS, SOURCES, REVISE_TURN = "revise", STORE_OPS, PERSON_BY = "player", FIRST_REALITY = "r1", StoreInputError, JoinedTurnError, StoreSchemaError;
 var init_types = __esm(() => {
   LANES = ["story", "engine"];
   STANDINGS = ["established", "proposed", "assumed"];
@@ -104962,7 +105338,8 @@ var init_types = __esm(() => {
     value: "store.value",
     realityOpen: "store.reality.open",
     realityScene: "store.reality.scene",
-    travel: "store.reality.travel"
+    travel: "store.reality.travel",
+    realityLink: "store.reality.link"
   };
   StoreInputError = class StoreInputError extends Error {
     constructor(message) {
@@ -105601,6 +105978,8 @@ function applyStoreOp(env, state, item) {
     }
     case STORE_OPS.travel:
       return travelOp(env, state, item);
+    case STORE_OPS.realityLink:
+      return linkReality(env, state, item);
     default:
       return { applied: false, reports: [noHandler(item.op)] };
   }
@@ -105717,6 +106096,28 @@ function travelOp(env, state, item) {
   if (v.scene === true)
     moveScene(state, toId);
   return { applied: true, reports: [] };
+}
+function linkReality(env, state, item) {
+  const v = isRecord(item.value) ? item.value : {};
+  const id = typeof v.id === "string" ? v.id : "";
+  const w = isRecord(v.world) ? v.world : {};
+  const revision = typeof w.revision === "string" ? w.revision : "";
+  const world = { id: typeof w.id === "string" ? w.id : "", revision };
+  if (id === FIRST_REALITY)
+    return { applied: false, reports: [{ code: "reality_first", values: { reality: id } }] };
+  if (id !== sceneOf2(state) && state.others?.[id] === undefined)
+    return { applied: false, reports: [unknownReality(id)] };
+  const doc = env.worlds(revision);
+  if (!doc)
+    return { applied: false, reports: [noWorld(revision)] };
+  const outside = inSlice(state, id, (s) => {
+    const listed = kindsNotDefined(env.registry, s.world, doc);
+    s.reality = { ...s.reality, world };
+    s.world = draft({ ...s, world: { ...s.world, revision } }).world;
+    s.touched.world = { turn: item.turn, n: item.n };
+    return listed;
+  });
+  return { applied: true, reports: outside.things.length === 0 ? [] : [{ code: "kinds_not_defined", values: { reality: id, kinds: outside.kinds, things: outside.things } }] };
 }
 function routed(env, state, items, apply) {
   const own = (item) => item.op.startsWith(REALITY_OPS);
@@ -106521,6 +106922,12 @@ function checkChange(c, index, areas) {
       if (!isRecord(v) || !nonEmpty(v.id))
         throw new StoreInputError(`${at}: the scene moved is { id }`);
       return;
+    case STORE_OPS.realityLink: {
+      const world = isRecord(v) ? v.world : undefined;
+      if (!isRecord(v) || !nonEmpty(v.id) || !isRecord(world) || !nonEmpty(world.id) || !nonEmpty(world.revision))
+        throw new StoreInputError(`${at}: a reality linked is { id, world: { id, revision } }`);
+      return;
+    }
     case STORE_OPS.travel: {
       const who = isRecord(v) ? v.who : undefined;
       const many = Array.isArray(who) && who.length > 0 && who.every(nonEmpty);
@@ -110557,8 +110964,67 @@ class UserStore {
       const r = handle === undefined ? this.db.run("DELETE FROM change WHERE user = ? AND turn = ?", [this.id, turnId]) : this.db.run("DELETE FROM change WHERE user = ? AND turn = ? AND handle = ?", [this.id, turnId, handle]);
       this.store.dropRealities(this.id);
       this.dropSnapshotsThrough(turnId);
+      this.reland(turn);
       return r.changes;
     }, this.nodesThrough(turnId));
+  }
+  reviseTurn(turnId) {
+    const t = this.turnToWrite(turnId);
+    const message = t.message;
+    if (t.status === "open" || t.status === "dropped" || message === null)
+      throw new StoreInputError(`turn ${turnId} is ${t.status}: only a turn tied to a reply is revised`);
+    const running = this.db.query(`SELECT e.id FROM job e WHERE e.user = ?1 AND e.ended IS NULL AND e.state IN ('queued', 'held', 'running', 'asking')
+           AND (e.turn = ?2 OR e.turn IN (SELECT id FROM turn WHERE user = ?1 AND joined = ?2) OR e.id IN (SELECT job FROM change WHERE user = ?1 AND turn = ?2 AND job IS NOT NULL))
+         ORDER BY e.id LIMIT 1`).get(this.id, turnId);
+    if (running !== null)
+      throw new StoreInputError(`turn ${turnId} has a job that has not ended, ${running.id}: it is revised once the job ends or is cancelled`);
+    const copied = this.changes(turnId);
+    return this.db.transaction(() => {
+      const rev = this.beginTurn({ chat: t.chat, kind: REVISE_TURN, target: message });
+      const outcomes = this.landing(rev, [], copied);
+      this.write(this.foldsThrough(rev), () => {
+        const now = this.store.now();
+        const put = this.db.query(`INSERT INTO change (user, turn, chat, ord, lane, op, value, by, handle, standing, precision, source, cite, job, applied, reports, told, created, reality)
+           SELECT user, ?1, chat, ?2, lane, op, value, by, handle, standing, precision, source, cite, job, ?3, ?4, told, ?5, reality FROM change WHERE user = ?6 AND id = ?7`);
+        const keep = this.db.query("INSERT INTO snapshot (user, node, kind, fingerprint, upto, state, created) SELECT user, ?1, kind, fingerprint, ?2, state, ?3 FROM snapshot WHERE user = ?4 AND node = ?5 AND kind = 'reality'");
+        copied.forEach((c, i) => {
+          const o = outcomes[i] ?? { applied: false, reports: [] };
+          const made = Number(put.run(rev.id, i, o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, now, this.id, c.id).lastInsertRowid);
+          if (c.op === STORE_OPS.realityOpen)
+            keep.run(`change:${made}`, made, now, this.id, `change:${c.id}`);
+        });
+        this.dropSnapshotsThrough(rev.id);
+      }, this.nodesThrough(rev.id));
+      return this.turnOrThrow(rev.id);
+    })();
+  }
+  dropCopied(turnId, changes) {
+    const turn = this.turnToWrite(turnId);
+    if (turn.kind !== REVISE_TURN || turn.status !== "open")
+      throw new StoreInputError(`turn ${turnId} is not an open revision's attempt: only its copied changes are taken out`);
+    const ids = JSON.stringify([...new Set(changes)]);
+    const stray = this.db.query("SELECT j.value AS id FROM json_each(?3) j WHERE NOT EXISTS (SELECT 1 FROM change c WHERE c.user = ?1 AND c.turn = ?2 AND c.id = j.value)").get(this.id, turnId, ids);
+    if (stray !== null)
+      throw new StoreInputError(`change ${stray.id} is not one of turn ${turnId}'s`);
+    return this.write(this.foldsThrough(turn), () => {
+      const r = this.db.run("DELETE FROM change WHERE user = ?1 AND turn = ?2 AND id IN (SELECT value FROM json_each(?3))", [this.id, turnId, ids]);
+      this.store.dropRealities(this.id);
+      this.dropSnapshotsThrough(turnId);
+      this.reland(turn);
+      return r.changes;
+    }, this.nodesThrough(turnId));
+  }
+  reland(turn) {
+    const left = this.changes(turn.id);
+    if (left.length === 0)
+      return;
+    this.db.run("UPDATE change SET applied = 0 WHERE user = ? AND turn = ?", [this.id, turn.id]);
+    const outcomes = this.landing(turn, [], left);
+    const put = this.db.query("UPDATE change SET applied = ?, reports = ? WHERE user = ? AND id = ?");
+    left.forEach((c, i) => {
+      const o = outcomes[i] ?? { applied: false, reports: [] };
+      put.run(o.applied ? 1 : 0, o.reports.length > 0 ? JSON.stringify(o.reports) : null, this.id, c.id);
+    });
   }
   takeBack(turnId, after) {
     const turn = this.turnToWrite(turnId);
@@ -111695,6 +112161,22 @@ CREATE INDEX character_pin_character ON character_pin (user, character, n);
 INSERT INTO character_pin (user, character, chat, casting, created) SELECT user, id, chat, pinned, 0 FROM character WHERE pinned IS NOT NULL ORDER BY n;
 ALTER TABLE character DROP COLUMN pinned;
 `
+    },
+    {
+      version: 5,
+      name: "a character's sheet keeps its settings",
+      sql: `
+CREATE TABLE character_setting (
+  n INTEGER PRIMARY KEY AUTOINCREMENT,
+  user TEXT NOT NULL,
+  character TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT,
+  created INTEGER NOT NULL
+);
+CREATE INDEX character_setting_key ON character_setting (user, character, key, n);
+`
     }
   ];
 });
@@ -111834,7 +112316,7 @@ var CAST_AREA = "cast", WRITE_OP = "write", CAST_WRITE, ROW_PARTS2, emptySlice =
 var init_fold2 = __esm(() => {
   init_json();
   CAST_WRITE = `${CAST_AREA}.${WRITE_OP}`;
-  ROW_PARTS2 = ["casting", "growth", "mind", "relationship", "knowledge", "history", "perception", "memory", "away", "edit", "dream"];
+  ROW_PARTS2 = ["casting", "growth", "mind", "relationship", "knowledge", "history", "perception", "memory", "away", "edit", "dream", "note"];
   CAST_STORE_AREA = {
     id: CAST_AREA,
     initial: () => emptySlice(),
@@ -112847,6 +113329,15 @@ var init_read = __esm(() => {
   init_thread2();
 });
 
+// src/shared/cast-group.ts
+function groupKey2(name) {
+  return name.trim().normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, "-");
+}
+var ENSEMBLE_DEFINITION = "ensemble", ENSEMBLE_PREFIX;
+var init_cast_group = __esm(() => {
+  ENSEMBLE_PREFIX = `${ENSEMBLE_DEFINITION}:`;
+});
+
 // src/iface/reality.ts
 function realityState(state, id) {
   const known = made.get(state)?.get(id);
@@ -112865,6 +113356,8 @@ function reachable2(state, call) {
   const plays = call.agent.plays;
   if (plays === undefined || plays.trim() === "")
     return all;
+  if ("definition" in call.agent && call.agent.definition === ENSEMBLE_DEFINITION)
+    return all.filter((r) => r.scene);
   const person = call.deps.person?.(call.scope, plays) ?? null;
   if (person !== null) {
     const there = standsIn(state, all, person);
@@ -112913,6 +113406,7 @@ function realityText(r) {
 }
 var made;
 var init_reality = __esm(() => {
+  init_cast_group();
   init_pack_kit();
   init_scope();
   init_realities2();
@@ -113905,13 +114399,19 @@ function changedLines(view, rows, nameOf) {
   const out = [];
   const lineOf = (kind, lane, mine) => {
     const touched = [];
+    const refs = [];
     for (const r of mine) {
       if (!r.applied)
         continue;
       for (const at of aboutOf(view.env, r.change.op, r.change.value)) {
         const ref = view.resolve(at);
-        if (ref !== null && !touched.includes(nameOf(ref)))
-          touched.push(nameOf(ref));
+        if (ref === null)
+          continue;
+        const name = nameOf(ref);
+        if (touched.includes(name))
+          continue;
+        touched.push(name);
+        refs.push(ref);
       }
     }
     const by = [...new Set(mine.flatMap((r) => r.change.by === null ? [] : [r.change.by]))];
@@ -113920,7 +114420,7 @@ function changedLines(view, rows, nameOf) {
     const last = mine.filter((r) => r.applied && clockWay(r.change.op, r.change.value) !== undefined).reduce((a, r) => a === null || r.change.id > a.id ? r.change : a, null);
     const fields = { lane, n: mine.length, one: mine.length === 1, ...ops.length > 0 ? { ops: { list: ops } } : {}, ...last === null ? {} : clockField(clockWay(last.op, last.value)) };
     if (touched.length > 0)
-      fields.touched = { names: touched };
+      fields.touched = { names: touched, refs };
     if (by.length > 0)
       fields.by = { names: by };
     if (unapplied > 0)
@@ -114057,7 +114557,7 @@ function readingOf2(state, env) {
 function refsOf2(r) {
   return [...Object.keys(r.world.places).map((id) => `place:${id}`), ...Object.keys(r.state.world.entities).map((id) => `entity:${id}`)];
 }
-function thingOf(r, ref) {
+function thingOf2(r, ref) {
   const at = ref.indexOf(":");
   const id = ref.slice(at + 1);
   const note = r.state.notes[ref]?.text ?? "";
@@ -114205,7 +114705,7 @@ class StateIndex {
       for (const ref of refs) {
         for (const part of [NAMES, REST])
           touched.add(docId(chat, part, ref));
-        const t = r === null ? null : thingOf(r, ref);
+        const t = r === null ? null : thingOf2(r, ref);
         if (t === null)
           continue;
         const names = t.names.join(`
@@ -114309,7 +114809,7 @@ class StateIndex {
       refs.add(ref);
     const found = [];
     for (const ref of refs) {
-      const t = thingOf(r, ref);
+      const t = thingOf2(r, ref);
       if (t === null || t.gone || opts.kind !== undefined && t.kind !== opts.kind)
         continue;
       const hit = scoreThing(t, said, whole);
@@ -114429,9 +114929,37 @@ function mindsNotesOf(slice, entity) {
 function mindsEntities(slice) {
   return isRecord(slice) && isRecord(slice.chars) ? Object.keys(slice.chars) : [];
 }
-var IMPORTED_KIND = "imported", MINDS_FILE = "minds";
+function heldPeople(slice) {
+  const knowledge = isRecord(slice) && isRecord(slice.knowledge) && isRecord(slice.knowledge.holdings) ? Object.keys(slice.knowledge.holdings) : [];
+  return [...new Set([...mindsEntities(slice), ...knowledge])];
+}
+function mindsCarried(slice, person, isNamed) {
+  const kept = mindsEntities(slice);
+  const held = heldPeople(slice);
+  if (held.length === 0)
+    return null;
+  const named = (among) => among.filter(isNamed);
+  const notesOf = person !== null && kept.includes(person) ? person : named(kept)[0];
+  const notes = notesOf === undefined ? null : mindsNotesOf(slice, notesOf);
+  const sameName = named(held);
+  const entity = person !== null ? held.includes(person) ? person : null : sameName.length === 1 ? sameName[0] ?? null : null;
+  let facts = [];
+  let plans = [];
+  if (entity !== null && isRecord(slice)) {
+    const holdings = isRecord(slice.knowledge) && isRecord(slice.knowledge.holdings) && Object.hasOwn(slice.knowledge.holdings, entity) ? slice.knowledge.holdings[entity] : null;
+    if (knowledgeTracked(slice) && isRecord(holdings))
+      facts = Object.keys(holdings).filter((fact) => CARRIED_KINDS.includes(parseFactId(fact)?.kind ?? "")).sort();
+    const own = isRecord(slice.chars) && Object.hasOwn(slice.chars, entity) ? slice.chars[entity] : null;
+    if (isRecord(own) && Array.isArray(own.plans))
+      plans = own.plans.flatMap((p) => isRecord(p) && p.status === "open" && typeof p.id === "string" ? [p.id] : []);
+  }
+  return notes === null && facts.length === 0 && plans.length === 0 ? null : { notes, entity, facts, plans };
+}
+var IMPORTED_KIND = "imported", MINDS_FILE = "minds", CARRIED_KINDS, carriedItemId = (character, fact) => `carried:${character}:${fact}`;
 var init_carried = __esm(() => {
   init_json();
+  init_minds();
+  CARRIED_KINDS = ["claim", "track", "field"];
 });
 
 // src/cast/record.ts
@@ -114482,6 +115010,21 @@ function pinCasting(db, user, character, casting, where = null) {
 }
 function renameCharacter(db, user, character, name) {
   db.run("UPDATE character SET name = ?, name_key = ? WHERE user = ? AND id = ?", [name.trim(), nameKey2(name), user, character]);
+}
+function sheetSettings(db, user, chats, character) {
+  const newest = db.query(`WITH RECURSIVE ${SEEN}
+SELECT s.value FROM character_setting s WHERE s.user = ?1 AND s.character = ?3 AND s.key = ?4 AND EXISTS (SELECT 1 FROM line l WHERE l.id = s.chat AND s.created <= l.cut) ORDER BY s.n DESC LIMIT 1`);
+  const valueOf = (key) => {
+    const raw = newest.get(user, chats[0] ?? "", character, key)?.value ?? null;
+    return raw === null ? null : JSON.parse(raw);
+  };
+  const offscreen = valueOf("offscreen");
+  return { line: valueOf("line") === true, offscreen: typeof offscreen === "string" && OFFSCREEN_MODES.includes(offscreen) ? offscreen : null };
+}
+function setSheetSetting(db, user, chat, character, key, value, now) {
+  if (value === null && !db.query("SELECT 1 FROM character_setting WHERE user = ? AND character = ? AND key = ?").get(user, character, key))
+    return;
+  db.run("INSERT INTO character_setting (user, character, chat, key, value, created) VALUES (?, ?, ?, ?, ?, ?)", [user, character, chat, key, value === null ? null : JSON.stringify(value), now]);
 }
 function bindingsOf(db, user, character) {
   const own = db.query("SELECT kind, ref, defines, created FROM cast_binding WHERE user = ? AND character = ? ORDER BY created, rowid").all(user, character).map((r) => ({ kind: r.kind, ref: r.ref, defines: r.defines, created: r.created }));
@@ -114559,19 +115102,28 @@ function itemOf3(character, id, part, rows) {
   for (const r of rows)
     if (r.n >= last.n)
       last = r;
-  return { part, id, character, fields, opened: rows[0].turn, touched: last.turn, at: rows[0].at, dropped, rows: shown };
+  let told;
+  if (part === "memory") {
+    for (const r of rows)
+      if ((Object.hasOwn(r.value, "when") || (r.unset ?? []).includes("when")) && (told === undefined || r.n >= told.n))
+        told = r;
+  }
+  return { part, id, character, fields, opened: rows[0].turn, touched: last.turn, at: (told ?? rows[0]).at, dropped, rows: shown };
 }
-function mindsOf(db, user, chats, world) {
+function mindsOf(db, user, chats, world, readable) {
   const slice = world.packs.minds;
-  const entities = mindsEntities(slice);
   const out = new Map;
-  if (entities.length === 0)
+  if (slice === undefined)
     return out;
   for (const c of charactersOf(db, user, chats)) {
-    const entity = c.person !== null && entities.includes(c.person) ? c.person : entities.find((id) => nameKey2(world.entities[id]?.name ?? "") === nameKey2(c.name));
-    const notes = entity === undefined ? null : mindsNotesOf(slice, entity);
-    if (notes !== null)
-      out.set(c.id, notes);
+    const held = mindsCarried(slice, c.person, (id) => nameKey2(world.entities[id]?.name ?? "") === nameKey2(c.name));
+    if (held === null)
+      continue;
+    const writes = readable && held.entity !== null;
+    const plans = writes && Object.hasOwn(world.entities, held.entity) ? held.plans : [];
+    if (held.notes === null && !(writes && held.facts.length > 0) && plans.length === 0)
+      continue;
+    out.set(c.id, writes ? { ...held, plans } : { ...held, entity: null, facts: [], plans: [] });
   }
   return out;
 }
@@ -114589,21 +115141,40 @@ class CastRecord {
   static read(store, user, at, job = null) {
     const u = store.user(user);
     const folded = at.turn === null ? u.headFor(at.chat, job) : job === null ? u.stateAt(at.turn) : u.stateFor(at.turn, job);
-    return new CastRecord(at, sliceOf3(folded.state.areas), mindsOf(store.db, user, chatLine(u, at.chat), folded.state.world));
+    const world = folded.state.world;
+    return new CastRecord(at, sliceOf3(folded.state.areas), mindsOf(store.db, user, chatLine(u, at.chat), world, store.env.worlds(world.revision) !== undefined));
+  }
+  pending(character) {
+    const held = this.#minds.get(character);
+    if (held === undefined)
+      return { entity: null, facts: [], plans: [] };
+    const { items } = this;
+    return { entity: held.entity, facts: held.facts.filter((fact) => !items.has(carriedItemId(character, fact))), plans: held.plans };
+  }
+  #rows() {
+    const all = [];
+    for (const [character, items] of Object.entries(this.#slice.items))
+      for (const [id, state] of Object.entries(items))
+        if (state.rows.length > 0)
+          all.push(itemOf3(character, id, state.part, state.rows));
+    all.sort((a, b) => a.rows[0].s - b.rows[0].s);
+    return new Map(all.map((i) => [i.id, i]));
   }
   get items() {
     if (this.#items === undefined) {
-      const all = [];
-      for (const [character, items] of Object.entries(this.#slice.items))
-        for (const [id, state] of Object.entries(items))
-          if (state.rows.length > 0)
-            all.push(itemOf3(character, id, state.part, state.rows));
-      all.sort((a, b) => a.rows[0].s - b.rows[0].s);
-      const items = new Map(all.map((i) => [i.id, i]));
-      for (const [character, minds] of this.#minds) {
+      const items = this.#rows();
+      for (const [character, held] of this.#minds) {
+        const facts = held.facts.filter((fact) => !items.has(carriedItemId(character, fact)));
+        const counted = (count) => count === 0 ? undefined : { count, one: count === 1 };
+        const knows = counted(facts.length);
+        const plans = counted(held.plans.length);
+        if (held.notes === null && knows === undefined && plans === undefined)
+          continue;
+        const minds = { ...held.notes ?? {}, ...knows !== undefined ? { knows } : {}, ...plans !== undefined ? { plans } : {} };
         const id = importedItemId(character, MINDS_FILE);
         const marked = items.get(id);
-        items.set(id, marked === undefined ? { part: "mind", id, character, fields: { kind: IMPORTED_KIND, file: MINDS_FILE, filed: false, minds }, opened: "", touched: "", at: null, dropped: false, rows: [] } : { ...marked, fields: { kind: IMPORTED_KIND, file: MINDS_FILE, ...marked.fields, minds } });
+        const waits = knows !== undefined || plans !== undefined;
+        items.set(id, marked === undefined ? { part: "mind", id, character, fields: { kind: IMPORTED_KIND, file: MINDS_FILE, filed: false, minds }, opened: "", touched: "", at: null, dropped: false, rows: [] } : { ...marked, fields: { kind: IMPORTED_KIND, file: MINDS_FILE, ...marked.fields, ...waits ? { filed: false } : {}, minds } });
       }
       this.#items = items;
     }
@@ -114622,9 +115193,12 @@ class CastRecord {
 }
 function castingInForce(record, character) {
   const cast = record.castingOf(character.id);
+  const fields = record.items.get(castingItemId(character.id))?.fields;
+  const group = typeof fields?.group === "string" && fields.group.trim() !== "" ? fields.group.trim() : null;
+  const parked = fields?.parked === true;
   if (character.pinned !== null)
-    return { as: character.pinned, pinned: true, line: cast?.line ?? null };
-  return cast === null ? null : { ...cast, pinned: false };
+    return { as: character.pinned, pinned: true, line: cast?.line ?? null, group, parked };
+  return cast === null ? null : { ...cast, pinned: false, group, parked };
 }
 function castOn(record, characters) {
   return characters.flatMap((character) => {
@@ -114643,7 +115217,7 @@ function writeCast(store, writer, writes) {
     return { ...w, item: w.item ?? newItemId(w.part, first + i) };
   });
   const inputs = made.map((w) => {
-    const value = { character: w.character, part: w.part, item: w.item, value: w.value, at: w.at === undefined ? writer.at : w.at, agent: writer.agent, when: writer.now };
+    const value = { character: w.character, part: w.part, item: w.item, value: w.value, ...w.unset !== undefined && w.unset.length > 0 ? { unset: w.unset } : {}, at: w.at === undefined ? writer.at : w.at, agent: writer.agent, when: writer.now };
     const source = writer.source ?? (writer.by === "player" ? "player" : undefined);
     return { lane: "story", op: CAST_WRITE, value, by: writer.by, handle: writer.agent, job: writer.job, ...source !== undefined ? { source } : {}, ...w.stamp ?? {} };
   });
@@ -114651,16 +115225,18 @@ function writeCast(store, writer, writes) {
   u.record(u.writeTarget({ chat: writer.chat ?? "", turn: writer.turn, job: writer.job }), inputs);
   return made.map((w) => ({ s: 0, turn: writer.turn ?? "", character: w.character, part: w.part, item: w.item, value: w.value, at: w.at === undefined ? writer.at : w.at, by: writer.by, agent: writer.agent, when: writer.now }));
 }
-var CASTINGS, SOURCE_KINDS, BASE_PARTS, MIND_KINDS, RELATIONSHIP_DIMENSIONS, PREFIX, SEEN, sourceKey = (kind, ref) => `${kind}:${ref}`, recordOf = (character) => `cast:${character}`, importedItemId = (character, file) => `imported:${character}:${file}`, castingItemId = (character) => `casting:${character}`, awayItemId = (character) => `away:${character}`, dreamItemId = (character) => `dream:${character}`, relationshipItemId = (character, toward) => `rel:${character}:${nameKey2(toward)}`;
+var CASTINGS, SOURCE_KINDS, BASE_PARTS, OFFSCREEN_MODES, MIND_KINDS, RELATIONSHIP_DIMENSIONS, PREFIX, SEEN, sourceKey = (kind, ref) => `${kind}:${ref}`, recordOf = (character) => `cast:${character}`, importedItemId = (character, file) => `imported:${character}:${file}`, castingItemId = (character) => `casting:${character}`, awayItemId = (character) => `away:${character}`, dreamItemId = (character) => `dream:${character}`, relationshipItemId = (character, toward) => `rel:${character}:${nameKey2(toward)}`;
 var init_record2 = __esm(() => {
   init_carried();
   init_fold2();
+  init_cast_group();
   CASTINGS = ["principal", "supporting", "extra"];
   SOURCE_KINDS = ["card", "persona", "entry", "memory"];
-  BASE_PARTS = ["seed", "soul", "inner_voice", "background"];
+  BASE_PARTS = ["seed", "soul", "inner_voice", "background", "appearance", "lines"];
+  OFFSCREEN_MODES = ["played", "told", "engine", "off"];
   MIND_KINDS = ["attention", "feeling", "belief", "want", "plan", "hiding"];
   RELATIONSHIP_DIMENSIONS = ["trust", "warmth", "respect", "fear"];
-  PREFIX = { growth: "g", mind: "m", knowledge: "k", history: "h", perception: "p", memory: "mem", edit: "ed" };
+  PREFIX = { growth: "g", mind: "m", knowledge: "k", history: "h", perception: "p", memory: "mem", edit: "ed", note: "n" };
   SEEN = `line(id, src, cut, depth) AS (
   SELECT ?2, (SELECT source_chat FROM chat WHERE user = ?1 AND id = ?2), ${Number.MAX_SAFE_INTEGER}, 0
   UNION ALL
@@ -114717,7 +115293,14 @@ function playerMindOf(read) {
   return read.value(CAST_PLAYER_MIND) === true;
 }
 function castStartOf(read) {
-  return { newlyPerceivedTokens: read.value(CAST_START_DEFS.newlyPerceivedTokens), importedTokens: read.value(CAST_START_DEFS.importedTokens) };
+  return {
+    newlyPerceivedTokens: read.value(CAST_START_DEFS.newlyPerceivedTokens),
+    mindTokens: read.value(CAST_START_DEFS.mindTokens),
+    importedTokens: read.value(CAST_START_DEFS.importedTokens)
+  };
+}
+function castSettingsOf(read) {
+  return { ...read.numbers(CAST_SETTING_DEFS), line: read.value(CAST_LINE) === true };
 }
 function nearOf(call) {
   return call.deps.near ?? IFACE_DEFAULTS;
@@ -114833,7 +115416,7 @@ function sourceView2(s) {
     ...s.newer ? { newer_than_base: true } : {}
   };
 }
-var CAST_DEFAULTS, CAST_SETTING_DEFS, CAST_PLAYER_MIND, CAST_START_DEFAULTS, CAST_START_DEFS, CAST_SETTINGS, CAST_ANSWERS = "cast-answers";
+var CAST_DEFAULTS, CAST_SETTING_DEFS, CAST_PLAYER_MIND, CAST_START_DEFAULTS, CAST_START_DEFS, CAST_LINE, CAST_VIEW_DEFAULTS, CAST_SETTINGS, CAST_ANSWERS = "cast-answers";
 var init_kit2 = __esm(() => {
   init_calendar();
   init_scope();
@@ -114891,7 +115474,7 @@ var init_kit2 = __esm(() => {
     about: "Your own character is cast with an agent of its own, with its own memories and knowledge, as any principal is; off, it is the persona alone and has none. The shipped guidance reads it as the fact cast.playerMind.",
     effect: "turn"
   };
-  CAST_START_DEFAULTS = Object.freeze({ newlyPerceivedTokens: 6000, importedTokens: 0 });
+  CAST_START_DEFAULTS = Object.freeze({ newlyPerceivedTokens: 6000, mindTokens: 1500, importedTokens: 0 });
   CAST_START_DEFS = {
     newlyPerceivedTokens: {
       key: "cast.newlyPerceivedTokens",
@@ -114902,6 +115485,17 @@ var init_kit2 = __esm(() => {
       perConnection: false,
       name: "Newest perceptions a character starts with",
       about: "Tokens of what a character has perceived and not yet taken in that its own agent is handed whole when it starts, the newest first. Nothing is cut to fit: what passes this waits whole, counted in a line with its size and listed in the character's outline, and the character opens it with self_read. An agent whose definition holds no self_read is handed all of it, since it could not open what waits. None: all of it is handed over on every start, however much waits.",
+      effect: "turn"
+    },
+    mindTokens: {
+      key: "cast.mindTokens",
+      default: CAST_START_DEFAULTS.mindTokens,
+      takes: { type: "whole", least: 0 },
+      orNone: true,
+      none: "all of it whole",
+      perConnection: false,
+      name: "What is on a character's mind, shown whole",
+      about: "Tokens of what is on a character's mind that its own agent is handed whole, the newest first, each time its mind has changed. Nothing is cut to fit: what passes this is listed, one line each with its id and its size, and the character opens it with self_read. An agent whose definition holds no self_read is handed all of it. None: all of it whole.",
       effect: "turn"
     },
     importedTokens: {
@@ -114916,20 +115510,28 @@ var init_kit2 = __esm(() => {
       effect: "turn"
     }
   };
-  CAST_SETTINGS = [...Object.values(CAST_SETTING_DEFS), ...Object.values(CAST_START_DEFS), CAST_PLAYER_MIND];
+  CAST_LINE = {
+    key: "cast.line",
+    default: true,
+    takes: { type: "yesNo" },
+    perConnection: false,
+    name: "Trusted characters may answer as the reply",
+    about: "Whether the Author may let a character's own words go out as the reply, where you trusted that character on its sheet on the Cast page. On, the role the Author is given of a character on stage says that it may answer as the reply where its sheet trusts it; off, it says so of none, whatever their sheets say.",
+    effect: "turn"
+  };
+  CAST_VIEW_DEFAULTS = Object.freeze({ ...CAST_DEFAULTS, line: CAST_LINE.default === true });
+  CAST_SETTINGS = [...Object.values(CAST_SETTING_DEFS), ...Object.values(CAST_START_DEFS), CAST_PLAYER_MIND, CAST_LINE];
 });
 
 // src/cast/memory.ts
 function takenIn(record, character) {
   const out = new Set;
-  for (const part of ["memory", "mind", "relationship"]) {
-    for (const m of record.of(character, part)) {
-      const from = m.fields.from;
-      if (Array.isArray(from)) {
-        for (const id of from)
-          if (typeof id === "string")
-            out.add(id);
-      }
+  for (const m of record.of(character, "memory")) {
+    const from = m.fields.from;
+    if (Array.isArray(from)) {
+      for (const id of from)
+        if (typeof id === "string")
+          out.add(id);
     }
   }
   for (const p of record.of(character, "perception"))
@@ -114999,181 +115601,6 @@ var init_memory = __esm(() => {
   init_record2();
   DAY6 = 24 * 60;
 });
-
-// src/iface/source.ts
-function provenanceOf(op, agent) {
-  const precision = op.precision;
-  if (precision !== undefined && !PRECISIONS.includes(precision))
-    return { field: "precision", value: precision, choices: PRECISIONS };
-  const standing = op.standing;
-  if (standing !== undefined && !STANDINGS.includes(standing))
-    return { field: "standing", value: standing, choices: STANDINGS };
-  const given = op.source;
-  const marks = [];
-  let source = null;
-  let consent;
-  if (given === undefined || given === null)
-    marks.push(MARKS.unsourced);
-  else {
-    const from = typeof given === "object" && !Array.isArray(given) ? given.from : given;
-    if (!SOURCE_KINDS2.includes(from ?? null))
-      return { field: "source.from", value: from ?? null, choices: SOURCE_KINDS2 };
-    const cites = typeof given === "object" && !Array.isArray(given) ? given : {};
-    source = { from };
-    const lore = text9(cites.lore);
-    const message = text9(cites.message);
-    const roll = text9(cites.roll);
-    const gapCheck = text9(cites.gap_check);
-    const cited = text9(cites.consent);
-    if (lore !== undefined)
-      source.lore = lore;
-    if (message !== undefined)
-      source.message = message;
-    if (roll !== undefined)
-      source.roll = roll;
-    if (gapCheck !== undefined)
-      source.gapCheck = gapCheck;
-    if (cited !== undefined)
-      source.consent = cited;
-    if (source.from === "invented") {
-      marks.push(MARKS.invented);
-      if (gapCheck === undefined)
-        marks.push(MARKS.noGapCheck);
-      consent = cited !== undefined ? "cited" : agent.parent === undefined && gapCheck !== undefined ? "own-write" : "none";
-      if (consent === "none")
-        marks.push(MARKS.noConsent);
-    }
-  }
-  return { source, precision: precision ?? null, standing: standing ?? null, marks, ...consent !== undefined ? { consent } : {} };
-}
-function provenanceData(p) {
-  const out = {};
-  if (p.source) {
-    const s = { from: p.source.from };
-    if (p.source.lore !== undefined)
-      s.lore = p.source.lore;
-    if (p.source.message !== undefined)
-      s.message = p.source.message;
-    if (p.source.roll !== undefined)
-      s.roll = p.source.roll;
-    if (p.source.gapCheck !== undefined)
-      s.gap_check = p.source.gapCheck;
-    if (p.source.consent !== undefined)
-      s.consent = p.source.consent;
-    out.source = s;
-  }
-  if (p.precision !== null)
-    out.precision = p.precision;
-  if (p.standing !== null)
-    out.standing = p.standing;
-  if (p.consent !== undefined)
-    out.consent = p.consent;
-  return out;
-}
-function citeOf(p) {
-  const s = provenanceData(p).source;
-  if (typeof s !== "object" || s === null || Array.isArray(s))
-    return null;
-  const { from: _from, ...cites } = s;
-  const out = { ...cites };
-  if (p.consent !== undefined)
-    out.consent_by = p.consent;
-  return Object.keys(out).length > 0 ? out : null;
-}
-function stampOf(p) {
-  return { source: p.source?.from ?? null, precision: p.precision, standing: p.standing, cite: citeOf(p) };
-}
-function provenanceLeniently(given, agent) {
-  const rest = { ...given };
-  const left = [];
-  for (;; ) {
-    const read = provenanceOf(rest, agent);
-    if (!("field" in read))
-      return { prov: read, left };
-    left.push(read);
-    delete rest[read.field.split(".")[0]];
-  }
-}
-var SOURCE_KINDS2, MARKS, PROVENANCE_PROPERTIES, FILLED_IN, text9 = (v) => typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
-var init_source = __esm(() => {
-  init_types();
-  init_kit();
-  SOURCE_KINDS2 = SOURCES.filter((s) => s !== "import");
-  MARKS = Object.freeze({
-    unsourced: "unsourced",
-    invented: "invented",
-    noGapCheck: "no-gap-check",
-    noConsent: "no-consent"
-  });
-  PROVENANCE_PROPERTIES = {
-    source: { anyOf: [TEXT2, { type: "object", properties: { from: TEXT2, lore: TEXT2, message: TEXT2, roll: TEXT2, gap_check: TEXT2, consent: TEXT2 } }] },
-    precision: TEXT2,
-    standing: TEXT2
-  };
-  FILLED_IN = { source: { from: "default" }, precision: null, standing: "assumed", marks: [] };
-});
-
-// src/cast/source.ts
-function readSource(call, it, given) {
-  const { prov, left } = provenanceLeniently(given, call.agent);
-  for (const u of left)
-    it.unread.push({ line: "unreadable_op", fields: { n: it.n, op: it.op ?? "", field: u.field, value: JSON.stringify(u.value), choices: textOf2(u.choices) } });
-  it.prov = prov;
-}
-function readOwnSource(call, it, given) {
-  readSource(call, it, given);
-  const prov = it.prov;
-  if (prov === undefined || prov.source !== null)
-    return;
-  it.prov = { ...prov, source: { from: "character" }, marks: prov.marks.filter((m) => m !== MARKS.unsourced) };
-}
-function sourceLines(reply, items) {
-  for (const it of items) {
-    const prov = it.prov;
-    if (prov === undefined || it.fatal.length > 0)
-      continue;
-    for (const mark of prov.marks)
-      reply.mark(mark);
-    const fields = { n: it.n, op: it.op ?? "" };
-    if (prov.marks.includes(MARKS.unsourced))
-      reply.line("unsourced", fields);
-    if (prov.marks.includes(MARKS.noGapCheck))
-      reply.line("invented_unchecked", fields);
-    if (prov.marks.includes(MARKS.noConsent))
-      reply.line("invented_unconsented", fields);
-  }
-}
-var PROVENANCE_READS, shownReads = (reads) => reads.filter((f) => !PROVENANCE_READS.includes(f)), LORE_STAMP, CHARACTER_STAMP, sourceShown = (write) => write?.stamp?.source ?? null, stampOn = (prov) => prov === undefined ? {} : { stamp: stampOf(prov) };
-var init_source2 = __esm(() => {
-  init_source();
-  init_texts();
-  PROVENANCE_READS = ["source", "precision", "standing"];
-  LORE_STAMP = { source: "lore", precision: null, standing: null, cite: null };
-  CHARACTER_STAMP = { source: "character", precision: null, standing: null, cite: null };
-});
-
-// src/cast/beats.ts
-function beatsAt(store, user, at, job) {
-  if (store.env.areas?.owns(`${STORY}.write`) !== true)
-    return null;
-  const u = store.user(user);
-  const folded = at.turn === null ? u.headFor(at.chat, job) : job === null ? u.stateAt(at.turn) : u.stateFor(at.turn, job);
-  return store.readArea(folded.state, STORY, "beats");
-}
-function resolveBeats(beats, said) {
-  const byId = new Map(beats.map((b) => [b.id.toLowerCase(), b.id]));
-  const linked = [];
-  const unknown = [];
-  for (const id of said) {
-    const found = byId.get(id.trim().toLowerCase());
-    if (found === undefined)
-      unknown.push(id);
-    else if (!linked.includes(found))
-      linked.push(found);
-  }
-  return { linked, unknown };
-}
-var STORY = "story";
 
 // src/cast/secrets.ts
 function secretFact(said) {
@@ -115321,13 +115748,12 @@ function holderOf3(ctx, where, holder, teller, unread) {
   }
   return { holder: mine, by: told };
 }
-function heldNot(ctx, where, name, secret, code) {
+function heldNot(ctx, where, name, secret, code, near) {
   if (code !== "missing_fact")
     return { line: "secret_refused", fields: { ...where, who: name, secret, code } };
-  const near = nearestOf(secret, Object.keys(readKnowledge(ctx.state).facts), IFACE_DEFAULTS).slice(0, IFACE_DEFAULTS.nearMatches);
-  return { line: "unknown_secret", fields: { ...where, who: name, secret, code, near: textOf2(near) } };
+  return { line: "unknown_secret", fields: { ...where, who: name, secret, code, near: textOf2(nearIds(secret, Object.keys(readKnowledge(ctx.state).facts), near)) } };
 }
-async function secretsHeld(world, where, holder, teller, turn, said, confidence, unread, given = {}) {
+async function secretsHeld(world, where, holder, teller, turn, said, confidence, unread, near, given = {}) {
   const held = [];
   const ctx = world.ctx;
   if (ctx === null) {
@@ -115346,13 +115772,13 @@ async function secretsHeld(world, where, holder, teller, turn, said, confidence,
     const how = who.self && given.how === "told" ? "witnessed" : given.how;
     const events = await world.hold({ holder: who.holder, fact, teller: who.by, since: { msg: turn?.message ?? null, at: turn?.storyTime ?? ctx.state.clock }, confidence: given.sure ?? confidence, ...how !== undefined ? { how } : {}, ...given.belief !== undefined ? { belief: given.belief } : {} });
     if ("code" in events)
-      unread.push(heldNot(world.ctx ?? ctx, where, holderName(holder), secret, events.code));
+      unread.push(heldNot(world.ctx ?? ctx, where, holderName(holder), secret, events.code, near));
     else
       held.push({ fact, events });
   }
   return held;
 }
-function secretsHeldAgain(ctx, where, holder, teller, turn, facts, confidence, unread) {
+function secretsHeldAgain(ctx, where, holder, teller, turn, facts, confidence, unread, near) {
   if (facts.length === 0)
     return [];
   if (ctx === null) {
@@ -115366,7 +115792,7 @@ function secretsHeldAgain(ctx, where, holder, teller, turn, facts, confidence, u
     const events = holdingEvents(ctx, { holder: who.holder, fact, teller: who.by, since: { msg: turn?.message ?? null, at: turn?.storyTime ?? ctx.state.clock }, confidence });
     if (!("code" in events))
       return [{ fact, events }];
-    unread.push(heldNot(ctx, where, holderName(holder), fact, events.code));
+    unread.push(heldNot(ctx, where, holderName(holder), fact, events.code, near));
     return [];
   });
 }
@@ -115384,8 +115810,7 @@ var holderName = (holder) => typeof holder === "string" ? holder : holder.name, 
 var init_secrets = __esm(() => {
   init_events();
   init_scope();
-  init_kit();
-  init_reading();
+  init_kit2();
   init_texts();
   init_state();
   init_edit();
@@ -115393,6 +115818,181 @@ var init_secrets = __esm(() => {
   init_minds();
   init_secret_marks();
   init_record2();
+});
+
+// src/iface/source.ts
+function provenanceOf(op, agent) {
+  const precision = op.precision;
+  if (precision !== undefined && !PRECISIONS.includes(precision))
+    return { field: "precision", value: precision, choices: PRECISIONS };
+  const standing = op.standing;
+  if (standing !== undefined && !STANDINGS.includes(standing))
+    return { field: "standing", value: standing, choices: STANDINGS };
+  const given = op.source;
+  const marks = [];
+  let source = null;
+  let consent;
+  if (given === undefined || given === null)
+    marks.push(MARKS.unsourced);
+  else {
+    const from = typeof given === "object" && !Array.isArray(given) ? given.from : given;
+    if (!SOURCE_KINDS2.includes(from ?? null))
+      return { field: "source.from", value: from ?? null, choices: SOURCE_KINDS2 };
+    const cites = typeof given === "object" && !Array.isArray(given) ? given : {};
+    source = { from };
+    const lore = text9(cites.lore);
+    const message = text9(cites.message);
+    const roll = text9(cites.roll);
+    const gapCheck = text9(cites.gap_check);
+    const cited = text9(cites.consent);
+    if (lore !== undefined)
+      source.lore = lore;
+    if (message !== undefined)
+      source.message = message;
+    if (roll !== undefined)
+      source.roll = roll;
+    if (gapCheck !== undefined)
+      source.gapCheck = gapCheck;
+    if (cited !== undefined)
+      source.consent = cited;
+    if (source.from === "invented") {
+      marks.push(MARKS.invented);
+      if (gapCheck === undefined)
+        marks.push(MARKS.noGapCheck);
+      consent = cited !== undefined ? "cited" : agent.parent === undefined && gapCheck !== undefined ? "own-write" : "none";
+      if (consent === "none")
+        marks.push(MARKS.noConsent);
+    }
+  }
+  return { source, precision: precision ?? null, standing: standing ?? null, marks, ...consent !== undefined ? { consent } : {} };
+}
+function provenanceData(p) {
+  const out = {};
+  if (p.source) {
+    const s = { from: p.source.from };
+    if (p.source.lore !== undefined)
+      s.lore = p.source.lore;
+    if (p.source.message !== undefined)
+      s.message = p.source.message;
+    if (p.source.roll !== undefined)
+      s.roll = p.source.roll;
+    if (p.source.gapCheck !== undefined)
+      s.gap_check = p.source.gapCheck;
+    if (p.source.consent !== undefined)
+      s.consent = p.source.consent;
+    out.source = s;
+  }
+  if (p.precision !== null)
+    out.precision = p.precision;
+  if (p.standing !== null)
+    out.standing = p.standing;
+  if (p.consent !== undefined)
+    out.consent = p.consent;
+  return out;
+}
+function citeOf(p) {
+  const s = provenanceData(p).source;
+  if (typeof s !== "object" || s === null || Array.isArray(s))
+    return null;
+  const { from: _from, ...cites } = s;
+  const out = { ...cites };
+  if (p.consent !== undefined)
+    out.consent_by = p.consent;
+  return Object.keys(out).length > 0 ? out : null;
+}
+function stampOf(p) {
+  return { source: p.source?.from ?? null, precision: p.precision, standing: p.standing, cite: citeOf(p) };
+}
+function provenanceLeniently(given, agent) {
+  const rest = { ...given };
+  const left = [];
+  for (;; ) {
+    const read = provenanceOf(rest, agent);
+    if (!("field" in read))
+      return { prov: read, left };
+    left.push(read);
+    delete rest[read.field.split(".")[0]];
+  }
+}
+var SOURCE_KINDS2, MARKS, PROVENANCE_PROPERTIES, FILLED_IN, text9 = (v) => typeof v === "string" && v.trim() !== "" ? v.trim() : undefined;
+var init_source = __esm(() => {
+  init_types();
+  init_kit();
+  SOURCE_KINDS2 = SOURCES.filter((s) => s !== "import");
+  MARKS = Object.freeze({
+    unsourced: "unsourced",
+    invented: "invented",
+    noGapCheck: "no-gap-check",
+    noConsent: "no-consent"
+  });
+  PROVENANCE_PROPERTIES = {
+    source: { anyOf: [TEXT2, { type: "object", properties: { from: TEXT2, lore: TEXT2, message: TEXT2, roll: TEXT2, gap_check: TEXT2, consent: TEXT2 } }] },
+    precision: TEXT2,
+    standing: TEXT2
+  };
+  FILLED_IN = { source: { from: "default" }, precision: null, standing: "assumed", marks: [] };
+});
+
+// src/cast/beats.ts
+function beatsAt(store, user, at, job) {
+  if (store.env.areas?.owns(`${STORY}.write`) !== true)
+    return null;
+  const u = store.user(user);
+  const folded = at.turn === null ? u.headFor(at.chat, job) : job === null ? u.stateAt(at.turn) : u.stateFor(at.turn, job);
+  return store.readArea(folded.state, STORY, "beats");
+}
+function resolveBeats(beats, said) {
+  const byId = new Map(beats.map((b) => [b.id.toLowerCase(), b.id]));
+  const linked = [];
+  const unknown = [];
+  for (const id of said) {
+    const found = byId.get(id.trim().toLowerCase());
+    if (found === undefined)
+      unknown.push(id);
+    else if (!linked.includes(found))
+      linked.push(found);
+  }
+  return { linked, unknown };
+}
+var STORY = "story";
+
+// src/cast/source.ts
+function readSource(call, it, given) {
+  const { prov, left } = provenanceLeniently(given, call.agent);
+  for (const u of left)
+    it.unread.push({ line: "unreadable_op", fields: { n: it.n, op: it.op ?? "", field: u.field, value: JSON.stringify(u.value), choices: textOf2(u.choices) } });
+  it.prov = prov;
+}
+function readOwnSource(call, it, given) {
+  readSource(call, it, given);
+  const prov = it.prov;
+  if (prov === undefined || prov.source !== null)
+    return;
+  it.prov = { ...prov, source: { from: "character" }, marks: prov.marks.filter((m) => m !== MARKS.unsourced) };
+}
+function sourceLines(reply, items) {
+  for (const it of items) {
+    const prov = it.prov;
+    if (prov === undefined || it.fatal.length > 0)
+      continue;
+    for (const mark of prov.marks)
+      reply.mark(mark);
+    const fields = { n: it.n, op: it.op ?? "" };
+    if (prov.marks.includes(MARKS.unsourced))
+      reply.line("unsourced", fields);
+    if (prov.marks.includes(MARKS.noGapCheck))
+      reply.line("invented_unchecked", fields);
+    if (prov.marks.includes(MARKS.noConsent))
+      reply.line("invented_unconsented", fields);
+  }
+}
+var PROVENANCE_READS, shownReads = (reads) => reads.filter((f) => !PROVENANCE_READS.includes(f)), LORE_STAMP, CHARACTER_STAMP, sourceShown = (write) => write?.stamp?.source ?? null, stampOn = (prov) => prov === undefined ? {} : { stamp: stampOf(prov) };
+var init_source2 = __esm(() => {
+  init_source();
+  init_texts();
+  PROVENANCE_READS = ["source", "precision", "standing"];
+  LORE_STAMP = { source: "lore", precision: null, standing: null, cite: null };
+  CHARACTER_STAMP = { source: "character", precision: null, standing: null, cite: null };
 });
 
 // src/cast/refs.ts
@@ -115432,6 +116032,10 @@ function namesIn2(call) {
 function storyTimeOf(ctx, said) {
   const stands = placeOfEntity(ctx.state, ctx.world.pov);
   return writtenTime(calendarOf(ctx.world), ctx.state.clock, said, (at) => placeOffset(ctx.world, at, stands));
+}
+function storyTimeBefore(ctx, said) {
+  const stands = placeOfEntity(ctx.state, ctx.world.pov);
+  return writtenPast(calendarOf(ctx.world), ctx.state.clock, said, (at) => placeOffset(ctx.world, at, stands));
 }
 function towardOf(db, user, chats, ctx, said) {
   const text = said.trim();
@@ -115541,7 +116145,7 @@ function makeFresh(db, call, fresh, now) {
     ids.set(`new:${key}`, addCharacter(db, call.scope.user, call.scope.chat, name, now).id);
   return ids;
 }
-function readArg(lines, n, op, field, kind, said, scale = 100) {
+function readArg(lines, n, op, field, kind, said, near, scale = 100) {
   if (said === undefined || said === null)
     return;
   const unreadable = (choices = [], wants) => ({
@@ -115555,7 +116159,7 @@ function readArg(lines, n, op, field, kind, said, scale = 100) {
     const records = typeof said === "string" ? RECORDED_IN[`${op}.${field}`] : undefined;
     if (typeof said !== "string" || records === undefined)
       return unreadable(kind);
-    return { line: "outside_list", fields: { n, op, field, value: JSON.stringify(said), choices: textOf2(nearestOf(said, kind, IFACE_DEFAULTS)), records } };
+    return { line: "outside_list", fields: { n, op, field, value: JSON.stringify(said), choices: textOf2(nearestOf(said, kind, near)), records } };
   }
   if (kind === "dimension") {
     if (number === null)
@@ -115590,13 +116194,13 @@ function readArg(lines, n, op, field, kind, said, scale = 100) {
       return number !== null && Number.isInteger(number) && number >= 0 ? number : unreadable([], "whole");
   }
 }
-function outsideDimensions(it, given) {
+function outsideDimensions(it, given, near) {
   for (const key of [...it.ignored]) {
     const said = given[key];
     const number = typeof said === "number" ? said : typeof said === "string" && said.trim() !== "" && Number.isFinite(Number(said)) ? Number(said) : null;
     if (number === null)
       continue;
-    it.unread.push({ line: "outside_list", fields: { n: it.n, op: it.op ?? "relationship", field: "dimension", value: JSON.stringify(key), choices: textOf2(nearestOf(key, RELATIONSHIP_DIMENSIONS, IFACE_DEFAULTS)), records: "text" }, kept: true });
+    it.unread.push({ line: "outside_list", fields: { n: it.n, op: it.op ?? "relationship", field: "dimension", value: JSON.stringify(key), choices: textOf2(nearestOf(key, RELATIONSHIP_DIMENSIONS, near)), records: "text" }, kept: true });
     it.ignored = it.ignored.filter((k) => k !== key);
   }
 }
@@ -115609,8 +116213,8 @@ function readsOf2(op) {
   const name = op;
   return {
     reads: ["who", ...Object.keys(ARGS[name]), ...name === "bind" || name === "base" ? [] : PROVENANCE_READS],
-    needs: name === "cast" ? ["who", "as"] : name === "relationship" ? ["who", "with"] : name === "filed" ? ["who", "files"] : ["who"],
-    newNeeds: name === "growth" || name === "history" ? ["text"] : []
+    needs: name === "relationship" ? ["who", "with"] : name === "filed" ? ["who", "files"] : ["who"],
+    newNeeds: name === "growth" || name === "history" || name === "note" ? ["text"] : name === "cast" ? ["as"] : []
   };
 }
 async function boundOf(r, character) {
@@ -115637,7 +116241,7 @@ async function readOp2(r, n, raw) {
     out.fatal.push(u);
     return out;
   };
-  const who = readArg(r.call.lines, n, op, "who", "name", given.who);
+  const who = readArg(r.call.lines, n, op, "who", "name", given.who, nearOf(r.call));
   let character = null;
   if (isUnread(who))
     out.fatal.push(who);
@@ -115647,7 +116251,7 @@ async function readOp2(r, n, raw) {
     character = characterNamed(r.call, r.cast, r.fresh, who);
   const value = {};
   for (const [field, kind] of Object.entries(ARGS[name])) {
-    const got = readArg(r.call.lines, n, op, field, kind, given[field], r.call.settings.dimensionScale);
+    const got = readArg(r.call.lines, n, op, field, kind, given[field], nearOf(r.call), r.call.settings.dimensionScale);
     if (isUnread(got)) {
       out.unread.push(got);
       if (got.applied !== undefined)
@@ -115661,9 +116265,16 @@ async function readOp2(r, n, raw) {
   out.planned = planned;
   switch (name) {
     case "cast": {
-      if (value.as === undefined)
-        return needed(out, ["as"]);
+      if (value.as === undefined) {
+        if (given.as !== undefined && given.as !== null || value.group === undefined && value.parked === undefined && given.group !== null)
+          return needed(out, ["as"]);
+        const held = character.id.startsWith("new:") ? null : findCharacter(r.call.deps.store.db, r.call.scope.user, r.cast.chats, character.id);
+        if (held === null || castingInForce(r.cast.record, held) === null)
+          return unreadable({ line: "cast_needs_as", fields: { n, op, who: character.name } });
+      }
       planned.part = "casting";
+      if (given.group === null)
+        value.group = null;
       const ctx = r.ctx();
       const held = findCharacter(r.call.deps.store.db, r.call.scope.user, r.cast.chats, character.id)?.person ?? null;
       if (typeof value.person === "string") {
@@ -115720,7 +116331,7 @@ async function readOp2(r, n, raw) {
       return out;
     }
     case "relationship": {
-      outsideDimensions(out, given);
+      outsideDimensions(out, given, nearOf(r.call));
       if (typeof value.with !== "string")
         return needed(out, ["with"]);
       if (Object.keys(value).length === 1)
@@ -115758,8 +116369,13 @@ async function readOp2(r, n, raw) {
         if (minutes !== null)
           value.until_at = minutes;
       }
+      if (typeof value.played_to === "string" && ctx !== null) {
+        const minutes = storyTimeOf(ctx, value.played_to);
+        if (minutes !== null)
+          value.played_to_at = minutes;
+      }
       if (!Object.keys(value).some((k) => k !== "drop" && k !== "why"))
-        return unreadable({ line: "needs_one", fields: { n, op, fields: ["whereabouts", "intention", "place", "names", "until", "drop"] } });
+        return unreadable({ line: "needs_one", fields: { n, op, fields: ["whereabouts", "intention", "place", "names", "until", "played_to", "drop"] } });
       const found = ctx === null || character.person !== null ? null : personNamed3(ctx, character.name);
       const person = character.person ?? (found !== null && "id" in found ? found.id : null);
       if (person !== null)
@@ -115770,7 +116386,8 @@ async function readOp2(r, n, raw) {
     }
     case "growth":
     case "history":
-    case "knowledge": {
+    case "knowledge":
+    case "note": {
       planned.part = name;
       const { id, accept, ...fields } = value;
       planned.value = accept === undefined ? fields : { ...fields, proposed: accept !== true };
@@ -115816,7 +116433,7 @@ async function readOp2(r, n, raw) {
         const learned = turn === undefined ? null : r.call.deps.store.user(r.call.scope.user).turn(turn);
         const v = planned.value;
         const given = { ...typeof v.learned === "string" ? { how: v.learned } : {}, ...typeof v.belief === "string" ? { belief: v.belief } : {}, ...typeof v.sure === "number" ? { sure: v.sure } : {} };
-        const [held] = await secretsHeld(r.world, { n, op, field: "secret" }, character, v.told_by, learned, [secret], r.call.settings.secretConfidence, out.unread, given);
+        const [held] = await secretsHeld(r.world, { n, op, field: "secret" }, character, v.told_by, learned, [secret], r.call.settings.secretConfidence, out.unread, nearOf(r.call), given);
         if (held === undefined)
           delete planned.value.secret;
         else {
@@ -115867,6 +116484,8 @@ async function readOp2(r, n, raw) {
       (named.length === 0 ? out.fatal : out.unread).push(...said);
       planned.files = named.map((f) => f.id);
       planned.value = { files: named.map(fileName), ...value.drop === true ? { drop: true } : {} };
+      if (value.drop !== true && named.some((f) => fileName(f) === MINDS_FILE))
+        planned.carry = mindsCarry(r.ctx(), r.cast.record, character);
       return out;
     }
   }
@@ -115925,6 +116544,7 @@ async function update(args, call) {
     if (world.facts.length > 0)
       u.record(target, holdingChanges(world.facts, CAST_LANE, call.agent.id, job).map((c) => ({ ...c, ...LORE_STAMP })));
     const items = new Map;
+    const carried = new Set;
     for (const p of planned) {
       const id = ids.get(p.character) ?? p.character;
       if (p.op === "bind" && p.source !== undefined) {
@@ -115935,7 +116555,12 @@ async function update(args, call) {
       } else if (p.op === "base") {
         writeBase(db, { user, chat: scope.chat, turn, by, agent: call.agent.id, now }, id, p.value, p.seen ?? {});
       } else if (p.op === "filed" && p.files !== undefined) {
-        writeCast(store, writer, p.files.map((item) => ({ character: id, part: "mind", item, value: { filed: p.value.drop !== true }, ...stampOn(p.prov) })));
+        const carry = p.carry !== undefined && !carried.has(id) ? p.carry : undefined;
+        if (carry !== undefined)
+          carried.add(id);
+        writeCast(store, writer, [...p.files.map((item) => ({ character: id, part: "mind", item, value: { filed: p.value.drop !== true }, ...stampOn(p.prov) })), ...carry?.writes ?? []]);
+        if (carry !== undefined)
+          recordCarried(store, writer, carry.events);
       } else if (p.part !== undefined) {
         const item = p.part === "casting" ? castingItemId(id) : p.part === "relationship" ? relationshipItemId(id, p.toward ?? p.value.with) : p.part === "away" ? awayItemId(id) : p.item ?? null;
         const [row] = writeCast(store, writer, [{ character: id, part: p.part, item, value: p.value, ...stampOn(p.prov) }]);
@@ -115959,6 +116584,7 @@ async function update(args, call) {
     return reply;
   const operations = [];
   const receipt = [];
+  const said = new Set;
   for (const o of ops) {
     leftOut(reply, o, readsOf2(o.op).reads);
     sourceLines(reply, [o]);
@@ -115972,8 +116598,8 @@ async function update(args, call) {
     if (p.op === "cast") {
       const character = findCharacter(store.db, user, after.chats, id);
       const casting = castingInForce(after.record, character);
-      done.now = casting === null ? null : { as: casting.as, ...casting.pinned ? { pinned: true } : {}, ...casting.line !== null ? { line: casting.line } : {} };
-      if (casting?.pinned === true && casting.as !== p.value.as)
+      done.now = casting === null ? null : { as: casting.as, ...casting.pinned ? { pinned: true } : {}, ...casting.line !== null ? { line: casting.line } : {}, ...casting.group !== null ? { group: casting.group } : {}, ...casting.parked ? { parked: true } : {} };
+      if (casting?.pinned === true && p.value.as !== undefined && casting.as !== p.value.as)
         reply.report("pinned", { n: p.n, who: p.name, as: casting.as });
     } else if (p.op === "bind" || p.op === "base") {
       const states = await sourcesNow((_s, src) => read(src.kind, src.ref), scope, bindingsOf(store.db, user, id), baseOf2(store.db, user, id, scope.chat).values());
@@ -115991,6 +116617,10 @@ async function update(args, call) {
       }
     } else if (p.op === "filed") {
       done.now = { files: importedFiles(after.record, id).map((f) => ({ file: fileName(f), filed: isFiled(f) })) };
+      if (p.carry !== undefined && !said.has(id)) {
+        said.add(id);
+        carriedLines(reply, p.name, p.carry);
+      }
     } else {
       const itemId = written.items.get(p.n);
       const item = itemId === undefined ? undefined : after.record.items.get(itemId);
@@ -116013,31 +116643,33 @@ var init_update = __esm(() => {
   init_texts();
   init_json();
   init_minds();
-  init_kit();
   init_reading();
   init_source();
   init_kit2();
   init_source2();
   init_record2();
+  init_carried();
+  init_carry2();
   init_imported();
   init_refs();
   init_secrets();
   init_sources();
-  UPDATE_OPERATIONS = ["cast", "bind", "base", "growth", "history", "relationship", "away", "knowledge", "filed"];
+  UPDATE_OPERATIONS = ["cast", "bind", "base", "growth", "history", "relationship", "away", "knowledge", "note", "filed"];
   DROP = { drop: "flag", why: "text" };
   DIMENSIONS = Object.fromEntries(RELATIONSHIP_DIMENSIONS.map((d) => [d, "dimension"]));
   ARGS = {
-    cast: { as: CASTINGS, line: "text", person: "name", why: "text" },
+    cast: { as: CASTINGS, line: "text", person: "name", group: "text", parked: "flag", why: "text" },
     bind: { card: "name", persona: "name", entry: "name", memory: "name", defines: "text", drop: "flag" },
-    base: { seed: "text", soul: "text", inner_voice: "text", background: "text" },
+    base: { seed: "text", soul: "text", inner_voice: "text", background: "text", appearance: "text", lines: "text" },
     growth: { id: "name", text: "text", cause: "text", accept: "flag", ...DROP },
     history: { id: "name", text: "text", beats: "texts", ...DROP },
     relationship: { with: "name", text: "text", ...DIMENSIONS, ...DROP },
-    away: { whereabouts: "text", place: "name", names: "texts", intention: "text", until: "text", ...DROP },
+    away: { whereabouts: "text", place: "name", names: "texts", intention: "text", until: "text", played_to: "text", ...DROP },
     knowledge: { id: "name", text: "text", secret: "name", told_by: "name", learned: HOLDING_HOWS, belief: HOLDING_BELIEFS, sure: { min: 0, max: 1 }, about: "texts", how: "text", ...DROP },
+    note: { id: "name", text: "text", about: "text", ...DROP },
     filed: { files: "texts", drop: "flag" }
   };
-  UPDATE_ARGUMENTS = ["op", "who", "id", "as", "line", "person", "card", "persona", "entry", "memory", "defines", "seed", "soul", "inner_voice", "background", "text", "cause", "beats", "with", ...RELATIONSHIP_DIMENSIONS, "whereabouts", "place", "names", "intention", "until", "how", "secret", "told_by", "learned", "belief", "sure", "about", "files", "accept", "drop", "why", ...PROVENANCE_READS];
+  UPDATE_ARGUMENTS = ["op", "who", "id", "as", "line", "person", "group", "parked", "card", "persona", "entry", "memory", "defines", "seed", "soul", "inner_voice", "background", "appearance", "lines", "text", "cause", "beats", "with", ...RELATIONSHIP_DIMENSIONS, "whereabouts", "place", "names", "intention", "until", "played_to", "how", "secret", "told_by", "learned", "belief", "sure", "about", "files", "accept", "drop", "why", ...PROVENANCE_READS];
   UPDATE_PROPERTIES = Object.fromEntries(UPDATE_ARGUMENTS.map((name) => [name, {}]));
   RECORDED_IN = {
     "cast.as": "line",
@@ -116068,8 +116700,265 @@ var init_update = __esm(() => {
   };
 });
 
+// src/cast/carry.ts
+function carriedStatements(ctx, record, character) {
+  const pending = record.pending(character.id);
+  const entity = pending.entity;
+  if (ctx === null || entity === null)
+    return { entity: null, statements: [] };
+  const slice = readSlice(ctx.state);
+  const held = holdingsOf(slice, entity);
+  const facts = factsOf(slice);
+  const nameOf = (id) => ctx.state.entities[id]?.name ?? id;
+  const statements = pending.facts.flatMap((fact) => {
+    const h = held[fact];
+    if (h === undefined)
+      return [];
+    const about = facts[fact]?.about ?? [];
+    const refs = about.filter((id) => ctx.state.entities[id] !== undefined).map((id) => `entity:${id}`);
+    const value = {
+      text: factText(ctx.world, facts[fact], fact),
+      learned: h.how,
+      ...h.by !== null ? { told_by: nameOf(h.by) } : {},
+      belief: h.belief,
+      sure: h.confidence,
+      ...h.keptFrom === undefined ? {} : { kept_from: h.keptFrom === "everyone" ? "everyone" : h.keptFrom.map(nameOf) },
+      ...about.length > 0 ? { about: about.map(nameOf) } : {},
+      ...refs.length > 0 ? { about_refs: refs } : {}
+    };
+    return [{ fact, value, at: Number.isFinite(h.since.at) ? h.since.at : null }];
+  });
+  return { entity, statements };
+}
+function mindsCarry(ctx, record, character) {
+  const { entity, statements } = carriedStatements(ctx, record, character);
+  if (ctx === null || entity === null)
+    return NONE3;
+  const writes = statements.map((s) => ({ character: character.id, part: "knowledge", item: carriedItemId(character.id, s.fact), value: s.value, ...s.at !== null ? { at: s.at } : {}, stamp: IMPORT_STAMP }));
+  const reason = say("reason_carried");
+  const events = record.pending(character.id).plans.map((plan) => ({ type: MINDS_EVENTS.plan, data: { entity, plan, status: "dropped", at: ctx.state.clock, reason } }));
+  return { writes, events };
+}
+function recordCarried(store, writer, events) {
+  if (events.length === 0)
+    return;
+  const u = store.user(writer.user);
+  u.record(u.writeTarget({ chat: writer.chat ?? "", turn: writer.turn, job: writer.job }), holdingChanges(events, CAST_LANE, writer.agent ?? writer.by ?? "", writer.job).map((c) => ({ ...c, ...IMPORT_STAMP })));
+}
+function carriedLines(reply, who, carry) {
+  const counted = (count) => ({ count, ...count === 1 ? { one: true } : {} });
+  if (carry.writes.length > 0)
+    reply.line("carried_knowledge", { who, ...counted(carry.writes.length) });
+  if (carry.events.length > 0)
+    reply.line("carried_plans", { who, ...counted(carry.events.length) });
+}
+var IMPORT_STAMP, NONE3;
+var init_carry2 = __esm(() => {
+  init_knowledge();
+  init_state();
+  init_minds();
+  init_carried();
+  init_secrets();
+  init_update();
+  IMPORT_STAMP = { source: "import", precision: null, standing: null, cite: null };
+  NONE3 = { writes: [], events: [] };
+});
+
+// src/cast/ensemble.ts
+function playsGroup(agent) {
+  return agent.definition === ENSEMBLE_DEFINITION;
+}
+function groupsOn(record, characters) {
+  const out = new Map;
+  for (const member of castOn(record, characters)) {
+    if (member.group === null)
+      continue;
+    const key = groupKey2(member.group);
+    if (!/[\p{L}\p{N}]/u.test(key))
+      continue;
+    const group = out.get(key);
+    if (group === undefined)
+      out.set(key, { key, name: member.group, members: [member] });
+    else
+      group.members.push(member);
+  }
+  return out;
+}
+function memberNamed(group, who) {
+  const said = who.trim();
+  if (said === "")
+    return null;
+  return group.members.find((m) => m.character.id === said) ?? group.members.find((m) => nameKey2(m.character.name) === nameKey2(said)) ?? null;
+}
+function castHere(store, user, chat, turn, job = null) {
+  const u = store.user(user);
+  if (u.chat(chat) === null || turn !== null && u.turn(turn)?.chat !== chat)
+    return null;
+  const chats = chatLine(u, chat);
+  return { record: CastRecord.read(store, user, castAt(u, chat, turn), job), characters: charactersOf(store.db, user, chats), chats };
+}
+function groupAt(store, user, chat, turn, words, job = null) {
+  const here = castHere(store, user, chat, turn, job);
+  if (here === null)
+    return null;
+  return groupsOn(here.record, here.characters).get(groupKey2(unprefixed(words))) ?? null;
+}
+function unprefixed(words) {
+  const said = words.trim();
+  return said.toLowerCase().startsWith(ENSEMBLE_PREFIX) ? said.slice(ENSEMBLE_PREFIX.length).trim() : said;
+}
+function playedAt(store, scope, plays, definition) {
+  if (scope.chat === undefined || plays.trim() === "")
+    return;
+  const { chat } = scope;
+  const group = (words) => {
+    const found = groupAt(store, scope.user, chat, scope.turn ?? null, words);
+    return found === null ? undefined : { id: found.key, name: found.name };
+  };
+  const character = (words) => {
+    const found = findCharacter(store.db, scope.user, chatLine(store.user(scope.user), chat), words);
+    return found === null ? undefined : { id: found.id, name: found.name };
+  };
+  if (definition === ENSEMBLE_DEFINITION)
+    return group(plays);
+  if (definition !== undefined)
+    return character(plays);
+  if (plays.trim().toLowerCase().startsWith(ENSEMBLE_PREFIX))
+    return group(plays);
+  return character(plays) ?? group(plays);
+}
+function sessionOf(character, casting) {
+  if (casting?.as !== "principal" && casting?.as !== "supporting")
+    return null;
+  const key = casting.as === "supporting" && casting.group !== null ? groupKey2(casting.group) : "";
+  return /[\p{L}\p{N}]/u.test(key) ? { key: `ensemble:${key}`, definition: "ensemble" } : { key: `character:${character.id}`, definition: "character" };
+}
+function playerOf(record, characters, character) {
+  const casting = castingInForce(record, character);
+  const session = sessionOf(character, casting);
+  if (session === null)
+    return null;
+  if (session.definition === "character")
+    return { character };
+  const group = casting?.group == null ? undefined : groupsOn(record, characters).get(groupKey2(casting.group));
+  return group === undefined ? null : { group };
+}
+function nearAt(store, scope, definition, said, near) {
+  if (scope.chat === undefined || said.trim() === "")
+    return [];
+  const { chat } = scope;
+  if (definition === ENSEMBLE_DEFINITION) {
+    const here = castHere(store, scope.user, chat, scope.turn ?? null);
+    const names = here === null ? [] : [...groupsOn(here.record, here.characters).values()].flatMap((g) => [g.name, g.key]);
+    return nearIds(unprefixed(said), [...new Set(names)], near);
+  }
+  return nearIds(said, [...new Set(charactersOf(store.db, scope.user, chatLine(store.user(scope.user), chat)).map((c) => c.name))], near);
+}
+function membersNamed(members, said) {
+  let words = wordsOf10(said.join(" "));
+  const found = new Set;
+  const keys = members.flatMap((m) => [m.character.name, m.character.id].map((w) => ({ m, key: wordsOf10(w) }))).filter((k) => k.key.trim() !== "");
+  for (const { m, key } of keys.sort((a, b) => b.key.length - a.key.length)) {
+    if (!words.includes(key))
+      continue;
+    found.add(m);
+    while (words.includes(key))
+      words = words.replace(key, " ");
+  }
+  return members.filter((m) => found.has(m));
+}
+function membersInPlay(group, present, said) {
+  const here = new Set(present.map(nameKey2));
+  const named = new Set(membersNamed(group.members, said));
+  return group.members.filter((m) => here.has(nameKey2(m.character.name)) || named.has(m));
+}
+function membersOfBrief(group, brief, line) {
+  const shaped = line?.(NAMES_MARK) ?? null;
+  const at = shaped === null ? -1 : shaped.indexOf(NAMES_MARK);
+  if (shaped !== null && at >= 0) {
+    const before = shaped.slice(0, at);
+    const after = shaped.slice(at + NAMES_MARK.length);
+    if (brief.length >= before.length + after.length && brief.startsWith(before) && brief.endsWith(after))
+      return membersNamed(group.members, [brief.slice(before.length, brief.length - after.length)]);
+  }
+  return membersNamed(group.members, [brief]);
+}
+var wordsOf10 = (text) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `, NAMES_MARK = "\x01names\x01";
+var init_ensemble = __esm(() => {
+  init_cast_group();
+  init_kit2();
+  init_record2();
+});
+
+// src/cast/knowledge.ts
+function minds(call) {
+  return worldAt(call.deps.store, call.scope.user, call.scope.turn ?? null, call.agent.job ?? null, call.scope.chat);
+}
+async function askOf(call, words, secret) {
+  if (secret === undefined || secret.trim() === "")
+    return { words, fact: null };
+  const fact = await secretResolver(call.deps.secretFact, call.scope.user)(secret);
+  return fact === null ? { none: secret.trim() } : { words, fact };
+}
+function knownOf(reading, ctx, character, ask, of) {
+  const shown = of.row ?? ((row) => ({ id: row.id, ...row.fields, ...datedAt(reading.clock, row.at), ...row.dropped ? { dropped: true } : {} }));
+  const rows = reading.record.of(character.id, "knowledge", of.struck).filter((row) => (ask.fact === null || row.fields.secret === ask.fact) && holds4(textsOf2(row.fields), ask.words)).map(shown);
+  const carried = ask.fact !== null ? [] : carriedStatements(ctx, reading.record, character).statements.filter((s) => holds4(textsOf2(s.value), ask.words)).map((s) => ({ ...s.value, ...datedAt(reading.clock, s.at), carried: true }));
+  return [...rows, ...carried, ...of.secrets ? secretsHeld2(ctx, character, ask) : []];
+}
+function secretsHeld2(ctx, character, ask) {
+  if (ctx === null)
+    return [];
+  const person = personOfCharacter(ctx, character);
+  if (!("id" in person))
+    return [];
+  const slice = readSlice(ctx.state);
+  const facts = slice.knowledge?.facts ?? {};
+  const nameOf = (id) => ctx.state.entities[id]?.name ?? id;
+  return Object.entries(trackedHoldings(slice, person.id)).filter(([id]) => SECRET_KINDS2.includes(parseFactId(id)?.kind ?? "") && (ask.fact === null || id === ask.fact)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).flatMap(([id, h]) => {
+    const text = factText(ctx.world, facts[id], id);
+    if (!holds4(`${text}
+${id}`, ask.words))
+      return [];
+    return [{ fact: id, text, learned: h.how, ...h.by === null ? {} : { told_by: nameOf(h.by) }, belief: h.belief, sure: h.confidence, ...h.keptFrom === undefined ? {} : { kept_from: h.keptFrom === "everyone" ? "everyone" : h.keptFrom.map(nameOf) }, held: true }];
+  });
+}
+async function secretsShown(call, ctx, known) {
+  const shown = call.deps.secretShown;
+  return await Promise.all(known.map(async (k) => {
+    if (k.held !== true || typeof k.fact !== "string" || shown === undefined)
+      return k;
+    const id = await shown(call.scope.user, k.fact, ctx?.world.id);
+    return id === null ? k : { ...k, secret: id };
+  }));
+}
+async function whoKnows(call, reading, characters, ask) {
+  const ctx = minds(call);
+  const out = [];
+  for (const character of characters) {
+    const known = knownOf(reading, ctx, character, ask, { struck: false, secrets: true });
+    if (known.length > 0)
+      out.push({ who: character.name, id: character.id, knows: await secretsShown(call, ctx, known) });
+  }
+  return out;
+}
+var holds4 = (text, words) => {
+  const lower = text.toLowerCase();
+  return words.every((w) => lower.includes(w));
+}, textsOf2 = (fields) => Object.values(fields).flatMap((v) => typeof v === "string" ? [v] : Array.isArray(v) ? v.filter((x) => typeof x === "string") : []).join(`
+`), SECRET_KINDS2;
+var init_knowledge2 = __esm(() => {
+  init_knowledge();
+  init_state();
+  init_minds();
+  init_carry2();
+  init_kit2();
+  init_secrets();
+  SECRET_KINDS2 = ["lore", "wi"];
+});
+
 // src/cast/self.ts
-function selfOr(call, reply) {
+function selfOr(call, reply, who) {
   const reading = readingOr(call, reply);
   if (reading === null)
     return null;
@@ -116078,13 +116967,35 @@ function selfOr(call, reply) {
     reply.line("plays_none", { tool: call.tool }).fail();
     return null;
   }
-  const character = findCharacter(call.deps.store.db, call.scope.user, reading.chats, plays);
-  if (character === null) {
-    reply.line("no_character", { who: plays }).fail();
-    return null;
+  const asked = typeof who === "string" ? who.trim() : "";
+  const { db } = call.deps.store;
+  let character;
+  if (playsGroup(call.agent)) {
+    const members = groupsOn(reading.record, charactersOf(db, call.scope.user, reading.chats)).get(groupKey2(plays))?.members ?? [];
+    character = memberNamed({ members }, asked)?.character ?? null;
+    if (character === null) {
+      reply.line("who_member", { tool: call.tool, ...asked !== "" ? { asked } : {}, ...members.length > 0 ? { members: textOf2(members.map((m) => m.character.name)) } : {} }).fail();
+      return null;
+    }
+  } else {
+    character = findCharacter(db, call.scope.user, reading.chats, plays);
+    if (character === null) {
+      reply.line("no_character", { who: plays }).fail();
+      return null;
+    }
+    if (asked !== "" && findCharacter(db, call.scope.user, reading.chats, asked)?.id !== character.id) {
+      reply.line("own_other", { tool: call.tool, who: character.name, asked }).fail();
+      return null;
+    }
   }
   const now = reading.clock?.now ?? null;
   return { reading, character, now, writer: { user: call.scope.user, turn: call.scope.turn ?? null, chat: call.scope.chat, by: call.agent.definition, agent: call.agent.id, job: call.agent.job ?? null, at: now, now: (call.deps.now ?? Date.now)() }, near: nearOf(call) };
+}
+function topLeft(call, reply, args, reads) {
+  const shown = playsGroup(call.agent) ? ["who", ...reads] : [...reads];
+  const left = Object.keys(args).filter((k) => k !== "who" && !reads.includes(k) && args[k] !== undefined && args[k] !== null);
+  if (left.length > 0)
+    reply.report("top_not_read", { tool: call.tool, left: textOf2(left), reads: textOf2(shown) });
 }
 function unchecked(names) {
   return Object.fromEntries(names.map((name) => [name, {}]));
@@ -116094,7 +117005,7 @@ function listOf4(said) {
 }
 function readFields(call, it, given, kinds, value) {
   for (const [field, kind] of Object.entries(kinds)) {
-    const got = readArg(call.lines, it.n, it.op ?? "", field, kind, given[field], call.settings.dimensionScale);
+    const got = readArg(call.lines, it.n, it.op ?? "", field, kind, given[field], nearOf(call), call.settings.dimensionScale);
     if (isUnread(got)) {
       it.unread.push(got);
       if (got.applied !== undefined)
@@ -116129,6 +117040,8 @@ function notAnItem(n, op, field, raw) {
 }
 var init_self = __esm(() => {
   init_texts();
+  init_cast_group();
+  init_ensemble();
   init_kit2();
   init_record2();
   init_update();
@@ -116188,7 +117101,7 @@ async function recall(args, call) {
   if (it.fatal.length > 0)
     return refused2(reply, [it], () => RECALL_READS);
   const cue = value.cue;
-  const self2 = selfOr(call, reply);
+  const self2 = selfOr(call, reply, args.who);
   if (self2 === null)
     return reply;
   leftOut(reply, it, RECALL_READS.reads);
@@ -116226,14 +117139,23 @@ async function recall(args, call) {
 }
 async function remember(args, call) {
   const reply = call.reply();
-  const list = args.memories;
-  if (!Array.isArray(list) || list.length === 0)
+  const list = args.memories === undefined || args.memories === null ? [] : args.memories;
+  const naming = listOf4(args.filed).filter((said) => !(typeof said === "string" && said.trim() === ""));
+  if (!Array.isArray(list) || list.length === 0 && naming.length === 0)
     return reply.line("no_memories_sent", {}).fail();
-  const self2 = selfOr(call, reply);
+  const self2 = selfOr(call, reply, args.who);
   if (self2 === null)
     return reply;
   const items = [];
   const writes = [];
+  const waiting = importedFiles(self2.reading.record, self2.character.id).filter((f) => !isFiled(f));
+  const filing = [];
+  let world;
+  const whenWorld = () => world ??= minds(call);
+  const whenOf = (said) => {
+    const ctx = whenWorld();
+    return ctx === null ? null : storyTimeBefore(ctx, said);
+  };
   const numbered = new Map;
   for (const [i, raw] of list.entries()) {
     const n = i + 1;
@@ -116245,9 +117167,9 @@ async function remember(args, call) {
     const it = { n, op: "memory", fatal: [], unread: [], ignored: ignoredOf(given, MEMORY_READS.reads) };
     items.push(it);
     const value = {};
-    readFields(call, it, given, { id: "name", ...memoryKinds(call.settings), from: "texts", top: "flag", taken: "texts" }, value);
+    readFields(call, it, given, { id: "name", ...memoryKinds(call.settings), from: "texts", top: "flag", taken: "texts", when: "text" }, value);
     readOwnSource(call, it, given);
-    const { id, taken, ...fields } = value;
+    const { id, taken, when, ...fields } = value;
     if (id !== undefined && strangers(self2, "memory", [id]).length > 0) {
       it.fatal.push({ line: "unknown_id", fields: { n, op: "memory", who: self2.character.name, part: "memory", id: JSON.stringify(id), near: nearOwn(self2, "memory", String(id)) } });
       continue;
@@ -116261,7 +117183,23 @@ async function remember(args, call) {
       } else
         delete fields.from;
     }
-    const only = taken !== undefined && Object.keys(fields).length === 0;
+    const named = id === undefined ? undefined : self2.reading.record.items.get(id);
+    const perceived = fields.from !== undefined || Array.isArray(named?.fields.from) && named.fields.from.length > 0;
+    if (typeof when === "string") {
+      if (perceived)
+        it.unread.push({ line: "own_when_from", fields: { n, when, who: self2.character.name }, kept: true });
+      else {
+        const at = whenOf(when);
+        if (at === null)
+          it.unread.push({ line: "own_when_unread", fields: { n, when, who: self2.character.name, ...named !== undefined ? { stands: true } : {} }, kept: true });
+        else {
+          moment = at;
+          fields.when = when;
+        }
+      }
+    }
+    const unsaid = named !== undefined && typeof named.fields.when === "string" && fields.from !== undefined && moment !== undefined;
+    const only = Object.keys(fields).length === 0 && (taken !== undefined || id !== undefined && typeof when === "string");
     if (only) {} else if (id === undefined)
       needed(it, ["text", "gist"].filter((f) => fields[f] === undefined));
     else if (Object.keys(fields).length === 0)
@@ -116270,20 +117208,51 @@ async function remember(args, call) {
       if (!only)
         numbered.set(writes.length, n);
       if (!only)
-        writes.push({ character: self2.character.id, part: "memory", item: id ?? null, value: fields, ...id === undefined && moment !== undefined ? { at: moment } : {}, ...stampOn(it.prov) });
+        writes.push({ character: self2.character.id, part: "memory", item: id ?? null, value: fields, ...(id === undefined || fields.when !== undefined || unsaid) && moment !== undefined ? { at: moment } : {}, ...unsaid ? { unset: ["when"] } : {}, ...stampOn(it.prov) });
       for (const p of taken === undefined ? [] : ownIds(self2, it, "perception", "taken", taken, false))
         writes.push({ character: self2.character.id, part: "perception", item: p, value: { taken: true }, ...stampOn(it.prov) });
     }
   }
   if (items.some((it) => it.fatal.length > 0))
     return refused2(reply, items, () => MEMORY_READS);
+  const noFile = [];
+  for (const said of naming) {
+    const text = typeof said === "string" || typeof said === "number" ? String(said).trim() : null;
+    const file = text === null ? undefined : fileNamed(waiting, text);
+    if (file === undefined)
+      noFile.push(text ?? JSON.stringify(said));
+    else if (!filing.includes(file)) {
+      filing.push(file);
+      writes.push({ character: self2.character.id, part: "mind", item: file.id, value: { filed: true }, stamp: CHARACTER_STAMP });
+    }
+  }
   const putting = writes.filter((w) => w.value.top === true);
   const leaving = leavingTop(self2, call.settings, new Set(putting.flatMap((w) => w.item === null ? [] : [w.item])), putting.filter((w) => w.item === null).length);
-  const rows = await call.deps.writes.run(() => writeCast(call.deps.store, self2.writer, [...writes, ...offTop(self2, leaving, items.find((it) => it.prov !== undefined)?.prov)]), call.tool);
+  const carry = filing.some((f) => f.fields.file === MINDS_FILE) ? mindsCarry(whenWorld(), self2.reading.record, self2.character) : null;
+  const rows = await call.deps.writes.run(() => {
+    const made = writeCast(call.deps.store, self2.writer, [...writes, ...offTop(self2, leaving, items.find((it) => it.prov !== undefined)?.prov), ...carry?.writes ?? []]);
+    if (carry !== null)
+      recordCarried(call.deps.store, self2.writer, carry.events);
+    return made;
+  }, call.tool);
+  const left = waiting.filter((f) => !filing.includes(f)).map(fileName);
+  const inside = items.filter((it) => it.ignored.includes("filed"));
+  for (const it of inside)
+    it.ignored = it.ignored.filter((k) => k !== "filed");
+  if (inside.length > 0)
+    reply.report("filed_inside", left.length > 0 ? { files: textOf2(left) } : {});
   for (const it of items)
     leftOut(reply, it, MEMORY_READS.reads);
+  for (const name of noFile)
+    reply.report("own_no_file", { name, files: textOf2(waiting.map(fileName)) });
   sourceLines(reply, items);
   saidLeft(reply, call.settings, leaving);
+  if (filing.length > 0) {
+    reply.line("own_filed", { who: self2.character.name, files: textOf2(filing.map(fileName)), count: filing.length, ...filing.length === 1 ? { one: true } : {}, ...left.length > 0 ? { left: textOf2(left) } : {} });
+  }
+  if (carry !== null)
+    carriedLines(reply, self2.character.name, carry);
+  topLeft(call, reply, args, REMEMBER_TOP);
   const written = rows.slice(0, writes.length);
   const shown = after(call, reply, self2, new Map(written.map((r, i) => [r.item, writes[i]])));
   if (shown === null)
@@ -116294,12 +117263,15 @@ async function reflect(args, call) {
   const reply = call.reply();
   const it = { n: 1, op: "reflect", fatal: [], unread: [], ignored: ignoredOf(args, REFLECT_READS.reads) };
   const value = {};
-  readFields(call, it, args, { from: "texts", ...memoryKinds(call.settings), growth: "text", top: "flag" }, value);
+  const group = playsGroup(call.agent);
+  const all = memoryKinds(call.settings);
+  const { who: _people, ...apart } = all;
+  readFields(call, it, args, { from: "texts", ...group ? apart : all, growth: "text", top: "flag" }, value);
   readOwnSource(call, it, args);
   needed(it, REFLECT_READS.needs.filter((f) => value[f] === undefined));
   if (it.fatal.length > 0)
     return refused2(reply, [it], () => REFLECT_READS);
-  const self2 = selfOr(call, reply);
+  const self2 = selfOr(call, reply, group ? args.who : undefined);
   if (self2 === null)
     return reply;
   const { from: named, growth, top, ...fields } = value;
@@ -116351,7 +117323,7 @@ async function dream(args, call) {
   const readsOf = (op) => op === "dream" ? DREAM_READS : CONNECTION_READS;
   if (items.some((x) => x.fatal.length > 0))
     return refused2(reply, items, readsOf);
-  const self2 = selfOr(call, reply);
+  const self2 = selfOr(call, reply, args.who);
   if (self2 === null)
     return reply;
   const keep = new Set(ownIds(self2, it, "memory", "keep", value.keep, false));
@@ -116397,20 +117369,27 @@ async function dream(args, call) {
   const settled = writes.filter((w) => w.value.settled !== undefined).map((w) => w.item);
   return reply.data({ settled, kept, faded, connections: made, memories: shown }).receipt({ connections: made, kept, faded, settled });
 }
-var MEMORY_FIELDS, RECALL_READS, MEMORY_READS, REFLECT_READS, DREAM_READS, CONNECTION_READS, RECALL, REMEMBER, REFLECT, DREAM;
+var MEMORY_FIELDS, RECALL_READS, MEMORY_READS, REFLECT_READS, DREAM_READS, CONNECTION_READS, RECALL, REMEMBER_TOP, REMEMBER, REFLECT, DREAM;
 var init_memories = __esm(() => {
+  init_texts();
   init_json();
   init_kit2();
   init_memory();
   init_record2();
+  init_carried();
+  init_carry2();
+  init_imported();
   init_source2();
+  init_ensemble();
+  init_knowledge2();
+  init_refs();
   init_self();
   init_update();
   MEMORY_FIELDS = ["text", "gist", "weight", "tone", "who", "about"];
-  RECALL_READS = { reads: ["cue", "skip", "top"], needs: ["cue"], newNeeds: [] };
-  MEMORY_READS = { reads: ["id", ...MEMORY_FIELDS, "from", "top", "taken", ...PROVENANCE_READS], needs: [], newNeeds: ["text", "gist"] };
+  RECALL_READS = { reads: ["cue", "skip", "top", "who"], needs: ["cue"], newNeeds: [] };
+  MEMORY_READS = { reads: ["id", ...MEMORY_FIELDS, "from", "top", "taken", "when", ...PROVENANCE_READS], needs: [], newNeeds: ["text", "gist"] };
   REFLECT_READS = { reads: ["from", ...MEMORY_FIELDS, "growth", "top", ...PROVENANCE_READS], needs: ["from", "text", "gist"], newNeeds: [] };
-  DREAM_READS = { reads: ["keep", "fade", "connect", ...PROVENANCE_READS], needs: [], newNeeds: [] };
+  DREAM_READS = { reads: ["keep", "fade", "connect", "who", ...PROVENANCE_READS], needs: [], newNeeds: [] };
   CONNECTION_READS = { reads: ["memories", ...MEMORY_FIELDS, ...PROVENANCE_READS], needs: ["memories", "text", "gist"], newNeeds: [] };
   RECALL = {
     name: "recall",
@@ -116421,12 +117400,13 @@ var init_memories = __esm(() => {
     example: { cue: "the reeve" },
     run: recall
   };
+  REMEMBER_TOP = ["memories", "filed"];
   REMEMBER = {
     name: "remember",
     family: "cast",
     tier: "write",
     lane: CAST_LANE,
-    properties: { memories: { type: "array", items: { type: "object", properties: unchecked(MEMORY_READS.reads) } } },
+    properties: { who: {}, memories: { type: "array", items: { type: "object", properties: unchecked(MEMORY_READS.reads) } }, filed: {} },
     required: [],
     example: { memories: [{ text: "She went pale at the letter, and I poured her cider as if I had not seen.", gist: "Pretended not to see her go pale.", weight: 2, tone: "ashamed", who: ["Wren"], about: ["the letter"], from: ["p-4"] }] },
     run: remember
@@ -116446,159 +117426,68 @@ var init_memories = __esm(() => {
     family: "cast",
     tier: "write",
     lane: CAST_LANE,
-    properties: { ...unchecked(["keep", "fade", ...PROVENANCE_READS]), connect: { type: "array", items: { type: "object", properties: unchecked(CONNECTION_READS.reads) } } },
+    properties: { ...unchecked(["keep", "fade", "who", ...PROVENANCE_READS]), connect: { type: "array", items: { type: "object", properties: unchecked(CONNECTION_READS.reads) } } },
     required: [],
     example: { keep: ["mem-12"], fade: ["mem-14"], connect: [{ memories: ["mem-3", "mem-12"], text: "The cellar again. It was the cellar when I was a boy, too.", gist: "The cellar keeps coming back." }] },
     run: dream
   };
 });
 
-// src/cast/own.ts
-async function writeOwn(call, reply, writer, items, writes, reads, key) {
-  if (items.some((it) => it.fatal.length > 0))
-    return refused2(reply, items, () => reads);
-  const rows = await call.deps.writes.run(() => writeCast(call.deps.store, writer, writes), call.tool);
-  for (const it of items)
-    leftOut(reply, it, reads.reads);
-  sourceLines(reply, items);
-  const after = readingOr(call, reply);
-  if (after === null)
-    return reply;
-  const sources = new Map(rows.map((r, i) => [r.item, sourceShown(writes[i])]));
-  const shown = [...new Set(rows.map((r) => r.item))].flatMap((id) => {
-    const item = after.record.items.get(id);
-    return item === undefined ? [] : [{ ...itemView(after, item), source: sources.get(id) ?? null }];
+// src/cast/game.ts
+function whereOf4(view, ref) {
+  const where = [];
+  for (let at = view.parentOf(ref);at !== null && (at.startsWith("place:") || at.startsWith("entity:")); at = view.parentOf(at)) {
+    const named = view.nameOf(at);
+    if (named !== null)
+      where.push(named);
+  }
+  return where;
+}
+function inside2(view, ref, of) {
+  for (let at = view.parentOf(ref);at !== null; at = view.parentOf(at))
+    if (at === of)
+      return true;
+  return false;
+}
+function gameSide(store, user, chat, turn, character) {
+  const u = store.user(user);
+  const state = (turn === null ? u.headState(chat) : u.stateAt(turn)).state.world;
+  const doc = store.env.worlds(state.revision);
+  if (doc === undefined)
+    return null;
+  const ctx = store.env.registry.context(doc, state);
+  const found = personOfCharacter(ctx, character);
+  if (!("id" in found))
+    return null;
+  const view = turn === null ? u.view(chat) : u.viewAt(turn);
+  const node = view.node(`entity:${found.id}`);
+  if (node === null)
+    return null;
+  const where = whereOf4(view, node.ref);
+  const holds = node.children.flatMap((ref) => {
+    const child = view.node(ref);
+    return child === null || child.name === null ? [] : [{ name: child.name, ...child.what !== null ? { what: child.what } : {} }];
   });
-  return reply.data({ [key]: shown }).receipt({ [key]: rows.map((r, i) => ({ n: items[i]?.n ?? i + 1, id: r.item })) });
+  const values = node.values.flatMap((v) => v.value === null ? [] : [{ key: v.key, value: v.value }]);
+  const owns = (thingIndex(ctx).owned.get(found.id) ?? []).flatMap((id) => {
+    const ref = `entity:${id}`;
+    const thing = view.node(ref);
+    if (thing === null || thing.name === null || inside2(view, ref, node.ref))
+      return [];
+    const at = whereOf4(view, ref);
+    return [{ name: thing.name, ...thing.what !== null ? { what: thing.what } : {}, ...at.length > 0 ? { where: { ".": at } } : {} }];
+  });
+  return {
+    ref: node.ref,
+    ...where.length > 0 ? { where: { ".": where } } : {},
+    ...holds.length > 0 ? { holds: { items: holds } } : {},
+    ...owns.length > 0 ? { owns: { items: owns } } : {},
+    ...values.length > 0 ? { values: { items: values } } : {}
+  };
 }
-async function mindSet(args, call) {
-  const reply = call.reply();
-  const list = listOf4(args.entries);
-  if (list.length === 0)
-    return reply.line("no_entries_sent", {}).fail();
-  const self2 = selfOr(call, reply);
-  if (self2 === null)
-    return reply;
-  const items = [];
-  const writes = [];
-  for (const [i, raw] of list.entries()) {
-    const n = i + 1;
-    if (!isRecord(raw)) {
-      items.push(notAnItem(n, "mind", "entries", raw));
-      continue;
-    }
-    const given = raw;
-    const it = { n, op: "mind", fatal: [], unread: [], ignored: ignoredOf(given, ENTRY_READS.reads) };
-    items.push(it);
-    const value = {};
-    readFields(call, it, given, ENTRY, value);
-    readOwnSource(call, it, given);
-    const { id, ...fields } = value;
-    const item = id === undefined ? undefined : self2.reading.record.items.get(id);
-    if (id !== undefined && (item === undefined || item.part !== "mind" || item.character !== self2.character.id || !MIND_KINDS.includes(item.fields.kind))) {
-      it.fatal.push({ line: "unknown_id", fields: { n, op: "mind", who: self2.character.name, part: "mind", id: JSON.stringify(id), near: nearOwn(self2, "mind", String(id)) } });
-      continue;
-    }
-    if (fields.from !== undefined) {
-      const from = ownIds(self2, it, FROM_PARTS, "from", fields.from, false);
-      if (from.length > 0)
-        fields.from = from;
-      else
-        delete fields.from;
-    }
-    if (id === undefined)
-      needed(it, ENTRY_READS.newNeeds.filter((f) => fields[f] === undefined));
-    else if (!Object.keys(fields).some((k) => k !== "why"))
-      it.fatal.push({ line: "needs_one", fields: { n, op: "mind", fields: Object.keys(ENTRY).filter((f) => f !== "id" && f !== "why") } });
-    if (it.fatal.length === 0)
-      writes.push({ character: self2.character.id, part: "mind", item: id ?? null, value: fields, ...stampOn(it.prov) });
-  }
-  return writeOwn(call, reply, self2.writer, items, writes, ENTRY_READS, "entries");
-}
-async function relate(args, call) {
-  const reply = call.reply();
-  const list = listOf4(args.relationships);
-  if (list.length === 0)
-    return reply.line("no_relationships_sent", {}).fail();
-  const self2 = selfOr(call, reply);
-  if (self2 === null)
-    return reply;
-  const items = [];
-  const writes = [];
-  let ctx;
-  for (const [i, raw] of list.entries()) {
-    const n = i + 1;
-    if (!isRecord(raw)) {
-      items.push(notAnItem(n, "relationship", "relationships", raw));
-      continue;
-    }
-    const given = raw;
-    const it = { n, op: "relationship", fatal: [], unread: [], ignored: ignoredOf(given, RELATIONSHIP_READS.reads) };
-    items.push(it);
-    const value = {};
-    readFields(call, it, given, RELATIONSHIP, value);
-    outsideDimensions(it, given);
-    readOwnSource(call, it, given);
-    if (typeof value.with !== "string") {
-      needed(it, ["with"]);
-      continue;
-    }
-    if (value.from !== undefined) {
-      const from = ownIds(self2, it, FROM_PARTS, "from", value.from, false);
-      if (from.length > 0)
-        value.from = from;
-      else
-        delete value.from;
-    }
-    if (!Object.keys(value).some((k) => k !== "with" && k !== "why")) {
-      it.fatal.push({ line: "needs_one", fields: { n, op: "relationship", fields: Object.keys(RELATIONSHIP).filter((f) => f !== "with" && f !== "why") } });
-      continue;
-    }
-    const toward = towardOf(call.deps.store.db, call.scope.user, self2.reading.chats, ctx ??= worldAt(call.deps.store, call.scope.user, call.scope.turn ?? null, call.agent.job ?? null, call.scope.chat), value.with);
-    writes.push({ character: self2.character.id, part: "relationship", item: relationshipItemId(self2.character.id, toward.ref), value: { ...value, with: toward.name, toward: toward.ref }, ...stampOn(it.prov) });
-  }
-  return writeOwn(call, reply, self2.writer, items, writes, RELATIONSHIP_READS, "relationships");
-}
-var ENTRY, ENTRY_READS, FROM_PARTS, RELATIONSHIP, RELATIONSHIP_READS, MIND_SET, RELATE;
-var init_own = __esm(() => {
-  init_json();
-  init_kit2();
-  init_record2();
-  init_source2();
-  init_refs();
+var init_game = __esm(() => {
+  init_thing_index();
   init_secrets();
-  init_self();
-  init_update();
-  ENTRY = { id: "name", kind: MIND_KINDS, text: "text", about: "texts", from: "texts", drop: "flag", why: "text" };
-  ENTRY_READS = { reads: [...Object.keys(ENTRY), ...PROVENANCE_READS], needs: [], newNeeds: ["kind", "text"] };
-  FROM_PARTS = ["perception", "memory"];
-  RELATIONSHIP = { with: "name", text: "text", ...Object.fromEntries(RELATIONSHIP_DIMENSIONS.map((d) => [d, "dimension"])), from: "texts", drop: "flag", why: "text" };
-  RELATIONSHIP_READS = { reads: [...Object.keys(RELATIONSHIP), ...PROVENANCE_READS], needs: ["with"], newNeeds: [] };
-  MIND_SET = {
-    name: "mind_set",
-    family: "cast",
-    tier: "write",
-    lane: CAST_LANE,
-    properties: { entries: { type: "array", items: { type: "object", properties: unchecked(ENTRY_READS.reads) } } },
-    required: [],
-    example: {
-      entries: [
-        { kind: "feeling", text: "Cornered, and angry at being cornered.", about: ["the reeve"] },
-        { kind: "plan", text: "Read the next sealed letter before I pass it on.", from: ["p-4"] }
-      ]
-    },
-    run: mindSet
-  };
-  RELATE = {
-    name: "relate",
-    family: "cast",
-    tier: "write",
-    lane: CAST_LANE,
-    properties: { relationships: { type: "array", items: { type: "object", properties: unchecked(RELATIONSHIP_READS.reads) } } },
-    required: [],
-    example: { relationships: [{ with: "Wren", text: "She lied to me about the causeway, and I still want her safe.", trust: -10, warmth: 30 }] },
-    run: relate
-  };
 });
 
 // src/cast/perceive.ts
@@ -116627,7 +117516,7 @@ async function readPerception(call, cast, world, fresh, n, raw) {
   const out = { n, op: OP, fatal: [], unread: [], ignored: ignoredOf(given, READS2.reads) };
   const value = {};
   for (const [field, kind] of Object.entries(ARGS2)) {
-    const got = readArg(call.lines, n, OP, field, kind, given[field]);
+    const got = readArg(call.lines, n, OP, field, kind, given[field], nearOf(call));
     if (isUnread(got))
       out.unread.push(got);
     else if (got !== undefined)
@@ -116664,7 +117553,7 @@ async function readPerception(call, cast, world, fresh, n, raw) {
   const trouble = [];
   const turnRow = said.length === 0 || of === null ? null : call.deps.store.user(call.scope.user).turn(of);
   const holding = { ...typeof fields.learned === "string" ? { how: fields.learned } : {}, ...typeof fields.belief === "string" ? { belief: fields.belief } : {}, ...typeof fields.sure === "number" ? { sure: fields.sure } : {} };
-  const held = said.length > 0 ? await secretsHeld(world, { n, op: OP, field: "secrets" }, character, fields.told_by, turnRow, said, call.settings.secretConfidence, trouble, holding) : [];
+  const held = said.length > 0 ? await secretsHeld(world, { n, op: OP, field: "secrets" }, character, fields.told_by, turnRow, said, call.settings.secretConfidence, trouble, nearOf(call), holding) : [];
   out.unread.push(...trouble.map((u) => held.length > 0 ? { ...u, kept: true } : u));
   const gave = item === null ? [] : cast.record.of(character.id, "knowledge").filter((k) => k.fields.from === item.id);
   const holds = new Set(held.map((s) => s.fact));
@@ -116679,7 +117568,7 @@ async function readPerception(call, cast, world, fresh, n, raw) {
     if (fact === null || asked.has(fact))
       return [];
     asked.add(fact);
-    return secretsHeldAgain(world.ctx, { n, op: OP, field: "secrets" }, character, k.fields.told_by, call.deps.store.user(call.scope.user).turn(k.opened), [fact], call.settings.secretConfidence, out.unread);
+    return secretsHeldAgain(world.ctx, { n, op: OP, field: "secrets" }, character, k.fields.told_by, call.deps.store.user(call.scope.user).turn(k.opened), [fact], call.settings.secretConfidence, out.unread, nearOf(call));
   });
   if (back !== null && back.apart.length > 0) {
     const given = new Set([...cast.record.of(character.id, "knowledge"), ...stands].flatMap((k) => secretOf(k) ?? []));
@@ -116851,117 +117740,6 @@ var init_perceive = __esm(() => {
   };
 });
 
-// src/cast/knowledge.ts
-function minds(call) {
-  return worldAt(call.deps.store, call.scope.user, call.scope.turn ?? null, call.agent.job ?? null, call.scope.chat);
-}
-async function askOf(call, words, secret) {
-  if (secret === undefined || secret.trim() === "")
-    return { words, fact: null };
-  const fact = await secretResolver(call.deps.secretFact, call.scope.user)(secret);
-  return fact === null ? { none: secret.trim() } : { words, fact };
-}
-function rowShown(reading, row) {
-  return { id: row.id, ...row.fields, ...datedAt(reading.clock, row.at), kept_in: "cast", ...row.dropped ? { dropped: true } : {} };
-}
-function rowsFor(reading, character, ask, history) {
-  return reading.record.of(character.id, "knowledge", history).filter((row) => (ask.fact === null || row.fields.secret === ask.fact) && holds4(Object.values(row.fields).filter((v) => typeof v === "string").join(`
-`), ask.words)).map((row) => rowShown(reading, row));
-}
-function holdingsFor(ctx, character, ask) {
-  if (ctx === null)
-    return [];
-  const person = personOfCharacter(ctx, character);
-  if (!("id" in person))
-    return [];
-  const slice = readSlice(ctx.state);
-  const facts = slice.knowledge?.facts ?? {};
-  const nameOf = (id) => ctx.state.entities[id]?.name ?? id;
-  return Object.entries(trackedHoldings(slice, person.id)).flatMap(([id, h]) => {
-    if (ask.fact !== null && id !== ask.fact)
-      return [];
-    const text = factText(ctx.world, facts[id], id);
-    if (!holds4(`${text}
-${id}`, ask.words))
-      return [];
-    return [{ fact: id, text, how: h.how, ...h.by === null ? {} : { told_by: nameOf(h.by) }, belief: h.belief, sure: h.confidence, ...h.keptFrom === undefined ? {} : { kept_from: h.keptFrom === "everyone" ? "everyone" : h.keptFrom.map(nameOf) }, kept_in: "minds" }];
-  });
-}
-function whoKnows(call, reading, characters, ask) {
-  const ctx = minds(call);
-  return characters.flatMap((character) => {
-    const known = [...rowsFor(reading, character, ask, false), ...holdingsFor(ctx, character, ask)];
-    return known.length === 0 ? [] : [{ who: character.name, id: character.id, knows: known }];
-  });
-}
-var holds4 = (text, words) => {
-  const lower = text.toLowerCase();
-  return words.every((w) => lower.includes(w));
-};
-var init_knowledge2 = __esm(() => {
-  init_knowledge();
-  init_state();
-  init_kit2();
-  init_secrets();
-});
-
-// src/cast/game.ts
-function whereOf4(view, ref) {
-  const where = [];
-  for (let at = view.parentOf(ref);at !== null && (at.startsWith("place:") || at.startsWith("entity:")); at = view.parentOf(at)) {
-    const named = view.nameOf(at);
-    if (named !== null)
-      where.push(named);
-  }
-  return where;
-}
-function inside2(view, ref, of) {
-  for (let at = view.parentOf(ref);at !== null; at = view.parentOf(at))
-    if (at === of)
-      return true;
-  return false;
-}
-function gameSide(store, user, chat, turn, character) {
-  const u = store.user(user);
-  const state = (turn === null ? u.headState(chat) : u.stateAt(turn)).state.world;
-  const doc = store.env.worlds(state.revision);
-  if (doc === undefined)
-    return null;
-  const ctx = store.env.registry.context(doc, state);
-  const found = personOfCharacter(ctx, character);
-  if (!("id" in found))
-    return null;
-  const view = turn === null ? u.view(chat) : u.viewAt(turn);
-  const node = view.node(`entity:${found.id}`);
-  if (node === null)
-    return null;
-  const where = whereOf4(view, node.ref);
-  const holds = node.children.flatMap((ref) => {
-    const child = view.node(ref);
-    return child === null || child.name === null ? [] : [{ name: child.name, ...child.what !== null ? { what: child.what } : {} }];
-  });
-  const values = node.values.flatMap((v) => v.value === null ? [] : [{ key: v.key, value: v.value }]);
-  const owns = (thingIndex(ctx).owned.get(found.id) ?? []).flatMap((id) => {
-    const ref = `entity:${id}`;
-    const thing = view.node(ref);
-    if (thing === null || thing.name === null || inside2(view, ref, node.ref))
-      return [];
-    const at = whereOf4(view, ref);
-    return [{ name: thing.name, ...thing.what !== null ? { what: thing.what } : {}, ...at.length > 0 ? { where: { ".": at } } : {} }];
-  });
-  return {
-    ref: node.ref,
-    ...where.length > 0 ? { where: { ".": where } } : {},
-    ...holds.length > 0 ? { holds: { items: holds } } : {},
-    ...owns.length > 0 ? { owns: { items: owns } } : {},
-    ...values.length > 0 ? { values: { items: values } } : {}
-  };
-}
-var init_game = __esm(() => {
-  init_thing_index();
-  init_secrets();
-});
-
 // src/cast/zoom.ts
 function ownPerception(reading, item) {
   const out = { id: item.id };
@@ -116977,6 +117755,13 @@ function untakenSized(reading, character, tokens) {
   return untakenPerceptions(reading.record, character).map((item) => {
     const view = ownPerception(reading, item);
     return { item, view, tokens: tokens(JSON.stringify(view)) };
+  });
+}
+function mindSized(reading, character, tokens) {
+  const latest = (item) => item.rows.at(-1)?.s ?? -1;
+  return reading.record.of(character, "mind").filter((item) => MIND_KINDS.includes(item.fields.kind)).sort((a, b) => latest(b) - latest(a)).map((item) => {
+    const whole = { id: item.id, ...item.fields, ...datedAt(reading.clock, item.at) };
+    return { item, whole, tokens: tokens(JSON.stringify(whole)) };
   });
 }
 function perceivedSince(reading, character, tokens, since, sinceAt) {
@@ -117020,16 +117805,17 @@ function ownRelationship(reading, ctx, item) {
   return out;
 }
 function ownKnowledge(reading, character) {
-  return reading.record.of(character, "knowledge").flatMap((row) => {
-    if (typeof row.fields.text !== "string")
+  const ctx = worldAt(reading.store, reading.user, reading.turn, reading.job, reading.chat);
+  return knownOf(reading, ctx, character, { words: [], fact: null }, { struck: false, secrets: false }).flatMap((known) => {
+    if (typeof known.text !== "string")
       return [];
-    const out = { id: row.id };
+    const out = typeof known.id === "string" ? { id: known.id } : {};
     for (const field of KNOWN) {
-      const value = row.fields[field];
+      const value = known[field];
       if (value !== undefined)
         out[field] = value;
     }
-    return [{ ...out, ...datedAt(reading.clock, row.at) }];
+    return [{ ...out, ...known.carried === true ? { carried: true } : {}, ...typeof known.date === "string" ? { date: known.date } : {} }];
   });
 }
 function ownHistory(reading, character) {
@@ -117319,28 +118105,272 @@ var init_zoom = __esm(() => {
   init_game();
   init_imported();
   init_kit2();
+  init_knowledge2();
   init_memory();
   init_perceive();
   init_record2();
   init_refs();
   init_secrets();
   PERCEIVED = ["moment", "reach", "content", "knows", "told_by"];
-  KNOWN = ["text", "told_by", "how", "about"];
+  KNOWN = ["text", "told_by", "how", "about", "learned", "belief", "sure", "kept_from"];
   SIDE_SECTIONS = ["holds", "owns", "values"];
   FOLDED_SAMPLES = { holds: { count: 1, one: true, names: "a", tokens: 1 }, owns: { count: 1, one: true, tokens: 1 }, values: { count: 1, one: true, tokens: 1 } };
   GISTS = {
     perception: { gist: "knows", text: "content", keep: ["moment", "date", "message", "dropped"] },
     memory: { gist: "gist", text: "text", keep: ["tier", "faint", "date"] },
     relationship: { text: "text", keep: ["with", ...RELATIONSHIP_DIMENSIONS, "dropped"] },
-    knowledge: { text: "text", keep: ["date", "kept_in", "dropped"] },
+    knowledge: { text: "text", keep: ["date", "dropped", "carried", "held", "fact", "secret"] },
     history: { text: "text", keep: ["date", "dropped"] },
     growth: { text: "text", keep: ["date", "proposed", "dropped"] },
     mind: { text: "text", keep: ["kind", "file", "filed", "dropped"] },
     away: { text: "whereabouts", keep: ["until", "dropped"] },
     file: { gist: "summary", text: "text", keep: ["file"] },
-    base: { text: "text", keep: ["version", "by"] },
-    held: { text: "text", keep: ["fact", "kept_in"] }
+    base: { text: "text", keep: ["version", "by"] }
   };
+});
+
+// src/cast/own.ts
+async function writeOwn(call, reply, writer, items, writes, reads, key, then) {
+  if (items.some((it) => it.fatal.length > 0))
+    return refused2(reply, items, () => reads);
+  const rows = await call.deps.writes.run(() => writeCast(call.deps.store, writer, writes), call.tool);
+  for (const it of items)
+    leftOut(reply, it, reads.reads);
+  sourceLines(reply, items);
+  const after = readingOr(call, reply);
+  if (after === null)
+    return reply;
+  const sources = new Map(rows.map((r, i) => [r.item, sourceShown(writes[i])]));
+  const shown = [...new Set(rows.map((r) => r.item))].flatMap((id) => {
+    const item = after.record.items.get(id);
+    return item === undefined ? [] : [{ ...itemView(after, item), source: sources.get(id) ?? null }];
+  });
+  reply.data({ [key]: shown }).receipt({ [key]: rows.map((r, i) => ({ n: items[i]?.n ?? i + 1, id: r.item })) });
+  then?.(after);
+  return reply;
+}
+async function mindSet(args, call) {
+  const reply = call.reply();
+  const list = listOf4(args.entries);
+  if (list.length === 0)
+    return reply.line("no_entries_sent", {}).fail();
+  const self2 = selfOr(call, reply, args.who);
+  if (self2 === null)
+    return reply;
+  const items = [];
+  const writes = [];
+  for (const [i, raw] of list.entries()) {
+    const n = i + 1;
+    if (!isRecord(raw)) {
+      items.push(notAnItem(n, "mind", "entries", raw));
+      continue;
+    }
+    const given = raw;
+    const it = { n, op: "mind", fatal: [], unread: [], ignored: ignoredOf(given, ENTRY_READS.reads) };
+    items.push(it);
+    const value = {};
+    readFields(call, it, given, ENTRY, value);
+    readOwnSource(call, it, given);
+    const { id, ...fields } = value;
+    const item = id === undefined ? undefined : self2.reading.record.items.get(id);
+    if (id !== undefined && (item === undefined || item.part !== "mind" || item.character !== self2.character.id || !MIND_KINDS.includes(item.fields.kind))) {
+      it.fatal.push({ line: "unknown_id", fields: { n, op: "mind", who: self2.character.name, part: "mind", id: JSON.stringify(id), near: nearOwn(self2, "mind", String(id)) } });
+      continue;
+    }
+    if (fields.from !== undefined) {
+      const from = ownIds(self2, it, FROM_PARTS, "from", fields.from, false);
+      if (from.length > 0)
+        fields.from = from;
+      else
+        delete fields.from;
+    }
+    if (id === undefined)
+      needed(it, ENTRY_READS.newNeeds.filter((f) => fields[f] === undefined));
+    else if (!Object.keys(fields).some((k) => k !== "why"))
+      it.fatal.push({ line: "needs_one", fields: { n, op: "mind", fields: Object.keys(ENTRY).filter((f) => f !== "id" && f !== "why") } });
+    if (it.fatal.length === 0)
+      writes.push({ character: self2.character.id, part: "mind", item: id ?? null, value: fields, ...stampOn(it.prov) });
+  }
+  const added = writes.filter((w) => w.item === null).length;
+  const dropped = writes.filter((w) => w.item !== null && w.value.drop === true).length;
+  const changed = writes.length - added - dropped;
+  const done = await writeOwn(call, reply, self2.writer, items, writes, ENTRY_READS, "entries", (after) => {
+    const mind = mindSized(after, self2.character.id, call.deps.tokens ?? (() => 0));
+    reply.line("mind_holds", {
+      who: self2.character.name,
+      count: mind.length,
+      ...mind.length === 1 ? { one: true } : {},
+      tokens: mind.reduce((sum, m) => sum + m.tokens, 0),
+      ...added > 0 ? { added } : {},
+      ...changed > 0 ? { changed } : {},
+      ...dropped > 0 ? { dropped } : {}
+    });
+  });
+  topLeft(call, reply, args, ["entries"]);
+  return done;
+}
+async function relate(args, call) {
+  const reply = call.reply();
+  const list = listOf4(args.relationships);
+  if (list.length === 0)
+    return reply.line("no_relationships_sent", {}).fail();
+  const self2 = selfOr(call, reply, args.who);
+  if (self2 === null)
+    return reply;
+  const items = [];
+  const writes = [];
+  let ctx;
+  for (const [i, raw] of list.entries()) {
+    const n = i + 1;
+    if (!isRecord(raw)) {
+      items.push(notAnItem(n, "relationship", "relationships", raw));
+      continue;
+    }
+    const given = raw;
+    const it = { n, op: "relationship", fatal: [], unread: [], ignored: ignoredOf(given, RELATIONSHIP_READS.reads) };
+    items.push(it);
+    const value = {};
+    readFields(call, it, given, RELATIONSHIP, value);
+    outsideDimensions(it, given, nearOf(call));
+    readOwnSource(call, it, given);
+    if (typeof value.with !== "string") {
+      needed(it, ["with"]);
+      continue;
+    }
+    if (value.from !== undefined) {
+      const from = ownIds(self2, it, FROM_PARTS, "from", value.from, false);
+      if (from.length > 0)
+        value.from = from;
+      else
+        delete value.from;
+    }
+    if (!Object.keys(value).some((k) => k !== "with" && k !== "why")) {
+      it.fatal.push({ line: "needs_one", fields: { n, op: "relationship", fields: Object.keys(RELATIONSHIP).filter((f) => f !== "with" && f !== "why") } });
+      continue;
+    }
+    const toward = towardOf(call.deps.store.db, call.scope.user, self2.reading.chats, ctx ??= worldAt(call.deps.store, call.scope.user, call.scope.turn ?? null, call.agent.job ?? null, call.scope.chat), value.with);
+    writes.push({ character: self2.character.id, part: "relationship", item: relationshipItemId(self2.character.id, toward.ref), value: { ...value, with: toward.name, toward: toward.ref }, ...stampOn(it.prov) });
+  }
+  const done = await writeOwn(call, reply, self2.writer, items, writes, RELATIONSHIP_READS, "relationships");
+  topLeft(call, reply, args, ["relationships"]);
+  return done;
+}
+var ENTRY, ENTRY_READS, FROM_PARTS, RELATIONSHIP, RELATIONSHIP_READS, MIND_SET, RELATE;
+var init_own = __esm(() => {
+  init_json();
+  init_kit2();
+  init_record2();
+  init_source2();
+  init_refs();
+  init_secrets();
+  init_self();
+  init_update();
+  init_zoom();
+  ENTRY = { id: "name", kind: MIND_KINDS, text: "text", about: "texts", from: "texts", drop: "flag", why: "text" };
+  ENTRY_READS = { reads: [...Object.keys(ENTRY), ...PROVENANCE_READS], needs: [], newNeeds: ["kind", "text"] };
+  FROM_PARTS = ["perception", "memory"];
+  RELATIONSHIP = { with: "name", text: "text", ...Object.fromEntries(RELATIONSHIP_DIMENSIONS.map((d) => [d, "dimension"])), from: "texts", drop: "flag", why: "text" };
+  RELATIONSHIP_READS = { reads: [...Object.keys(RELATIONSHIP), ...PROVENANCE_READS], needs: ["with"], newNeeds: [] };
+  MIND_SET = {
+    name: "mind_set",
+    family: "cast",
+    tier: "write",
+    lane: CAST_LANE,
+    properties: { who: {}, entries: { type: "array", items: { type: "object", properties: unchecked(ENTRY_READS.reads) } } },
+    required: [],
+    example: {
+      entries: [
+        { kind: "feeling", text: "Cornered, and angry at being cornered.", about: ["the reeve"] },
+        { kind: "plan", text: "Read the next sealed letter before I pass it on.", from: ["mem-4"] }
+      ]
+    },
+    run: mindSet
+  };
+  RELATE = {
+    name: "relate",
+    family: "cast",
+    tier: "write",
+    lane: CAST_LANE,
+    properties: { who: {}, relationships: { type: "array", items: { type: "object", properties: unchecked(RELATIONSHIP_READS.reads) } } },
+    required: [],
+    example: { relationships: [{ with: "Wren", text: "She lied to me about the causeway, and I still want her safe.", trust: -10, warmth: 30 }] },
+    run: relate
+  };
+});
+
+// src/cast/waiting.ts
+function isGoing(job) {
+  return GOING[job.state] === true;
+}
+function playedByIn(db, user, chats) {
+  const found = new Map;
+  return (plays) => {
+    if (!found.has(plays))
+      found.set(plays, findCharacter(db, user, chats, plays)?.id ?? null);
+    return found.get(plays) ?? null;
+  };
+}
+function inHandOf(jobs, at, began, playedBy) {
+  return (character) => jobs.flatMap((j) => isFor(j, character, playedBy) && (isGoing(j) || j.state === "done" && j.ended !== null && j.ended >= began) && (j.turn === null || at.order.has(j.turn)) ? [{ started: j.started, turn: j.turn }] : []);
+}
+function isFor(job, character, playedBy) {
+  return job.plays !== null ? playedBy(job.plays) === character.id : job.members?.includes(character.id) ?? false;
+}
+function lastInOrderOf(jobs, playedBy) {
+  const done = jobs.filter((j) => j.for === IN_ORDER_PURPOSE && j.state === "done" && j.ended !== null);
+  return (character) => done.reduce((last, j) => isFor(j, character, playedBy) && (last === null || j.ended > last) ? j.ended : last, null);
+}
+function waitingOf(record, characters, played, inHand) {
+  const { at } = record;
+  const place = (turn) => at.order.get(turn) ?? at.turns.length;
+  return characters.map((character) => {
+    const jobs = inHand(character);
+    const held = (u) => {
+      const when = u.item.rows[0]?.when ?? null;
+      return jobs.some((j) => when !== null ? when <= j.started : j.turn !== null && u.index <= place(j.turn));
+    };
+    const untaken = untakenPerceptions(record, character.id).map((item) => {
+      const of = perceivedTurn(item);
+      const turn = at.order.has(item.opened) ? item.opened : of;
+      return { item, of, turn, index: Math.max(place(of), place(turn)) };
+    }).filter((u) => (!at.order.has(u.of) || played.has(u.of)) && !held(u)).sort((a, b) => a.index - b.index);
+    const dream = record.items.get(dreamItemId(character.id));
+    const last = dream === undefined || dream.dropped ? undefined : dream.rows.at(-1);
+    return { character, untaken, dreamt: last === undefined ? null : { turn: last.turn, at: last.at } };
+  });
+}
+function turnsSince(at, played, index) {
+  return at.turns.filter((t, i) => i > index && played.has(t)).length;
+}
+function jobsAt2(jobs, at, began, playedBy) {
+  return { inHand: inHandOf(jobs, at, began, playedBy), lastInOrder: lastInOrderOf(jobs, playedBy) };
+}
+function recordWaits(record, characters, played, jobs, size) {
+  const { lastInOrder } = jobs;
+  return waitingOf(record, characters, played, jobs.inHand).map((w) => {
+    const files = importedFiles(record, w.character.id).filter((f) => !isFiled(f)).map(fileName);
+    const mind = mindSized({ record, clock: size?.clock ?? null }, w.character.id, size?.tokens ?? (() => 0));
+    const tokens = mind.reduce((n, m) => n + m.tokens, 0);
+    const whole = size === null || size.mindTokens === null || tokens <= size.mindTokens;
+    const last = whole ? null : lastInOrder(w.character);
+    const grown = !whole && (last === null || mind.some((m) => m.item.rows.some((r) => r.when !== null && r.when >= last)));
+    return { ...w, files, mind: { count: mind.length, ...size === null ? {} : { tokens }, whole, grown } };
+  });
+}
+function anyWaits(w) {
+  return w.untaken.length > 0 || w.files.length > 0 || !w.mind.whole;
+}
+function waitsUnasked(w) {
+  return w.untaken.length > 0 || w.files.length > 0 || w.mind.grown;
+}
+var IN_ORDER_PURPOSE = "in-order", GOING;
+var init_waiting = __esm(() => {
+  init_imported();
+  init_memory();
+  init_perceive();
+  init_record2();
+  init_zoom();
+  GOING = { queued: true, held: true, running: true, asking: true };
 });
 
 // src/cast/query.ts
@@ -117354,6 +118384,19 @@ function castList(call, reading, reply) {
   if (members.length === 0)
     return reply.line("no_cast", {});
   return reply.data({ cast: members.map((m) => ({ ...whoView(m.character), casting: m.as, ...m.pinned ? { pinned: true } : {}, ...m.line !== null ? { line: m.line } : {} })) });
+}
+function writtenIn(record, turn, struck) {
+  const out = new Map;
+  for (const item of record.items.values()) {
+    if (item.dropped && !struck || !item.rows.some((r) => r.turn === turn))
+      continue;
+    const held = out.get(item.character);
+    if (held === undefined)
+      out.set(item.character, [item]);
+    else
+      held.push(item);
+  }
+  return out;
 }
 async function query(args, call) {
   const reply = call.reply();
@@ -117370,6 +118413,12 @@ async function query(args, call) {
     return unreadable("skip", args.skip);
   if (args.how !== undefined && !HOWS.includes(args.how))
     return unreadable("how", args.how, HOWS);
+  const asked = typeof args.turn === "string" && /^\s*\d+\s*$/.test(args.turn) ? Number(args.turn) : args.turn;
+  if (asked !== undefined && asked !== "this" && !(typeof asked === "number" && Number.isInteger(asked) && asked >= 0))
+    return unreadable("turn", args.turn);
+  const playing = call.agent.plays !== undefined;
+  if (playing && part === "notes")
+    return reply.line("notes_kept", { tool: call.tool }).fail();
   const reading = readingOr(call, reply);
   if (reading === null)
     return reply;
@@ -117380,10 +118429,85 @@ async function query(args, call) {
     return unreadable("secret", ask.none);
   const { db } = call.deps.store;
   const user = call.scope.user;
+  let turn = null;
+  if (asked === "this") {
+    turn = call.scope.turn ?? null;
+    if (turn === null)
+      return reply.line("no_turn_here", { tool: call.tool }).fail();
+  } else if (typeof asked === "number") {
+    const message = asked;
+    const { at } = reading.record;
+    turn = at.turns.find((t) => at.replyOf(t) === message) ?? null;
+    if (turn === null)
+      return reply.line("no_reply", { message }).fail();
+  }
+  const parts = (part === undefined ? QUERY_PARTS : [part]).filter((p) => !(playing && p === "notes") && !(turn !== null && (p === "sources" || p === "base")));
+  const wrote = turn === null ? null : writtenIn(reading.record, turn, history);
+  const gists = args.how === "gist";
+  const { tokens } = call.deps;
+  const brief = [];
+  const full = [];
+  const gist = (spec, whole) => {
+    const given = gistOf(spec, whole, tokens);
+    brief.push(given);
+    full.push(whole);
+    return given;
+  };
+  const toward = typeof args.with === "string" && args.with.trim() !== "" ? towardOf(db, user, reading.chats, minds(call), args.with) : null;
+  const towardThem = (item) => toward === null || item.fields.toward === toward.ref || nameKey2(String(item.fields.with ?? "")) === nameKey2(toward.name);
+  const skip = typeof args.skip === "number" ? args.skip : 0;
+  const more = [];
+  const readRows = (character, into, across) => {
+    let held = false;
+    for (const name of parts) {
+      const rowPart = ROWS[name];
+      if (rowPart === undefined)
+        continue;
+      if (rowPart === "knowledge" && wrote === null) {
+        if (across === null)
+          into[name] = [];
+        continue;
+      }
+      const matches = (wrote === null ? reading.record.of(character.id, rowPart, history) : (wrote.get(character.id) ?? []).filter((item) => item.part === rowPart)).filter((item) => (rowPart !== "relationship" || towardThem(item)) && says2(item, words) && (rowPart !== "knowledge" || ask.fact === null || item.fields.secret === ask.fact));
+      if (across !== null && matches.length === 0)
+        continue;
+      held ||= matches.length > 0;
+      const shown = matches.slice(skip, skip + call.settings.queryItems);
+      const view = (item) => rowPart === "perception" ? { ...perceptionView(reading, item), ...history ? { history: itemView(reading, item, true).history ?? [] } : {} } : itemView(reading, item, history);
+      const spec = gists ? ROW_GISTS[rowPart] : undefined;
+      into[name] = shown.map((item) => spec === undefined ? view(item) : gist(spec, view(item)));
+      const rest = matches.slice(skip + shown.length);
+      const left = rest.length > 0 ? sizeOf3(rest.map(view), tokens) : undefined;
+      if (rest.length > 0)
+        more.push({ count: rest.length, part: name, ...across !== null ? { who: across } : {}, skip: skip + shown.length, ...left !== undefined ? { tokens: left } : {} });
+    }
+    return held;
+  };
+  const castingOf = (character) => wrote === null ? reading.record.items.get(castingItemId(character.id)) : wrote.get(character.id)?.find((item) => item.part === "casting");
+  const answered = (data) => {
+    reply.data(data);
+    if (brief.length > 0)
+      reply.line("gists", { items: brief.length, ...brief.length === 1 ? { one: true } : {}, ...brief.some((g) => g.first !== undefined) ? { first: true } : {}, ...tokens !== undefined ? { shown: tokens(JSON.stringify(brief)), whole: sizeOf3(full, tokens) ?? 0 } : {} });
+    for (const m of more)
+      reply.line("more", m);
+    return reply;
+  };
   if (typeof args.who !== "string" || args.who.trim() === "") {
+    if (turn !== null) {
+      const characters = {};
+      for (const c of charactersOf(db, user, reading.chats)) {
+        const mine = { id: c.id };
+        const casting = parts.includes("casting") ? castingOf(c) : undefined;
+        if (casting !== undefined)
+          mine.casting = itemView(reading, casting, true);
+        if (readRows(c, mine, c.name) || casting !== undefined)
+          characters[characters[c.name] === undefined ? c.name : `${c.name} (${c.id})`] = mine;
+      }
+      return answered({ characters });
+    }
     if (part !== "knowledge" && typeof args.secret !== "string")
       return castList(call, reading, reply);
-    const knowers = whoKnows(call, reading, charactersOf(db, user, reading.chats), ask);
+    const knowers = await whoKnows(call, reading, charactersOf(db, user, reading.chats), ask);
     if (knowers.length === 0)
       return reply.line("no_knowers", {});
     return reply.data({ knowers });
@@ -117398,17 +118522,6 @@ async function query(args, call) {
   const data = { character: { ...whoView(character), casting: castingNow } };
   if (casting === null)
     reply.line("not_cast", { who: character.name });
-  const parts = part === undefined ? QUERY_PARTS : [part];
-  const gists = args.how === "gist";
-  const { tokens } = call.deps;
-  const brief = [];
-  const full = [];
-  const gist = (spec, whole) => {
-    const given = gistOf(spec, whole, tokens);
-    brief.push(given);
-    full.push(whole);
-    return given;
-  };
   if (parts.includes("sources") || parts.includes("base")) {
     const base = baseOf2(db, user, character.id, call.scope.chat);
     const states = await sourcesNow(call.deps.sources, { user, chat: call.scope.chat }, bindingsOf(db, user, character.id), base.values());
@@ -117422,40 +118535,33 @@ async function query(args, call) {
       data.base = { ...shown, ...growth.length > 0 ? { growth: gists ? growth.map((g) => gist(GISTS.growth, g)) : growth } : {}, ...older.length > 0 ? { older_than: older.map(sourceView2) } : {} };
     }
   }
-  if (parts.includes("casting") && history) {
-    const item = reading.record.items.get(castingItemId(character.id));
+  if (parts.includes("casting") && (history || turn !== null)) {
+    const item = castingOf(character);
     if (item !== undefined)
       data.casting = itemView(reading, item, true);
   }
-  const toward = typeof args.with === "string" && args.with.trim() !== "" ? towardOf(db, user, reading.chats, minds(call), args.with) : null;
-  const towardThem = (item) => toward === null || item.fields.toward === toward.ref || nameKey2(String(item.fields.with ?? "")) === nameKey2(toward.name);
-  const skip = typeof args.skip === "number" ? args.skip : 0;
-  const more = [];
-  for (const name of parts) {
-    const rowPart = ROWS[name];
-    if (rowPart === undefined)
-      continue;
-    const matches = reading.record.of(character.id, rowPart, history).filter((item) => (rowPart !== "relationship" || towardThem(item)) && says2(item, words) && (rowPart !== "knowledge" || ask.fact === null || item.fields.secret === ask.fact));
-    const shown = matches.slice(skip, skip + call.settings.queryItems);
-    const view = (item) => rowPart === "perception" ? { ...perceptionView(reading, item), ...history ? { history: itemView(reading, item, true).history ?? [] } : {} } : { ...itemView(reading, item, history), ...rowPart === "knowledge" ? { kept_in: "cast" } : {} };
-    const spec = gists ? ROW_GISTS[rowPart] : undefined;
-    data[name] = shown.map((item) => spec === undefined ? view(item) : gist(spec, view(item)));
-    const rest = matches.slice(skip + shown.length);
-    const left = rest.length > 0 ? sizeOf3(rest.map(view), tokens) : undefined;
+  readRows(character, data, null);
+  if (part === undefined && turn === null) {
+    const { tokens: count, start } = call.deps;
+    const size = count === undefined ? null : { tokens: count, mindTokens: start?.mindTokens === undefined ? CAST_START_DEFAULTS.mindTokens : start.mindTokens, clock: reading.clock };
+    const { at } = reading.record;
+    const began = at.turn === null ? Number.POSITIVE_INFINITY : reading.user.turn(at.turn)?.created ?? Number.POSITIVE_INFINITY;
+    const jobs = call.deps.jobs === undefined ? [] : await call.deps.jobs({ user, chat: call.scope.chat }, 0);
+    const [w] = recordWaits(reading.record, [character], reading.user.playedOf(at.turns), jobsAt2(jobs, at, began, playedByIn(db, user, reading.chats)), size);
+    if (w !== undefined)
+      data.waits = { perceptions: w.untaken.length, files: w.files, mind: w.mind };
+  }
+  if (parts.includes("knowledge") && wrote === null) {
+    const ctx = minds(call);
+    const known = await secretsShown(call, ctx, knownOf(reading, ctx, character, ask, { struck: history, secrets: true, row: (item) => itemView(reading, item, history) }));
+    const shown = known.slice(skip, skip + call.settings.queryItems);
+    data.knowledge = gists ? shown.map((k) => gist(GISTS.knowledge, k)) : shown;
+    const rest = known.slice(skip + shown.length);
+    const left = rest.length > 0 ? sizeOf3(rest, tokens) : undefined;
     if (rest.length > 0)
-      more.push({ count: rest.length, part: name, skip: skip + shown.length, ...left !== undefined ? { tokens: left } : {} });
+      more.push({ count: rest.length, part: "knowledge", skip: skip + shown.length, ...left !== undefined ? { tokens: left } : {} });
   }
-  if (parts.includes("knowledge")) {
-    const held = holdingsFor(minds(call), character, ask);
-    if (held.length > 0)
-      data.held = gists ? held.map((h) => gist(GISTS.held, h)) : held;
-  }
-  reply.data(data);
-  if (brief.length > 0)
-    reply.line("gists", { items: brief.length, ...brief.length === 1 ? { one: true } : {}, ...brief.some((g) => g.first !== undefined) ? { first: true } : {}, ...tokens !== undefined ? { shown: tokens(JSON.stringify(brief)), whole: sizeOf3(full, tokens) ?? 0 } : {} });
-  for (const m of more)
-    reply.line("more", m);
-  return reply;
+  return answered(data);
 }
 var QUERY_PARTS, ROWS, ROW_GISTS, HOWS, QUERY_PROPERTIES, CAST_QUERY;
 var init_query = __esm(() => {
@@ -117467,10 +118573,11 @@ var init_query = __esm(() => {
   init_perceive();
   init_record2();
   init_sources();
+  init_waiting();
   init_refs();
   init_zoom();
-  QUERY_PARTS = ["sources", "base", "casting", "growth", "mind", "relationships", "knowledge", "history", "perceptions", "away"];
-  ROWS = { growth: "growth", mind: "mind", relationships: "relationship", knowledge: "knowledge", history: "history", perceptions: "perception", away: "away" };
+  QUERY_PARTS = ["sources", "base", "casting", "growth", "mind", "relationships", "knowledge", "history", "perceptions", "away", "notes"];
+  ROWS = { growth: "growth", mind: "mind", relationships: "relationship", knowledge: "knowledge", history: "history", perceptions: "perception", away: "away", notes: "note" };
   ROW_GISTS = { growth: GISTS.growth, mind: GISTS.mind, relationship: GISTS.relationship, knowledge: GISTS.knowledge, history: GISTS.history, perception: GISTS.perception, away: GISTS.away };
   HOWS = ["gist", "whole"];
   QUERY_PROPERTIES = {
@@ -117482,6 +118589,7 @@ var init_query = __esm(() => {
     history: YES_NO,
     skip: WHOLE,
     how: oneOf3(HOWS),
+    turn: { anyOf: [TEXT2, WHOLE] },
     ...QUESTION
   };
   CAST_QUERY = {
@@ -117496,6 +118604,9 @@ var init_query = __esm(() => {
 });
 
 // src/cast/views.ts
+function sessionKeyOf(character, casting) {
+  return sessionOf(character, casting) ?? { key: `character:${character.id}`, definition: "character" };
+}
 function listed3(items) {
   if (items.length === 0)
     return;
@@ -117522,6 +118633,9 @@ function mindsShown(notes, ctx, clock) {
     const m = notes.mind;
     out.mind = { level: m.level ?? "", monologue: m.monologue ?? "", depiction: m.depiction ?? "", intent: m.intent ?? "", reactions: Array.isArray(m.reactions) ? m.reactions : [], ...typeof m.mood === "string" ? { mood: m.mood } : {}, ...placed(m.place) !== undefined ? { place: placed(m.place) } : {}, ...dated(m.at) };
   }
+  for (const part of ["knows", "plans"])
+    if (isRecord(notes[part]))
+      out[part] = notes[part];
   return out;
 }
 function comesToMind(record, character, clock, head, cues, found, s, tokens, layout) {
@@ -117566,7 +118680,7 @@ async function castViews(names, input) {
     return asked.map((name) => ({ name, text: "" }));
   const record = CastRecord.read(input.store, input.user, castAt(user, input.chat, input.turn), input.job ?? null);
   const clock = castClock(input.store, input.user, input.chat, input.turn);
-  const settings = { ...CAST_DEFAULTS, ...input.settings ?? {} };
+  const settings = { ...CAST_VIEW_DEFAULTS, ...input.settings ?? {} };
   const casting = castingInForce(record, character);
   const head = { name: character.name, ...casting !== null ? { casting: casting.as } : {}, ...casting?.line != null ? { line: casting.line } : {} };
   const growth = listed3(record.of(character.id, "growth").filter((g) => g.fields.proposed !== true).map((g) => ({ ...g.fields, ...datedAt(clock, g.at) })));
@@ -117612,11 +118726,20 @@ async function castViews(names, input) {
     } else if (name === "growth") {
       if (!asked.includes("base") && growth !== undefined)
         fields = { ...head, growth };
-    } else if (name === "mind") {
-      const mind = record.of(character.id, "mind").filter((m) => MIND_KINDS.includes(m.fields.kind));
-      const kinds = Object.fromEntries(MIND_KINDS.map((kind) => [kind, listed3(mind.filter((m) => m.fields.kind === kind).map((m) => m.fields))]));
-      if (mind.length > 0)
-        fields = { ...head, ...kinds };
+    } else if (name === "mind" || name === "mind:all") {
+      const layout = input.layouts[name];
+      const all = mindSized(reading, character.id, input.tokens);
+      if (layout !== undefined && all.length > 0) {
+        const tally = (list) => ({ count: list.length, one: list.length === 1, tokens: list.reduce((sum, m) => sum + m.tokens, 0) });
+        const whole = { ...head, ...tally(all) };
+        const line = (m) => ({ id: m.item.id, text: m.item.fields.text ?? "", ...m.item.fields.about !== undefined ? { about: m.item.fields.about } : {} });
+        const wholeOf = (k) => ({ ...whole, ...Object.fromEntries(MIND_KINDS.map((kind) => [kind, listed3(all.slice(0, k).filter((m) => m.item.fields.kind === kind).map(line))])) });
+        const most = name === "mind" && own !== null && shows(layout, head, "rest", REST_SAMPLE) ? own.mindTokens : null;
+        const held = newestWithin(all.length, most, (k) => input.tokens(layout.render(wholeOf(k)).text.trimEnd()));
+        const rest = all.slice(held);
+        const restLine = (m) => ({ id: m.item.id, kind: m.item.fields.kind ?? "", tokens: m.tokens, first: firstLine(typeof m.item.fields.text === "string" ? m.item.fields.text : "") ?? "" });
+        fields = { ...wholeOf(held), ...rest.length > 0 ? { rest: { ...tally(rest), items: rest.map(restLine) } } : {} };
+      }
     } else if (name === "what-comes-to-mind") {
       const layout = input.layouts[name];
       const people = input.present.filter((p) => nameKey2(p) !== nameKey2(character.name));
@@ -117669,6 +118792,17 @@ async function castViews(names, input) {
       const people = presentSeen(reading, character, input.present);
       if (people.length > 0)
         fields = { ...head, present: listed3(people) };
+    } else if (name === "role") {
+      if (casting !== null) {
+        const sheet = sheetSettings(db, input.user, chats, character.id);
+        const session = sessionOf(character, casting);
+        fields = {
+          ...head,
+          ...casting.group !== null ? { group: casting.group } : {},
+          ...casting.as === "extra" ? { voiced: true } : { ...session !== null ? { session: session.key, ...session.definition === "ensemble" ? { ensemble: true } : {} } : {}, ...casting.parked ? { parked: true } : {}, ...session !== null && settings.line && sheet.line ? { answers: true } : {} },
+          ...sheet.offscreen !== null ? { offscreen: sheet.offscreen } : {}
+        };
+      }
     } else if (name === "imported") {
       const waiting = filesWaiting(reading, character.id, input.tokens);
       const layout = input.layouts[name];
@@ -117768,7 +118902,7 @@ async function castViews(names, input) {
           sceneOf: input.scenes?.([...new Set(waiting.map((p) => perceivedTurn(p.item)))]) ?? new Map,
           memories: memoriesNow(record, character.id, clock?.now ?? null, settings).map((m) => ({ tier: m.tier, tokens: size(memoryView(m, clock)) })),
           absent,
-          knowledge: ownKnowledge(reading, character.id).map(size),
+          knowledge: ownKnowledge(reading, character).map(size),
           history: ownHistory(reading, character.id).map(size),
           files: asked.includes("imported") && input.layouts.imported !== undefined ? [] : filesWaiting(reading, character.id, input.tokens),
           layout,
@@ -117828,6 +118962,7 @@ var init_views = __esm(() => {
   init_json();
   init_kit2();
   init_memories();
+  init_ensemble();
   init_record2();
   init_refs();
   init_secrets();
@@ -117839,6 +118974,7 @@ var init_views = __esm(() => {
     base: "cast-base",
     growth: "cast-growth",
     mind: "cast-mind",
+    "mind:all": "cast-mind",
     "what-comes-to-mind": "cast-comes-to-mind",
     "relationships:present": "cast-relationships",
     "unprocessed-perceptions": "cast-perceptions",
@@ -117849,7 +118985,8 @@ var init_views = __esm(() => {
     "imported-outline": "cast-imported-outline",
     outline: "cast-outline",
     "perceived-since": "cast-perceived-since",
-    present: "cast-present"
+    present: "cast-present",
+    role: "cast-role"
   };
   WAITING_SAMPLE = { count: 1, one: true, tokens: 1, from: "a", to: "b" };
   LISTED_SAMPLE = { count: 1, one: true, tokens: 1, files: { items: [{ file: "a", tokens: 1 }] }, minds: { tokens: 1 } };
@@ -117875,6 +119012,8 @@ function entriesOf(part, own, self2, call) {
         const whole = file.text !== null ? { file: file.file, text: file.text } : { file: file.file, ...mindsShown(file.item.fields.minds, worldAt(own.store, own.user, own.turn, own.job, own.chat), clock) };
         return { id: file.file, whole, at: null, turn: null, names: [file.file, file.file.replace(/\.md$/i, ""), file.item.id], tokens: file.tokens };
       });
+    case "mind":
+      return mindSized(own, self2.character.id, size).map((m) => ({ id: m.item.id, whole: m.whole, at: m.item.at, turn: null, names: namesIn3(m.item.fields.about) }));
     case "memories":
       return memoriesNow(record, self2.character.id, self2.now, call.settings).map((m) => ({ id: m.item.id, whole: memoryView(m, clock), at: m.item.at, turn: null, names: [...namesIn3(m.item.fields.who), ...namesIn3(m.item.fields.about)], tier: m.tier, faint: m.faint }));
     case "relationships": {
@@ -117885,7 +119024,10 @@ function entriesOf(part, own, self2, call) {
       });
     }
     case "knowledge":
-      return ownKnowledge(own, self2.character.id).map((whole) => ({ id: String(whole.id), whole, at: record.items.get(String(whole.id))?.at ?? null, turn: null, names: [...namesIn3(whole.about), ...namesIn3(whole.told_by)] }));
+      return ownKnowledge(own, self2.character).map((whole) => {
+        const id = typeof whole.id === "string" ? whole.id : "";
+        return { id, whole, at: id === "" ? null : record.items.get(id)?.at ?? null, turn: null, names: [...namesIn3(whole.about), ...namesIn3(whole.told_by)] };
+      });
     case "history":
       return ownHistory(own, self2.character.id).map((whole) => ({ id: String(whole.id), whole, at: record.items.get(String(whole.id))?.at ?? null, turn: null, names: [] }));
   }
@@ -117909,13 +119051,11 @@ async function selfRead(args, call) {
     const value = args[field];
     return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
   };
-  const self2 = selfOr(call, reply);
+  const self2 = selfOr(call, reply, args.who);
   if (self2 === null)
     return reply;
+  topLeft(call, reply, args, Object.keys(READ_PROPERTIES).filter((key) => key !== "who"));
   const { db } = call.deps.store;
-  const asked = said("who");
-  if (asked !== undefined && findCharacter(db, call.scope.user, self2.reading.chats, asked)?.id !== self2.character.id)
-    return reply.line("own_other", { tool: call.tool, who: self2.character.name, asked }).fail();
   const own = { store: call.deps.store, user: call.scope.user, chat: call.scope.chat, chats: self2.reading.chats, turn: call.scope.turn ?? null, job: call.agent.job ?? null, record: self2.reading.record, clock: self2.reading.clock };
   const { tokens } = call.deps;
   const sizeOfEntry = (count, entry) => entry.tokens ?? count(JSON.stringify(entry.whole));
@@ -117960,7 +119100,7 @@ async function selfRead(args, call) {
         const item = self2.reading.record.items.get(id);
         if (name === "perceptions" && item !== undefined && item.part === "perception" && item.character === self2.character.id && !item.dropped)
           return reply.line("own_taken", { id }).fail();
-        return reply.line("own_unknown_id", { part: name, id: JSON.stringify(id), near: textOf2(nearIds(id, all.map((entry) => entry.id), self2.near)) }).fail();
+        return reply.line("own_unknown_id", { part: name, id: JSON.stringify(id), near: textOf2(nearIds(id, all.flatMap((entry) => entry.id === "" ? [] : [entry.id]), self2.near)) }).fail();
       }
       places.push(at);
     }
@@ -118044,13 +119184,14 @@ var init_self_read = __esm(() => {
   init_self();
   init_views();
   init_zoom();
-  SELF_PARTS = ["perceptions", "imported", "memories", "relationships", "knowledge", "history", "game-side"];
+  SELF_PARTS = ["perceptions", "imported", "mind", "memories", "relationships", "knowledge", "history", "game-side"];
   HOWS2 = ["gist", "whole"];
   TIERS = ["top", "short", "long"];
   SELECTORS = ["id", "to", "day", "scene", "name", "subject", "tier", "skip"];
   TAKES = {
     perceptions: ["id", "to", "day", "scene", "subject", "skip"],
     imported: ["name"],
+    mind: ["id", "to", "name", "subject", "skip"],
     memories: ["id", "to", "day", "tier", "name", "subject", "skip"],
     relationships: ["id", "name", "subject", "skip"],
     knowledge: ["id", "to", "name", "subject", "skip"],
@@ -118071,7 +119212,7 @@ var init_self_read = __esm(() => {
     who: TEXT2,
     ...QUESTION
   };
-  GIST_OF = { perceptions: GISTS.perception, imported: GISTS.file, memories: GISTS.memory, relationships: GISTS.relationship, knowledge: GISTS.knowledge, history: GISTS.history };
+  GIST_OF = { perceptions: GISTS.perception, imported: GISTS.file, mind: GISTS.mind, memories: GISTS.memory, relationships: GISTS.relationship, knowledge: GISTS.knowledge, history: GISTS.history };
   SELF_READ = {
     name: "self_read",
     family: "cast",
@@ -118241,51 +119382,6 @@ var init_take_in = __esm(() => {
   FILE = /^imported\[(.+)\]$/;
 });
 
-// src/cast/waiting.ts
-function isGoing(job) {
-  return GOING[job.state] === true;
-}
-function playedByIn(db, user, chats) {
-  const found = new Map;
-  return (plays) => {
-    if (!found.has(plays))
-      found.set(plays, findCharacter(db, user, chats, plays)?.id ?? null);
-    return found.get(plays) ?? null;
-  };
-}
-function inHandOf(jobs, at, began, playedBy) {
-  return (character) => jobs.flatMap((j) => j.plays !== null && playedBy(j.plays) === character.id && (isGoing(j) || j.state === "done" && j.ended !== null && j.ended >= began) && (j.turn === null || at.order.has(j.turn)) ? [{ started: j.started, turn: j.turn }] : []);
-}
-function waitingOf(record, characters, played, inHand) {
-  const { at } = record;
-  const place = (turn) => at.order.get(turn) ?? at.turns.length;
-  return characters.map((character) => {
-    const jobs = inHand(character);
-    const held = (u) => {
-      const when = u.item.rows[0]?.when ?? null;
-      return jobs.some((j) => when !== null ? when <= j.started : j.turn !== null && u.index <= place(j.turn));
-    };
-    const untaken = untakenPerceptions(record, character.id).map((item) => {
-      const of = perceivedTurn(item);
-      const turn = at.order.has(item.opened) ? item.opened : of;
-      return { item, of, turn, index: Math.max(place(of), place(turn)) };
-    }).filter((u) => (!at.order.has(u.of) || played.has(u.of)) && !held(u)).sort((a, b) => a.index - b.index);
-    const dream = record.items.get(dreamItemId(character.id));
-    const last = dream === undefined || dream.dropped ? undefined : dream.rows.at(-1);
-    return { character, untaken, dreamt: last === undefined ? null : { turn: last.turn, at: last.at } };
-  });
-}
-function turnsSince(at, played, index) {
-  return at.turns.filter((t, i) => i > index && played.has(t)).length;
-}
-var GOING;
-var init_waiting = __esm(() => {
-  init_memory();
-  init_perceive();
-  init_record2();
-  GOING = { queued: true, held: true, running: true, asking: true };
-});
-
 // src/cast/facts.ts
 async function baseOlder(deps, scope, chats) {
   const { db } = deps.store;
@@ -118304,6 +119400,42 @@ async function baseOlder(deps, scope, chats) {
       sources.push({ who: character.name, kind: s.kind, id: s.ref, ...s.defines !== null ? { defines: s.defines } : {}, ...s.title !== null ? { title: s.title } : { gone: true } });
   }
   return { count: who.length, names: who, fields: { sources } };
+}
+function baseLacking(store, scope, turn, onStage, groupOf, playerMind) {
+  const ctx = playerMind ? null : worldAt(store, scope.user, turn, null, scope.chat);
+  const persona = (character) => {
+    const found = ctx === null ? null : personOfCharacter(ctx, character);
+    return ctx !== null && found !== null && "id" in found && found.id === ctx.world.pov;
+  };
+  const rows = onStage.flatMap((character) => {
+    const group = groupOf(character);
+    if (group !== "principal" && group !== "supporting" || persona(character))
+      return [];
+    const base = baseOf2(store.db, scope.user, character.id, scope.chat);
+    const parts = BASE_PARTS.filter((part) => (base.get(part)?.text ?? "").trim() === "");
+    return parts.length === 0 ? [] : [{ name: character.name, group, parts: parts.join(", ") }];
+  });
+  return valueOf(rows, { lacking: rows.map((r) => ({ who: r.name, casting: r.group, parts: r.parts })) });
+}
+function historyOwed(record, closed, named, groupOf) {
+  const owed = new Map;
+  for (const scene of closed) {
+    for (const said of scene.who) {
+      const character = named(said);
+      if (character === null)
+        continue;
+      const written = record.of(character.id, "history").some((h) => Array.isArray(h.fields.beats) && h.fields.beats.some((beat) => scene.beats.includes(String(beat))));
+      if (written)
+        continue;
+      const row = owed.get(character.id) ?? { name: character.name, group: groupOf(character), scenes: [] };
+      const title = scene.title ?? scene.id;
+      if (!row.scenes.includes(title))
+        row.scenes.push(title);
+      owed.set(character.id, row);
+    }
+  }
+  const rows = [...owed.values()];
+  return valueOf(rows, { held: rows.filter((r) => r.group === "principal" || r.group === "supporting").map((r) => ({ name: r.name, casting: r.group, scenes: r.scenes })) });
 }
 function growthProposed(record, characters) {
   const names = characters.filter((c) => record.of(c.id, "growth").some((g) => g.fields.proposed === true)).map((c) => c.name);
@@ -118346,7 +119478,7 @@ function castFacts(deps) {
     defs: CAST_FACT_DEFS,
     async read(scope, names) {
       const user = deps.store.user(scope.user);
-      const wanted = { stage: names.includes("stage.unperceived"), path: names.includes("path.unperceived"), older: names.includes("cast.base.older"), proposed: names.includes("cast.growth.proposed"), growthWaits: names.includes("cast.growth.waiting"), mind: names.includes("cast.playerMind") };
+      const wanted = { stage: names.includes("stage.unperceived"), path: names.includes("path.unperceived"), older: names.includes("cast.base.older"), lacking: names.includes("cast.base.lacking"), history: names.includes("scene.history.owed"), proposed: names.includes("cast.growth.proposed"), growthWaits: names.includes("cast.growth.waiting"), mind: names.includes("cast.playerMind") };
       const waits = new Set(WAITING_FACTS.filter((n) => names.includes(n)));
       const mind = wanted.mind ? { "cast.playerMind": await deps.playerMind(scope).then((on) => ({ count: on ? 1 : 0, names: [on ? "on" : "off"] })) } : {};
       if (user.chat(scope.chat) === null) {
@@ -118356,6 +119488,8 @@ function castFacts(deps) {
           ...Object.fromEntries([...waits].map((n) => [n, n === "path.untaken.turns" ? valueOf([]) : valueOf([], { [n === "dream.due" ? "due" : "held"]: [] })])),
           ...wanted.older ? { "cast.base.older": { count: 0, names: [], fields: { sources: [] } } } : {},
           ...wanted.proposed ? { "cast.growth.proposed": { count: 0, names: [] } } : {},
+          ...wanted.lacking ? { "cast.base.lacking": valueOf([], { lacking: [] }) } : {},
+          ...wanted.history ? { "scene.history.owed": valueOf([], { held: [] }) } : {},
           ...wanted.growthWaits ? { "cast.growth.waiting": valueOf([], { proposed: [] }) } : {},
           ...mind
         };
@@ -118372,7 +119506,7 @@ function castFacts(deps) {
       const inHand = inHandOf(jobs, at, began, playedByIn(deps.store.db, scope.user, chats));
       const waiting = waits.size === 0 ? [] : waitingOf(record, characters, played, inHand).filter((w) => w.untaken.length > 0 || waits.has("dream.due"));
       const groupOf = (character) => castingInForce(record, character)?.as ?? "uncast";
-      const asked = [...turn !== null && (wanted.stage || waits.has("stage.untaken")) ? [turn] : [], ...wanted.path ? earlier : []];
+      const asked = [...turn !== null && (wanted.stage || wanted.lacking || waits.has("stage.untaken")) ? [turn] : [], ...wanted.path ? earlier : []];
       const stage = asked.length === 0 ? new Map : await deps.onStage({ user: scope.user, chat: scope.chat }, asked);
       const perceivedIn = new Map;
       for (const item of record.items.values()) {
@@ -118388,6 +119522,7 @@ function castFacts(deps) {
           known.set(said, findCharacter(deps.store.db, scope.user, chats, said));
         return known.get(said) ?? null;
       };
+      const onStageNow = turn === null ? [] : [...new Map((stage.get(turn)?.who ?? []).flatMap((said) => characterNamed(said) ?? []).map((c) => [c.id, c])).values()];
       const gapsIn = async (turns) => {
         const out = new Map;
         for (const t of turns) {
@@ -118425,8 +119560,12 @@ function castFacts(deps) {
         const messages = [...new Set(gaps.flatMap((g) => g.turns.map((t) => at.replyOf(t)).filter((m) => m !== null)))].sort((a, b) => a - b);
         values["path.unperceived"] = valueOf(gaps, { messages, read: readsOf3(earlier.map((t) => stage.get(t)?.how ?? "none")), missing: missingOf(gaps) });
       }
+      const addressOf = (character) => {
+        const session = sessionOf(character, castingInForce(record, character));
+        return session === null ? null : `@${session.key}`;
+      };
       if (waits.size > 0)
-        Object.assign(values, await waitingValues({ deps, scope, at, played, record, waiting, groupOf, waits, busy: (character) => inHand(character).length > 0, onStage: turn === null ? [] : (stage.get(turn)?.who ?? []).flatMap((said) => characterNamed(said) ?? []) }));
+        Object.assign(values, await waitingValues({ deps, scope, at, played, record, waiting, groupOf, waits, busy: (character) => inHand(character).length > 0, onStage: onStageNow, addressOf, parked: (character) => castingInForce(record, character)?.parked === true }));
       if (wanted.older) {
         try {
           values["cast.base.older"] = await baseOlder(deps, scope, chats);
@@ -118436,6 +119575,10 @@ function castFacts(deps) {
         values["cast.growth.proposed"] = growthProposed(record, characters);
       if (wanted.growthWaits)
         values["cast.growth.waiting"] = growthWaiting(record, characters, at, played, scope.turn ?? null, groupOf);
+      if (wanted.lacking)
+        values["cast.base.lacking"] = baseLacking(deps.store, scope, turn, onStageNow, groupOf, await deps.playerMind(scope));
+      if (wanted.history)
+        values["scene.history.owed"] = historyOwed(record, turn === null || deps.closedIn === undefined ? [] : await deps.closedIn({ user: scope.user, chat: scope.chat }, turn), characterNamed, groupOf);
       Object.assign(values, mind);
       return values;
     }
@@ -118447,14 +119590,15 @@ async function waitingValues(input) {
   const count = await input.deps.tokens?.(scope) ?? null;
   const reading = { record: input.record, clock: castClock(input.deps.store, scope.user, scope.chat, scope.turn ?? null) };
   const size = count === null ? null : (item) => perceptionTokens(reading, item, count);
-  const rowOf = (w, untaken, more = {}) => ({ name: w.character.name, group: groupOf(w.character), held: { ...heldOf(at, played, w.character.name, groupOf(w.character), untaken, size), ...more } });
+  const rowOf = (w, untaken, more = {}) => ({ name: w.character.name, group: groupOf(w.character), held: { ...heldOf(at, played, w.character.name, groupOf(w.character), untaken, size), session: input.addressOf(w.character), ...more } });
+  const playedBy = waiting.filter((w) => input.addressOf(w.character) !== null && !input.parked(w.character));
   if (waits.has("stage.untaken")) {
     const here = new Set(input.onStage.map((c) => c.id));
-    out["stage.untaken"] = heldValue(waiting.filter((w) => here.has(w.character.id) && w.untaken.length > 0).map((w) => rowOf(w, w.untaken)), "held");
+    out["stage.untaken"] = heldValue(playedBy.filter((w) => here.has(w.character.id) && w.untaken.length > 0).map((w) => rowOf(w, w.untaken)), "held");
   }
   const earlierOf = (w) => w.untaken.filter((u) => u.turn !== scope.turn);
   if (waits.has("path.untaken"))
-    out["path.untaken"] = heldValue(waiting.flatMap((w) => earlierOf(w).length > 0 ? [rowOf(w, earlierOf(w))] : []), "held");
+    out["path.untaken"] = heldValue(playedBy.flatMap((w) => earlierOf(w).length > 0 ? [rowOf(w, earlierOf(w))] : []), "held");
   if (waits.has("path.untaken.turns") || waits.has("scene.untaken")) {
     const turns = [...new Set(waiting.flatMap((w) => w.untaken.map((u) => u.of)))].filter((t) => at.order.has(t)).sort((a, b) => (at.order.get(a) ?? 0) - (at.order.get(b) ?? 0));
     const scenes = await input.deps.scenes({ user: scope.user, chat: scope.chat }, turns, scope.turn ?? null);
@@ -118463,7 +119607,7 @@ async function waitingValues(input) {
       return scene !== null && scenes.closed.has(scene.id) ? scene.id : null;
     };
     if (waits.has("path.untaken.turns")) {
-      const measured = waiting.flatMap((w) => {
+      const measured = playedBy.flatMap((w) => {
         const open = earlierOf(w).filter((u) => closedOf(u) === null);
         return open.length === 0 ? [] : [{ name: w.character.name, group: groupOf(w.character), turns: turnsSince(at, played, open[0].index) }];
       });
@@ -118473,7 +119617,7 @@ async function waitingValues(input) {
       out["path.untaken.turns"] = { ...counted, count: Math.max(0, ...measured.map((m) => m.turns)) };
     }
     if (waits.has("scene.untaken")) {
-      const rows = waiting.flatMap((w) => {
+      const rows = playedBy.flatMap((w) => {
         const of = w.untaken.filter((u) => closedOf(u) !== null);
         if (of.length === 0)
           return [];
@@ -118555,6 +119699,7 @@ var UNPERCEIVED_GROUPS, MISSING_FIELDS, HELD_FIELDS, ASLEEP = "sleep", CAST_FACT
 var init_facts2 = __esm(() => {
   init_kit2();
   init_perceive();
+  init_ensemble();
   init_record2();
   init_secrets();
   init_sources();
@@ -118562,7 +119707,7 @@ var init_facts2 = __esm(() => {
   init_waiting();
   UNPERCEIVED_GROUPS = [...CASTINGS, "uncast"];
   MISSING_FIELDS = ["missing", "missing.name", "missing.casting", "missing.turns", "missing.turns.message", "missing.turns.time", "missing.turns.place"];
-  HELD_FIELDS = ["held", "held.name", "held.casting", "held.perceptions", "held.tokens", "held.since", "held.turns"];
+  HELD_FIELDS = ["held", "held.name", "held.casting", "held.session", "held.perceptions", "held.tokens", "held.since", "held.turns"];
   CAST_FACT_DEFS = [
     {
       name: "stage.unperceived",
@@ -118578,24 +119723,24 @@ var init_facts2 = __esm(() => {
     },
     {
       name: "stage.untaken",
-      counts: "Characters on stage this turn (read as stage.unperceived reads it) who hold perceptions their own agent has not taken in, of this turn or any earlier one RPE played, each counted once, by casting. A perception is taken in once a memory, a mind entry or a relationship of the character's own names it as where it came from, or the character says it was taken in with nothing to remember. A perception waits from the turn it was written in, whatever turn it is of, and none waits that a job of the character's own agent has in hand: one going on or waiting to, or ended after this turn began, started after the perception was written. held: each with its casting, how many it holds (perceptions), how large they are as the chat counts tokens (tokens: what its own agent would be handed of them), the reply of the turn the oldest was written in (since; null while that turn's reply is not on the path) and how many turns RPE played since that turn, this one included (turns).",
+      counts: "Characters a session plays (a principal or a supporting character, none who is parked) on stage this turn (read as stage.unperceived reads it) who hold perceptions that session has not taken in, of this turn or any earlier one RPE played, each counted once, by casting. A perception is taken in once a memory of the character's own names it as where it came from, or the character says it was taken in with nothing to remember. A perception waits from the turn it was written in, whatever turn it is of, and none waits that a job of the character's own agent has in hand: one going on or waiting to, or ended after this turn began, started after the perception was written. held: each with its casting, the address of the session that plays it (session: @character:<id>, or @ensemble:<group key> for a member of a group), how many it holds (perceptions), how large they are as the chat counts tokens (tokens: what its own agent would be handed of them), the reply of the turn the oldest was written in (since; null while that turn's reply is not on the path) and how many turns RPE played since that turn, this one included (turns).",
       by: [...UNPERCEIVED_GROUPS],
       fields: HELD_FIELDS
     },
     {
       name: "path.untaken",
-      counts: "Characters who hold perceptions written in earlier turns RPE played on the chat's path that their own agent has not taken in (as stage.untaken says it, a job's in hand left out), each counted once, by casting, whether or not they are on stage now. held: each with its casting, how many of those it holds (perceptions), how large they are (tokens), the reply of the turn the oldest was written in (since) and how many turns RPE played since that turn, the one read included (turns).",
+      counts: "Characters a session plays (a principal or a supporting character, none who is parked) who hold perceptions written in earlier turns RPE played on the chat's path that it has not taken in (as stage.untaken says it, a job's in hand left out), each counted once, by casting, whether or not they are on stage now. held: each with its casting, the address of the session that plays it (session: @character:<id>, or @ensemble:<group key> for a member of a group), how many of those it holds (perceptions), how large they are (tokens), the reply of the turn the oldest was written in (since) and how many turns RPE played since that turn, the one read included (turns).",
       by: [...UNPERCEIVED_GROUPS],
       fields: HELD_FIELDS
     },
     {
       name: "path.untaken.turns",
-      counts: "In turns, not characters: the most turns RPE has played since the turn a perception was written in, of those written in earlier turns that a character still holds without its own agent having taken it in and no job of its agent has in hand, the turn read included (one written in the turn just before reads 1). Each group is the most of the characters of that casting; picking several adds them, so pick one. Perceptions of a scene that has closed are left out: scene.untaken counts those. names: the characters it measures, those of each casting under namesBy.",
+      counts: "In turns, not characters: the most turns RPE has played since the turn a perception was written in, of those written in earlier turns that a character a session plays and who is not parked still holds without that session having taken it in and no job of its agent has in hand, the turn read included (one written in the turn just before reads 1). Each group is the most of the characters of that casting; picking several adds them, so pick one. Perceptions of a scene that has closed are left out: scene.untaken counts those. names: the characters it measures, those of each casting under namesBy.",
       by: [...UNPERCEIVED_GROUPS]
     },
     {
       name: "scene.untaken",
-      counts: "Characters who hold perceptions their own agent has not taken in from turns RPE played in a scene the story record now holds closed, each counted once, by casting. held: each with its casting, how many of those it holds (perceptions), how large they are (tokens), the reply of the turn of the oldest (since) and the scenes they are of (scenes, by title or id).",
+      counts: "Characters a session plays (a principal or a supporting character, none who is parked) who hold perceptions it has not taken in from turns RPE played in a scene the story record now holds closed, each counted once, by casting. held: each with its casting, the address of the session that plays it (session: @character:<id>, or @ensemble:<group key> for a member of a group), how many of those it holds (perceptions), how large they are (tokens), the reply of the turn of the oldest (since) and the scenes they are of (scenes, by title or id).",
       by: [...UNPERCEIVED_GROUPS],
       fields: [...HELD_FIELDS, "held.scenes"]
     },
@@ -118610,6 +119755,18 @@ var init_facts2 = __esm(() => {
       counts: "Characters whose base is older than a source bound to them (a card, a persona, a lore entry or a memory entity that changed or went since the base was drawn); sources: each with the character, the source and the aspect of the character it defines.",
       fields: ["sources", "sources.who", "sources.kind", "sources.id", "sources.defines", "sources.title", "sources.gone"]
     },
+    {
+      name: "cast.base.lacking",
+      counts: "Characters on stage at the turn, cast as principal or supporting, whose base lacks one or more of its six parts (seed, soul, inner_voice, background, appearance, lines): no version of the part, or a latest version with no words; by casting. An extra and one not yet cast have no base and are not counted. lacking: each with the character, its casting and the parts it lacks.",
+      by: [...UNPERCEIVED_GROUPS],
+      fields: ["lacking", "lacking.who", "lacking.casting", "lacking.parts"]
+    },
+    {
+      name: "scene.history.owed",
+      counts: "Characters named in who of a scene the turn's own writes closed who hold no history entry whose beats name a beat lying in that scene, each counted once, by casting. A scene closed in an earlier turn owes nothing. held: the principals and supporting characters among them, each with its name, its casting and the scenes it is owed for (scenes, by title or id); an extra and one not cast keep no history.",
+      by: [...UNPERCEIVED_GROUPS],
+      fields: ["held", "held.name", "held.casting", "held.scenes"]
+    },
     { name: "cast.growth.proposed", counts: "Characters with growth a reflection proposed that the Author has not accepted." },
     {
       name: "cast.growth.waiting",
@@ -118620,6 +119777,20 @@ var init_facts2 = __esm(() => {
     { name: "cast.playerMind", counts: "1 when the owner has switched on a mind of his own for his character (the setting cast.playerMind), so his persona is cast with an agent and memory work as any principal is; 0 when it has none." }
   ];
   WAITING_FACTS = ["stage.untaken", "path.untaken", "path.untaken.turns", "scene.untaken", "dream.due"];
+});
+
+// src/cast/since.ts
+function isSinceView(ref) {
+  return Object.hasOwn(SINCE_VIEWS, ref);
+}
+var SINCE_VIEWS;
+var init_since = __esm(() => {
+  SINCE_VIEWS = {
+    "world:since": "world-since",
+    "story:since": "story-since",
+    "turn:since": "turn-since",
+    "chat:since": "chat-since"
+  };
 });
 
 // src/cast/search.ts
@@ -119311,7 +120482,7 @@ var init_auth = __esm(() => {
 
 // src/app/setting-list.ts
 function isNamedPart(part) {
-  return part === CONNECTION_PART || part === DEFINITION_PART || part === PROFILE_PART || part === SELECTOR_PART;
+  return part === CONNECTION_PART || part === DEFINITION_PART || part === PROFILE_PART || part === SELECTOR_PART || part === KEY_PART;
 }
 function setFor(def) {
   if (def.perConnection)
@@ -119319,9 +120490,11 @@ function setFor(def) {
   const parts = def.key.split(".");
   if (parts.includes(PROFILE_PART))
     return "profile";
+  if (parts.includes(KEY_PART))
+    return "standing";
   return parts.includes(DEFINITION_PART) ? "definition" : null;
 }
-function namesOf6(names) {
+function namesOf7(names) {
   return typeof names === "string" ? [names] : names;
 }
 function isMapping3(value) {
@@ -119337,8 +120510,9 @@ function harnessSettings(list = SETTINGS) {
 }
 function groupOf(def) {
   const parts = def.key.split(".");
-  const first = parts[1] === DEFINITION_PART ? `${parts[0]}.${parts[2]}` : parts[0] ?? def.key;
-  const starts = parts[1] === DEFINITION_PART ? [first] : parts.map((_, n) => parts.slice(0, parts.length - n).join("."));
+  const byName = parts[1] === DEFINITION_PART || parts[1] === KEY_PART;
+  const first = byName ? `${parts[0]}.${parts[2]}` : parts[0] ?? def.key;
+  const starts = byName ? [first, parts[0] ?? first] : parts.map((_, n) => parts.slice(0, parts.length - n).join("."));
   const found = starts.map((start) => GROUPS3[start]).find((named) => named !== undefined);
   const [group, section] = def.perConnection ? [EACH_CONNECTION, "Connections and model calls"] : found === undefined ? [first, "Other"] : found;
   const groupAt = GROUP_ORDER.indexOf(group);
@@ -119355,7 +120529,7 @@ function keyFor(def, names) {
   return pathOf2(def, names).join(".");
 }
 function pathOf2(def, names) {
-  const list = setFor(def) !== null && names !== undefined ? namesOf6(names) : [];
+  const list = setFor(def) !== null && names !== undefined ? namesOf7(names) : [];
   let at = 0;
   return def.key.split(".").map((part) => isNamedPart(part) && at < list.length ? list[at++] : part);
 }
@@ -119505,7 +120679,7 @@ function takenValue(def, value, key = def.key, writing = false) {
   }
   return takenShape({ ...def, takes: t }, key, value, writing);
 }
-var CONNECTION_PART = "<connection>", DEFINITION_PART = "<definition>", PROFILE_PART = "<profile>", SELECTOR_PART = "<selector>", EFFECT_WORDS, HARNESS_ROWS, HARNESS_ROW_KEYS, HARNESS_WORDS, HARNESS_DEFAULTS, SECTIONS, RETRY_GROUP = "When a call to the model fails", CACHE_GROUP = "The provider's prompt cache", GROUPS3, EACH_CONNECTION = "For each connection", GROUP_ORDER, UNITS2;
+var CONNECTION_PART = "<connection>", DEFINITION_PART = "<definition>", PROFILE_PART = "<profile>", SELECTOR_PART = "<selector>", KEY_PART = "<key>", EFFECT_WORDS, HARNESS_ROWS, HARNESS_ROW_KEYS, HARNESS_WORDS, HARNESS_DEFAULTS, SECTIONS, RETRY_GROUP = "When a call to the model fails", CACHE_GROUP = "The provider's prompt cache", GROUPS3, EACH_CONNECTION = "For each connection", GROUP_ORDER, UNITS2;
 var init_setting_list = __esm(() => {
   init_helpers();
   init_helpers();
@@ -119536,7 +120710,7 @@ var init_setting_list = __esm(() => {
     }
   };
   HARNESS_DEFAULTS = {
-    "tools.fixedTokens": 9500
+    "tools.fixedTokens": 1e4
   };
   SECTIONS = [
     { title: "Agents", about: "What each agent thinks at and may spend, its tools, and how its sessions are kept and compacted." },
@@ -119559,7 +120733,9 @@ var init_setting_list = __esm(() => {
     "agents.model": ["What each agent runs on", "Agents"],
     profile: ["The profile in force", "Agents"],
     profiles: ["Profiles: what many agents run on", "Agents"],
+    standing: ["A session's own profile", "Agents"],
     "agents.effort": ["Effort and limits, for each agent", "Agents"],
+    "agents.jobs": ["Jobs, for each agent", "Agents"],
     "agents.limits": ["Effort and limits, for each agent", "Agents"],
     "agents.sampling": ["Sampling, for each agent", "Agents"],
     "agents.cacheRetention": ["The prompt cache, for each agent", "Agents"],
@@ -119579,6 +120755,7 @@ var init_setting_list = __esm(() => {
     talk: ["The Assistant", "Agents"],
     docs: ["The docs the Assistant reads", "Agents"],
     turn: ["The turn", "Turns and replies"],
+    "turn.revise": ["Revising a past turn", "Turns and replies"],
     history: ["The chat's history", "Turns and replies"],
     "history.hide": ["Old messages hidden in Lumiverse", "Turns and replies"],
     briefing: ["What the briefing tells of changes", "Turns and replies"],
@@ -119613,6 +120790,10 @@ var init_setting_list = __esm(() => {
     bootstrap: ["Bootstrap", "Jobs"],
     story: ["The story record", "Story and characters"],
     cast: ["Characters and their memories", "Story and characters"],
+    "briefing.sessionSinceTokens": ["What a session is given of what is new", "Story and characters"],
+    "cast.newlyPerceivedTokens": ["What a session is given of what is new", "Story and characters"],
+    "cast.mindTokens": ["What a session is given of what is new", "Story and characters"],
+    offscreen: ["Off-screen life", "Story and characters"],
     places: ["Places", "Story and characters"],
     quests: ["Quests", "Story and characters"],
     worldState: ["The world state in the briefing", "Story and characters"],
@@ -121089,6 +122270,8 @@ class LiveHub {
   seqs = new Map;
   followers = new Map;
   holders = [];
+  pages = new Map;
+  watchers = [];
   kinds;
   socket;
   constructor(options) {
@@ -121127,14 +122310,35 @@ class LiveHub {
     let followers = this.followers.get(chat);
     if (followers === undefined)
       this.followers.set(chat, followers = new Set);
+    const page = reader.own !== true;
     const following = new Following(chat, reader, this.options.queueEvents, (done) => {
       const set = this.followers.get(chat);
       set?.delete(done);
       if (set?.size === 0)
         this.followers.delete(chat);
+      if (page)
+        this.paged(chat, -1);
     });
     followers.add(following);
+    if (page)
+      this.paged(chat, 1);
     return following;
+  }
+  presence(watcher) {
+    this.watchers.push(watcher);
+  }
+  paged(chat, by) {
+    const now = (this.pages.get(chat) ?? 0) + by;
+    if (now > 0)
+      this.pages.set(chat, now);
+    else
+      this.pages.delete(chat);
+    if (now === 1 && by === 1)
+      for (const watcher of this.watchers)
+        watcher(chat, true);
+    else if (now === 0)
+      for (const watcher of this.watchers)
+        watcher(chat, false);
   }
   heldNow() {
     let follows = 0;
@@ -121489,7 +122693,7 @@ var init_live = __esm(() => {
     keptTurns: opt2(N)
   }), shape.object({
     kind: shape.literal("window"),
-    action: shape.oneOf("let_go", "note", "restore", "handoff"),
+    action: shape.oneOf("let_go", "note", "restore", "handoff", "replaced"),
     items: shape.list(shape.object({ id: T5, tokens: N })),
     sparedTokens: N,
     costTokens: N
@@ -122661,7 +123865,7 @@ function refusal4(error) {
       return new RouteError(502, error.message);
   }
 }
-function sessionOf(madeBy) {
+function sessionOf2(madeBy) {
   return CLIENTS.find((client) => client === madeBy) ?? null;
 }
 function signinRoutes(deps) {
@@ -122736,7 +123940,7 @@ function signinRoutes(deps) {
       reply: sessionReply,
       handle: async ({ body, auth }) => {
         const credential = auth.credential;
-        const renewing = credential?.kind === "page" ? sessionOf(credential.madeBy) : null;
+        const renewing = credential?.kind === "page" ? sessionOf2(credential.madeBy) : null;
         if (credential?.kind !== "web" && renewing === null)
           throw new RouteError(403, "Only the web app's printed token, or a session, is traded for a session.");
         const made = await deps.auth.mintSession(body.client ?? renewing ?? "web shell");
@@ -122819,7 +124023,7 @@ function signinRoutes(deps) {
           h.delete(credential.hash);
           return token;
         }) : undefined;
-        if (credential?.kind === "page" && sessionOf(credential.madeBy) !== null)
+        if (credential?.kind === "page" && sessionOf2(credential.madeBy) !== null)
           await deps.auth.endSession(credential.hash);
         if (deps.accounts !== null) {
           for (const token of new Set([kept, body.lumiverse]))
@@ -123395,11 +124599,11 @@ class ServiceLog {
     return this.#lines.length;
   }
   lines(filter) {
-    const worst = filter.level === undefined ? 0 : LEVELS2.indexOf(filter.level);
+    const worst = filter.level === undefined ? 0 : LEVELS3.indexOf(filter.level);
     const out = [];
     for (let i = this.#lines.length - 1;i >= 0 && out.length < filter.limit; i--) {
       const line = this.#lines[i];
-      if (line === undefined || LEVELS2.indexOf(line.level) < worst)
+      if (line === undefined || LEVELS3.indexOf(line.level) < worst)
         continue;
       if (filter.area !== undefined && line.area !== filter.area)
         continue;
@@ -123414,12 +124618,12 @@ class ServiceLog {
     return out;
   }
 }
-var LEVELS2, SECRET_NAME, SECRET_TEXT, HIDDEN = "[hidden]", idOf = (fields, name) => {
+var LEVELS3, SECRET_NAME, SECRET_TEXT, HIDDEN = "[hidden]", idOf = (fields, name) => {
   const value = fields[name];
   return typeof value === "string" ? value : null;
 };
 var init_service_log = __esm(() => {
-  LEVELS2 = ["debug", "info", "warn", "error"];
+  LEVELS3 = ["debug", "info", "warn", "error"];
   SECRET_NAME = /key|token|secret|password|passphrase|authorization|credential|cookie|signature/i;
   SECRET_TEXT = /\b(?:rpe_[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._~+/=-]{8,})/g;
 });
@@ -123721,7 +124925,7 @@ class Builds {
     const agree = broken === null && (disk === null || disk === version) && (extension === null || extension === version);
     const parts = { running: version, disk, broken, extension, agree, restart: this.#restart };
     const update = this.#update === null ? null : { build: this.#update.build, stages: this.#update.stages.map((s) => ({ ...s })) };
-    return { ...parts, update, words: wordsOf10({ ...parts, restart: this.#pressed ? "none" : parts.restart }, copy, this.#extras(copy, disk)) };
+    return { ...parts, update, words: wordsOf11({ ...parts, restart: this.#pressed ? "none" : parts.restart }, copy, this.#extras(copy, disk)) };
   }
   #extras(copy, disk) {
     if (!copy)
@@ -123893,7 +125097,7 @@ function restarting(state) {
       return "";
   }
 }
-function wordsOf10(s, copy, extras = []) {
+function wordsOf11(s, copy, extras = []) {
   const more = extras.length === 0 ? "" : ` ${extras.join(" ")}`;
   const extension = s.extension === null ? "the extension has not said its build yet" : `the extension is build ${s.extension}`;
   if (s.broken !== null)
@@ -124697,7 +125901,8 @@ function serviceOps(at, turns) {
         },
         lumiverse: { url: at.config.lumiverse.url, user: at.config.lumiverse.user }
       };
-    }
+    },
+    free: freeNow
   };
 }
 function serviceRoutes(at, turns, ops = serviceOps(at, turns)) {
@@ -124738,7 +125943,7 @@ function serviceRoutes(at, turns, ops = serviceOps(at, turns)) {
       group: "service",
       does: `"Free what can be freed now": a full collection of the engine's heap, with the memory outside it freed too, and the process's figures before and after. Where they fall far, the engine was slow to collect; where they do not, something holds the memory.`,
       reply: shape.named("MemoryFreed", "The process's figures before and after a full collection, and how long it took in milliseconds.", shape.object({ before: memoryFiguresShape, after: memoryFiguresShape, ms: N3 })),
-      handle: () => freeNow()
+      handle: () => ops.free()
     }),
     route({
       method: "POST",
@@ -124899,6 +126104,9 @@ async function settingsNow(deps, user, chat) {
       const known = new Set(connections.flatMap((c) => [c.id, c.name]));
       for (const key of [...named].filter((key) => !known.has(key)).sort())
         settings.push(view({ kind, key, name: key, known: false }));
+    } else if (kind === "standing") {
+      for (const key of [...named].sort())
+        settings.push(view({ kind, key, name: key, known: true }));
     } else if (kind === "definition") {
       for (const d of definitions)
         settings.push(view({ kind, key: d, name: d, known: true }));
@@ -125165,10 +126373,10 @@ var init_settings_routes = __esm(() => {
   takes2 = shape.named("Takes", "What a level may set a setting to: one of RPH's shapes; a table of names, each to a value of `of` (with `whole`, such a value alone for every name); or a list of records, each holding every field.", shape.union(rphTakes, shape.object({ type: shape.literal("table"), of: rphTakes, whole: shape.optional(shape.literal(true)) }), shape.object({ type: shape.literal("records"), fields: shape.list(shape.object({ name: T9, takes: rphTakes, about: T9 }), { readonly: true }) })));
   effect2 = shape.named("Effect", "When a change to a setting is in force: at its next use, from the next turn, or from RPE's next start.", shape.oneOf("use", "turn", "start"));
   advice = shape.named("Advice", "A line the Settings page shows beside a setting's control while its value is below `below` or above `above`, saying what such a value does; the value is taken all the same.", shape.object({ below: shape.optional(shape.number()), above: shape.optional(shape.number()), says: T9 }));
-  setForView = shape.named("SetFor", "What a setting set for one connection, one agent or one row of a profile at a time is set for here: a connection, an agent definition or a profile's row; the name or id its key writes (a profile's row: the profile and the selector, joined by a dot); the name the page shows; whether one is in force now by that name (a profile's row: its selector is `*` or a definition in force); and, for a key with more than one name, each name in turn (the profile, then the selector).", shape.object({ kind: shape.oneOf("connection", "definition", "profile"), key: T9, name: T9, known: shape.yesNo(), names: shape.optional(shape.list(T9)) }));
+  setForView = shape.named("SetFor", "What a setting set for one connection, one agent, one row of a profile or one standing session at a time is set for here: a connection, an agent definition, a profile's row or a session; the name, id or key its key writes (a profile's row: the profile and the selector, joined by a dot; a session: its key, `character:<id>` or `ensemble:<key>`); the name the page shows; whether one is in force now by that name (a profile's row: its selector is `*` or a definition in force; a session: always, since one is listed only where a file sets it); and, for a key with more than one name, each name in turn (the profile, then the selector).", shape.object({ kind: shape.oneOf("connection", "definition", "profile", "standing"), key: T9, name: T9, known: shape.yesNo(), names: shape.optional(shape.list(T9)) }));
   settingView = shape.named("SettingView", "A setting as the Settings page shows it.", shape.object({
     key: shape.field(T9, "As a config file writes it; one set for a connection or an agent names it."),
-    pattern: shape.field(T9, "The key as declared, with `<connection>`, `<definition>`, `<profile>` or `<selector>` where it names one: the same for every connection's, agent's or profile's row."),
+    pattern: shape.field(T9, "The key as declared, with `<connection>`, `<definition>`, `<profile>`, `<selector>` or `<key>` where it names one: the same for every connection's, agent's or profile's row."),
     name: shape.field(T9, "What the page calls it."),
     about: shape.field(T9, "One line on what it does."),
     section: shape.field(T9, "The section of the page it is shown in."),
@@ -125189,7 +126397,7 @@ var init_settings_routes = __esm(() => {
     unset: shape.field(shape.nullable(T9), "What holds where no level sets it, where that is not what `~` means: a definition's own value for one set per agent."),
     orNone: shape.field(shape.yesNo(), "`~` may be set (`none: true` in a write)."),
     levels: shape.field(shape.list(layerLevel2), "The levels it may be set at here."),
-    setFor: shape.optional(setForView, "For one set per connection or per agent, the connection or definition this one is for."),
+    setFor: shape.optional(setForView, "For one set per connection, per agent, per profile's row or per standing session, what this one is for."),
     advice: shape.field(shape.list(advice), "The lines the page shows while a value passes what is usual."),
     passed: shape.field(shape.nullable(shape.object({ value: shape.json(), why: T9 })), "A value a file sets that the setting does not take, and why: the default holds in its place.")
   }));
@@ -125321,7 +126529,7 @@ var init_app2 = __esm(() => {
 });
 
 // src/cast/shapes.ts
-var T10, N4, field, nullable2, castRole, memoryBand, baseDocument, sourceBindingKind, entryPart, entryCount, counts3, castingRow, waitsRow, memberRow, castReply, writeRow, entryFields, entryRow, memoryRow, perceptionRow, mindFileRow, baseVersionRow, sourceFreshness, sourceBindingRow, boundedFields, entryItems, memoryItems, perceptionItems, fileItems, growthOver2, baseNow, characterReply, CHARACTER_LISTS, characterListName, castingBody, baseBody, sourceBody, personBody, castEditedReply, castStrikeBody, castStrikeReply, stageReading, stagePerson, stageTurn, perceptionRecordReply, perceptionBody, perceptionWrittenReply;
+var T10, N4, field, nullable2, castRole, memoryBand, baseDocument, sourceBindingKind, entryPart, offscreenMode, entryCount, counts3, castingRow, waitsRow, memberRow, castReply, writeRow, entryFields, entryRow, memoryRow, perceptionRow, mindFileRow, baseVersionRow, sourceFreshness, sourceBindingRow, boundedFields, entryItems, memoryItems, perceptionItems, fileItems, carriedKnowledgeRow, knowledgeItems, growthOver2, baseNow, characterReply, CHARACTER_LISTS, characterListName, castingBody, baseBody, sourceBody, personBody, castEditedReply, castStrikeBody, castStrikeReply, stageReading, stagePerson, stageTurn, perceptionRecordReply, perceptionBody, perceptionWrittenReply, sheetSettingsReply, sheetSettingsBody, sheetSettingsEditedReply, noteBody, noteWrittenReply;
 var init_shapes = __esm(() => {
   init_app2();
   init_perceive();
@@ -125332,9 +126540,10 @@ var init_shapes = __esm(() => {
   nullable2 = shape.nullable;
   castRole = shape.named("CastRole", "How large a part a character plays.", shape.oneOf(...CASTINGS));
   memoryBand = shape.named("MemoryBand", "A memory's tier: top of mind, short term, long term.", shape.oneOf("top", "short", "long"));
-  baseDocument = shape.named("BaseDocument", "The base's four documents.", shape.oneOf(...BASE_PARTS));
+  baseDocument = shape.named("BaseDocument", "The base's documents: seed, soul, inner voice, background, appearance (how they look) and lines (lines of their own, how they speak).", shape.oneOf(...BASE_PARTS));
   sourceBindingKind = shape.named("SourceBindingKind", "What a source bound to a character points at.", shape.oneOf(...SOURCE_KINDS));
   entryPart = shape.named("EntryPart", "The parts of a character's record kept as rows tied to turns, the casting aside.", shape.oneOf(...ROW_PARTS2.filter((p) => p !== "casting")));
+  offscreenMode = shape.named("OffscreenMode", "How a character is played off-screen: its own session plays it (played), the gm lane settles it in a few lines (told), the engine's step alone (engine), or not at all (off).", shape.oneOf(...OFFSCREEN_MODES));
   entryCount = shape.named("EntryCount", "How many entries of a kind a character holds on the path read: standing, and struck.", shape.object({ held: N4, struck: N4 }));
   counts3 = shape.named("EntryCounts", "Each kind's counts; the carried mind files with how many of those standing are marked filed.", shape.object({
     growth: entryCount,
@@ -125346,8 +126555,26 @@ var init_shapes = __esm(() => {
     perceptions: entryCount,
     files: shape.object({ held: N4, struck: N4, filed: field(N4, "How many of those standing are marked filed.") })
   }));
-  castingRow = shape.named("CastingRow", "A casting in force: the player's pin, else the Author's; with the Author's line for the character, where it wrote one.", shape.object({ as: castRole, pinned: field(shape.yesNo(), "The player pinned it; it stands over the Author's."), line: nullable2(T10) }));
-  waitsRow = shape.named("CastWaits", "What waits for a character's own agent at the reading: how many of its perceptions of turns RPE played it has not taken in and no job of its own agent has in hand (as the cast's facts count them), how large they are as the chat counts tokens and how many batches its agent would take them in as by the setting cast.takeInTokens (both absent where no count is at hand), the reply of the oldest one's turn (null: none waits, or that turn's reply is not on the path), the turns RPE played since that turn (the one read included), and its last dream (null: it never dreamt), with that turn's reply and its date in story time where the chat's clock shows one.", shape.object({ perceptions: N4, tokens: shape.optional(N4), batches: shape.optional(N4), since: nullable2(N4), turns: N4, dreamt: nullable2(shape.object({ message: nullable2(N4), date: nullable2(T10) })) }));
+  castingRow = shape.named("CastingRow", "A casting in force: the player's pin, else the Author's; with the Author's line for the character, where it wrote one; the group whose ensemble plays it, where it has one; and `parked` where it is parked.", shape.object({
+    as: castRole,
+    pinned: field(shape.yesNo(), "The player pinned it; it stands over the Author's."),
+    line: nullable2(T10),
+    group: shape.optional(T10, "The group it belongs to, by name, whose ensemble's session plays it (`ensemble:<the name's key>`); left out where it has none."),
+    parked: shape.optional(shape.yesNo(), "True where it is parked: a principal resting, whose session nothing wakes; left out where it is not.")
+  }));
+  waitsRow = shape.named("CastWaits", "What waits for a character's own agent at the reading: how many of its perceptions of turns RPE played it has not taken in and no job of its own agent has in hand (as the cast's facts count them), how large they are as the chat counts tokens and how many batches its agent would take them in as by the setting cast.takeInTokens (both absent where no count is at hand), the reply of the oldest one's turn (null: none waits, or that turn's reply is not on the path), the turns RPE played since that turn (the one read included), and its last dream (null: it never dreamt), with that turn's reply and its date in story time where the chat's clock shows one.", shape.object({
+    perceptions: N4,
+    tokens: shape.optional(N4),
+    batches: shape.optional(N4),
+    since: nullable2(N4),
+    turns: N4,
+    dreamt: nullable2(shape.object({ message: nullable2(N4), date: nullable2(T10) })),
+    files: field(shape.list(T10), "The names of its carried files not yet filed (the minds notes among them while filing them would carry or close anything)."),
+    mind: field(shape.object({ count: N4, tokens: shape.optional(N4), whole: shape.yesNo(), grown: shape.yesNo() }), "What is on its mind: how many things, their size in tokens as the chat counts them (absent where no count is at hand), whether the setting cast.mindTokens hands all of it to its own agent whole, and whether it has grown: past that, and since its record was last put in order."),
+    played: field(shape.yesNo(), "Whether a session plays it, which putting its record in order needs: its own as a principal's or a supporting character's in no group, or its group's as a member's."),
+    own: field(shape.yesNo(), "Whether a session of its own plays it (a principal's, or a supporting character's in no group): what it has perceived is taken in by that session, which its page's take-in press starts. A group's member is taken in with its group."),
+    inOrder: field(shape.yesNo(), "Whether a session plays it and something on its record waits to be put in order (a perception not taken in, a carried file not filed, a mind grown past cast.mindTokens since its record was last put in order): those the press over all starts a job for.")
+  }));
   memberRow = shape.named("CastMemberRow", "A character as the cast lists it: its casting (null: none yet), where its record came from (carried by a migration, played on RPE), its counts, and what waits for its own agent.", shape.object({
     id: T10,
     name: T10,
@@ -125394,6 +126621,12 @@ var init_shapes = __esm(() => {
   memoryItems = shape.named("MemoryItems", "A list of memories, bounded as the entries are.", shape.object({ items: shape.list(memoryRow), ...boundedFields }));
   perceptionItems = shape.named("PerceptionItems", "A list of perceptions, bounded as the entries are.", shape.object({ items: shape.list(perceptionRow), ...boundedFields }));
   fileItems = shape.named("MindFileItems", "A list of carried mind files, bounded as the entries are.", shape.object({ items: shape.list(mindFileRow), ...boundedFields }));
+  carriedKnowledgeRow = shape.named("CarriedKnowledgeRow", "A statement of what the character knows that the older minds pack of an earlier build holds, and that marking its notes (`minds`) filed carries into an entry of its own: no entry yet, so no id, and nothing to change or strike.", shape.object({
+    carried: field(shape.yesNo(), "Always true: recorded by an earlier build, not yet an entry."),
+    fields: field(shape.record(shape.json()), "Its fields as the entry will hold them: its words (`text`), how it was learned, who told it, whether it is believed and how surely, whom it is kept from, what it is about."),
+    date: field(nullable2(T10), "Story time it was learned, as the engine shows a time; null where none is kept or the chat shows none.")
+  }));
+  knowledgeItems = shape.named("KnowledgeItems", "What the character knows: its entries, bounded as the entries are, then the statements an earlier build holds that are not entries yet (`carried`), each listed after them.", shape.object({ items: shape.list(entryRow), ...boundedFields, carried: field(shape.list(carriedKnowledgeRow), "The statements carried from an earlier build that have no entry yet, in the order of their facts.") }));
   growthOver2 = shape.named("GrowthOverBase", "A change a reflection proposed and the Author accepted, laid over the base: its words, what caused it, and its date in story time.", shape.object({ id: T10, text: T10, cause: nullable2(T10), date: nullable2(T10) }));
   baseNow = shape.named("BaseNow", "The base as it stands, each document in its newest version, with the accepted growth laid over it (growth is layered over the base wherever the base is shown).", shape.object({ parts: shape.list(shape.object({ part: baseDocument, version: N4, text: T10 })), growth: shape.list(growthOver2) }));
   characterReply = shape.named("CharacterReply", "Everything on one character's record, by kind; `turn` null: at the chat's newest. Each list is bounded by cast.queryItems and read further back with `part` and `skip`.", shape.object({
@@ -125411,15 +126644,16 @@ var init_shapes = __esm(() => {
     mind: field(entryItems, "What is on its mind; the carried mind files are under `files`."),
     memories: memoryItems,
     relationships: entryItems,
-    knowledge: entryItems,
+    knowledge: knowledgeItems,
     history: entryItems,
     perceptions: perceptionItems,
-    files: fileItems
+    files: fileItems,
+    notes: field(entryItems, "The notes kept on it, by the owner or an agent: each note's `text` and what it is `about`.")
   }));
-  CHARACTER_LISTS = ["growth", "mind", "memories", "relationships", "knowledge", "history", "perceptions", "files"];
+  CHARACTER_LISTS = ["growth", "mind", "memories", "relationships", "knowledge", "history", "perceptions", "files", "notes"];
   characterListName = shape.named("CharacterListName", "The lists of a character's record the answer bounds.", shape.oneOf(...CHARACTER_LISTS));
-  castingBody = shape.named("CastingAsk", "The owner sets how large a part a character plays. `as` names the casting; `pin` true pins it, so it stands over the Author's (a casting of his own from then on, until he takes the pin away); false sets it as his casting alone, which the Author may change next turn, and takes any pin away. `as` null with `pin` false takes the pin away and leaves the casting as it is. `line` is the line of the character's part, where he gives one.", shape.object({ as: nullable2(castRole), pin: shape.yesNo(), line: shape.optional(nullable2(T10)) }));
-  baseBody = shape.named("BaseAsk", "The owner redraws documents of a character's base: each document given is written as the next version of its part, outside any turn; the others stand as they are.", shape.object({ seed: shape.optional(T10), soul: shape.optional(T10), inner_voice: shape.optional(T10), background: shape.optional(T10) }));
+  castingBody = shape.named("CastingAsk", "The owner sets how large a part a character plays. `as` names the casting; `pin` true pins it, so it stands over the Author's (a casting of his own from then on, until he takes the pin away); false sets it as his casting alone, which the Author may change next turn, and takes any pin away. `as` null with `pin` false takes the pin away and leaves the casting as it is. `line` is the line of the character's part, where he gives one. `group` names the group whose ensemble plays it (null takes it out of its group); `parked` true parks it, false lets it play again; left out, each stands as it is.", shape.object({ as: nullable2(castRole), pin: shape.yesNo(), line: shape.optional(nullable2(T10)), group: shape.optional(nullable2(T10)), parked: shape.optional(shape.yesNo()) }));
+  baseBody = shape.named("BaseAsk", "The owner redraws documents of a character's base: each document given is written as the next version of its part, outside any turn; the others stand as they are.", shape.object({ seed: shape.optional(T10), soul: shape.optional(T10), inner_voice: shape.optional(T10), background: shape.optional(T10), appearance: shape.optional(T10), lines: shape.optional(T10) }));
   sourceBody = shape.named("SourceAsk", "The owner binds a source to a character, says again which side of it a bound source defines (`defines`; null: none), or takes the binding away (`drop`). A card, a persona, a memory entity or a lore entry Lumiverse does not hold is refused.", shape.object({ kind: sourceBindingKind, ref: shape.text({ blank: false }), defines: shape.optional(nullable2(T10)), drop: shape.optional(shape.yesNo()) }));
   personBody = shape.named("PersonAsk", "The owner says which of the world's people a character is, by the person's id or name; null takes the reference away.", shape.object({ person: nullable2(shape.text({ blank: false })) }));
   castEditedReply = shape.named("CastEditedReply", "What the owner's edit of a character did: whether anything changed, the character as the cast lists it now, and what it could not do or left as it was, in the cast's words. The edit is his own change, which the Author is told of in the next briefing.", shape.object({ changed: field(shape.yesNo(), "False when the character already stood so."), character: memberRow, notes: shape.list(T10) }));
@@ -125471,6 +126705,11 @@ var init_shapes = __esm(() => {
     letGo: field(shape.list(T10), "The secrets whose holding it let go."),
     notes: field(shape.list(T10), "What it left out or could not do, in the cast's words.")
   }));
+  sheetSettingsReply = shape.named("SheetSettings", "A character's sheet's settings in the chat, kept outside turns (a swipe changes none): `line`, whether its own words may go out as the reply (false where none is set); `offscreen`, how it is played off-screen (null: as its casting's dial says).", shape.object({ line: shape.yesNo(), offscreen: nullable2(offscreenMode) }));
+  sheetSettingsBody = shape.named("SheetSettingsAsk", "The owner sets settings of a character's sheet in this chat: `line` true or false, `offscreen` one of the modes; null takes a setting back (`line` to false, `offscreen` to its casting's dial); left out, a setting stands as it is. A chat branched from this one after keeps them; the chat it was branched from does not see them.", shape.object({ line: shape.optional(nullable2(shape.yesNo())), offscreen: shape.optional(nullable2(offscreenMode)) }));
+  sheetSettingsEditedReply = shape.named("SheetSettingsEdited", "What setting a sheet's settings did: whether anything changed, the settings now, and what it left as it was, in the cast's words. A change is told to the Author in the next briefing.", shape.object({ changed: field(shape.yesNo(), "False when the settings already stood so."), line: shape.yesNo(), offscreen: nullable2(offscreenMode), notes: shape.list(T10) }));
+  noteBody = shape.named("NoteAsk", "A note the owner keeps on a character: without `id` a new one, which needs `text`; with `id` that note changed (`text`, `about`; `about` null empties it), struck with `drop` true (and `why`), or its strike taken back with `drop` false. His own change, placed after the newest reply.", shape.object({ id: shape.optional(shape.text({ blank: false })), text: shape.optional(T10), about: shape.optional(nullable2(T10)), drop: shape.optional(shape.yesNo()), why: shape.optional(T10) }));
+  noteWrittenReply = shape.named("NoteWritten", "What writing a note did: whether anything changed, the note's id and the note as it stands now (null: none was written), the character as the cast lists it, and what it could not do or left as it was, in the cast's words. Told to the Author in the next briefing.", shape.object({ changed: field(shape.yesNo(), "False when the note already stood so."), id: nullable2(T10), entry: nullable2(entryRow), character: memberRow, notes: shape.list(T10) }));
 });
 
 // src/cast/routes.ts
@@ -125528,7 +126767,7 @@ function asked2(store, user, chat, turn) {
 function strikeOf(body) {
   return { id: body.id.trim(), struck: body.struck, why: typeof body.why === "string" && body.why.trim() !== "" ? body.why.trim() : null };
 }
-function struck(deps, user, chat, said, ask, confidence) {
+function struck(deps, user, chat, said, ask, confidence, near) {
   return deps.writes.run((db) => {
     const r = readingAt(deps.store, user, chat, null);
     const character = findCharacter(db, user, r.chats, said);
@@ -125564,7 +126803,7 @@ function struck(deps, user, chat, said, ask, confidence) {
       if (fact === null || asked.has(fact))
         return [];
       asked.add(fact);
-      return secretsHeldAgain(ctx, { n: 1, op: item.part, field: "secret" }, character, k.fields.told_by, r.s.turn(k.opened), [fact], confidence, unread);
+      return secretsHeldAgain(ctx, { n: 1, op: item.part, field: "secret" }, character, k.fields.told_by, r.s.turn(k.opened), [fact], confidence, unread, near);
     });
     record(holds.flatMap((h) => h.events));
     const given = new Set([...r.record.of(character.id, "knowledge"), ...knowledge].flatMap((k) => secretOf(k) ?? []));
@@ -125575,12 +126814,13 @@ function struck(deps, user, chat, said, ask, confidence) {
     return { item: item.id, changed: true, also: also.map((k) => k.id), letGo: [], held: holds.flatMap((h) => h.events.length > 0 ? [h.fact] : []), left, unread };
   }, "striking an entry of the cast from a page");
 }
-function kindOf2(item) {
+function kindOf3(item) {
   switch (item.part) {
     case "casting":
     case "away":
     case "edit":
     case "dream":
+    case "note":
       return null;
     case "mind":
       return item.fields.kind === IMPORTED_KIND ? "files" : "mind";
@@ -125601,15 +126841,15 @@ function emptyCounts() {
 async function sizedBy(deps, user, chat) {
   if (deps.tokens === undefined)
     return null;
-  const [tokens, settings] = await Promise.all([deps.tokens(user, chat), deps.settings(user, chat)]);
-  return { tokens, most: settings.takeInTokens ?? CAST_DEFAULTS.takeInTokens };
+  const [tokens, settings, start] = await Promise.all([deps.tokens(user, chat), deps.settings(user, chat), deps.start?.(user, chat)]);
+  return { tokens, most: settings.takeInTokens ?? CAST_DEFAULTS.takeInTokens, mindTokens: start?.mindTokens === undefined ? CAST_START_DEFAULTS.mindTokens : start.mindTokens };
 }
-async function inHandAt(deps, r) {
+async function jobsAtReading(deps, r) {
   const { turn, chat } = r.record.at;
   const began = turn === null ? Number.POSITIVE_INFINITY : r.s.turn(turn)?.created ?? Number.POSITIVE_INFINITY;
-  return inHandOf(await deps.jobs({ user: r.user, chat }, began), r.record.at, began, playedByIn(r.store.db, r.user, r.chats));
+  return jobsAt2(await deps.jobs({ user: r.user, chat }, 0), r.record.at, began, playedByIn(r.store.db, r.user, r.chats));
 }
-function membersOf3(r, characters, size, inHand) {
+function membersOf3(r, characters, size, jobs) {
   const counts = new Map;
   const from = new Map;
   for (const item of r.record.items.values()) {
@@ -125621,7 +126861,7 @@ function membersOf3(r, characters, size, inHand) {
         seen.played = true;
     }
     from.set(item.character, seen);
-    const kind = kindOf2(item);
+    const kind = kindOf3(item);
     if (kind === null)
       continue;
     const mine = counts.get(item.character) ?? emptyCounts();
@@ -125635,19 +126875,22 @@ function membersOf3(r, characters, size, inHand) {
   }
   const { at } = r.record;
   const played = r.s.playedOf(at.turns);
-  const waiting = new Map(waitingOf(r.record, characters, played, inHand).map((w) => [w.character.id, w]));
+  const all = charactersOf(r.store.db, r.user, r.chats);
+  const waiting = new Map(recordWaits(r.record, characters, played, jobs, size === null ? null : { tokens: size.tokens, mindTokens: size.mindTokens, clock: r.clock }).map((w) => [w.character.id, w]));
   return characters.map((c) => {
     const casting = castingInForce(r.record, c);
     const w = waiting.get(c.id);
     const oldest = w?.untaken[0];
     const dreamt = w?.dreamt ?? null;
+    const player = playerOf(r.record, all, c);
+    const session = player !== null;
     const batches = size === null || w === undefined ? null : takeInBatches(w.untaken.map((u) => ({ item: u.item, tokens: perceptionTokens(r, u.item, size.tokens) })), size.most);
     return {
       id: c.id,
       name: c.name,
       chat: c.chat,
       person: c.person,
-      casting: casting === null ? null : { as: casting.as, pinned: casting.pinned, line: casting.line },
+      casting: casting === null ? null : { as: casting.as, pinned: casting.pinned, line: casting.line, ...casting.group !== null ? { group: casting.group } : {}, ...casting.parked ? { parked: true } : {} },
       from: from.get(c.id) ?? { carried: false, played: false },
       counts: counts.get(c.id) ?? emptyCounts(),
       waits: {
@@ -125655,7 +126898,12 @@ function membersOf3(r, characters, size, inHand) {
         ...batches === null ? {} : { tokens: batches.reduce((n, batch) => n + batch.tokens, 0), batches: batches.length },
         since: oldest === undefined || !at.order.has(oldest.turn) ? null : at.replyOf(oldest.turn),
         turns: oldest === undefined ? 0 : turnsSince(at, played, oldest.index),
-        dreamt: dreamt === null ? null : { message: at.order.has(dreamt.turn) ? at.replyOf(dreamt.turn) : null, date: datedAt(r.clock, dreamt.at).date ?? null }
+        dreamt: dreamt === null ? null : { message: at.order.has(dreamt.turn) ? at.replyOf(dreamt.turn) : null, date: datedAt(r.clock, dreamt.at).date ?? null },
+        files: w?.files ?? [],
+        mind: w?.mind ?? { count: 0, whole: true, grown: false },
+        played: session,
+        own: player !== null && "character" in player,
+        inOrder: session && w !== undefined && waitsUnasked(w)
       }
     };
   });
@@ -125708,7 +126956,7 @@ async function characterShown(deps, r, character, settings, ask) {
   const standing = new Map(memoriesNow(r.record, character.id, r.clock?.now ?? null, settings).map((m) => [m.item.id, m]));
   const versions = baseHistory(db, r.user, character.id, chat);
   const newest = new Map(versions.map((v) => [v.part, v.version]));
-  const [member] = membersOf3(r, [character], deps.tokens === undefined ? null : { tokens: await deps.tokens(r.user, chat), most: settings.takeInTokens }, await inHandAt(deps, r));
+  const [member] = membersOf3(r, [character], await sizedBy(deps, r.user, chat), await jobsAtReading(deps, r));
   const base = [...baseOf2(db, r.user, character.id, chat).values()].sort((a, b) => BASE_PARTS.indexOf(a.part) - BASE_PARTS.indexOf(b.part));
   const away = r.record.items.get(awayItemId(character.id));
   const carried = all("mind").filter((i) => i.fields.kind === IMPORTED_KIND);
@@ -125732,14 +126980,27 @@ async function characterShown(deps, r, character, settings, ask) {
       return { ...entryShown(r, i), tier: now?.tier ?? null, strength: now?.strength ?? null, faint: now?.faint ?? false };
     }),
     relationships: list("relationships", all("relationship"), (i) => entryShown(r, i)),
-    knowledge: list("knowledge", all("knowledge"), (i) => entryShown(r, i)),
+    knowledge: knowledgeShown(list("knowledge", all("knowledge"), (i) => entryShown(r, i)), () => carriedShown(r, character)),
     history: list("history", all("history"), (i) => entryShown(r, i)),
     perceptions: list("perceptions", all("perception"), (i) => {
       const of = perceivedTurn(i);
       return { ...entryShown(r, i), of: { turn: of, message: r.record.at.replyOf(of) } };
     }),
+    notes: list("notes", all("note"), (i) => entryShown(r, i)),
     files: list("files", carried, (i) => ({ ...entryShown(r, i), ...isRecord(i.fields.minds) ? { fields: { ...i.fields, minds: mindsShown(i.fields.minds, ctx, r.clock) } } : {}, file: fileName(i), text: importedText(r.store.db, r.user, i), filed: isFiled(i) }))
   };
+}
+function knowledgeShown(page, carried) {
+  return { ...page, carried: page.after === 0 ? carried() : [] };
+}
+function carriedShown(r, character) {
+  const ctx = worldAt(r.store, r.user, r.record.at.turn, null, r.record.at.chat);
+  return knownOf(r, ctx, character, { words: [], fact: null }, { struck: false, secrets: false }).flatMap((known) => {
+    if (known.carried !== true)
+      return [];
+    const { carried: _carried, date, ...fields } = known;
+    return [{ carried: true, fields, date: typeof date === "string" ? date : null }];
+  });
 }
 async function edited2(deps, user, chat, said, tool, make) {
   chatHeld(deps.store, user, chat);
@@ -125757,7 +127018,7 @@ async function edited2(deps, user, chat, said, tool, make) {
   const r = readingAt(deps.store, user, chat, null);
   const character = charactersOf(deps.store.db, user, r.chats).find((c) => c.id === done.id);
   const lines = await castLines(deps.files(user, chat));
-  return { changed: done.changed, character: membersOf3(r, [character], await sizedBy(deps, user, chat), await inHandAt(deps, r))[0], notes: (done.notes ?? []).flatMap((u) => lines.line(u.line, u.fields) ?? []) };
+  return { changed: done.changed, character: membersOf3(r, [character], await sizedBy(deps, user, chat), await jobsAtReading(deps, r))[0], notes: (done.notes ?? []).flatMap((u) => lines.line(u.line, u.fields) ?? []) };
 }
 async function seenNow(deps, user, chat, character) {
   const out = {};
@@ -125775,7 +127036,7 @@ function castOps(deps) {
     list: (user, chat, turn) => inWords(deps, user, chat, async () => {
       const at = asked2(deps.store, user, chat, turn);
       const r = readingAt(deps.store, user, chat, at);
-      return { chat, turn: at, characters: membersOf3(r, charactersOf(deps.store.db, user, r.chats), await sizedBy(deps, user, chat), await inHandAt(deps, r)) };
+      return { chat, turn: at, characters: membersOf3(r, charactersOf(deps.store.db, user, r.chats), await sizedBy(deps, user, chat), await jobsAtReading(deps, r)) };
     }),
     character: (user, chat, who, ask) => inWords(deps, user, chat, async () => {
       const turn = asked2(deps.store, user, chat, ask.turn);
@@ -125790,7 +127051,7 @@ function castOps(deps) {
       chatHeld(deps.store, user, chat);
       const ask = strikeOf(body);
       const { secretConfidence } = { ...CAST_DEFAULTS, ...await deps.settings(user, chat) };
-      const done = await struck(deps, user, chat, who, ask, secretConfidence);
+      const done = await struck(deps, user, chat, who, ask, secretConfidence, await deps.near?.(user, chat) ?? IFACE_DEFAULTS);
       if (done.changed)
         deps.changed(chat);
       const r = readingAt(deps.store, user, chat, null);
@@ -125891,22 +127152,31 @@ ${character.id}`) ?? []).filter((id) => !takenBy(character.id).has(id)),
       const id = e.character.id;
       const was = castingInForce(e.r.record, e.character);
       const pin = (casting) => pinCasting(e.db, user, id, casting, { chat, now: e.now });
+      const group = body.group === undefined ? undefined : body.group === null || body.group.trim() === "" ? null : body.group.trim();
+      const side = {};
+      if (group !== undefined && group !== (was?.group ?? null))
+        side.group = group;
+      if (body.parked !== undefined && body.parked !== (was?.parked ?? false))
+        side.parked = body.parked;
+      const sided = Object.keys(side).length > 0;
       if (body.as === null) {
         if (body.pin)
           throw new Refused(400, "page_pin_needs_casting", { who: e.character.name });
-        if (e.character.pinned === null)
+        const unpin = e.character.pinned !== null;
+        if (!unpin && !sided)
           return { changed: false };
-        pin(null);
-        writeCast(deps.store, e.writer, [{ character: id, part: "casting", item: castingItemId(id), value: { pinned: false } }]);
+        if (unpin)
+          pin(null);
+        writeCast(deps.store, e.writer, [{ character: id, part: "casting", item: castingItemId(id), value: { ...unpin ? { pinned: false } : {}, ...side } }]);
         return { changed: true };
       }
-      if (was !== null && was.as === body.as && was.pinned === body.pin && (body.line === undefined || was.line === body.line))
+      if (was !== null && was.as === body.as && was.pinned === body.pin && (body.line === undefined || was.line === body.line) && !sided)
         return { changed: false };
       if (body.pin)
         pin(body.as);
       else if (e.character.pinned !== null)
         pin(null);
-      writeCast(deps.store, e.writer, [{ character: id, part: "casting", item: castingItemId(id), value: { as: body.as, pinned: body.pin, ...body.line !== undefined ? { line: body.line } : {} } }]);
+      writeCast(deps.store, e.writer, [{ character: id, part: "casting", item: castingItemId(id), value: { as: body.as, pinned: body.pin, ...body.line !== undefined ? { line: body.line } : {}, ...side } }]);
       return { changed: true };
     })),
     base: (user, chat, who, body) => inWords(deps, user, chat, async () => {
@@ -125958,25 +127228,28 @@ ${character.id}`) ?? []).filter((id) => !takenBy(character.id).has(id)),
         return { changed: true };
       });
     }),
-    person: (user, chat, who, body) => inWords(deps, user, chat, () => edited2(deps, user, chat, who, "naming a character's person from the Cast page", (e) => {
-      let person = null;
-      if (body.person !== null) {
-        const ctx = worldAt(deps.store, user, null, null, chat);
-        const found = ctx === null ? null : personNamed3(ctx, body.person);
-        if (found !== null && "many" in found)
-          throw new Refused(409, "many_named", { n: 1, op: "cast", who: body.person, count: found.many.length, ids: found.many });
-        if (found === null || "none" in found) {
-          const names = ctx === null ? [] : Object.values(ctx.state.entities).map((en) => en.name);
-          throw new Refused(404, "no_person", { n: 1, op: "cast", field: "person", said: body.person, near: textOf2(nearestOf(body.person, names, IFACE_DEFAULTS).slice(0, IFACE_DEFAULTS.nearMatches)) });
+    person: (user, chat, who, body) => inWords(deps, user, chat, async () => {
+      const near = await deps.near?.(user, chat) ?? IFACE_DEFAULTS;
+      return edited2(deps, user, chat, who, "naming a character's person from the Cast page", (e) => {
+        let person = null;
+        if (body.person !== null) {
+          const ctx = worldAt(deps.store, user, null, null, chat);
+          const found = ctx === null ? null : personNamed3(ctx, body.person);
+          if (found !== null && "many" in found)
+            throw new Refused(409, "many_named", { n: 1, op: "cast", who: body.person, count: found.many.length, ids: found.many });
+          if (found === null || "none" in found) {
+            const names = ctx === null ? [] : Object.values(ctx.state.entities).map((en) => en.name);
+            throw new Refused(404, "no_person", { n: 1, op: "cast", field: "person", said: body.person, near: textOf2(nearIds(body.person, names, near)) });
+          }
+          person = found.id;
         }
-        person = found.id;
-      }
-      if (e.character.person === person)
-        return { changed: false };
-      setPerson(e.db, user, e.character.id, person);
-      writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "person", person } }]);
-      return { changed: true };
-    }))
+        if (e.character.person === person)
+          return { changed: false };
+        setPerson(e.db, user, e.character.id, person);
+        writeCast(deps.store, e.writer, [{ character: e.character.id, part: "edit", item: null, value: { what: "person", person } }]);
+        return { changed: true };
+      });
+    })
   };
 }
 function castRoutes(deps) {
@@ -126098,12 +127371,12 @@ var init_routes2 = __esm(() => {
   init_app2();
   init_game();
   init_kit();
-  init_reading();
   init_texts();
   init_store2();
   init_carried();
   init_imported();
   init_kit2();
+  init_knowledge2();
   init_memory();
   init_perceive();
   init_record2();
@@ -126115,6 +127388,7 @@ var init_routes2 = __esm(() => {
   init_take_in();
   init_update();
   init_waiting();
+  init_ensemble();
   Refused = class Refused extends Error {
     status;
     line;
@@ -126141,6 +127415,7 @@ var init_cast = __esm(() => {
   init_waiting();
   init_views();
   init_take_in();
+  init_since();
   init_zoom();
   init_search2();
   init_secrets();
@@ -127762,7 +129037,7 @@ function itemView2(record, item, clock, spans, history = false) {
 function allSpans(record) {
   return new Map([...record.spans("chapter"), ...record.spans("scene")]);
 }
-function namesOf7(item) {
+function namesOf8(item) {
   const who = item.fields.who;
   if (typeof who === "string")
     return [who];
@@ -128019,7 +129294,7 @@ async function prepareBases(call, asked) {
       if (!named.has(entry))
         named.set(entry, (await read.entry({ user: call.scope.user, chat: call.scope.chat }, entry))?.revision ?? null);
   }
-  NAMED2.set(call, named);
+  NAMED3.set(call, named);
   const reading = Reading.of(call);
   if (!(reading instanceof Reading))
     return;
@@ -128037,14 +129312,14 @@ function drawnAgainst2(call, place) {
   return DRAWN.get(call)?.get(place) ?? {};
 }
 function namedEntries(call) {
-  return NAMED2.get(call) ?? new Map;
+  return NAMED3.get(call) ?? new Map;
 }
-var BASE_KEYS, DRAWN, NAMED2;
+var BASE_KEYS, DRAWN, NAMED3;
 var init_prepare2 = __esm(() => {
   init_reading();
   BASE_KEYS = ["base", "description"];
   DRAWN = new WeakMap;
-  NAMED2 = new WeakMap;
+  NAMED3 = new WeakMap;
 });
 
 // src/places/ways.ts
@@ -128315,7 +129590,7 @@ function historyOf2(at, place, settings) {
     more: Math.max(0, newest.length - settings.history)
   };
 }
-function knownOf(at, place, cast) {
+function knownOf2(at, place, cast) {
   if (placeDef(at, place) === undefined)
     return [];
   const world = Object.entries(at.world.entities).filter(([id, e]) => !isGone(at.world, id) && e.relations.some((r) => r.type === "knows" && r.to === place)).map(([id, e]) => ({ who: `entity:${id}`, name: e.name, by: "world", how: null, reach: null, precision: null, standing: null }));
@@ -128392,7 +129667,7 @@ async function readPlace(at, place, deps) {
     ways: waysPart(at, place),
     access: accessOf2(at, place, deps.settings, config, reader),
     history: historyOf2(at, place, deps.settings),
-    known: knownOf(at, place, deps.cast)
+    known: knownOf2(at, place, deps.cast)
   };
 }
 var init_read2 = __esm(() => {
@@ -128981,7 +130256,7 @@ async function query2(args, call) {
         if (item.part !== "future" || item.closedBy !== null || clock === null || typeof due !== "number" || due > clock.now)
           continue;
       }
-      if (who !== null && !namesOf7(item).some((n) => nameKey3(n) === who))
+      if (who !== null && !namesOf8(item).some((n) => nameKey3(n) === who))
         continue;
       const [start, end] = placeOf6(record, item, spans);
       if (end < from || start > to)
@@ -129547,7 +130822,7 @@ function arcsOnStage(store, user, chat, turn, arcs, stage) {
   const u = store.user(user);
   const named = new Set(stage.map(nameKey3));
   if (u.chat(chat) === null)
-    return arcs.filter((a) => namesOf7(a).some((n) => named.has(nameKey3(n))));
+    return arcs.filter((a) => namesOf8(a).some((n) => named.has(nameKey3(n))));
   const characters = charactersOf(store.db, user, chatLine(u, chat));
   const record = CastRecord.read(store, user, castAt(u, chat, turn));
   const entities = (turn === null ? u.headState(chat) : u.stateAt(turn)).state.world.entities;
@@ -129558,7 +130833,7 @@ function arcsOnStage(store, user, chat, turn, arcs, stage) {
   };
   const principals = new Set(characters.filter((c) => castingInForce(record, c)?.as === "principal").map((c) => c.id));
   const stood = new Set(stage.flatMap((n) => characterOf(n)?.id ?? []));
-  return arcs.filter((a) => namesOf7(a).some((n) => {
+  return arcs.filter((a) => namesOf8(a).some((n) => {
     const c = characterOf(n);
     return c === undefined ? named.has(nameKey3(n)) : principals.has(c.id) && stood.has(c.id);
   }));
@@ -129583,7 +130858,7 @@ function storyBrief(point) {
   const view = (item) => laidOut(itemView2(record, item, clock, spans));
   const current = record.current("scene");
   const scene = current !== null && current.closedBy === null ? current : null;
-  const stage = point.stage ?? (scene === null ? [] : namesOf7(scene));
+  const stage = point.stage ?? (scene === null ? [] : namesOf8(scene));
   const threads = record.of("thread").filter((t) => t.fields.hot === true && t.closedBy === null);
   const arcs = arcsOnStage(point.store, point.user, point.chat, point.turn, record.of("arc"), stage);
   const futures = clock === null ? [] : record.of("future").filter((f) => f.closedBy === null && typeof f.fields.due === "number" && f.fields.due <= clock.now);
@@ -130642,7 +131917,7 @@ function fold(value) {
 function keyMatcher(how, keys) {
   const needles = new Map;
   for (const key of keys) {
-    if (key === "" || key.includes(BETWEEN))
+    if (key === "" || key.includes(BETWEEN2))
       continue;
     const needle = how.caseSensitive ? key : fold(key).text;
     const same = needles.get(needle);
@@ -130715,7 +131990,7 @@ function keyMatcher(how, keys) {
 function foldName(text) {
   return text.replace(/\s+/g, " ").trim().toLowerCase();
 }
-var LUMIVERSE_KEY_MATCHING, BETWEEN = "\x00";
+var LUMIVERSE_KEY_MATCHING, BETWEEN2 = "\x00";
 var init_keys = __esm(() => {
   LUMIVERSE_KEY_MATCHING = Object.freeze({ caseSensitive: false, wholeWords: false });
 });
@@ -132414,7 +133689,7 @@ var init_background_lane = __esm(() => {
 });
 
 // src/app/workers/tasks.ts
-var decoder2, TASKS, SHARED2, SHARED_SHIPPED;
+var decoder2, TASKS, SHARED3, SHARED_SHIPPED;
 var init_tasks = __esm(() => {
   init_history_lines();
   init_texts();
@@ -132432,7 +133707,7 @@ var init_tasks = __esm(() => {
     labLint: async (world) => (await Promise.resolve().then(() => (init_background_lane(), exports_background_lane))).labLint(world),
     ...INDEX_TASKS
   };
-  SHARED2 = {
+  SHARED3 = {
     lines: async (texts) => installHistoryTexts(texts)
   };
   SHARED_SHIPPED = {
@@ -132596,7 +133871,7 @@ function serveTasks() {
   let broken = null;
   const hold = async (name, value) => {
     try {
-      await SHARED2[name](value);
+      await SHARED3[name](value);
       held.add(name);
       broken = null;
     } catch (error) {
@@ -132613,7 +133888,7 @@ function serveTasks() {
         throw new Error(`There is no task ${String(asked.task)}.`);
       if (broken !== null)
         throw broken;
-      for (const name of Object.keys(SHARED2))
+      for (const name of Object.keys(SHARED3))
         if (!held.has(name))
           await hold(name, await SHARED_SHIPPED[name]());
       if (broken !== null)
@@ -138586,12 +139861,12 @@ function engineLeaves(key) {
 function tuningFate(field) {
   return TUNING[field] ?? { none: "RPE has no setting of that meaning" };
 }
-var gone = (what) => ({ archived: `steers only ${what}, which RPE does not have` }), WRITER, LOOP, RECALL2, JOBS2, MODEL, LUMIAH, LUMIAH_GROUPS, CLASSIC2, RULES2, ENGINE, ENGINE_LEAVES, LINK, TUNING, MEMORY_KEY = "service.memory";
+var gone = (what) => ({ archived: `steers only ${what}, which RPE does not have` }), WRITER, LOOP, RECALL2, JOBS3, MODEL, LUMIAH, LUMIAH_GROUPS, CLASSIC2, RULES2, ENGINE, ENGINE_LEAVES, LINK, TUNING, MEMORY_KEY = "service.memory";
 var init_setting_map = __esm(() => {
   WRITER = gone("LumiAH's writer agent");
   LOOP = gone("LumiAH's agent loop");
   RECALL2 = gone("LumiAH's recall tools");
-  JOBS2 = gone("how LumiAH's jobs were run");
+  JOBS3 = gone("how LumiAH's jobs were run");
   MODEL = { none: "the model and effort an agent of the previous build runs on are carried as model choices, and its limits and tools into the header of an agent definition of your own; RPE's own agents are set up in their files" };
   LUMIAH = {
     "core.reply.progress": { unlike: "the previous build's, off, showed no progress line; RPE's least still shows the one that keeps a silent turn alive", to: "progress.show" },
@@ -138644,7 +139919,7 @@ var init_setting_map = __esm(() => {
     ["core.guidance.", gone("LumiAH's guidance files")],
     ["core.skills.", gone("LumiAH's skills list")],
     ["core.delegation.", gone("how LumiAH handed work to sub-agents")],
-    ["core.jobs.", JOBS2],
+    ["core.jobs.", JOBS3],
     ["core.approval.", { none: "RPE asks for no approval of tools; what you approved is carried as history" }],
     ["core.extension.", gone("the link between LumiAH's runtime and its extension")],
     ["core.recall.", RECALL2],
@@ -139047,7 +140322,7 @@ function pinsManifest(raw) {
   }
   return out;
 }
-function headed(header, body) {
+function headed2(header, body) {
   const fields = Object.fromEntries(Object.entries(header).filter(([, v]) => v !== undefined));
   return `---
 ${YAML2.stringify(fields, null, 2).replace(/\n+$/, "")}
@@ -139143,7 +140418,7 @@ async function carryOwnFiles(today, items, places, history, models) {
         out.deadTools.push({ agent: id, tool });
     const given = def.given === "request" ? ["chat:history[-1:]"] : undefined;
     const header = { name: id, description: text10(def.description), model: choice?.carried?.id ?? "default", effort: run.effort ?? undefined, tools_as: run.toolsAs ?? undefined, tools: run.tools.filter((t) => tools === null || tools.has(t)), given, limits: Object.keys(run.limits).length > 0 ? run.limits : undefined };
-    if (await put("", IMPORTED2, `${IMPORTED_AGENTS}/${id}.md`, headed(header, text10(def.instructions) ?? "")))
+    if (await put("", IMPORTED2, `${IMPORTED_AGENTS}/${id}.md`, headed2(header, text10(def.instructions) ?? "")))
       out.agents++;
     await put("", IMPORTED2, `${IMPORTED_AGENTS}/${id}.original.json`, `${JSON.stringify(def, null, 2)}
 `);
@@ -139151,7 +140426,7 @@ async function carryOwnFiles(today, items, places, history, models) {
   for (const [id, def] of Object.entries(isRecord(definitions.skills) ? definitions.skills : {})) {
     if (!isRecord(def))
       continue;
-    if (await put("", IMPORTED2, `${IMPORTED_SKILLS}/${id}/SKILL.md`, headed({ name: id, description: text10(def.description) }, text10(def.body) ?? "")))
+    if (await put("", IMPORTED2, `${IMPORTED_SKILLS}/${id}/SKILL.md`, headed2({ name: id, description: text10(def.description) }, text10(def.body) ?? "")))
       out.skills++;
     await put("", IMPORTED2, `${IMPORTED_SKILLS}/${id}/original.json`, `${JSON.stringify(def, null, 2)}
 `);
@@ -140224,15 +141499,31 @@ function heldText(lines, held) {
   return rows.length === 0 ? "" : [loreLine(lines, "held_head"), ...rows].filter((part) => part !== undefined).join(`
 `);
 }
-async function loreKnownBlock(index, at, agent, guidance) {
-  const known = agent.plays === undefined ? null : await index.knownTo(at, agent.plays);
-  const held = agent.plays === undefined || known === null ? null : await index.held(at, agent.plays);
-  if (known === null || held === null)
-    return "";
+async function loreKnownBlock(index, at, agent, guidance, members) {
   const lines = await loreLines(guidance);
-  const secrets = heldText(lines, held);
-  if (known.length === 0 && secrets === "")
+  if (members === undefined) {
+    const own = agent.plays === undefined ? null : await knownOf3(index, at, agent.plays, lines);
+    return own === null ? "" : own.none ? loreLine(lines, "known_none") ?? "" : own.text;
+  }
+  if (members.length === 0)
     return loreLine(lines, "known_none") ?? "";
+  const out = [];
+  for (const member of members) {
+    const own = await knownOf3(index, at, member.id, lines);
+    const block = own === null || own.none ? loreLine(lines, "known_member_none", { name: member.name }) : own.text;
+    out.push([loreLine(lines, "known_member", { name: member.name }), block].filter((part) => part !== undefined).join(`
+
+`));
+  }
+  return out.join(`
+
+`);
+}
+async function knownOf3(index, at, plays, lines) {
+  const known = await index.knownTo(at, plays);
+  const held = known === null ? null : await index.held(at, plays);
+  if (known === null || held === null)
+    return null;
   const out = [];
   for (const e of known) {
     const fields = { id: e.id, title: e.title, source: e.source, keys: listField(e.keys), text: e.text };
@@ -140241,11 +141532,12 @@ async function loreKnownBlock(index, at, agent, guidance) {
       out.push(parts.join(`
 `));
   }
+  const secrets = heldText(lines, held);
   if (secrets !== "")
     out.push(secrets);
-  return out.join(`
+  return { text: out.join(`
 
-`);
+`), none: known.length === 0 && secrets === "" };
 }
 
 class Answer {
@@ -140750,7 +142042,7 @@ function sameBound(a, b) {
   }
   return true;
 }
-function joined4(entry, held, bound) {
+function joined5(entry, held, bound) {
   const own = { kind: held?.own?.own_kind ?? null, line: held?.own?.own_line ?? null, related: idsOf3(held?.own?.own_related ?? null) };
   const edited = [...own.kind === null ? [] : ["kind"], ...own.line === null ? [] : ["line"], ...bound?.owned === true ? ["defines"] : [], ...own.related === null ? [] : ["related"]];
   const current = held?.runs.find((r) => r.revision === entry.revision);
@@ -140885,14 +142177,14 @@ class LoreIndex {
     const bound = this.bindings(at, catalog);
     if (same && held === kept.held && sameBound(kept.bound, bound))
       return [...kept.entries];
-    const entries = catalog.map((entry) => joined4(entry, held.get(placeOf7(entry)), bound.get(entry.id)));
+    const entries = catalog.map((entry) => joined5(entry, held.get(placeOf7(entry)), bound.get(entry.id)));
     this.#joined.set(chat, { catalog, written, held, bound, entries });
     return [...entries];
   }
   async ofWorld(user, world, lines) {
     const catalog = await this.deps.lore.worldCatalog(user, world);
     const held = this.rows(user, catalog);
-    const entries = catalog.map((entry) => joined4(entry, held.get(placeOf7(entry)), undefined));
+    const entries = catalog.map((entry) => joined5(entry, held.get(placeOf7(entry)), undefined));
     const books = new Map;
     for (const e of entries) {
       if (e.book === null)
@@ -141113,7 +142405,7 @@ class LoreIndex {
     const bound = this.bindings(at, kept.map((k) => k.entry));
     return lines.map((l) => {
       const entry = catalog.get(l.id);
-      return entry === undefined ? { id: l.id, unknown: true } : { id: l.id, kept: joined4(entry, held.get(placeOf7(entry)), bound.get(entry.id)) };
+      return entry === undefined ? { id: l.id, unknown: true } : { id: l.id, kept: joined5(entry, held.get(placeOf7(entry)), bound.get(entry.id)) };
     });
   }
   async edit(at, id, edit) {
@@ -141140,7 +142432,7 @@ class LoreIndex {
     }, "keeping your edit of the lore index");
     this.#linesWritten++;
     await this.keepFiles(at);
-    return joined4(entry, this.rows(at.user, [entry]).get(placeOf7(entry)), this.bindings(at, [entry]).get(entry.id));
+    return joined5(entry, this.rows(at.user, [entry]).get(placeOf7(entry)), this.bindings(at, [entry]).get(entry.id));
   }
   async writeFile(at) {
     return this.keepFile(at, await this.entries(at));
@@ -143256,13 +144548,57 @@ var init_map2 = __esm(() => {
 });
 
 // src/lore/port.ts
-function lorePort(lore, index) {
+function lorePort(lore, index, members) {
   const reader = index ?? lore;
   return {
-    read: (scope, ids, who) => who.plays === undefined ? reader.read(scope, ids) : reader.readAs(scope, who.plays, ids),
-    search: (scope, query, who) => who.plays === undefined ? lore.search(scope, query) : lore.searchAs(scope, who.plays, query),
+    async read(scope, ids, who) {
+      const group = members?.(scope, who) ?? null;
+      if (group !== null)
+        return readByAny(group, ids, await Promise.all(group.map((m) => reader.readAs(scope, m.id, ids))));
+      return who.plays === undefined ? reader.read(scope, ids) : reader.readAs(scope, who.plays, ids);
+    },
+    async search(scope, query, who) {
+      const group = members?.(scope, who) ?? null;
+      if (group !== null)
+        return foundByAny(await Promise.all(group.map((m) => lore.searchAs(scope, m.id, query))), query.limit);
+      return who.plays === undefined ? lore.search(scope, query) : lore.searchAs(scope, who.plays, query);
+    },
     activated: (scope) => lore.activated(scope)
   };
+}
+function readByAny(group, ids, reads) {
+  const out = [];
+  for (const id of ids) {
+    const byText = new Map;
+    for (const [i, member] of group.entries()) {
+      const entry = reads[i]?.find((e) => e.id === id);
+      if (entry === undefined)
+        continue;
+      const same = byText.get(entry.text);
+      if (same === undefined)
+        byText.set(entry.text, { entry, names: [member.name] });
+      else
+        same.names.push(member.name);
+    }
+    for (const { entry, names } of byText.values())
+      out.push({ ...entry, knowing: { by: "characters", names } });
+  }
+  return out;
+}
+function foundByAny(found, limit) {
+  const out = [];
+  const seen = new Set;
+  const longest = Math.max(0, ...found.map((hits) => hits.length));
+  for (let rank = 0;rank < longest; rank++) {
+    for (const hits of found) {
+      const hit = hits[rank];
+      if (hit === undefined || seen.has(hit.id))
+        continue;
+      seen.add(hit.id);
+      out.push(hit);
+    }
+  }
+  return limit === undefined ? out : out.slice(0, limit);
 }
 
 // src/lore/sources.ts
@@ -143365,6 +144701,14 @@ function loreIndexOps(deps) {
       const runsOn = listed.find((d) => d.name === LORE_INDEXER)?.runsOn;
       return { entries: counts.entries, unindexed: counts.unindexed, stale: counts.stale, kinds: counts.kinds, agent: LORE_INDEXER, connection: runsOn?.connection ?? null, model: runsOn?.model ?? null };
     },
+    async start(user, chat) {
+      const at = { user, chat };
+      const brief = loreLine(await deps.index.lines(at), "job_brief", { chat }) ?? "";
+      const started = await deps.jobs.start(deps.scope(user, chat), { agent: LORE_INDEXER, brief });
+      if ("refused" in started)
+        throw new RouteError(409, refusedWords(await deps.index.lines(at), started));
+      return { job: started.id, state: started.state };
+    },
     async overlays(user, chat) {
       return { overlays: (await deps.index.overlays({ user, chat })).map((o) => ({ id: o.id, entry: o.entry, title: o.title, note: o.note, turn: o.number, turnId: o.turn, by: o.by, agent: o.agent })) };
     },
@@ -143431,14 +144775,7 @@ function loreIndexRoutes(deps) {
       group: "lore",
       does: "Starts a lore indexing job for a chat: the indexer's definition as a job of the owner's own, tied to no turn, handed the entries no run has indexed as they stand now a batch at a time. Refused, with the fact, where jobs are off or a limit of the day is reached.",
       reply: startReply,
-      handle: async ({ user, params }) => {
-        const at = { user, chat: params.chat };
-        const brief = loreLine(await deps.index.lines(at), "job_brief", { chat: params.chat }) ?? "";
-        const started = await deps.jobs.start(deps.scope(user, params.chat), { agent: LORE_INDEXER, brief });
-        if ("refused" in started)
-          throw new RouteError(409, refusedWords(await deps.index.lines(at), started));
-        return { job: started.id, state: started.state };
-      }
+      handle: ({ user, params }) => ops.start(user, params.chat)
     }),
     route({
       method: "GET",
@@ -146396,7 +147733,7 @@ async function carry(input) {
   return { landed, carried: { worlds, settings, modelChoices: choices, connections, ownFiles, pins: pinned?.carried ?? null, minds, story, turnThings: { ...turnThings, jobs }, chatSettings: chatSettings?.carried ?? null, build: build.carried } };
 }
 var IMPORTED3;
-var init_carry2 = __esm(() => {
+var init_carry3 = __esm(() => {
   init_old_records();
   init_connections();
   init_config();
@@ -151568,7 +152905,7 @@ class SettingsStore {
     return settings.modelUse.steps[purpose] ?? null;
   }
 }
-var SETTINGS_PATH2 = "settings.json", LEARNING_PATH = "extraction-learning.json", REALISM_PRESETS2, DECISION, HELPER, lore2 = (policy, tokens) => ({ policy, tokens }), NO_LOOKUPS, MODEL_USE_PRESETS, LIFTED, STEP_PURPOSES, int3 = (v, lo, hi) => typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi ? v : undefined, atLeast2 = (v, lo) => int3(v, lo, Number.MAX_SAFE_INTEGER), real = (v, lo, hi) => typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi ? v : undefined, oneOf5 = (v, values) => values.find((x) => x === v), LEVELS3, level2 = (v) => LEVELS3.find((l) => l === v), text14 = (x) => typeof x === "string" && x !== "" ? x.slice(0, 200) : null, OWN_PROMPT_ELSEWHERE, MODES2;
+var SETTINGS_PATH2 = "settings.json", LEARNING_PATH = "extraction-learning.json", REALISM_PRESETS2, DECISION, HELPER, lore2 = (policy, tokens) => ({ policy, tokens }), NO_LOOKUPS, MODEL_USE_PRESETS, LIFTED, STEP_PURPOSES, int3 = (v, lo, hi) => typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi ? v : undefined, atLeast2 = (v, lo) => int3(v, lo, Number.MAX_SAFE_INTEGER), real = (v, lo, hi) => typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi ? v : undefined, oneOf5 = (v, values) => values.find((x) => x === v), LEVELS4, level2 = (v) => LEVELS4.find((l) => l === v), text14 = (x) => typeof x === "string" && x !== "" ? x.slice(0, 200) : null, OWN_PROMPT_ELSEWHERE, MODES2;
 var init_settings_store = __esm(() => {
   init_adjudication();
   init_claims();
@@ -151696,7 +153033,7 @@ var init_settings_store = __esm(() => {
     }
   };
   STEP_PURPOSES = ["interpret", "npc.choose", "puzzle.answer", "brief", "outline", "extract", "choices", "judge", "mind", "memory", "skip", "consolidate", "knowledge"];
-  LEVELS3 = [0, 1, 2, 3, 4];
+  LEVELS4 = [0, 1, 2, 3, 4];
   OWN_PROMPT_ELSEWHERE = { mind: true, memory: true, consolidate: true, knowledge: true };
   MODES2 = ["auto", "confirm", "never"];
 });
@@ -151743,7 +153080,7 @@ function at2(map, key) {
 }
 function levelAt(map, key) {
   const v = at2(map, key);
-  return LEVELS4.find((l) => l === v);
+  return LEVELS5.find((l) => l === v);
 }
 function worldFirstTime(user, world) {
   const w = world.time;
@@ -151798,13 +153135,13 @@ function startMarkersFrom(settings, world, revision) {
   out.push({ kind: "adjudicate", to: authored && !settings.overrideWorldAdjudication ? authored : settings.adjudication });
   return out;
 }
-var LEVELS4, TODAYS_DOMAINS;
+var LEVELS5, TODAYS_DOMAINS;
 var init_start_markers = __esm(() => {
   init_adjudication();
   init_claims();
   init_ids();
   init_json();
-  LEVELS4 = [0, 1, 2, 3, 4];
+  LEVELS5 = [0, 1, 2, 3, 4];
   TODAYS_DOMAINS = DOMAINS.filter((d) => d !== "d20");
 });
 
@@ -152506,10 +153843,38 @@ function parseFixOps(raw, most) {
         const change = parseItemFix(o.change);
         return change ? { op: "fix_item", change } : null;
       }
+      case "mind_pin":
+      case "mind_refresh":
+      case "mind_memory":
+      case "mind_intent":
+      case "mind_knowledge":
+        return parseMindOp(o);
       default:
         return parseEditOp(o);
     }
   }, most);
+}
+function parseMindOp(o) {
+  switch (o.op) {
+    case "mind_pin":
+      return str29(o.entity) && (o.level === null || o.level === "live" || o.level === "near" || o.level === "far" || o.level === "background") ? { op: "mind_pin", entity: o.entity, level: o.level } : null;
+    case "mind_refresh":
+      return str29(o.entity) ? { op: "mind_refresh", entity: o.entity } : null;
+    case "mind_memory":
+      if (!str29(o.entity) || o.part !== "note" && o.part !== "commitment" && o.part !== "plan" || !(o.id === null || str29(o.id)) || !(o.value === null || isRecord(o.value)))
+        return null;
+      return { op: "mind_memory", entity: o.entity, part: o.part, id: o.id, value: o.value };
+    case "mind_intent":
+      if (!str29(o.entity) || o.text !== undefined && !str29(o.text) || o.approach !== undefined && o.approach !== null && o.approach !== "reactive" && o.approach !== "proactive" || o.text === undefined && o.approach === undefined)
+        return null;
+      return { op: "mind_intent", entity: o.entity, ...str29(o.text) ? { text: o.text } : {}, ...o.approach !== undefined ? { approach: o.approach } : {} };
+    case "mind_knowledge":
+      if (!str29(o.entity) || !str29(o.fact) || !(o.holding === null || isRecord(o.holding)))
+        return null;
+      return { op: "mind_knowledge", entity: o.entity, fact: o.fact, holding: o.holding };
+    default:
+      return null;
+  }
 }
 function parseEditOp(o) {
   switch (o.op) {
@@ -152561,22 +153926,6 @@ function parseEditOp(o) {
     case "despawn":
     case "restore":
       return str29(o.entity) ? { op: o.op, entity: o.entity } : null;
-    case "mind_pin":
-      return str29(o.entity) && (o.level === null || o.level === "live" || o.level === "near" || o.level === "far" || o.level === "background") ? { op: "mind_pin", entity: o.entity, level: o.level } : null;
-    case "mind_refresh":
-      return str29(o.entity) ? { op: "mind_refresh", entity: o.entity } : null;
-    case "mind_memory":
-      if (!str29(o.entity) || o.part !== "note" && o.part !== "commitment" && o.part !== "plan" || !(o.id === null || str29(o.id)) || !(o.value === null || isRecord(o.value)))
-        return null;
-      return { op: "mind_memory", entity: o.entity, part: o.part, id: o.id, value: o.value };
-    case "mind_intent":
-      if (!str29(o.entity) || o.text !== undefined && !str29(o.text) || o.approach !== undefined && o.approach !== null && o.approach !== "reactive" && o.approach !== "proactive" || o.text === undefined && o.approach === undefined)
-        return null;
-      return { op: "mind_intent", entity: o.entity, ...str29(o.text) ? { text: o.text } : {}, ...o.approach !== undefined ? { approach: o.approach } : {} };
-    case "mind_knowledge":
-      if (!str29(o.entity) || !str29(o.fact) || !(o.holding === null || isRecord(o.holding)))
-        return null;
-      return { op: "mind_knowledge", entity: o.entity, fact: o.fact, holding: o.holding };
     case "routine_follow": {
       const mode = o.mode === undefined || o.mode === null || ROUTINE_MODES.some((m) => m === o.mode);
       const awareness = o.awareness === undefined || o.awareness === null || ROUTINE_AWARENESS.some((a) => a === o.awareness);
@@ -153745,7 +155094,7 @@ var init_rehearse = __esm(() => {
   init_inside();
   init_failures();
   init_report();
-  init_carry2();
+  init_carry3();
   init_rows2();
   init_lumiverse();
   init_contract();
@@ -154022,7 +155371,7 @@ var init_migrate = __esm(() => {
   init_story3();
   init_store_areas();
   init_briefing();
-  init_carry2();
+  init_carry3();
   init_connections2();
   init_failures();
   init_import_chats();
@@ -155547,7 +156896,7 @@ function standingRun(reg, w, asked, opts) {
   result.events = w.events.slice(before).filter((e) => e.type !== "clock").length;
   return result;
 }
-var init_standing = __esm(() => {
+var init_standing2 = __esm(() => {
   init_calendar();
   init_holidays();
   init_registry_impl();
@@ -155979,7 +157328,7 @@ var init_writing = __esm(() => {
   init_pack_kit();
   init_places_in_play();
   init_simulate();
-  init_standing();
+  init_standing2();
   init_tracks();
   init_working();
   init_routines2();
@@ -161563,6 +162912,7 @@ function realityOf(open, field, said, at = {}) {
 }
 function realityRow(r, listed) {
   const there = r.in(listed.id);
+  const outside = kindsNotDefined(there.registry, there.state.world, there.doc);
   const world = there.state.world;
   const cast = [];
   let people = 0;
@@ -161582,6 +162932,7 @@ function realityRow(r, listed) {
     clock: clockText({ reading: there }, world.clock),
     cast: textOf2(cast.sort()),
     people,
+    ...outside.things.length > 0 ? { not_applying: { kinds: textOf2(outside.kinds), things: textOf2(outside.things.map((id) => named2(there, id))) } } : {},
     ...listed.scene ? { scene: true } : {},
     ...opened !== undefined ? { opened: { ...opened.turn !== "" ? { turn: opened.turn } : {}, ...opened.from !== undefined ? { from: { reality: opened.from.reality, turn: opened.from.turn } } : {} } } : {}
   };
@@ -161637,7 +162988,7 @@ function storeReports(reply, reports) {
     if (reply.says(`store_${rep.code}`))
       reply.report(`store_${rep.code}`, { ...rep.values ?? {} });
 }
-function namesOf8(said) {
+function namesOf9(said) {
   if (typeof said === "string")
     return said.trim() === "" ? [] : [said];
   return Array.isArray(said) ? said.filter((s) => typeof s === "string" && s.trim() !== "") : [];
@@ -161661,7 +163012,7 @@ function travelRefused(o, to, code, values) {
       return { line: "not_applicable", fields: { ...at, code } };
   }
 }
-var FAMILY12 = "world", realities, realityOpen, travelDef, REALITY_TOOLS;
+var FAMILY12 = "world", realities, realityOpen, realityLink, travelDef, REALITY_TOOLS;
 var init_realities3 = __esm(() => {
   init_json();
   init_tiers();
@@ -161736,6 +163087,71 @@ var init_realities3 = __esm(() => {
       return reply;
     }
   };
+  realityLink = {
+    name: "reality_link",
+    family: FAMILY12,
+    tier: "write",
+    lane: "engine",
+    properties: { world: TEXT2, revision: TEXT2, ...PROVENANCE_PROPERTIES },
+    required: ["reality", "world"],
+    example: { reality: "As it was", world: "The Hollow Vale", source: { from: "prose", message: "m-0044" } },
+    async run(args, call) {
+      const reply = call.reply();
+      if (call.reality === undefined)
+        return reply.line("needs_field", { field: "reality" }).fail();
+      const worldSaid = textArg(args, "world");
+      if (worldSaid === undefined)
+        return reply.line("needs_field", { field: "world" }).fail();
+      const prov = provenanceOf(args, call.agent);
+      if ("field" in prov)
+        return reply.line("unreadable", { field: prov.field, value: JSON.stringify(prov.value), choices: textOf2(prov.choices) }).fail();
+      const r = readingOr2(call, reply);
+      if (r === null)
+        return reply;
+      const listed = reached3(r, call).find((x) => x.id === r.reality);
+      const reality = realityText(listed);
+      if (listed.id === FIRST_REALITY)
+        return reply.line("reality_link_own", { reality }).fail();
+      const service = call.deps.worlds;
+      if (service === undefined)
+        return reply.line("worlds_none", { tool: call.tool }).fail();
+      const stored = await service.list(call.scope.user);
+      const lower = worldSaid.toLowerCase();
+      const found = stored.find((w) => w.id === worldSaid) ?? stored.find((w) => w.name.trim().toLowerCase() === lower);
+      if (found === undefined) {
+        reply.line("reality_no_world", { world: worldSaid, worlds: textOf2(stored.map((w) => `${w.name} [${w.id}]`)) });
+        reply.refusedWith({ field: "world", choices: stored.map((w) => w.id) });
+        return reply.line("nothing_recorded", {}).fail();
+      }
+      const world = `${found.name} [${found.id}]`;
+      const revisionSaid = textArg(args, "revision");
+      if (revisionSaid !== undefined && !found.revisions.includes(revisionSaid)) {
+        reply.line("reality_no_revision", { world, revision: revisionSaid, revisions: textOf2(found.revisions.slice(-call.settings.nearMatches)) });
+        reply.refusedWith({ field: "revision", choices: found.revisions });
+        return reply.line("nothing_recorded", {}).fail();
+      }
+      const revision = revisionSaid ?? found.head;
+      const head = revision === found.head ? { head: true } : {};
+      if (listed.world.id === found.id && r.state.world.revision === revision)
+        return reply.line("reality_linked_already", { reality, world, revision, ...head });
+      const linked = await recordOne(call, r, prov, { op: STORE_OPS.realityLink, value: { id: listed.id, world: { id: found.id, revision } } });
+      if (!("applied" in linked))
+        return linked;
+      if (!linked.applied) {
+        storeReports(reply, linked.reports);
+        return reply.line("reality_not_linked", { reality }).fail();
+      }
+      const changes = [linked.id];
+      reply.line("reality_linked", { reality, world, revision, ...head });
+      const outside = linked.reports.find((x) => x.code === "kinds_not_defined")?.values;
+      const things = Array.isArray(outside?.things) ? outside.things.filter((t) => typeof t === "string") : [];
+      if (things.length > 0)
+        reply.line("reality_link_outside", { reality, kinds: textOf2(outside?.kinds), things: textOf2(things.map((id) => named2(r, id))) });
+      reply.data({ reality: { id: listed.id, name: listed.name, world: { id: found.id, name: found.name }, revision }, ...things.length > 0 ? { not_applying: { kinds: outside?.kinds ?? [], things } } : {}, changes });
+      reply.details = { ...reply.details, changes };
+      return reply;
+    }
+  };
   travelDef = {
     name: "travel",
     family: FAMILY12,
@@ -161753,7 +163169,7 @@ var init_realities3 = __esm(() => {
       if (to.id === from)
         return { line: "travel_same", fields: { n: o.n, op: o.op, reality: realityText(to) } };
       const who = [];
-      for (const said of namesOf8(o.args.who)) {
+      for (const said of namesOf9(o.args.who)) {
         const found = find(o, "who", "entity", false, said);
         if (isUnread2(found))
           return found;
@@ -161773,7 +163189,7 @@ var init_realities3 = __esm(() => {
       let carry;
       if (Array.isArray(o.args.carry)) {
         carry = [];
-        for (const said of namesOf8(o.args.carry)) {
+        for (const said of namesOf9(o.args.carry)) {
           const found = find(o, "carry", "thing", false, said);
           if (isUnread2(found))
             return found;
@@ -161809,7 +163225,7 @@ var init_realities3 = __esm(() => {
       return;
     }
   };
-  REALITY_TOOLS = [realities, realityOpen, writeTool(travelDef)];
+  REALITY_TOOLS = [realities, realityOpen, realityLink, writeTool(travelDef)];
 });
 
 // src/iface/families/rounds.ts
@@ -162023,7 +163439,7 @@ function withoutSheet(d, state, doc, kinds, fields) {
     out.push(e.name);
   }
   out.sort((a, b) => a.localeCompare(b));
-  return { count: out.length, names: out.slice(0, NAMED3) };
+  return { count: out.length, names: out.slice(0, NAMED4) };
 }
 async function applyRules(d, ask) {
   const profile = profileOf(ask.rules);
@@ -162142,7 +163558,7 @@ async function addRow(d, ask) {
   const done = await toNewRevision(d, g, { op: "patch", ops: [there === undefined ? { op: "add", path, value: ask.row } : { op: "replace", path, value: ask.row }] }, `Rules: ${there === undefined ? "added" : "changed"} ${ask.id} in ${tableId}`);
   return { ...made, revision: done.revision, edit: done.edit };
 }
-var RulesRefused, ON3 = 1, NAMED3 = 12, ROLE_WORDS2, token = (id) => id.replace(/~/g, "~0").replace(/\//g, "~1");
+var RulesRefused, ON3 = 1, NAMED4 = 12, ROLE_WORDS2, token = (id) => id.replace(/~/g, "~0").replace(/\//g, "~1");
 var init_rules4 = __esm(() => {
   init_d20();
   init_json();
@@ -163595,7 +165011,7 @@ var FAMILY18 = "time", totals, TOTALS_TOOLS;
 var init_totals = __esm(() => {
   init_calendar();
   init_simulate();
-  init_standing();
+  init_standing2();
   init_time_limits();
   init_working();
   init_needs();
@@ -164051,7 +165467,7 @@ var init_search3 = __esm(() => {
       const whole = said.join(" ");
       const found = [];
       for (const ref of refsOf2(r)) {
-        const t = thingOf(r, ref);
+        const t = thingOf2(r, ref);
         if (t === null || t.gone || opts.kind !== undefined && t.kind !== opts.kind)
           continue;
         const hit = scoreThing(t, said, whole);
@@ -164348,6 +165764,33 @@ var init_guidance = __esm(() => {
   KINDS4 = ["agents", "skills", "rules", "hooks", "prompts", "tools", "workflows"];
 });
 
+// src/turn/group-jobs.ts
+function isOwnPurpose(purpose) {
+  return purpose === TAKE_IN_PURPOSE || purpose === IN_ORDER_PURPOSE;
+}
+async function groupJobReader(files, scope) {
+  const part = await loadGuidance(files, scope).part(CAST_JOBS_PART);
+  return (group, job) => {
+    if (!isOwnPurpose(job.for) || part?.format !== "lines")
+      return membersOfBrief(group, job.brief, null);
+    const name = OWN_JOBS[job.for].members;
+    return membersOfBrief(group, job.brief, (names) => part.line(name, { names }) ?? null);
+  };
+}
+async function groupJobMembers(files, scope, group, job) {
+  return (await groupJobReader(files, scope))(group, job);
+}
+var CAST_JOBS_PART = "cast-jobs", TAKE_IN_PURPOSE = "take-in", OWN_JOBS;
+var init_group_jobs = __esm(() => {
+  init_guidance();
+  init_ensemble();
+  init_waiting();
+  OWN_JOBS = {
+    [TAKE_IN_PURPOSE]: { brief: "take_in", members: "take_in_members", going: "page_take_in_going" },
+    [IN_ORDER_PURPOSE]: { brief: "in_order", members: "in_order_members", going: "page_in_order_going" }
+  };
+});
+
 // src/turn/runs.ts
 function endedError(outcome, had) {
   if (outcome.error !== undefined)
@@ -164584,7 +166027,7 @@ class Runs {
     return this.db.query(`SELECT turn, min(received) AS received, COALESCE(json_group_array(held) FILTER (WHERE held IS NOT NULL), '[]') AS held FROM turn_run WHERE ${where.join(" AND ")} GROUP BY turn${having.length === 0 ? "" : ` HAVING ${having.join(" AND ")}`} ORDER BY 2 DESC, turn DESC LIMIT ?`).all(...args, count).map((r) => ({ turn: r.turn, received: r.received, under: [...new Set([r.turn, ...JSON.parse(r.held)])] }));
   }
   playedFolders(user) {
-    return this.db.query("SELECT chat, session, COALESCE(held, turn) AS turn FROM turn_run WHERE user = ? AND session <> ? GROUP BY chat, session, COALESCE(held, turn) ORDER BY min(received), 3").all(user, CARRIED_SESSION);
+    return this.db.query("SELECT r.chat AS chat, r.session AS session, COALESCE(r.held, r.turn) AS turn, SUM(u.calls) AS told FROM turn_run r LEFT JOIN usage u ON u.user = r.user AND u.run = r.id WHERE r.user = ? AND r.session <> ? GROUP BY r.chat, r.session, COALESCE(r.held, r.turn) ORDER BY min(r.received), 3").all(user, CARRIED_SESSION);
   }
   unsettled(user, chat) {
     return this.db.query(`${RUN_ROWS} WHERE r.user = ? AND r.chat = ? AND r.settled IS NULL AND r.generation IS NOT NULL ORDER BY r.received, r.rowid`).all(user, chat).filter((r) => this.running(user, r.turn)?.id !== r.id).map((r) => recordOf3(user, r));
@@ -164850,7 +166293,7 @@ function areaOf4(rest) {
     return "windows";
   return isStandingSession(rest[1]) ? "standing" : "sessions";
 }
-var MOUNTS, CHATS_FOLDER = "chats", GLOBAL_CONFIG, CHAT_CONFIG = "RPE.yml", CHARACTER_CONFIG = "RPE.yml", FILE_KEYS, NO_CHAT = "~no-chat", NOTES_FOLDER = "persistent-workspace", NOTE_FOLDERS, WORKSPACE_FOLDER = "workspace", SHARED_WORKSPACE = "shared", AGENTS_WORKSPACE = "agents", WORKSPACE_FOLDERS, CAST_WORKSPACE = "cast", SESSIONS_FOLDER = "sessions", WINDOWS_FOLDER = "windows", STANDING_PREFIX = "st-", JOBS_FOLDER = "jobs", IMPORTED_FOLDER = "imported", TURNS_FOLDER = "turns", TURN_WRITABLE, SESSION_WRITABLE, TURN_TRANSCRIPTS = "transcripts", TURN_TRACE = "trace.jsonl", KEPT_ANSWER_FOLDERS, CHARACTER_DEFINITION = "character", GENERATED_FILES, GLOBAL_FOLDERS, SHIPPED_FOLDERS, CHARACTER_FOLDERS, CHAT_FOLDERS, NAME_CHARS = 40;
+var MOUNTS, CHATS_FOLDER = "chats", GLOBAL_CONFIG, CHAT_CONFIG = "RPE.yml", CHARACTER_CONFIG = "RPE.yml", FILE_KEYS, NO_CHAT = "~no-chat", NOTES_FOLDER = "persistent-workspace", NOTE_FOLDERS, WORKSPACE_FOLDER = "workspace", SHARED_WORKSPACE = "shared", AGENTS_WORKSPACE = "agents", WORKSPACE_FOLDERS, CAST_WORKSPACE = "cast", ENSEMBLES_WORKSPACE = "ensembles", SESSIONS_FOLDER = "sessions", WINDOWS_FOLDER = "windows", STANDING_PREFIX = "st-", JOBS_FOLDER = "jobs", IMPORTED_FOLDER = "imported", TURNS_FOLDER = "turns", TURN_WRITABLE, SESSION_WRITABLE, TURN_TRANSCRIPTS = "transcripts", TURN_TRACE = "trace.jsonl", KEPT_ANSWER_FOLDERS, CHARACTER_DEFINITION = "character", GENERATED_FILES, GLOBAL_FOLDERS, SHIPPED_FOLDERS, CHARACTER_FOLDERS, CHAT_FOLDERS, NAME_CHARS = 40;
 var init_layout2 = __esm(() => {
   init_config();
   MOUNTS = { shipped: "@shipped/", global: "@global/", character: "@character/" };
@@ -164894,16 +166337,16 @@ function placesOf5(scope, turnFolder, agent) {
   const places = { notes, session, ...turn !== undefined ? { turn } : {}, writable: [...lasting, ...working], ...ofChat ? { windows: `${WINDOWS_FOLDER}/` } : {} };
   if (agent === undefined || !ofChat)
     return places;
-  if (agent.character !== undefined) {
-    if (agent.character === null)
+  const castOwn = agent.character !== undefined ? agent.character === null ? null : `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/${agent.character}/` : agent.ensemble !== undefined ? agent.ensemble === null ? null : `${WORKSPACE_FOLDER}/${ENSEMBLES_WORKSPACE}/${agent.ensemble}/` : undefined;
+  if (castOwn !== undefined) {
+    if (castOwn === null)
       return { ...places, writable: [], reads: [] };
-    const own = `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/${agent.character}/`;
     const answers = (agent.calls ?? []).flatMap((call) => KEPT_ANSWER_FOLDERS.map((folder) => `${turn ?? session}${folder}${keptAnswerFile(call)}`));
-    return { ...places, writable: [own], own, reads: [own, ...answers] };
+    return { ...places, writable: [castOwn], own: castOwn, reads: [castOwn, ...answers] };
   }
   const own = `${WORKSPACE_FOLDER}/${AGENTS_WORKSPACE}/${agent.definition.replace(/[^A-Za-z0-9_-]/g, "-")}/`;
   const unreached = [...new Set([`${WINDOWS_FOLDER}/`, `${session}${WINDOWS_FOLDER}/`, ...turn === undefined ? [] : [`${turn}${WINDOWS_FOLDER}/`], ...agent.windows ?? []])];
-  return { ...places, writable: [...lasting, own, `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/`, ...working], own, unreached };
+  return { ...places, writable: [...lasting, own, `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/`, `${WORKSPACE_FOLDER}/${ENSEMBLES_WORKSPACE}/`, ...working], own, unreached };
 }
 
 class CharacterCalls {
@@ -164946,7 +166389,7 @@ function ownerRefusalFor(at) {
     return;
   return at.level === "shipped" ? "mounted" : "yours";
 }
-function kindOf3(level, rest) {
+function kindOf4(level, rest) {
   if (level === "global")
     return rest[0] === NOTES_FOLDER ? "notes" : "yours";
   if (level !== "chat")
@@ -165083,7 +166526,7 @@ async function locate2(loc, path) {
   const normalized = viewPath(level, rest);
   if (loc.jobs === true && (level === "character" || level === "chat" && rest[0] !== NOTES_FOLDER && rest[0] !== SESSIONS_FOLDER))
     return { ok: false, path: normalized, reason: "outside" };
-  const kind = kindOf3(level, rest);
+  const kind = kindOf4(level, rest);
   if (base === null)
     return { ok: true, at: { path: normalized, level, rest, disk: null, kind, is: "none" } };
   const disk = join29(loc.files, ...base, ...rest);
@@ -165604,7 +167047,7 @@ function treeReader(deps) {
     }
   };
 }
-var TREE_DEFAULTS, TREE_SETTING_DEFS, NAMES2, FILE_SETTINGS, NOTE_VERSIONS, SHARED3, RETENTION_SETTING_DEFS, TIDY_SETTING_DEFS, FILE_VERSIONS, TREE_SETTINGS;
+var TREE_DEFAULTS, TREE_SETTING_DEFS, NAMES2, FILE_SETTINGS, NOTE_VERSIONS, SHARED4, RETENTION_SETTING_DEFS, TIDY_SETTING_DEFS, FILE_VERSIONS, TREE_SETTINGS;
 var init_settings12 = __esm(() => {
   init_config_read();
   init_disk();
@@ -165749,7 +167192,7 @@ var init_settings12 = __esm(() => {
     about: "How many turns back the versions of notes an agent wrote are kept. Past it, the versions of a turn that far back on every path that reaches it are folded into the notes as they stand and let go, after each turn and when the Storage page prunes them; a swipe or a branch reaching further back leaves the notes as they stand. Empty keeps every version.",
     effect: "use"
   };
-  SHARED3 = ["shipped", "global"];
+  SHARED4 = ["shipped", "global"];
   RETENTION_SETTING_DEFS = {
     closedSessions: {
       key: "retention.closedSessions",
@@ -165780,7 +167223,7 @@ var init_settings12 = __esm(() => {
       orNone: true,
       none: "kept for good",
       perConnection: false,
-      levels: SHARED3,
+      levels: SHARED4,
       name: "Days the sessions of jobs of no chat are kept",
       about: "The session folders of your jobs of no chat (files/jobs/sessions/: Build's model jobs and others), each with its database, go at a prune by it once their job ended this many days ago. Never one whose job is waiting, running or asking. Their notes are never pruned. Empty keeps them for good.",
       effect: "use"
@@ -165792,7 +167235,7 @@ var init_settings12 = __esm(() => {
       default: false,
       takes: { type: "yesNo" },
       perConnection: false,
-      levels: SHARED3,
+      levels: SHARED4,
       name: "Tidy by itself",
       about: "Whether RPE tidies the tree by itself after a turn's reply has landed, once Hours between tidies have passed: every kind as its setting keeps it, exactly as Tidy now on the Storage page would, never a chat with a turn going on. Off as shipped: nothing is removed but on your press.",
       effect: "use"
@@ -165802,7 +167245,7 @@ var init_settings12 = __esm(() => {
       default: 24,
       takes: { type: "whole", least: 0 },
       perConnection: false,
-      levels: SHARED3,
+      levels: SHARED4,
       name: "Hours between tidies",
       about: "Hours the tidy by itself waits after its last run before it runs again at a turn's end; 0 tidies after every turn.",
       effect: "use"
@@ -165812,7 +167255,7 @@ var init_settings12 = __esm(() => {
       default: true,
       takes: { type: "yesNo" },
       perConnection: false,
-      levels: SHARED3,
+      levels: SHARED4,
       name: "Tidy removes empty folders",
       about: "Whether a tidy removes the empty folders RPE does not draw: a pruned turn's working folders, an emptied session's or turn's folder. Never a folder the layout makes with a chat or the tree, nor any of a session open or at work.",
       effect: "use"
@@ -166026,7 +167469,7 @@ function below2(at, rest) {
 }
 async function fileHit(level, rest, disk) {
   try {
-    return { path: viewPath(level, rest), type: "file", level, kind: kindOf3(level, rest), bytes: (await stat10(disk)).size };
+    return { path: viewPath(level, rest), type: "file", level, kind: kindOf4(level, rest), bytes: (await stat10(disk)).size };
   } catch (error) {
     if (isMissing(error))
       return null;
@@ -166139,7 +167582,7 @@ function treeFiles(deps) {
   }
   async function lookupIn(scope, loc, path) {
     const found = await locate2(loc, path);
-    if (found.ok && !namesChat(scope) && !SHARED4.includes(found.at.level) && !(loc.jobs === true && found.at.level === "chat"))
+    if (found.ok && !namesChat(scope) && !SHARED5.includes(found.at.level) && !(loc.jobs === true && found.at.level === "chat"))
       return { ok: false, path: found.at.path, reason: "outside" };
     return found;
   }
@@ -166164,6 +167607,10 @@ function treeFiles(deps) {
     const windows = await windowsOf(location(scope));
     if (deps.castCharacter === undefined)
       return placesOf5(scope, turnFolder, { definition: agent.definition, windows });
+    if (agent.definition === ENSEMBLE_DEFINITION) {
+      const key = agent.plays === undefined ? "" : groupKey2(agent.plays);
+      return placesOf5(scope, turnFolder, { definition: agent.definition, windows, ensemble: /[\p{L}\p{N}]/u.test(key) ? key : null, calls: deps.characterCalls?.of(scope, agent) });
+    }
     if (agent.plays === undefined)
       return placesOf5(scope, turnFolder, { definition: agent.definition, windows, ...agent.definition === CHARACTER_DEFINITION ? { character: null } : {} });
     const character = await deps.castCharacter(scope, agent.plays);
@@ -166212,7 +167659,7 @@ function treeFiles(deps) {
           if (hits.length >= room)
             break;
           if (e.folder) {
-            hits.push({ path: viewPath(at.level, e.rest), type: "folder", level: at.level, kind: kindOf3(at.level, e.rest) });
+            hits.push({ path: viewPath(at.level, e.rest), type: "folder", level: at.level, kind: kindOf4(at.level, e.rest) });
             continue;
           }
           const hit = await fileHit(at.level, e.rest, e.disk);
@@ -166292,7 +167739,7 @@ function treeFiles(deps) {
           break;
         }
         for (const m of tested.hits) {
-          const hit = { path: viewPath(at.level, f.rest), type: "file", level: at.level, kind: kindOf3(at.level, f.rest), bytes, line: m.line, text: m.text };
+          const hit = { path: viewPath(at.level, f.rest), type: "file", level: at.level, kind: kindOf4(at.level, f.rest), bytes, line: m.line, text: m.text };
           hits.push(hit);
           if (m.cut)
             cutLines.add(hit);
@@ -166312,7 +167759,7 @@ function treeFiles(deps) {
   return {
     async layers(scope) {
       check(scope);
-      return namesChat(scope) ? treeLayers() : treeLayers().filter((layer) => SHARED4.includes(layer.level));
+      return namesChat(scope) ? treeLayers() : treeLayers().filter((layer) => SHARED5.includes(layer.level));
     },
     places,
     async read(scope, path, range) {
@@ -166412,17 +167859,18 @@ function treeFiles(deps) {
     }
   };
 }
-var SHARED4;
+var SHARED5;
 var init_files2 = __esm(() => {
   init_app2();
   init_disk();
   init_keeping();
   init_layout2();
+  init_cast_group();
   init_settings12();
   init_ranged();
   init_running2();
   init_view10();
-  SHARED4 = ["shipped", "global"];
+  SHARED5 = ["shipped", "global"];
 });
 
 // src/tree/catalog.ts
@@ -166592,14 +168040,14 @@ async function entryAt(ctx, level, rest, disk) {
   const layer = ctx.layers.find((l) => l.level === level);
   if (layer === undefined)
     throw new Error(`The tree has no ${level} level.`);
-  const kind = kindOf3(level, rest);
+  const kind = kindOf4(level, rest);
   const item = itemOf5(layer, rest, kind);
   const offIn = item === null ? [] : ctx.names.off.get(item) ?? [];
   const info = await stat11(disk);
   const place = (to) => levelBase(ctx.loc, to) === null ? null : placeAt2(level, rest, to);
   const placeable = ["global", "character", "chat"].filter((to) => {
     const at = place(to);
-    return at !== null && userMayWrite(to, at, kindOf3(to, at));
+    return at !== null && userMayWrite(to, at, kindOf4(to, at));
   });
   const entry = {
     path: viewPath(level, rest),
@@ -166662,7 +168110,7 @@ async function filesOfName(ctx, level, rest, item, own) {
 }
 async function inForceOf(ctx, level, rest) {
   const layer = ctx.layers.find((l) => l.level === level);
-  const item = layer === undefined ? null : itemOf5(layer, rest, kindOf3(level, rest));
+  const item = layer === undefined ? null : itemOf5(layer, rest, kindOf4(level, rest));
   if (item === null || ctx.names.off.has(item) || item.startsWith(`rules/${EXAMPLES2}/`))
     return null;
   const same = await filesOfName(ctx, level, rest, item, null);
@@ -168345,7 +169793,7 @@ function routeKit(deps) {
   const written = async (user, chat, path, level) => void await deps.written?.({ user, chat, path, level });
   return { deps, own, versions, listingOf, entryOf, written };
 }
-var LEVELS5;
+var LEVELS6;
 var init_route_kit = __esm(() => {
   init_app2();
   init_catalog2();
@@ -168353,7 +169801,7 @@ var init_route_kit = __esm(() => {
   init_own_files2();
   init_view10();
   init_versions();
-  LEVELS5 = ["shipped", "global", "character", "chat"];
+  LEVELS6 = ["shipped", "global", "character", "chat"];
 });
 
 // src/tree/shapes.ts
@@ -170004,7 +171452,7 @@ async function* ownGuidance(loc, level) {
   if (base === null || layer === undefined)
     return;
   const top = join44(loc.files, ...base);
-  const file = (rest, disk) => ({ path: viewPath(level, rest), level, rest, disk, kind: kindOf3(level, rest), is: "file" });
+  const file = (rest, disk) => ({ path: viewPath(level, rest), level, rest, disk, kind: kindOf4(level, rest), is: "file" });
   for (const e of await entriesOf3(loc, level, [], top)) {
     if (!e.folder)
       yield file([e.name], join44(top, e.name));
@@ -170039,7 +171487,7 @@ function yourFiles(kit) {
     const at = lookup.at;
     const levels = OWN_LEVELS.filter((l) => {
       const place = s.chat === null && levelBase(loc, l) === null ? null : placeAt2(at.level, at.rest, l);
-      return place !== null && userMayWrite(l, place, kindOf3(l, place));
+      return place !== null && userMayWrite(l, place, kindOf4(l, place));
     });
     const level = at.level === "shipped" ? levels.includes("chat") ? "chat" : levels[0] : at.level;
     return level === undefined ? { levels } : { level, levels };
@@ -170137,7 +171585,7 @@ function yourFiles(kit) {
     const next = (theirs.ok && theirs.at.is === "file" && theirs.at.disk !== null ? await readText(theirs.at.disk) : null) ?? "";
     const rest = placeOfShipped(to, at.level);
     const layer = treeLayers().find((l) => l.level === at.level);
-    const target = rest === null || layer === undefined ? null : itemOf5(layer, rest, kindOf3(at.level, rest));
+    const target = rest === null || layer === undefined ? null : itemOf5(layer, rest, kindOf4(at.level, rest));
     const place = rest === null || target === null ? null : await locate2(where.loc, viewPath(at.level, rest));
     const placed = place !== null && place.ok && target !== null;
     const readBy = readers ? (await shown(user, where.chat, where.loc, at.path))?.joins ?? [] : [];
@@ -170410,14 +171858,14 @@ function yourFiles(kit) {
     },
     async write(user, ask) {
       const loc = await own.locationFor(user, ask.chat);
-      const level = levelOf2(ask.level, LEVELS5, ask.chat);
+      const level = levelOf2(ask.level, LEVELS6, ask.chat);
       const written = await own.writeAsUser(user, loc, viewPathOf(ask.path), level, ask.text, ask.expect);
       await kit.written(user, ask.chat, written, level);
       return { path: written, level, file: await shown(user, ask.chat, loc, written) };
     },
     async make(user, ask) {
       const loc = await own.locationFor(user, ask.chat);
-      const level = levelOf2(ask.level, LEVELS5, ask.chat);
+      const level = levelOf2(ask.level, LEVELS6, ask.chat);
       if (ask.folder === true) {
         const made = await own.makeFolder(loc, viewPathOf(ask.path));
         await kit.written(user, ask.chat, made.path, made.level);
@@ -170535,7 +171983,7 @@ function yourFiles(kit) {
     async accept(user, id, ask) {
       const s = openSuggestion(user, id);
       const loc = await own.locationFor(user, s.chat);
-      const level = ask.level === undefined ? (await placesOf(loc, s)).level : levelOf2(ask.level, LEVELS5, s.chat);
+      const level = ask.level === undefined ? (await placesOf(loc, s)).level : levelOf2(ask.level, LEVELS6, s.chat);
       if (level === undefined)
         throw new RouteError(400, `No level of this chat has a place for ${s.path}: name the level your own is written at, as \`level\`.`);
       if (!await deps.suggestions.decide(user, s.id, "accepted"))
@@ -170725,7 +172173,7 @@ async function tally(loc, level, totals, key) {
       add3(totals.workspace, info.size, info.mtimeMs);
     } else if (level === "chat" && e.rest[0] === WINDOWS_FOLDER) {
       add3(totals.windows, info.size, info.mtimeMs, e.rest.at(-1) === WINDOW_RECORD ? 1 : 0);
-    } else if (kindOf3(level, e.rest) === "notes") {
+    } else if (kindOf4(level, e.rest) === "notes") {
       add3(totals.notes, info.size, info.mtimeMs);
     } else if (level === "chat" && e.rest[0] === SESSIONS_FOLDER) {
       const name = e.rest[2];
@@ -170749,7 +172197,7 @@ async function tally(loc, level, totals, key) {
         add3(totals.sessions, info.size, info.mtimeMs);
     } else if (level === "global" && e.rest[0] === IMPORTED_FOLDER)
       add3(totals.imported, info.size, info.mtimeMs);
-    else if (kindOf3(level, e.rest) === "yours")
+    else if (kindOf4(level, e.rest) === "yours")
       add3(totals.yours, info.size, info.mtimeMs);
   }
 }
@@ -171264,7 +172712,7 @@ async function turnSettings(files, scope, log) {
       batch: read.value(DEFS2.hideBatch),
       pauseMs: read.value(DEFS2.hidePause)
     },
-    cast: read.numbers(CAST_SETTING_DEFS),
+    cast: castSettingsOf(read),
     castStart: castStartOf(read),
     story: read.numbers(STORY_SETTING_DEFS),
     places: read.numbers(PLACES_SETTING_DEFS),
@@ -171283,6 +172731,7 @@ async function turnSettings(files, scope, log) {
     gapSnippet: read.value(DEFS2.gapSnippet),
     receiptTokens: read.value(DEFS2.receiptTokens),
     choiceStands: read.value(DEFS2.choiceStands) === true,
+    reviseReply: read.value(DEFS2.reviseReply),
     permissions: {
       story: read.value(DEFS2.permissionStory),
       engine: read.value(DEFS2.permissionEngine),
@@ -171296,7 +172745,7 @@ function globalConfig(files, log) {
 function passConnection(files, log) {
   return globalConfig(files, log).value(DEFS2.passConnection);
 }
-var RESERVE, LEAD2, RESUME_TURNS, SILENCE, CHARS_PER_TOKEN2, STORY_FROM, STORY_NEWEST, LANE_PERMISSIONS, TURN_DEFAULTS, CARRIES3, DEFS2, WEIGHT_DEFS, weightsFrom = (value) => ({ cacheRead: value("cacheRead"), cacheWrite: value("cacheWrite"), cacheWriteLong: value("cacheWriteLong"), output: value("output") }), TURN_SETTINGS, USAGE_ROWS_KEPT;
+var RESERVE, LEAD2, RESUME_TURNS, SILENCE, CHARS_PER_TOKEN2, STORY_FROM, STORY_NEWEST, LANE_PERMISSIONS, REVISE_REPLY, TURN_DEFAULTS, CARRIES3, DEFS2, WEIGHT_DEFS, weightsFrom = (value) => ({ cacheRead: value("cacheRead"), cacheWrite: value("cacheWrite"), cacheWriteLong: value("cacheWriteLong"), output: value("output") }), TURN_SETTINGS, USAGE_ROWS_KEPT;
 var init_settings13 = __esm(() => {
   init_config_read();
   init_cast();
@@ -171330,6 +172779,7 @@ var init_settings13 = __esm(() => {
   STORY_FROM = ["lumiverse", "everyone", "replies"];
   STORY_NEWEST = ["directive", "leave_out"];
   LANE_PERMISSIONS = ["auto", "confirm", "never"];
+  REVISE_REPLY = ["swipe", "paste"];
   TURN_DEFAULTS = Object.freeze({
     lead: null,
     resumeTurns: true,
@@ -171348,7 +172798,7 @@ var init_settings13 = __esm(() => {
     jobReport: 1500,
     window: WINDOW_DEFAULTS,
     hide: HIDE_DEFAULTS,
-    cast: CAST_DEFAULTS,
+    cast: CAST_VIEW_DEFAULTS,
     castStart: CAST_START_DEFAULTS,
     story: STORY_DEFAULTS,
     places: PLACES_DEFAULTS,
@@ -171367,7 +172817,8 @@ var init_settings13 = __esm(() => {
     gapSnippet: 240,
     receiptTokens: 1500,
     choiceStands: false,
-    permissions: { story: "auto", engine: "auto", external: "auto" }
+    permissions: { story: "auto", engine: "auto", external: "auto" },
+    reviseReply: "swipe"
   });
   CARRIES3 = ["continuing", "records", "nothing"];
   DEFS2 = {
@@ -171723,6 +173174,15 @@ var init_settings13 = __esm(() => {
       about: "Each turn the Author keeps the activated lore entries its reply needs and may let the others go, each to one line it can open again. On: an entry it let go last turn, whose text has not changed since, starts the next turn let go, so it is not sent whole again; the Author brings it back whole when it wants it. Off: every turn starts with every activated entry whole. An entry that is new or whose text changed always starts whole.",
       effect: "turn"
     },
+    reviseReply: {
+      key: "turn.revise.reply",
+      default: TURN_DEFAULTS.reviseReply,
+      takes: { type: "oneOf", values: REVISE_REPLY },
+      perConnection: false,
+      name: "Where a revised reply goes",
+      about: "When you have a past turn revised, where its new reply goes once the Author has written it: swipe adds it as a new swipe of that reply in Lumiverse and shows it; paste keeps it for you to paste in as the message's text yourself. A swipe Lumiverse refuses is kept to paste too, with Lumiverse's answer, and can be tried again. Flipping the message back to its earlier swipe undoes a revision.",
+      effect: "turn"
+    },
     permissionStory: {
       key: "permissions.story",
       default: TURN_DEFAULTS.permissions.story,
@@ -171770,7 +173230,7 @@ function sceneOf3(record) {
   if (scene === null || scene.closedBy !== null)
     return null;
   const place = scene.fields.place;
-  return { who: namesOf7(scene), place: typeof place === "string" && place.trim() !== "" ? place : null };
+  return { who: namesOf8(scene), place: typeof place === "string" && place.trim() !== "" ? place : null };
 }
 function stageOf2(store, state, scene) {
   const doc = store.env.worlds(state.world.revision);
@@ -171873,6 +173333,29 @@ function closedScenesAt(store, user, chat, turn) {
   const record = StoryRecord.read(store, user, storyAt(u, chat, turn));
   return new Map(record.of("scene").flatMap((scene) => scene.closedBy === null ? [] : [[scene.id, sceneRef(scene)]]));
 }
+function scenesClosedIn(store, user, chat, turn) {
+  const u = store.user(user);
+  if (u.chat(chat) === null)
+    return [];
+  const record = StoryRecord.read(store, user, storyAt(u, chat, turn));
+  const after = record.at.messages.length;
+  const unsaved = record.at.replyOf(turn) === null;
+  const spans = record.spans("scene");
+  const beats = record.of("beat");
+  return record.of("scene").flatMap((scene) => {
+    if (scene.closedBy !== turn)
+      return [];
+    const span = spans.get(scene.id);
+    const from = span?.from ?? after;
+    const to = span?.to === null || span?.to === undefined || unsaved && span.to === after - 1 ? after : span.to;
+    const who = Array.isArray(scene.fields.who) ? scene.fields.who.filter((w) => typeof w === "string") : [];
+    const lying = beats.filter((b) => {
+      const at = record.beatAt(b) ?? after;
+      return at >= from && at <= to;
+    });
+    return [{ ...sceneRef(scene), who, beats: lying.map((b) => b.id) }];
+  });
+}
 function scenesAcross(store, user, chat, at, turns) {
   const out = new Map;
   const u = store.user(user);
@@ -171900,10 +173383,10 @@ function namedIn2(store, user, chat, turn, texts) {
     return [];
   const world = (turn === null ? u.headState(chat) : u.stateAt(turn)).state.world;
   const doc = store.env.worlds(world.revision);
-  const said = wordsOf11(texts.join(" "));
+  const said = wordsOf12(texts.join(" "));
   if (doc === undefined || said.trim() === "")
     return [];
-  const names = (id, name) => [name, id].some((w) => wordsOf11(w).trim() !== "" && said.includes(wordsOf11(w)));
+  const names = (id, name) => [name, id].some((w) => wordsOf12(w).trim() !== "" && said.includes(wordsOf12(w)));
   const out = new Set;
   for (const [id, e] of Object.entries(world.entities))
     if (!isGone(world, id) && names(id, e.name))
@@ -171913,7 +173396,7 @@ function namedIn2(store, user, chat, turn, texts) {
       out.add(p.name);
   return [...out];
 }
-var keyOf8 = (name) => name.trim().toLowerCase().replace(/\s+/g, " "), SCENE_WINDOW = "scene-window", wordsOf11 = (text) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+var keyOf8 = (name) => name.trim().toLowerCase().replace(/\s+/g, " "), SCENE_WINDOW = "scene-window", wordsOf12 = (text) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 var init_stage2 = __esm(() => {
   init_scope();
   init_places_in_play();
@@ -172533,6 +174016,7 @@ class RunEnds {
       return;
     this.followed.add(chat);
     this.live.follow(chat, {
+      own: true,
       take: (batch) => {
         const changes = batch.events.some((e) => e.kind === TRACE_KIND && isRecord(e.data) && isRecord(e.data.event) && RUN_CHANGES.has(String(e.data.event.kind)));
         if (changes)
@@ -173245,7 +174729,7 @@ function payeeOf(registry, action, params, def, value, world, state, mayKnow) {
     return account;
   if (missingOf2(action, params) !== null)
     return null;
-  const named = namesOf9(registry, world, state, def, value, mayKnow);
+  const named = namesOf10(registry, world, state, def, value, mayKnow);
   if (named === null)
     return account;
   if (hasOwn(state.entities, named)) {
@@ -173264,7 +174748,7 @@ function ownerOf3(registry, world, state, id) {
   const ctx = registry.context(world, state);
   return optionalQuery(ctx, "economy.payee_of")?.(ctx, id) ?? null;
 }
-function namesOf9(registry, world, state, def, value, mayKnow) {
+function namesOf10(registry, world, state, def, value, mayKnow) {
   return hasOwn(state.entities, value) || hasOwn(world.places, value) ? value : namedBy2(registry, world, state, def, value, mayKnow);
 }
 function namedBy2(registry, world, state, def, words, mayKnow) {
@@ -173279,7 +174763,7 @@ function unpaidWhy(registry, action, params, def, value, world, state, mayKnow) 
   const missing = missingOf2(action, params);
   if (missing !== null)
     return `it needs ${missing}`;
-  const named = namesOf9(registry, world, state, def, value, mayKnow);
+  const named = namesOf10(registry, world, state, def, value, mayKnow);
   const thing = named !== null && hasOwn(state.entities, named) && mayKnow(named) ? state.entities[named] : undefined;
   return thing && named !== null && ownerOf3(registry, world, state, named) === world.pov ? `${thing.name} is yours` : null;
 }
@@ -173402,7 +174886,7 @@ var init_scene = __esm(() => {
 });
 
 // src/play/state/hud.ts
-function hud(world, state, panels, ctx) {
+function hud(world, state, panels, ctx, reality) {
   const cal = calendarOf(world);
   const pov = world.pov;
   const placeId = placeOfEntity(state, pov);
@@ -173442,7 +174926,8 @@ function hud(world, state, panels, ctx) {
     place: shown,
     weather,
     cash: money === 0 ? null : money === 1 ? band ? { band } : panelCash && typeof panelCash.band === "string" ? { band: panelCash.band } : null : cents === null ? null : { cents },
-    fixes
+    fixes,
+    ...reality === undefined ? {} : { reality }
   };
 }
 var init_hud = __esm(() => {
@@ -173538,7 +175023,9 @@ async function buildParts(input, s, folded, world, state, elapsed) {
   });
   steps.push(() => {
     shown = scene(world, state, elapsed, registry);
-    parts.hud = hud(world, state, panels, ctx);
+    const looked = elsewhere(folded.state, input.reality);
+    const named = realitiesHeld(folded.state) === undefined ? undefined : realitiesShown(folded.state, input.store.env.worlds).find((r) => looked === null ? r.scene : r.id === looked);
+    parts.hud = hud(world, state, panels, ctx, named === undefined ? undefined : { id: named.id, name: named.name });
   });
   const paletteStep = () => {
     const built = paletteSteps(world, state, registry);
@@ -174496,7 +175983,7 @@ function leadChoices(records, held, settles = new Set) {
       out = whole();
       continue;
     }
-    if (!known || event.kind !== "window" || record.agent === undefined || record.parent !== undefined)
+    if (!known || event.kind !== "window" || event.action === "replaced" || record.agent === undefined || record.parent !== undefined)
       continue;
     const named = event.items.flatMap((item) => item.id.startsWith(LORE_THING) ? [item.id.slice(LORE_THING.length)] : []);
     if (event.action === "handoff") {
@@ -174730,9 +176217,9 @@ function jobsEndedBetween(db, user, chat, from, to) {
 function jobsOfTurns(db, user, turns) {
   return db.query("SELECT json_remove(value, '$.transcript') AS value FROM job WHERE user = ? AND value IS NOT NULL AND turn IN (SELECT value FROM json_each(?)) ORDER BY started, id").all(user, JSON.stringify(turns)).map((r) => JSON.parse(r.value));
 }
-function jobsWithoutCalls(db, user) {
+function jobsShortOfCalls(db, user) {
   return db.query(`SELECT j.value AS value FROM job j WHERE j.user = ? AND j.value IS NOT NULL AND json_extract(j.value, '$.ended') IS NOT NULL AND json_extract(j.value, '$.carried') IS NULL
-         AND NOT EXISTS (SELECT 1 FROM call c WHERE c.user = j.user AND c.run = j.id) ORDER BY j.started, j.id`).all(user).map((r) => JSON.parse(r.value));
+         AND (SELECT count(*) FROM call c WHERE c.user = j.user AND c.run = j.id) < COALESCE(json_extract(j.value, '$.usage.calls'), 1) ORDER BY j.started, j.id`).all(user).map((r) => JSON.parse(r.value));
 }
 function jobsAmong(db, user, ids, limit, after) {
   const from = after === undefined ? null : placeIn2(after);
@@ -174765,7 +176252,7 @@ function toldByGroup(request, tell, decimals) {
   }
   return true;
 }
-function kindOf4(request) {
+function kindOf5(request) {
   if (!isRecord(request))
     return "other";
   if (typeof request.action === "string")
@@ -174849,7 +176336,7 @@ async function ownerEditsBefore(store, chat, turn, tell, world, registry) {
     return {
       edit,
       fields: {
-        is: { [kindOf4(request)]: true },
+        is: { [kindOf5(request)]: true },
         ...what !== null ? { what } : {},
         ...clock !== null ? { clock } : {},
         changes: clock === null ? recorded.words : [],
@@ -175005,6 +176492,231 @@ var init_request = __esm(() => {
   DATA_URL = /^data:([^;,]+);base64,(.*)$/s;
   WEB_URL = /^https?:\/\//i;
   SAMPLING_NUMBERS = ["temperature", "top_p", "top_k", "min_p", "frequency_penalty", "presence_penalty", "repetition_penalty", "seed"];
+});
+
+// src/turn/revisions.ts
+function keepRevision(into, user, row) {
+  into.run("INSERT INTO turn_revision (user, chat, id, turn, revises, asked, status, created) VALUES (?, ?, ?, ?, ?, ?, 'running', ?)", [user, row.chat, row.id, row.turn, row.revises, row.asked, row.created]);
+}
+function revisionOf2(db, user, id) {
+  const r = db.query(`SELECT ${COLUMNS4} FROM turn_revision WHERE user = ? AND id = ?`).get(user, id);
+  return r === null ? null : rowOf6(r);
+}
+function revisionsOf(db, user, chat) {
+  return db.query(`SELECT ${COLUMNS4} FROM turn_revision WHERE user = ? AND chat = ? ORDER BY created DESC, id`).all(user, chat).map(rowOf6);
+}
+function revisionFor(db, user, turn) {
+  const r = db.query(`SELECT ${COLUMNS4} FROM turn_revision WHERE user = ? AND turn = ?`).get(user, turn);
+  return r === null ? null : rowOf6(r);
+}
+function runningRevisions(db) {
+  return db.query(`SELECT user, ${COLUMNS4} FROM turn_revision WHERE status = 'running' ORDER BY created, id`).all().map((r) => ({ ...rowOf6(r), user: r.user }));
+}
+function revisionsToFinish(db, user) {
+  return db.query(`SELECT ${COLUMNS4} FROM turn_revision WHERE user = ? AND status IN ('running', 'paste', 'failed') AND (json_extract(report, '$.swipe') IS NOT NULL OR json_extract(report, '$.tried') IS NOT NULL) ORDER BY created, id`).all(user).map(rowOf6);
+}
+function endRevision(into, user, id, end, now) {
+  const sets = ["status = ?", "ended = ?"];
+  const values = [end.status, end.status === "running" ? null : now];
+  if (end.text !== undefined) {
+    sets.push("text = ?");
+    values.push(end.text);
+  }
+  if (end.report !== undefined) {
+    sets.push("report = ?");
+    values.push(end.report === null ? null : JSON.stringify(end.report));
+  }
+  into.run(`UPDATE turn_revision SET ${sets.join(", ")} WHERE user = ? AND id = ? AND (status <> 'discarded' OR ? = 'discarded')`, [...values, user, id, end.status]);
+  return revisionOf2(into, user, id);
+}
+var REVISION_STATUSES, COLUMNS4 = "id, chat, turn, revises, asked, status, text, report, created, ended", rowOf6 = (r) => ({ ...r, status: r.status, report: r.report === null ? null : JSON.parse(r.report) });
+var init_revisions = __esm(() => {
+  REVISION_STATUSES = ["running", "applied", "paste", "failed", "discarded"];
+});
+
+// src/turn/revise.ts
+function isRevisionView(ref) {
+  return Object.hasOwn(REVISION_VIEWS, ref);
+}
+function copiesOf(revised, attempt) {
+  const byOrd = new Map(attempt.map((c) => [c.ord, c.id]));
+  return revised.map((change, i) => ({ change, copy: byOrd.get(i) ?? null }));
+}
+async function revisedText(deps, scope, row) {
+  const part = template(await deps.parts(scope).part(REVISION_VIEWS["turn:revised"]));
+  if (part === undefined)
+    return "";
+  const u = deps.store.user(scope.user);
+  const revised = u.turn(row.revises);
+  const fields = { asked: row.asked, turn: row.revises, attempt: row.turn };
+  if (revised === null)
+    return part.render(fields).text.trim();
+  const reply = deps.reply(scope.user, revised.id);
+  const record = StoryRecord.read(deps.store, scope.user, storyAt(u, revised.chat, revised.id));
+  const beats = record.of("beat").flatMap((b) => b.opened === revised.id && typeof b.fields.text === "string" ? [{ text: b.fields.text }] : []);
+  const lanes = new Map;
+  for (const { change, copy } of copiesOf(u.changes(revised.id), u.changes(row.turn))) {
+    const list = lanes.get(change.lane) ?? [];
+    list.push({ op: change.op, value: JSON.stringify(change.value), ...copy === null ? { gone: true } : { copy }, ...change.applied ? {} : { refused: true } });
+    lanes.set(change.lane, list);
+  }
+  return part.render({
+    ...fields,
+    ...revised.message !== null ? { message: revised.message } : {},
+    ...reply !== null ? { reply } : {},
+    ...revised.intent !== null ? { intent: revised.intent } : {},
+    ...beats.length > 0 ? { beats } : {},
+    ...lanes.size > 0 ? { lanes: [...lanes].map(([lane, changes]) => ({ lane, changes })) } : { none: true }
+  }).text.trim();
+}
+async function livedText(deps, scope, row) {
+  const part = template(await deps.parts(scope).part(REVISION_VIEWS["turn:lived"]));
+  if (part === undefined)
+    return "";
+  const stretches = await deps.stretches(scope.user, scope.chat, row.revises);
+  const counted = new Map;
+  for (const s of stretches)
+    counted.set(s.key, (counted.get(s.key) ?? 0) + 1);
+  const u = deps.store.user(scope.user);
+  const line = chatLine(u, scope.chat);
+  const touched = [...new Set(u.changes(row.revises).flatMap((c) => c.op === "cast.write" && typeof c.value === "object" && c.value !== null && !Array.isArray(c.value) && typeof c.value.character === "string" ? [c.value.character] : []))];
+  const characters = touched.map((id) => ({ key: `character:${id}`, name: findCharacter(deps.store.db, scope.user, line, id)?.name ?? id }));
+  const sessions = [...counted].map(([key, stretches]) => ({ key, stretches }));
+  return part.render({ turn: row.revises, ...sessions.length > 0 ? { sessions } : {}, ...characters.length > 0 ? { characters } : {}, ...sessions.length + characters.length === 0 ? { none: true } : {} }).text.trim();
+}
+function revisionViews(deps) {
+  return async (scope, _agent, ref) => {
+    if (!isRevisionView(ref) || scope.chat === undefined || scope.turn === undefined || !("session" in scope))
+      return null;
+    const row = revisionFor(deps.store.db, scope.user, scope.turn);
+    if (row === null)
+      return null;
+    const at = { user: scope.user, chat: scope.chat, session: scope.session, turn: scope.turn };
+    return ref === "turn:revised" ? await revisedText(deps, at, row) : await livedText(deps, at, row);
+  };
+}
+async function placeAttempt(files, scope, guidance, revised) {
+  const folder = (await files.places(scope)).turn;
+  if (folder === undefined)
+    throw new Error(`The revision's attempt ${scope.turn} has no folder to place its draft in.`);
+  const part = template(await guidance.part("turn-attempt"));
+  const write = async (path, text) => {
+    const done = await files.write(scope, `${folder}${path}`, { op: "write", text }, "harness");
+    if (done.status !== "written")
+      throw new Error(`The revision's file ${path} could not be written (${done.status}).`);
+  };
+  const laid = part?.render({ n: 1, turn: revised.turn, ...revised.intent !== null ? { intent: revised.intent } : {}, ...revised.reply !== null ? { reply: revised.reply } : {} }).text.trim();
+  if (laid !== undefined && laid !== "")
+    await write(ATTEMPT_FILE, `${laid}
+`);
+  if (revised.reply !== null && revised.reply !== "")
+    await write(DRAFT_FILE, revised.reply);
+}
+function revisionShown(row) {
+  const r = row.report;
+  return { id: row.id, turn: row.turn, revises: row.revises, asked: row.asked, status: row.status, text: row.text, notApplied: r?.notApplied ?? [], rebased: r?.rebased ?? null, told: r?.told ?? [], swipe: r?.swipe ?? null, error: r?.error ?? null, created: row.created, ended: row.ended };
+}
+function revisionOps(deps) {
+  const one = async (user, chat, id) => {
+    const row = revisionOf2(deps.db, user, id);
+    return row === null || row.chat !== chat ? { refused: await deps.words(user, chat, REVISE_LINES.none, { revision: id }) } : revisionShown(row);
+  };
+  const shownOr = (answer) => ("refused" in answer) ? answer : revisionShown(answer);
+  return {
+    async start(user, chat, ask) {
+      const begun = await deps.lane.revise(user, chat, ask);
+      return "refused" in begun ? begun : await one(user, chat, begun.revision);
+    },
+    read: one,
+    list: async (user, chat) => revisionsOf(deps.db, user, chat).map(revisionShown),
+    apply: async (user, chat, revision) => shownOr(await deps.lane.reviseApply(user, chat, revision)),
+    discard: async (user, chat, revision) => shownOr(await deps.lane.reviseDiscard(user, chat, revision))
+  };
+}
+async function errorLines(guidance) {
+  const part = await guidance.part("turn-errors");
+  return part?.format === "lines" ? part : undefined;
+}
+async function reviseTools(deps) {
+  const file = await deps.guidance.tool(DROP3.name);
+  if (file === undefined || file.format !== "template")
+    return [];
+  const said = file.header.arguments;
+  const description = file.render().text.trim();
+  const text = { description, arguments: typeof said === "object" && said !== null && !Array.isArray(said) ? said : {} };
+  return [
+    {
+      name: DROP3.name,
+      family: DROP3.family,
+      tier: DROP3.tier,
+      description,
+      parameters: described(DROP3.properties, DROP3.required, text),
+      async run(args, ctx) {
+        const lines = await errorLines(deps.guidance);
+        const answer = (data, line, fields, error) => {
+          const words = lines?.line(line, fields);
+          return { content: [{ type: "text", text: [JSON.stringify(data), ...words !== undefined && words.trim() !== "" ? [words] : []].join(`
+`) }], ...error ? { error: true } : {} };
+        };
+        if (ctx.agent.parent !== undefined || ctx.agent.job !== undefined || deps.lead === null || ctx.agent.definition !== deps.lead) {
+          const notices = await deps.guidance.part("tool-notices");
+          return { content: [{ type: "text", text: (notices?.format === "lines" ? notices.line("not_held", { tool: DROP3.name }) : undefined) ?? "" }], error: true };
+        }
+        const turn = ctx.scope.turn;
+        const u = deps.store.user(ctx.scope.user);
+        const row = turn === undefined || ctx.scope.chat === undefined ? null : u.turn(turn);
+        if (row === null || row.kind !== REVISE_TURN || row.status !== "open")
+          return answer({ refused: "not_revision" }, REVISE_LINES.notRevision, {}, true);
+        const given = typeof args === "object" && args !== null && !Array.isArray(args) ? args : {};
+        const asked = Array.isArray(given.changes) ? given.changes.filter((c) => typeof c === "number" && Number.isInteger(c)) : [];
+        const own = new Set(u.changes(row.id).map((c) => c.id));
+        const stray = asked.filter((c) => !own.has(c));
+        if (stray.length > 0 || asked.length === 0)
+          return answer({ refused: "not_own", changes: stray }, REVISE_LINES.notOwn, { changes: stray.join(", ") }, true);
+        const dropped = await deps.writes.run(() => u.dropCopied(row.id, asked), "taking copies out of a revision's attempt");
+        const left = u.changes(row.id).map((c) => ({ id: c.id, op: c.op, applied: c.applied }));
+        return answer({ dropped, left }, REVISE_LINES.dropped, { count: dropped, left: left.length }, false);
+      }
+    }
+  ];
+}
+var REVISION_VIEWS, REVISE_LINES, REVISE_ASKED = "revise_asked", REVISE_SITUATION = "revise", template = (part) => part?.format === "template" ? part : undefined, DRAFT_FILE = "output/draft/0-reply.md", ATTEMPT_FILE = "previous-attempts/attempt-1.md", REVISE_FAMILY = "revise", DROP3, REVISE_TOOLS;
+var init_revise = __esm(() => {
+  init_cast();
+  init_kit();
+  init_store2();
+  init_record4();
+  init_revisions();
+  REVISION_VIEWS = { "turn:revised": "turn-revised", "turn:lived": "turn-lived" };
+  REVISE_LINES = {
+    running: "revise_running",
+    noTurn: "revise_no_turn",
+    offPath: "revise_off_path",
+    shared: "revise_shared",
+    noPrompt: "revise_no_prompt",
+    many: "revise_many",
+    store: "revise_store",
+    none: "revise_none",
+    goingOn: "revise_going_on",
+    applied: "revise_applied",
+    discarded: "revise_discarded",
+    noText: "revise_no_text",
+    undo: "revise_undo",
+    notRevision: "revise_drop_not_revision",
+    notOwn: "revise_drop_not_own",
+    dropped: "revise_dropped"
+  };
+  DROP3 = {
+    name: "revision_drop",
+    family: REVISE_FAMILY,
+    tier: "write",
+    properties: {
+      changes: { type: "array", items: { type: "integer" } },
+      why: { type: "string" }
+    },
+    required: ["changes", "why"]
+  };
+  REVISE_TOOLS = [DROP3];
 });
 
 // src/turn/scan.ts
@@ -175481,7 +177193,7 @@ class SinceKept {
   }
 }
 var NOTHING_WRITTEN;
-var init_since = __esm(() => {
+var init_since2 = __esm(() => {
   init_wire();
   NOTHING_WRITTEN = textHash("");
 });
@@ -175688,6 +177400,12 @@ class TurnLane {
           kept.add(r.id);
       await this.#d.writes.run((db) => ended.forEach((r) => this.#interrupt(db, r, kept.has(r.id))), "ending the runs RPE stopped during");
     }
+    const revising = runningRevisions(this.#d.store.db);
+    if (revising.length > 0) {
+      const now = this.#d.clock.now();
+      const causes = await Promise.all(revising.map((r) => turnErrorWords(this.#d.files, { user: r.user, chat: r.chat }, "stopped_mid_run")));
+      await this.#d.writes.run((db) => revising.forEach((r, i) => endRevision(db, r.user, r.id, { status: "failed", report: { notApplied: [], rebased: null, told: [], swipe: null, ...r.report, error: causes[i] ?? null } }, now)), "ending the revisions RPE stopped during");
+    }
   }
   #interrupt(db, r, keep = false) {
     this.#d.runs.put(db, r);
@@ -175889,7 +177607,7 @@ ${begun.id}`, stopped.length);
           throw new Error(await turnErrorWords(this.#d.files, { user, chat }, "no_lead"));
         const found = { steps, notices: lines(notices), guidance, last, again: named !== null || resuming !== null, replaced, hiddenReadable: settings.hiddenReadable, editedBudget: settings.editedBudget, deleted: { budget: settings.deletedBudget, words: settings.deletedWords }, notAppliedBudget: settings.notAppliedBudget, jobBudget: settings.jobBudget, jobReport: settings.jobReport, tokens: tokenCount2(settings.charsPerToken), tell: settings.taps.tell };
         const writes = tag.target.message !== null && (tag.kind === "new" || tag.kind === "swipe" || tag.kind === "regenerate");
-        const kind = resuming !== null ? begun.kind : tag.kind;
+        const kind = resuming === null ? tag.kind : begun.kind === REVISE_TURN ? "swipe" : begun.kind;
         const at = { kind, speaker: tag.speaker.name, message: target, writing: writes ? tag.target.message : null, keep: tagged.cut.keep?.id ?? null, limits, notGiven: left, cut: tagged.cut, held: { texts: tagged.lore.map((l) => l.text), parent: begun.parent } };
         const [{ blocks: briefing, loreMap, activated, scene, storyTime, notGiven }, { items: since, told }, situated] = await Promise.all([this.#briefing(reads, guidance, scope, at, steps, settings), this.#since(reads, user, named ?? begun, found), this.#situated(reads, scope)]);
         run.notGiven = notGiven;
@@ -176000,7 +177718,7 @@ ${begun.id}`, stopped.length);
       over.promise.then(() => this.#project(user, chat));
       const progressLines = lines(progress);
       const characterOf = characterName(this.#d.store, user, chat);
-      const heading = (agent) => thinkingHeading(progressLines, agent, characterOf);
+      const heading = (agent) => thinkingHeading(progressLines, agent, playsGroup(agent) ? (plays) => groupAt(this.#d.store, user, chat, run.turn, plays)?.name ?? null : characterOf);
       const thinking = { everyMs: settings.thinkingEveryMs, chars: settings.thinkingChars, held: progressLines?.line("thinking_held", {}), still: (fields) => progressLines?.line("still", fields), silenceMs: settings.silenceMs };
       await introduced;
       await this.#run(run, request, out, signal, { errors: lines(errors), lastText: settings.lastText, hold: tagged.whole === true ? tagged.hold ?? null : null, heading, thinking, resumes: settings.resumeTurns }, afterFolder, resuming?.options);
@@ -176326,6 +178044,403 @@ ${turn}`) ?? 0;
       intake.done();
     }
   }
+  async revise(user, chat, ask) {
+    const refused = async (name, fields = {}) => ({ refused: await turnErrorWords(this.#d.files, { user, chat }, name, fields) });
+    const reads = this.#d.reads();
+    if (reads === null)
+      return await refused("no_lumiverse");
+    const intake = this.#queue(user, chat);
+    try {
+      await intake.turn;
+      if (this.#d.runs.ofChat(user, chat).length > 0)
+        return await refused(REVISE_LINES.running);
+      await this.#d.place(user, chat);
+      await this.#catchUp(reads, user, chat);
+      const heardUpTo = this.#d.store.user(user).heardCount(chat);
+      const steps = await reads.path(chat);
+      if (steps === null)
+        return await refused("no_chat", { chat });
+      await this.#compare(user, chat, steps, null, null, heardUpTo);
+      const store = this.#d.store.user(user);
+      const revised = store.turn(ask.turn);
+      if (revised === null)
+        return await refused(REVISE_LINES.noTurn, { turn: ask.turn });
+      if (!store.line(chat).some((l) => l.turn === revised.id))
+        return await refused(REVISE_LINES.offPath, { turn: revised.id });
+      if (revised.chat !== chat)
+        return await refused(REVISE_LINES.shared, { turn: revised.id });
+      let playedOn = revised.id;
+      for (const seen = new Set;playedOn !== null && !seen.has(playedOn) && store.turn(playedOn)?.kind === REVISE_TURN; ) {
+        seen.add(playedOn);
+        playedOn = revisionFor(this.#d.store.db, user, playedOn)?.revises ?? null;
+      }
+      const kept = playedOn === null ? null : this.#d.prompts.carried(user, playedOn)?.prompt ?? null;
+      if (kept === null || playedOn === null)
+        return await refused(REVISE_LINES.noPrompt, { turn: revised.id });
+      const keptFrom = this.#d.prompts.keptFrom(user, playedOn);
+      const base = { user, chat, session: NO_SESSION };
+      const guidance = loadGuidance(this.#d.files, base);
+      const [settings, notices, errors] = await Promise.all([turnSettings(this.#d.files, base, this.#d.log), guidance.part(PARTS4.notices), guidance.part(PARTS4.errors)]);
+      const id = crypto.randomUUID();
+      let attempt;
+      try {
+        attempt = await this.#d.writes.run((db) => {
+          const made = store.reviseTurn(revised.id);
+          keepRevision(db, user, { id, chat, turn: made.id, revises: revised.id, asked: ask.asked, created: this.#d.clock.now() });
+          return made;
+        }, "beginning a revision's attempt");
+      } catch (error) {
+        if (error instanceof StoreInputError)
+          return await refused(REVISE_LINES.store, { turn: revised.id, why: error.message });
+        throw error;
+      }
+      const inForce = this.#sessionAt(user, chat, attempt.id, [attempt.id, attempt.parent, revised.id]);
+      const opened = inForce.session ?? await this.#d.writes.run(() => store.openSession({ chat, scene: inForce.scene, turn: attempt.id }), "opening a session");
+      const scope = { user, chat, session: opened.id, turn: attempt.id };
+      if (inForce.session === null)
+        await this.#begin(scope, attempt, inForce);
+      else
+        await this.#d.harness().sessions.opensWith(scope, inForce.summary ?? "");
+      const cutAt = revised.message === null ? -1 : store.path(chat).findIndex((e) => e.message === revised.message);
+      const earlier = store.line(chat).flatMap((l) => cutAt >= 0 && l.at >= cutAt || l.turn === attempt.id ? [] : [l.turn]);
+      await this.#d.notes.follow(user, chat, { turns: [...earlier, attempt.id], branchOf: store.chat(chat)?.sourceChat ?? null }).catch((error) => this.#d.log.error("The chat's notes could not be put as they stand at this turn's start.", { turn: attempt.id, error: words13(error) }));
+      const over = Promise.withResolvers();
+      const run = {
+        id: crypto.randomUUID(),
+        traceRun: null,
+        user,
+        turn: attempt.id,
+        chat,
+        session: opened.id,
+        generation: null,
+        target: revised.message,
+        swipe: null,
+        kind: "revise",
+        status: "running",
+        received: this.#d.clock.now(),
+        started: null,
+        firstWord: null,
+        released: null,
+        finished: null,
+        ended: null,
+        intent: null,
+        thinking: [],
+        withoutIntent: false,
+        intake: null,
+        wait: null,
+        folder: null,
+        usage: null,
+        lookups: { searches: 0, reads: 0 },
+        reply: "",
+        progress: [],
+        error: null,
+        stoppedBy: null,
+        lastText: false,
+        notGiven: [],
+        base: "",
+        saved: null,
+        settled: null,
+        held: null,
+        mark: null,
+        intentRecord: null,
+        stop: new AbortController,
+        over: over.promise,
+        firstCall: null,
+        leadCall: { failed: null, open: null }
+      };
+      await this.#d.writes.run((db) => {
+        Object.assign(run, marksOf3(store, attempt.id));
+        this.#d.runs.put(db, run);
+        this.#d.runs.hold(run);
+      }, "keeping a revision's run").catch((error) => {
+        over.resolve();
+        throw error;
+      });
+      intake.done();
+      let request;
+      try {
+        if (settings.lead === null)
+          throw new Error(await turnErrorWords(this.#d.files, { user, chat }, "no_lead"));
+        const limits = () => this.#leadLimits(scope, settings.lead);
+        const pictured = kept.some((m) => typeof m.content !== "string" && m.content.some((part) => isRecord(part) && part.type === "image_url"));
+        const { messages, left } = promptOf(kept, pictured && (await limits())?.pictures?.takes === true);
+        const at = { kind: "swipe", speaker: null, message: revised.message, writing: null, keep: keptFrom, limits, notGiven: left, cut: { notices: [], clipped: null }, held: null };
+        const row = revisionOf2(this.#d.store.db, user, id);
+        if (row === null)
+          throw new Error(`The revision ${id} was not kept.`);
+        const viewDeps = this.revisionViewDeps();
+        const [{ blocks: briefing, notGiven }, laidRevised, laidLived, saved] = await Promise.all([this.#briefing(reads, guidance, scope, at, steps, settings), revisedText(viewDeps, scope, row), livedText(viewDeps, scope, row), this.#savedText(reads, user, revised)]);
+        run.notGiven = notGiven;
+        await placeAttempt(this.#d.files, scope, guidance, { turn: revised.id, reply: saved, intent: revised.intent });
+        const asked = lines(notices)?.line(REVISE_ASKED, { words: ask.asked, turn: revised.id, ...revised.message !== null ? { message: revised.message } : {}, ...laidRevised !== "" ? { revised: `
+
+${laidRevised}` } : {}, ...laidLived !== "" ? { lived: `
+
+${laidLived}` } : {} });
+        request = {
+          scope,
+          parent: revised.parent,
+          kind: "new",
+          owesReply: true,
+          lead: settings.lead,
+          prompt: messages,
+          briefing,
+          carry: settings.carry,
+          since: [{ kind: "request", text: asked?.trim() ?? "" }],
+          situations: [REVISE_SITUATION]
+        };
+      } catch (error) {
+        run.status = "failed";
+        run.error = { code: "failed", detail: words13(error) };
+        run.ended = this.#d.clock.now();
+        this.#runEnded(run, lines(errors));
+        await this.#d.runs.save(run, "keeping a revision's run that never began").catch((e) => this.#d.log.error("A turn's run could not be kept.", { turn: run.turn, error: words13(e) }));
+        await this.#d.writes.run((db) => endRevision(db, user, id, { status: "failed", report: { notApplied: [], rebased: null, told: [], swipe: null, error: words13(error) } }, this.#d.clock.now()), "ending a revision that never began");
+        over.resolve();
+        return { revision: id, run: run.id };
+      }
+      over.promise.then(() => this.#project(user, chat));
+      over.promise.then(() => this.#revisionEnded(run, id, lines(errors))).catch((error) => this.#d.log.error("A revision's end could not be recorded.", { turn: run.turn, revision: id, error: words13(error) }));
+      this.#run(run, request, NO_CHAT2, new AbortController().signal, { errors: lines(errors), lastText: false, hold: null, heading: null, thinking: null, resumes: false }, over).catch((error) => this.#d.log.error("A revision's run failed.", { turn: run.turn, error: words13(error) }));
+      return { revision: id, run: run.id };
+    } finally {
+      intake.done();
+    }
+  }
+  async reviseApply(user, chat, revision) {
+    const row = revisionOf2(this.#d.store.db, user, revision);
+    if (row === null || row.chat !== chat)
+      return { refused: await turnErrorWords(this.#d.files, { user, chat }, REVISE_LINES.none, { revision }) };
+    if (this.#d.runs.ofChat(user, chat).length > 0)
+      return { refused: await turnErrorWords(this.#d.files, { user, chat }, REVISE_LINES.running) };
+    return await this.#landRevision(user, chat, revision, { from: "apply" });
+  }
+  async reviseDiscard(user, chat, revision) {
+    const intake = this.#queue(user, chat);
+    const words = async (line, fields = {}) => ({ refused: await turnErrorWords(this.#d.files, { user, chat }, line, { revision, ...fields }) });
+    try {
+      await intake.turn;
+      const row = revisionOf2(this.#d.store.db, user, revision);
+      if (row === null || row.chat !== chat)
+        return await words(REVISE_LINES.none);
+      let swipe = row.report?.swipe ?? null;
+      const tried = swipe === null && row.status !== "discarded" ? row.report?.tried ?? null : null;
+      if (tried !== null) {
+        const look = await this.#triedSwipe(chat, tried);
+        if (look === null)
+          return await words("no_lumiverse");
+        if ("many" in look) {
+          const why = await words(REVISE_LINES.many, { message: tried.message, count: look.many });
+          await this.#keepRevision(user, revision, "paste", { error: why.refused });
+          return why;
+        }
+        if ("found" in look) {
+          swipe = look.found;
+          await this.#keepRevision(user, revision, row.status, { swipe, tried: null }, look.text);
+        }
+      }
+      if (row.status === "applied" || swipe !== null)
+        return await words(REVISE_LINES.undo, swipe !== null ? { message: swipe.message } : {});
+      if (row.status === "discarded")
+        return row;
+      const ended = await this.#d.writes.run((db) => endRevision(db, user, revision, { status: "discarded" }, this.#d.clock.now()), "discarding a revision");
+      const going = this.#d.runs.running(user, row.turn);
+      if (going !== undefined)
+        going.stop.abort(new Error(await turnErrorWords(this.#d.files, { user, chat }, "player_stopped")));
+      else
+        await this.#dropAttempt(user, chat, row.turn);
+      return ended ?? row;
+    } finally {
+      intake.done();
+    }
+  }
+  async#triedSwipe(chat, tried) {
+    const reads = this.#d.reads();
+    if (reads === null)
+      return null;
+    const now = (await reads.messagesById(chat, [tried.message]))[0];
+    const left = new Map;
+    for (const h of tried.hashes ?? [])
+      left.set(h, (left.get(h) ?? 0) + 1);
+    const ours = (now?.saves ?? []).flatMap((s, index) => {
+      if (tried.hashes === undefined)
+        return index >= tried.count ? [{ index, s }] : [];
+      const h = textHash(s.text);
+      const kept = left.get(h) ?? 0;
+      if (kept === 0)
+        return [{ index, s }];
+      left.set(h, kept - 1);
+      return [];
+    });
+    const one = ours[0];
+    if (one === undefined)
+      return { none: true };
+    if (ours.length > 1)
+      return { many: ours.length };
+    return { found: { message: tried.message, index: one.index, date: one.s.date, hash: textHash(one.s.text) }, text: one.s.text };
+  }
+  async finishRevisions(ready) {
+    const user = this.#d.owner();
+    if (user === null)
+      return;
+    for (const row of revisionsToFinish(this.#d.store.db, user)) {
+      try {
+        await ready(user, row.chat);
+        await this.#landRevision(user, row.chat, row.id, { from: "finish" });
+      } catch (error) {
+        this.#d.log.error("A revision whose swipe was added could not be finished; its apply finishes it.", { revision: row.id, chat: row.chat, error: words13(error) });
+      }
+    }
+  }
+  revisionViewDeps() {
+    return {
+      store: this.#d.store,
+      parts: (scope) => loadGuidance(this.#d.files, scope),
+      reply: (user, turn) => {
+        const run = this.#d.runs.reply(user, turn);
+        return run === null ? null : run.saved ?? run.base + run.reply;
+      },
+      stretches: (user, chat, turn) => this.#d.harness().sessions.stretches(user, chat, turn)
+    };
+  }
+  async#savedText(reads, user, turn) {
+    const run = this.#d.runs.reply(user, turn.id);
+    if (run !== null)
+      return run.saved ?? run.base + run.reply;
+    if (turn.message === null)
+      return null;
+    const saved = (await reads.messagesById(turn.chat, [turn.message]))[0];
+    return saved?.saves.find((s) => textHash(s.text) === turn.hash)?.text ?? null;
+  }
+  async#revisionEnded(run, id, errors) {
+    const { user, chat } = run;
+    try {
+      const told = [...new Set((await this.#d.kept({ user, chat, session: run.session, turn: run.turn })).flatMap((r) => r.event.kind === "spoke" && r.event.window !== true && r.event.from === undefined ? [r.event.to] : []))];
+      if (run.released === null || run.reply === "") {
+        const e = run.error;
+        const said = e === null ? "" : replyErrorWords(e, errors);
+        const cause = said.trim() !== "" ? said : e?.detail ?? "";
+        await this.#landRevision(user, chat, id, { from: "end", told, failed: cause !== "" ? cause : await turnErrorWords(this.#d.files, { user, chat }, REVISE_LINES.noText, { revision: id, status: run.status }) });
+        return;
+      }
+      const settings = await turnSettings(this.#d.files, { user, chat, session: NO_SESSION }, this.#d.log);
+      await this.#landRevision(user, chat, id, { from: "end", told, text: run.reply, how: settings.reviseReply });
+    } catch (error) {
+      await this.#keepRevision(user, id, "failed", { error: words13(error) }, run.reply !== "" ? run.reply : undefined);
+      throw error;
+    }
+  }
+  #keepRevision(user, id, status, patch, text) {
+    return this.#d.writes.run((db) => {
+      const held = revisionOf2(db, user, id)?.report ?? null;
+      const report = { notApplied: [], rebased: null, told: [], swipe: null, error: null, ...held, ...patch };
+      return endRevision(db, user, id, { status, ...text !== undefined ? { text } : {}, report }, this.#d.clock.now());
+    }, "keeping where a revision stands");
+  }
+  async#landRevision(user, chat, id, landing) {
+    const store = this.#d.store.user(user);
+    const refused = async (name, fields = {}) => ({ refused: await turnErrorWords(this.#d.files, { user, chat }, name, { revision: id, ...fields }) });
+    const intake = this.#queue(user, chat);
+    try {
+      await intake.turn;
+      if (landing.from === "finish" && this.#d.runs.ofChat(user, chat).length > 0)
+        return await refused(REVISE_LINES.running);
+      const row = revisionOf2(this.#d.store.db, user, id);
+      if (row === null)
+        return await refused(REVISE_LINES.none);
+      if (row.status === "discarded") {
+        await this.#dropAttempt(user, chat, row.turn);
+        return await refused(REVISE_LINES.discarded);
+      }
+      if (row.status === "applied")
+        return await refused(REVISE_LINES.applied);
+      let swipe = row.report?.swipe ?? null;
+      const told = "told" in landing ? landing.told : row.report?.told ?? [];
+      let refusal = null;
+      let mayAdd = true;
+      const tried = swipe === null ? row.report?.tried ?? null : null;
+      if (tried !== null) {
+        const look = await this.#triedSwipe(chat, tried);
+        if (look === null)
+          return await refused("no_lumiverse");
+        if ("found" in look) {
+          swipe = look.found;
+          await this.#keepRevision(user, id, row.status, { swipe, tried: null }, look.text);
+        } else if ("many" in look) {
+          mayAdd = false;
+          refusal = (await refused(REVISE_LINES.many, { message: tried.message, count: look.many })).refused;
+        }
+      }
+      if (swipe === null && mayAdd) {
+        if (landing.from === "finish")
+          return (tried !== null ? await this.#keepRevision(user, id, row.status, { tried: null }) : null) ?? row;
+        if (landing.from === "end" ? row.status !== "running" : row.status === "running")
+          return await refused(REVISE_LINES.goingOn);
+        if ("failed" in landing)
+          return await this.#keepRevision(user, id, "failed", { told, error: landing.failed }) ?? row;
+      }
+      const text = "text" in landing ? landing.text : row.text;
+      if (swipe === null && text === null)
+        return await refused(REVISE_LINES.noText);
+      const message = store.turn(row.revises)?.message ?? null;
+      if (swipe === null && mayAdd && text !== null && message !== null && ("how" in landing ? landing.how : "swipe") === "swipe") {
+        const reads = this.#d.reads();
+        if (reads === null)
+          return await refused("no_lumiverse");
+        const before = (await reads.messagesById(chat, [message]))[0]?.saves ?? [];
+        await this.#keepRevision(user, id, row.status, { tried: { message, count: before.length, at: this.#d.clock.now(), hashes: before.map((s) => textHash(s.text)) } }, text);
+        let added = null;
+        try {
+          added = await this.#d.addSwipe(user, chat, message, text);
+        } catch (error) {
+          refusal = words13(error);
+          if (error instanceof LumiverseError && error.status !== null && error.status >= 400 && error.status < 500)
+            await this.#keepRevision(user, id, row.status, { tried: null });
+        }
+        if (added !== null) {
+          const stored = added.saves[added.swipe] ?? { text, date: added.shown.date };
+          swipe = { message, index: added.swipe, date: stored.date, hash: textHash(stored.text) };
+          await this.#keepRevision(user, id, row.status, { swipe, tried: null }, stored.text);
+        }
+      }
+      if (swipe !== null) {
+        const at = swipe;
+        await this.#d.writes.run(() => store.tieTurn(row.turn, { message: at.message, hash: at.hash, date: at.date, status: "done" }), "tying a revision's attempt to its swipe");
+        const report = await this.#revisionCompared(user, chat, row);
+        return await this.#keepRevision(user, id, "applied", { notApplied: report?.notApplied ?? [], rebased: report?.rebased ?? null, told, error: null }) ?? row;
+      }
+      if (message !== null && text !== null)
+        await this.#d.writes.run(() => store.tieTurn(row.turn, { message, hash: textHash(text), date: null, status: "done" }), "tying a revision's attempt to its text");
+      await this.#revisionCompared(user, chat, row);
+      return await this.#keepRevision(user, id, "paste", { told, error: refusal }, text ?? undefined) ?? row;
+    } finally {
+      intake.done();
+      this.#stateChanged(chat);
+      this.#project(user, chat);
+    }
+  }
+  async#revisionCompared(user, chat, row) {
+    const reads = this.#d.reads();
+    const steps = reads === null ? null : await reads.path(chat);
+    if (steps === null)
+      return null;
+    const store = this.#d.store.user(user);
+    const report = await this.#compare(user, chat, steps, null, null, store.heardCount(chat));
+    const flipped = report.swiped?.from === row.revises || report.flipped.some((f) => f.from === row.revises);
+    const onPath = new Set(store.line(chat).map((l) => l.turn));
+    if (!flipped && onPath.has(row.turn) && !onPath.has(row.revises))
+      await this.#cancel(user, chat, row.revises);
+    return report;
+  }
+  async#dropAttempt(user, chat, turn) {
+    const store = this.#d.store.user(user);
+    if (store.turn(turn)?.status !== "open")
+      return;
+    await this.#d.writes.run(() => store.dropTurn(turn), "dropping a revision's attempt");
+    const session = this.#d.runs.record(user, turn)?.session;
+    if (session !== undefined)
+      await this.#d.harness().turnLeft({ user, chat, session, turn });
+  }
   async sessionsAfter(user, chat, turn) {
     const store = this.#d.store.user(user);
     const played = this.#d.runs.record(user, turn)?.session;
@@ -176500,6 +178615,7 @@ ${turn}`) ?? 0;
       return compared;
     }, "comparing the chat's path with its turns");
     await this.#left(user, chat, report, replaced, before?.turn ?? null, keep);
+    return report;
   }
   async#cancel(user, chat, turn) {
     if (this.#d.store.user(user).turn(turn)?.chat !== chat)
@@ -176728,7 +178844,7 @@ ${parent}`);
     const stage = stageAt(this.#d.store, scope.user, scope.chat, scope.turn);
     if (stage === null || stage.who.length === 0)
       return [];
-    const all = Object.keys(CAST_VIEWS).filter((v) => v !== "outline" && !v.endsWith("-outline") && v !== "perceived-since" && v !== "present");
+    const all = Object.keys(CAST_VIEWS).filter((v) => v !== "outline" && !v.endsWith("-outline") && v !== "perceived-since" && v !== "present" && v !== "mind:all");
     const input = { store: this.#d.store, user: scope.user, chat: scope.chat, turn: scope.turn, present: stage.who, sources: this.#d.sources, ...this.#d.search !== undefined ? { search: this.#d.search } : {}, layouts: await castLayouts(guidance, all), tokens: tokenCount2(settings.charsPerToken), settings: settings.cast, cues: stageCues(stage) };
     const out = [];
     for (const name of new Set(stage.who)) {
@@ -177488,9 +179604,11 @@ var init_turns = __esm(() => {
   init_guidance();
   init_helpers();
   init_events3();
+  init_session();
   init_wire();
   init_app2();
   init_cast();
+  init_ensemble();
   init_calendar();
   init_scope();
   init_iface();
@@ -177512,10 +179630,12 @@ var init_turns = __esm(() => {
   init_owner_changes();
   init_record7();
   init_request();
+  init_revise();
+  init_revisions();
   init_scan();
   init_situations();
   init_settings13();
-  init_since();
+  init_since2();
   init_stage2();
   init_texts2();
   EMPTY_REPLY_KIND = liveKind("empty_reply", {
@@ -177789,7 +179909,7 @@ var init_world_overview = __esm(() => {
 
 // src/turn/events.ts
 function nothing(layout, fields = {}) {
-  return layout.render({ ...fields, [NONE3]: true }).text.trim();
+  return layout.render({ ...fields, [NONE4]: true }).text.trim();
 }
 function sceneOf5(ref) {
   const words = WORLD_SCENE.exec(ref)?.[1]?.split(",").map((word) => word.trim());
@@ -177909,6 +180029,10 @@ async function turnResult(r) {
   return layout.render({ beats, engine, story }).text.trim();
 }
 async function knownView(deps, scope, agent, guidance) {
+  if (playsGroup(agent)) {
+    const members = (groupOf4(deps, scope, agent)?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
+    return await loreKnownBlock(deps.loreIndex, scope, agent, loadGuidance(deps.files, scope).as(agent.definition), members);
+  }
   const text = await loreKnownBlock(deps.loreIndex, scope, agent, guidance);
   if (text !== "" || agent.plays !== undefined && await deps.loreIndex.knownTo(scope, agent.plays) !== null)
     return text;
@@ -177923,11 +180047,27 @@ function sameCharacter(deps, scope, a, b) {
   const one = findCharacter(deps.store.db, scope.user, chats, a);
   return one !== null && one.id === findCharacter(deps.store.db, scope.user, chats, b)?.id;
 }
-function ownTo(deps, scope, character, ref) {
+function groupNamed(deps, scope, plays, job) {
+  return scope.chat === undefined ? null : groupAt(deps.store, scope.user, scope.chat, scope.turn ?? null, plays, job ?? null);
+}
+function groupOf4(deps, scope, agent) {
+  return playsGroup(agent) && agent.plays !== undefined ? groupNamed(deps, scope, agent.plays, agent.job) : null;
+}
+function ownTo(deps, scope, holder, ref) {
   if (ref === LORE_KNOWN)
     return true;
   const named = CAST_NAMED.exec(ref)?.[1]?.trim();
-  return named !== undefined && (named === SELF || sameCharacter(deps, scope, named, character));
+  if (named === undefined || named === "stage")
+    return false;
+  const asCharacter = () => named === SELF || sameCharacter(deps, scope, named, holder.plays);
+  const group = holder.definition === undefined || playsGroup({ definition: holder.definition }) ? groupNamed(deps, scope, holder.plays, holder.job) : null;
+  const asGroup = group !== null && (named === MEMBERS2 || memberNamed(group, named) !== null);
+  if (holder.definition !== undefined)
+    return playsGroup({ definition: holder.definition }) ? asGroup : asCharacter();
+  if (group === null)
+    return asCharacter();
+  const character = scope.chat !== undefined && findCharacter(deps.store.db, scope.user, chatLine(deps.store.user(scope.user), scope.chat), holder.plays) !== null;
+  return character ? asGroup && asCharacter() : asGroup;
 }
 function perceivedApartOf(refs) {
   return refs.flatMap((ref) => {
@@ -177936,19 +180076,40 @@ function perceivedApartOf(refs) {
     return named !== undefined && said?.[2] !== undefined && viewNames(said[2]).some((name) => PERCEPTIONS_APART.includes(name)) ? [named] : [];
   });
 }
+function givesWhatIsNew(ref) {
+  if (isSinceView(ref))
+    return true;
+  const list = CAST_NAMED.exec(ref)?.[2];
+  return list !== undefined && viewNames(list).includes(PERCEIVED_SINCE);
+}
+function blockOf3(name, text) {
+  return { name, text, ...givesWhatIsNew(name) ? { adds: true } : {} };
+}
 async function castNamed(deps, scope, agent, ref, moment, apart = []) {
   const said = CAST_NAMED.exec(ref);
   const named = said?.[1]?.trim();
   if (said?.[2] === undefined || named === undefined || named === "")
     return null;
-  const character = named === SELF ? agent.plays : named;
   const names = viewNames(said[2]);
-  const itsOwn = agent.plays !== undefined && ownTo(deps, scope, agent.plays, ref);
-  const guidance = itsOwn ? loadGuidance(deps.files, scope).as(agent.definition) : loadGuidance(deps.files, scope);
+  const ensemble = playsGroup(agent);
+  if (ensemble && named === MEMBERS2)
+    return await membersView(deps, scope, agent, names, moment, apart);
+  const character = named === SELF ? ensemble ? undefined : agent.plays : named;
+  const group = ensemble ? groupOf4(deps, scope, agent) : null;
+  const plays = ensemble ? group === null || character === undefined ? undefined : memberNamed(group, character)?.character.id : agent.plays;
+  const itsOwn = agent.plays !== undefined && ownTo(deps, scope, { plays: agent.plays, definition: agent.definition, ...agent.job !== undefined ? { job: agent.job } : {} }, ref);
+  const perceivedApart = names.includes("outline") && character !== undefined && apart.some((who) => {
+    const of = who === SELF ? ensemble ? undefined : agent.plays : who === MEMBERS2 && ensemble ? plays : who;
+    return of !== undefined && sameCharacter(deps, scope, of, character);
+  });
+  return await castText(deps, scope, agent, character, names, moment, { itsOwn, plays, perceivedApart });
+}
+async function castText(deps, scope, agent, character, names, moment, of) {
+  const guidance = of.itsOwn ? loadGuidance(deps.files, scope).as(agent.definition) : loadGuidance(deps.files, scope);
   const [layouts, settings, plan] = await Promise.all([castLayouts(guidance, names), turnSettings(deps.files, scope, deps.log), names.includes(TAKE_IN_VIEW) ? guidance.part(TAKE_IN_PART) : undefined]);
   const none = (fields) => {
     const words = names.flatMap((name) => {
-      const layout = layouts[name];
+      const layout = name === TAKE_IN_VIEW ? plan?.format === "template" ? plan : undefined : layouts[name];
       return layout === undefined ? [] : [nothing(layout, fields)];
     });
     return words.length === 0 ? null : words.filter((w) => w !== "").join(`
@@ -177961,10 +180122,6 @@ async function castNamed(deps, scope, agent, ref, moment, apart = []) {
   const stage = stageAt(deps.store, scope.user, scope.chat, turn);
   const read = { store: deps.store, user: scope.user, chat: scope.chat, turn, job: agent.job ?? null, character, tokens: tokenCount2(settings.charsPerToken), settings: settings.cast };
   const { stretch } = moment;
-  const perceivedApart = names.includes("outline") && apart.some((who) => {
-    const of = who === SELF ? agent.plays : who;
-    return of !== undefined && sameCharacter(deps, scope, of, character);
-  });
   const views = await castViews(names, {
     ...read,
     present: stage?.who ?? [],
@@ -177972,18 +180129,47 @@ async function castNamed(deps, scope, agent, ref, moment, apart = []) {
     sources: deps.sources,
     ...deps.search !== undefined ? { search: deps.search } : {},
     layouts,
-    ...agent.plays !== undefined ? { own: { plays: agent.plays, ...(await deps.tools(scope, agent.definition)).includes(SELF_READ.name) ? { ...settings.castStart, foldTokens: settings.worldState.foldTokens } : WHOLE_START } } : {},
+    ...of.plays !== undefined ? { own: { plays: of.plays, ...(await deps.tools(scope, agent.definition)).includes(SELF_READ.name) ? { ...settings.castStart, foldTokens: settings.worldState.foldTokens } : WHOLE_START } } : {},
     scenes: (turns) => scenesAcross(deps.store, scope.user, scope.chat, turn, turns),
     ...stretch?.since !== undefined ? { since: stretch.since } : {},
     ...stretch?.sinceAt !== undefined ? { sinceAt: stretch.sinceAt } : {},
-    ...perceivedApart ? { perceivedApart: true } : {}
+    ...of.perceivedApart ? { perceivedApart: true } : {}
   });
   const waiting = takeInViews(names, read, { ...plan?.format === "template" ? { plan } : {}, ...layouts["unprocessed-perceptions"] !== undefined ? { perceptions: layouts["unprocessed-perceptions"] } : {}, ...layouts.imported !== undefined ? { imported: layouts.imported } : {} });
   const texts = new Map([...views, ...waiting].map((view) => [view.name, view.text]));
   const text = names.map((name) => texts.get(name) ?? "").filter((text) => text.trim() !== "").join(`
 
 `);
-  return text !== "" ? text : none({ name: character });
+  return text !== "" ? text : none({ name: of.name ?? character });
+}
+async function jobMembers(deps, scope, group, id) {
+  const job = deps.job === undefined ? null : await deps.job(scope.user, id);
+  const members = job === null ? [] : await groupJobMembers(deps.files, scope, group, job);
+  if (members.length === 0)
+    deps.log.warn("A job of a group's session names none of the group's members, so its views show no member.", { job: id, group: group.key, found: job !== null });
+  return members;
+}
+async function membersView(deps, scope, agent, names, moment, apart) {
+  const layout = await loadGuidance(deps.files, scope).as(agent.definition).part(CAST_MEMBERS);
+  if (layout?.format !== "template")
+    return null;
+  const here = agent.plays === undefined ? null : castHere(deps.store, scope.user, scope.chat, scope.turn ?? null, agent.job ?? null);
+  const group = here === null || agent.plays === undefined ? undefined : groupsOn(here.record, here.characters).get(groupKey2(agent.plays));
+  if (here === null || group === undefined)
+    return nothing(layout);
+  const stage = stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
+  const playing = agent.job === undefined ? membersInPlay(group, stage?.who ?? [], [moment.task, moment.message ?? ""]) : await jobMembers(deps, scope, group, agent.job);
+  const perceivedApart = names.includes("outline") && apart.includes(MEMBERS2);
+  const shown = [];
+  for (const m of playing) {
+    const views = await castText(deps, scope, agent, m.character.id, names, moment, { itsOwn: true, plays: m.character.id, perceivedApart, name: m.character.name });
+    shown.push({ name: m.character.name, ...views !== null && views !== "" ? { views } : {} });
+  }
+  const others = !names.some((name) => PERCEPTIONS_APART.includes(name)) ? [] : group.members.filter((m) => !playing.includes(m)).map((m) => {
+    const waiting = untakenPerceptions(here.record, m.character.id).length;
+    return { name: m.character.name, ...m.line !== null ? { line: m.line } : {}, ...waiting > 0 ? { waiting, one: waiting === 1 } : {} };
+  });
+  return layout.render({ group: group.name, ...shown.length > 0 ? { members: { items: shown } } : {}, ...others.length > 0 ? { others: { items: others } } : {} }).text.trim();
 }
 async function loreView(deps, scope, agent, ref, holder, guidance) {
   if (ref === LORE_BATCH)
@@ -178078,7 +180264,7 @@ function turnEvents(deps) {
           try {
             const text = await deps.views?.(at, agent, ref, moment) ?? null;
             if (text !== null)
-              given.push({ name: ref, text });
+              given.push(blockOf3(ref, text));
           } catch (error) {
             deps.log.warn("What a job of no chat was to be given by name could not be read.", { agent: agent.id, ref, error: error instanceof Error ? error.message : String(error) });
           }
@@ -178086,9 +180272,9 @@ function turnEvents(deps) {
         return given;
       }
       const { handedBy } = moment;
-      const asked = refs.flatMap(({ ref, own, from }) => own || handedBy !== undefined && from === "delegate" && !ownTo(deps, at, handedBy, ref) ? [] : [ref]);
+      const asked = refs.flatMap(({ ref, own, from }) => own || handedBy !== undefined && from === "delegate" && !ownTo(deps, at, { plays: handedBy }, ref) ? [] : [ref]);
       const given = await givenViews(deps, at, agent, asked, moment);
-      return given.flatMap(({ ref, text }) => text === null ? [] : [{ name: ref, text }]);
+      return given.flatMap(({ ref, text }) => text === null ? [] : [blockOf3(ref, text)]);
     },
     consent: (scope, grant) => keep(scope, "consent", grant.by, grant.topic, grant),
     gapCheck: (scope, check) => keep(scope, "gap-check", check.by, check.topic, check),
@@ -178153,10 +180339,14 @@ function turnEvents(deps) {
     }
   };
 }
-var VIEWS, NONE3 = "none", SECTION_NONE, WORLD_SCENE, CAST_NAMED, SELF = "self", WHOLE_START, PERCEPTIONS_APART, TOLD_TABLES;
+var VIEWS, NONE4 = "none", SECTION_NONE, WORLD_SCENE, CAST_NAMED, SELF = "self", MEMBERS2 = "members", CAST_MEMBERS = "cast-members", WHOLE_START, PERCEIVED_SINCE = "perceived-since", PERCEPTIONS_APART, TOLD_TABLES;
 var init_events4 = __esm(() => {
   init_guidance();
   init_cast();
+  init_ensemble();
+  init_group_jobs();
+  init_memory();
+  init_cast_group();
   init_self_read();
   init_iface();
   init_lore4();
@@ -178173,8 +180363,8 @@ var init_events4 = __esm(() => {
   SECTION_NONE = { horizon: "horizon_none", due: "due_none" };
   WORLD_SCENE = /^world:scene\(([^)]*)\)$/;
   CAST_NAMED = /^cast:([^()]+)\((.*)\)$/;
-  WHOLE_START = { newlyPerceivedTokens: null, importedTokens: null, foldTokens: null };
-  PERCEPTIONS_APART = ["perceived-since", TAKE_IN_VIEW];
+  WHOLE_START = { newlyPerceivedTokens: null, mindTokens: null, importedTokens: null, foldTokens: null };
+  PERCEPTIONS_APART = [PERCEIVED_SINCE, TAKE_IN_VIEW];
   TOLD_TABLES = { consent: "consent", "gap-check": "gap_check", rule: "rule_firing" };
 });
 
@@ -179097,6 +181287,7 @@ class Run2 {
   #thisRun = new Set;
   #inCall = new Set;
   #skillsGiven = new Map;
+  #standing = new Map;
   #asked = new Map;
   #questions = 0;
   #reading;
@@ -179165,8 +181356,10 @@ ${rule.text.text}`;
         return true;
       case "turn":
         return !this.#thisRun.has(`${rule.name} ${agent.id}`);
-      case "session":
-        return !this.#memory.session.fired.includes(key);
+      case "session": {
+        const own = this.#standing.get(agent.id);
+        return own !== undefined ? !own.fired.has(key) && !(own.older && this.#memory.session.fired.includes(key)) : !this.#memory.session.fired.includes(key);
+      }
       case "turns":
         return last === undefined || this.#memory.turns - last >= rule.repeat.turns;
     }
@@ -179175,8 +181368,19 @@ ${rule.text.text}`;
     const key = `${rule.name} ${agent.definition}`;
     this.#thisRun.add(`${rule.name} ${agent.id}`);
     this.#memory.fired[key] = this.#memory.turns;
+    const own = this.#standing.get(agent.id);
+    if (own !== undefined) {
+      if (rule.repeat.per === "session" && !own.fired.has(key)) {
+        own.fired.add(key);
+        own.fire(key);
+      }
+      return;
+    }
     if (!this.#memory.session.fired.includes(key))
       this.#memory.session.fired.push(key);
+  }
+  standing(agent, session) {
+    this.#standing.set(agent.id, { fired: new Set(session.fired), fire: session.fire, older: session.older === true });
   }
   #gave(rule, agent) {
     if (rule === undefined || rule.loaded === undefined || rule.loaded === "" || rule.skills.length === 0)
@@ -179706,6 +181910,15 @@ function parsePart(file, name, kind, replaces, of) {
   if (split.has && split.header === undefined)
     return { problems };
   const header = split.header ?? {};
+  let leavesOut;
+  const named = kind === "tools" ? header[LEAVES_OUT] : undefined;
+  if (named !== undefined && named !== null) {
+    const line = fieldLine(split.lines, LEAVES_OUT);
+    if (Array.isArray(named) && named.every((one) => typeof one === "string" && one.trim() !== ""))
+      leavesOut = { names: [...new Set(named.map((one) => one.trim()))], ...line !== undefined ? { line } : {} };
+    else
+      problems.push(problemAt(at, line, `\`${LEAVES_OUT}:\` is a list of the tool's arguments an agent that reads this file is not handed (\`${LEAVES_OUT}: [who]\`); this one is not, so the file leaves none out.`));
+  }
   const base = {
     name,
     kind,
@@ -179713,7 +181926,8 @@ function parsePart(file, name, kind, replaces, of) {
     header,
     source: { path: file.path, level: file.level, hash: file.hash },
     replaces,
-    ...of !== undefined ? { of } : {}
+    ...of !== undefined ? { of } : {},
+    ...leavesOut !== undefined ? { leavesOut } : {}
   };
   if (header.format === "lines") {
     const lines = new Map;
@@ -179772,7 +181986,7 @@ function mergedLines2(general, own) {
     line: (name, fields) => own.lines.has(name) ? own.line(name, fields) : general.line(name, fields)
   };
 }
-var LINE2;
+var LINE2, LEAVES_OUT = "leaves_out";
 var init_parts3 = __esm(() => {
   init_header();
   init_template();
@@ -180787,6 +183001,14 @@ ${entry}`, async () => {
   }
   tool(name) {
     return this.#worded("tools", name);
+  }
+  async leavingOut() {
+    const names = [...(await this.#tree.found("tools")).keys()].sort();
+    const found = await Promise.all(names.map((name) => this.#part("tools", name)));
+    return names.flatMap((name, at) => {
+      const part = found[at];
+      return part === undefined || part.off || part.item?.leavesOut === undefined ? [] : [{ tool: listedOf2(name).name, part: part.item }];
+    });
   }
   async manifests() {
     const names = [...(await this.#tree.found("manifests")).keys()].filter((name) => name !== MCP2).sort();
@@ -185578,7 +187800,7 @@ class Compiler {
   }
   union(branches, base, exactlyOne) {
     const checks = () => branches.map((s) => this.check(s, base));
-    return constUnion(branches, exactlyOne) ?? this.tagged(branches, base) ?? (exactlyOne ? oneCheck(checks()) : anyOf(checks()));
+    return constUnion(branches, exactlyOne) ?? this.tagged(branches, base) ?? (exactlyOne ? oneCheck(checks()) : anyOf2(checks()));
   }
   ref(ref, base) {
     const target = this.r.resolve(ref, base);
@@ -185877,7 +188099,7 @@ function constUnion(branches, exactlyOne) {
   }
   return enumCheck(values);
 }
-function anyOf(checks) {
+function anyOf2(checks) {
   const types = [];
   const rest = [];
   for (const check of checks) {
@@ -267121,7 +269343,7 @@ var init_xai3 = __esm(() => {
 function isSignInProvider(value) {
   return value === "anthropic" || value === "openai";
 }
-function kindOf5(id) {
+function kindOf6(id) {
   return KINDS7.find((k) => k.id === id);
 }
 function compatibleAuth(name) {
@@ -267300,7 +269522,7 @@ function waitWords(name, what, held) {
   return held.was === null ? `The ${what.noun} of the connection "${name}" ${what.be} kept before the place ${what.it} ${what.be} given for was recorded, so the call wasn't made: nothing of ${what.it} is sent until the connection is switched on at its place from the server's command line.` : `The connection "${name}" now goes to another provider or address than its ${what.noun} ${what.be} given for, so the call wasn't made: nothing of ${what.it} is sent until the connection is switched on there from the server's command line.`;
 }
 function isLevel(value) {
-  return typeof value === "string" && LEVELS6.includes(value);
+  return typeof value === "string" && LEVELS7.includes(value);
 }
 function isHeaderRecord(value) {
   return isRecord3(value) && Object.values(value).every((v) => typeof v === "string" || v === null);
@@ -267397,7 +269619,7 @@ function checked2(input, id) {
   const name = typeof input.name === "string" ? input.name.trim() : "";
   if (name === "")
     throw new Error("Give the connection a name.");
-  const kind = typeof input.provider === "string" ? kindOf5(input.provider) : undefined;
+  const kind = typeof input.provider === "string" ? kindOf6(input.provider) : undefined;
   if (kind === undefined)
     throw new Error(`"${String(input.provider)}" isn't a provider that is offered.`);
   if (!kind.auth.includes(input.auth))
@@ -267415,7 +269637,7 @@ function checked2(input, id) {
   const model = typeof input.model === "string" && input.model.trim() !== "" ? input.model.trim() : undefined;
   const effort = input.effort ?? undefined;
   if (effort !== undefined && !isLevel(effort))
-    throw new Error(`"${String(effort)}" isn't an effort: use one of ${LEVELS6.join(", ")}.`);
+    throw new Error(`"${String(effort)}" isn't an effort: use one of ${LEVELS7.join(", ")}.`);
   const limits = input.limits === undefined || input.limits === null ? undefined : limitRecord(input.limits);
   if (limits === null)
     throw new Error("A model's window and longest reply are whole numbers of tokens above 0.");
@@ -267980,12 +270202,12 @@ class Book {
     }, options?.signal)
   };
 }
-var FORMAT4 = 1, LEVELS6, NOT_READ = "The saved connections couldn't be read: fix what keeps them.", NOT_A_LIST = "The saved connections aren't a list this build reads: fix or remove them.", NOT_WRITTEN = "The connections couldn't be saved: fix what keeps them.", SECRETS_NOT_WRITTEN = "The keys and sign-ins couldn't be saved: fix what keeps them.", LAST_READ_USED = "Until then, the connections as last read are used.", HEADER_NAME;
+var FORMAT4 = 1, LEVELS7, NOT_READ = "The saved connections couldn't be read: fix what keeps them.", NOT_A_LIST = "The saved connections aren't a list this build reads: fix or remove them.", NOT_WRITTEN = "The connections couldn't be saved: fix what keeps them.", SECRETS_NOT_WRITTEN = "The keys and sign-ins couldn't be saved: fix what keeps them.", LAST_READ_USED = "Until then, the connections as last read are used.", HEADER_NAME;
 var init_book = __esm(() => {
   init_models();
   init_kinds3();
   init_words4();
-  LEVELS6 = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  LEVELS7 = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
   HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 });
 
@@ -268476,12 +270698,12 @@ function refusesEffort(words) {
 }
 function levelBelow(model, level) {
   const has = getSupportedThinkingLevels(model);
-  return LEVELS7.slice(0, LEVELS7.indexOf(level)).findLast((below) => has.includes(below)) ?? "off";
+  return LEVELS8.slice(0, LEVELS8.indexOf(level)).findLast((below) => has.includes(below)) ?? "off";
 }
-var LEVELS7, EFFORT_REFUSALS;
+var LEVELS8, EFFORT_REFUSALS;
 var init_effort = __esm(() => {
   init_models2();
-  LEVELS7 = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  LEVELS8 = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
   EFFORT_REFUSALS = [
     /\breasoning[_. ]?effort\b/i,
     /\bthinking[_. ]?(?:level|budget|config)\b/i,
@@ -268557,7 +270779,7 @@ async function shapeOf4(deps, choice) {
   const connection = await deps.book.connection(choice.connectionId);
   if (connection === null)
     throw new Error(choice.connectionId === null ? "There is no default connection: add one on the Connections page, or pick one for this agent." : "This call's connection is no longer there: pick another on the Connections page.");
-  const kind = kindOf5(connection.provider);
+  const kind = kindOf6(connection.provider);
   if (kind === undefined)
     throw new Error(`The connection "${connection.name}" names a provider that isn't offered.`);
   const id = choice.model ?? connection.model;
@@ -269117,7 +271339,7 @@ function samplingOf2(options) {
   return out;
 }
 function cacheOf(cache, own, connection, settings) {
-  const set = retentionOf3(settings, connection, own);
+  const set = own === undefined && cache?.oneCall === true ? "none" : retentionOf3(settings, connection, own);
   const long = set === "auto" && cache?.inPlay === true;
   const cacheRetention = set === "auto" ? long ? "long" : "short" : set;
   if (cacheRetention === "none")
@@ -269186,6 +271408,13 @@ var init_call = __esm(() => {
 });
 
 // node_modules/rp-harness/src/model/embed.ts
+function halved(text) {
+  let end = Math.floor(text.length / 2);
+  const high = text.charCodeAt(end - 1);
+  if (end > 0 && high >= 55296 && high <= 56319)
+    end -= 1;
+  return end > 0 ? text.slice(0, end) : undefined;
+}
 function isVector(value) {
   return Array.isArray(value) && value.length > 0 && value.every((n) => typeof n === "number" && Number.isFinite(n));
 }
@@ -269241,7 +271470,7 @@ async function embedderOf(deps, named) {
   const setting = settingWords(MODELS.embeddingConnection);
   if (connection === undefined)
     return `${setting} names "${named}", and none of your connections is called that: name one that is there.`;
-  const kind = kindOf5(connection.provider);
+  const kind = kindOf6(connection.provider);
   if (kind?.embeddings === undefined)
     return `${setting} names the connection "${connection.name}", whose provider${kind === undefined ? "" : `, ${kind.name},`} offers no embeddings: name a connection on one that does (${OFFERING}).`;
   if (connection.auth === "signin")
@@ -269263,6 +271492,16 @@ async function embed(deps, texts, signal) {
   const model = set.model;
   if (texts.length === 0)
     return { status: "embedded", connection: connection.name, model, vectors: [] };
+  const most = set.inputTokens === undefined ? undefined : Math.max(1, Math.floor(set.inputTokens * settings.charsPerToken));
+  const sent = most === undefined ? texts : texts.map((text, at) => {
+    if (text.length <= most)
+      return text;
+    const high = text.charCodeAt(most - 1);
+    const end = most > 1 && high >= 55296 && high <= 56319 ? most - 1 : most;
+    const opening = text.slice(0, 60).replace(/\s+/g, " ").trim();
+    deps.log(`A text was cut where it is sent for its vectors on "${connection.name}" (${model}): text ${at + 1} of ${texts.length}, beginning "${opening}", is ${text.length} characters, about ${Math.ceil(text.length / settings.charsPerToken)} tokens, more than the ${set.inputTokens} one text may be; its first ${end} characters were embedded, and the text itself is kept whole. ${settingWords(MODELS.embeddingInputTokens)} says how much of one text is sent.`);
+    return text.slice(0, end);
+  });
   if (signal?.aborted === true)
     return failed(STOPPED2);
   const signing = await deps.book.signing(connection);
@@ -269296,6 +271535,9 @@ async function embed(deps, texts, signal) {
       const text = await response.text();
       if (!response.ok) {
         const failed = failureWords2(`${response.status}: ${text}`);
+        const status = response.status;
+        if (status === 413 || (status === 400 || status === 422) && TOO_LONG2.test(text) || status === 500 && TOO_LONG_500.test(text))
+          return { failed, long: true };
         if (response.status !== 429 && (response.status < 500 || response.status > 599))
           return { failed };
         const asked = askedWait(response.headers, deps.now());
@@ -269320,39 +271562,69 @@ async function embed(deps, texts, signal) {
       deps.clearTimeout(timer);
     }
   };
-  const vectors = [];
   const terms = retryTermsOf(settings);
   const forever = new AbortController().signal;
-  for (let from = 0;from < texts.length; from += set.batch) {
-    const batch = texts.slice(from, from + set.batch);
-    const estimate = Math.ceil(batch.reduce((n, t) => n + t.length, 0) / settings.charsPerToken);
+  const sizeOf = (batch) => ({ texts: batch.length, characters: batch.reduce((n, p) => n + p.text.length, 0) });
+  const ask = async (batch) => {
+    const estimate = Math.ceil(batch.reduce((n, p) => n + p.text.length, 0) / settings.charsPerToken);
     const taken = await deps.throttles.take(connection.id, throttleOf(settings, connection), estimate, signal ?? forever, () => () => {});
     if (taken === undefined)
-      return failed(STOPPED2);
+      return { ended: await failed(STOPPED2) };
     if ("tooBig" in taken)
-      return failed(`These texts come to about ${taken.tooBig.value} tokens, more than the ${taken.tooBig.max} a minute the connection "${connection.name}" takes, so they were not sent. ${settingWords(MODELS.tokensPerMinute)} says how many it takes, ${settingWords(MODELS.embeddingBatch)} how many texts go at once.`);
+      return { ended: await failed(`These texts come to about ${taken.tooBig.value} tokens, more than the ${taken.tooBig.max} a minute the connection "${connection.name}" takes, so they were not sent. ${settingWords(MODELS.tokensPerMinute)} says how many it takes, ${settingWords(MODELS.embeddingBatch)} how many texts go at once.`) };
     let spent;
     try {
       for (let tried = 0;; tried += 1) {
-        const sent = await once(batch);
+        const sent = await once(batch.map((p) => p.text));
         if ("vectors" in sent) {
           spent = sent.tokens;
-          vectors.push(...sent.vectors);
-          break;
+          return { vectors: sent.vectors };
         }
+        if (sent.long === true)
+          return { long: sent.failed };
         const failure = sent.again !== undefined ? failureOf(sent.failed, sent.again) : undefined;
         if (failure === undefined || !retried(terms, failure, tried, retriesOf(terms, failure, connection.retries)))
-          return failed(`The connection "${connection.name}" made no embeddings: ${sent.failed}`);
+          return { ended: await failed(`The connection "${connection.name}" made no embeddings: ${sent.failed}`) };
         if (!await pause(deps, retryWait(terms, tried, failure.asked), signal))
-          return failed(STOPPED2);
+          return { ended: await failed(STOPPED2) };
       }
     } finally {
       taken.hold.settle(spent);
     }
+  };
+  const take = async (batch) => {
+    const answer = await ask(batch);
+    if (!("long" in answer))
+      return answer;
+    if (batch.length > 1) {
+      const middle = Math.ceil(batch.length / 2);
+      const halves = [batch.slice(0, middle), batch.slice(middle)];
+      deps.log("A batch of texts was split in two for the embedding model, which refused it for its length.", { connection: connection.name, model, from: batch[0].at + 1, to: batch[batch.length - 1].at + 1, of: texts.length, before: sizeOf(batch), after: halves.map(sizeOf) });
+      const first = await take(halves[0]);
+      if ("ended" in first)
+        return first;
+      const second = await take(halves[1]);
+      if ("ended" in second)
+        return second;
+      return { vectors: [...first.vectors, ...second.vectors] };
+    }
+    const only = batch[0];
+    const kept = halved(only.text);
+    if (kept === undefined)
+      return { ended: await failed(`The connection "${connection.name}" made no embeddings: ${answer.long}`) };
+    deps.log("A text was cut to half for the embedding model, which refused it for its length.", { connection: connection.name, model, place: only.at + 1, of: texts.length, beginning: only.text.slice(0, 60).replace(/\s+/g, " ").trim(), before: { characters: only.text.length }, after: { characters: kept.length } });
+    return take([{ at: only.at, text: kept }]);
+  };
+  const vectors = [];
+  for (let from = 0;from < texts.length; from += set.batch) {
+    const taken = await take(sent.slice(from, from + set.batch).map((text, i) => ({ at: from + i, text })));
+    if ("ended" in taken)
+      return taken.ended;
+    vectors.push(...taken.vectors);
   }
   return { status: "embedded", connection: connection.name, model, vectors };
 }
-var OFFERING, STOPPED2 = "Making the vectors was stopped.";
+var OFFERING, STOPPED2 = "Making the vectors was stopped.", TOO_LONG2, TOO_LONG_500;
 var init_embed = __esm(() => {
   init_models();
   init_call();
@@ -269360,6 +271632,8 @@ var init_embed = __esm(() => {
   init_kinds3();
   init_words4();
   OFFERING = KINDS7.filter((k) => k.embeddings !== undefined).map((k) => k.name).join(", ");
+  TOO_LONG2 = /too long|too large|too many tokens|must have less than|context length|maximum context|maximum.{0,40}tokens|token limit|exceeds?.{0,40}tokens|input length/i;
+  TOO_LONG_500 = /context length|maximum context|too many tokens|input is too long|must have less than|input length|maximum.{0,40}tokens|token limit|exceeds?.{0,40}tokens/i;
 });
 
 // node_modules/rp-harness/src/model/warm.ts
@@ -270271,7 +272545,7 @@ function createModelLayer(deps) {
     const pi = createModels({ credentials: book.credentials, authContext: NOWHERE });
     for (const provider of [...builtInProviders(), ...deps.providers ?? []])
       pi.setProvider(provider);
-    const calls = { pi, book, user, fetch: deps.fetch, now: deps.now, id: deps.id, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout, settings: deps.settings, texts: deps.texts, refusals: new Refusals, throttles: new Throttles({ now: deps.now, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout }), warmer: new Warmer({ now: deps.now, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout }) };
+    const calls = { pi, book, user, fetch: deps.fetch, now: deps.now, id: deps.id, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout, log: deps.log, settings: deps.settings, texts: deps.texts, refusals: new Refusals, throttles: new Throttles({ now: deps.now, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout }), warmer: new Warmer({ now: deps.now, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout }) };
     const signIn = createSignIn({ pi, book, id: deps.id, uuid: deps.uuid, now: deps.now, log: deps.log, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout, settings: () => deps.settings({ user }), appName: deps.appName });
     const streamFn = streamFunction(calls, (model) => {
       const choice = made.get(model);
@@ -270382,7 +272656,7 @@ function createModelLayer(deps) {
       const c = await book.connection(connectionId);
       if (c === null)
         throw new Error(connectionId === null ? "There is no default connection to list models for." : "That connection is no longer there: reload the page.");
-      const kind = kindOf5(c.provider);
+      const kind = kindOf6(c.provider);
       if (kind === undefined)
         throw new Error(`The connection "${c.name}" names a provider that isn't offered.`);
       if (!kind.needsBaseUrl)
@@ -270728,7 +273002,25 @@ function toolTextOf(part) {
   }
   const doing = part.header["doing"];
   const body = part.render().text;
-  return { description: body.trim() === "" ? "" : body.trimEnd(), arguments: args, ...typeof doing === "string" && doing.trim() !== "" ? { doing: doing.trim() } : {} };
+  return { description: body.trim() === "" ? "" : body.trimEnd(), arguments: args, ...typeof doing === "string" && doing.trim() !== "" ? { doing: doing.trim() } : {}, ...part.leavesOut !== undefined ? { leavesOut: part.leavesOut.names } : {} };
+}
+function leftOutOf2(parameters, named) {
+  const properties = parameters["properties"];
+  if (named === undefined || named.length === 0 || typeof properties !== "object" || properties === null || Array.isArray(properties))
+    return [];
+  const required = parameters["required"];
+  return named.filter((name) => Object.hasOwn(properties, name) && !(Array.isArray(required) && required.includes(name)));
+}
+function withoutLeftOut(tool, named) {
+  const out = leftOutOf2(tool.parameters, named);
+  if (out.length === 0)
+    return tool;
+  const properties = tool.parameters["properties"];
+  const kept = {};
+  for (const [name, schema] of Object.entries(properties))
+    if (!out.includes(name))
+      kept[name] = schema;
+  return { ...tool, parameters: { ...tool.parameters, properties: kept }, leftOut: [...tool.leftOut ?? [], ...out] };
 }
 function answer2(text, error = false) {
   return { content: text === undefined ? [] : [{ type: "text", text }], ...error ? { error: true } : {} };
@@ -270899,7 +273191,7 @@ async function find2(prompt, name, reader, reading) {
     const own = prompt.slices.filter((slice) => slice.kind === kind && slice.from !== "lore").map((slice) => sliceItem(prompt, slice));
     return kind === "lore" ? [...own, ...await entries4(prompt, prompt.facts.activated.map((entry) => entry.id), reader, reading)] : own;
   }
-  const history = HISTORY2.exec(name);
+  const history = HISTORY3.exec(name);
   if (history !== null)
     return historyItems(prompt, history[1]?.trim());
   const lore = LORE4.exec(name)?.[1];
@@ -270967,8 +273259,8 @@ function historyItems(prompt, range) {
   if (range === undefined)
     chosen = messages;
   else {
-    const last = LAST.exec(range)?.[1];
-    const between = BETWEEN2.exec(range);
+    const last = LAST2.exec(range)?.[1];
+    const between = BETWEEN3.exec(range);
     const one = ONE.exec(range)?.[1];
     if (last !== undefined)
       chosen = Number(last) === 0 ? [] : messages.slice(-Number(last));
@@ -271002,14 +273294,14 @@ async function activatedEntries(prompt, ids, reader) {
     return entry === undefined ? [] : [entry];
   });
 }
-var SLICE_KINDS, KIND4, HISTORY2, LAST, BETWEEN2, ONE, LORE4, MESSAGE2;
+var SLICE_KINDS, KIND4, HISTORY3, LAST2, BETWEEN3, ONE, LORE4, MESSAGE2;
 var init_names = __esm(() => {
   init_pull();
   SLICE_KINDS = ["instructions", "style", "character", "persona", "world", "note", "lore", "history", "other"];
   KIND4 = /^kind\(\s*([a-z]+)\s*\)$/i;
-  HISTORY2 = /^history(?:\[(.*)\])?$/i;
-  LAST = /^-(\d+):$/;
-  BETWEEN2 = /^#(\d+)\s*\.\.\s*#(\d+)$/;
+  HISTORY3 = /^history(?:\[(.*)\])?$/i;
+  LAST2 = /^-(\d+):$/;
+  BETWEEN3 = /^#(\d+)\s*\.\.\s*#(\d+)$/;
   ONE = /^#(\d+)$/;
   LORE4 = /^lore\[\s*(.+?)\s*\]$/i;
   MESSAGE2 = /^message\[(\d+)\]$/i;
@@ -272092,6 +274384,23 @@ function promptSlice(prompt, guidance, reading) {
     return items === undefined ? undefined : laid(items, words);
   };
 }
+function promptSlices(prompt, guidance, reading) {
+  return async (kind, reader) => {
+    const [turn, words] = await Promise.all([prompt(), promptWords(guidance)]);
+    if (turn === undefined)
+      return [];
+    const out = [];
+    for (const slice of turn.slices) {
+      if (slice.kind !== kind || slice.marker === "")
+        continue;
+      const items = await findName(turn, slice.marker, reader, reading);
+      if (items === undefined)
+        continue;
+      out.push({ name: `prompt:${slice.marker}`, text: laid(items, words), ...slice.line !== undefined ? { title: slice.line } : {} });
+    }
+    return out;
+  };
+}
 var PROMPT_TOOLS;
 var init_tools6 = __esm(() => {
   init_learn();
@@ -272162,207 +274471,6 @@ var init_prompt4 = __esm(() => {
   init_tools6();
   init_views2();
   init_words5();
-});
-
-// node_modules/rp-harness/src/agents/attachments.ts
-function firstOff(ref) {
-  return ref.startsWith(FIRST2) ? ref.slice(FIRST2.length) : ref;
-}
-function kindOf6(ref) {
-  if (ref.startsWith("file:") && ref.length > "file:".length)
-    return { kind: "file", path: ref.slice("file:".length) };
-  if (ref.startsWith("lore:") && ref.length > "lore:".length)
-    return { kind: "lore", id: ref.slice("lore:".length) };
-  if (ref.startsWith("prompt:"))
-    return { kind: "prompt" };
-  if (ref.startsWith("reply:") && ref.length > "reply:".length)
-    return { kind: "reply" };
-  const shared = SHARED5.exec(ref);
-  if (shared?.[1] !== undefined)
-    return { kind: "shared", name: shared[1], ...shared[2] !== undefined ? { part: shared[2] } : {} };
-  if (WINDOW.test(ref))
-    return { kind: "window" };
-  const inner = HISTORY3.exec(ref)?.[1]?.trim();
-  if (inner !== undefined) {
-    const last = LAST2.exec(inner);
-    if (last?.[1] !== undefined)
-      return { kind: "chat", stretch: { last: Number(last[1]) } };
-    const between = BETWEEN3.exec(inner);
-    if (between?.[1] !== undefined && between[2] !== undefined)
-      return { kind: "chat", stretch: { from: Number(between[1]), to: Number(between[2]) } };
-    if (NAMED4.test(inner))
-      return { kind: "chat", stretch: { named: inner } };
-  }
-  return { kind: "host" };
-}
-function joined5(texts) {
-  return texts.map((text) => text.trimEnd()).filter((text) => text.trim() !== "").join(`
-
-`);
-}
-async function startedRef(files, scope, ref) {
-  const kind = kindOf6(ref);
-  if (kind.kind !== "file")
-    return ref;
-  const turn = (await files.places(scope)).turn;
-  for (const path of [kind.path, ...turn === undefined || kind.path.startsWith(turn) ? [] : [`${turn}${kind.path}`]]) {
-    const read = await files.read(scope, path, { start: 1, end: 1 }).catch(() => {
-      return;
-    });
-    if (read?.status === "read" || read?.status === "missing" && read.folder === true)
-      return `file:${path}`;
-  }
-  return ref;
-}
-async function attach(deps, reader, wanted) {
-  const { env, scope, lines } = deps;
-  const seen = new Set;
-  const later = deps.moment.stretch !== undefined && !deps.moment.stretch.first;
-  const list = wanted.filter((item) => {
-    if (later && item.ref.startsWith(FIRST2))
-      return false;
-    if (seen.has(item.ref))
-      return false;
-    seen.add(item.ref);
-    return true;
-  });
-  let turnFolder;
-  const folderText = async (path) => {
-    const found = await env.files.find(scope, { by: "glob", pattern: "**", path, limit: deps.most });
-    if (found.status !== "found")
-      return;
-    const head = lines?.line("folder", { path, ...found.hits.length === 0 ? { empty: true } : {} });
-    const files = found.hits.map((hit) => lines?.line("folder_file", { path: hit.path, ...hit.bytes !== undefined ? { bytes: hit.bytes } : {} }));
-    const more = found.stopped?.limit === undefined ? undefined : lines?.line("folder_more", { max: found.stopped.limit.max });
-    return [head, ...files, more].filter((line) => line !== undefined && line !== "").join(`
-`);
-  };
-  const at = async (path) => {
-    const read = await env.files.read(scope, path);
-    if (read.status === "read")
-      return read.text;
-    if (read.status !== "missing")
-      return;
-    return read.folder === true ? await folderText(read.path) : null;
-  };
-  const fileText = async (path) => {
-    const found = await at(path);
-    if (found !== null)
-      return found;
-    turnFolder ??= env.files.places(scope).then((places) => places.turn);
-    const turn = await turnFolder;
-    if (turn === undefined || path.startsWith(turn))
-      return;
-    return await at(`${turn}${path}`) ?? undefined;
-  };
-  const chatText = async (scope, stretch) => {
-    let range;
-    if ("named" in stretch) {
-      const { ranges } = await env.chat.info(scope);
-      range = Object.hasOwn(ranges, stretch.named) ? ranges[stretch.named] : undefined;
-    } else if ("last" in stretch) {
-      const { length } = await env.chat.info(scope);
-      range = { from: Math.max(0, length - stretch.last), to: length };
-    } else
-      range = { from: stretch.from, to: stretch.to + 1 };
-    if (range === undefined || range.to <= range.from)
-      return;
-    const messages = [];
-    for (let from = range.from;from < range.to; ) {
-      const to = Math.min(range.to, from + Math.max(1, deps.most));
-      const page = await env.chat.read(scope, { from, to });
-      messages.push(...page);
-      if (page.length < to - from)
-        break;
-      from = to;
-    }
-    if (messages.length === 0)
-      return;
-    const laid = messages.map((message) => lines?.line("chat_message", {
-      index: message.index,
-      id: message.id,
-      role: message.role,
-      name: message.name,
-      ...message.text !== undefined ? { text: message.text } : {},
-      ...message.hidden === true ? { hidden: true } : {},
-      ...message.summarized === true ? { summarized: true } : {},
-      ...message.story === false ? { outside_story: true } : {}
-    }) ?? "");
-    return joined5(laid);
-  };
-  const loreText = async (scope, id) => {
-    const [entry] = await env.lore.read(scope, [id], reader);
-    if (entry === undefined)
-      return;
-    const head = lines?.line("lore_entry", { id: entry.id, title: entry.title, source: entry.source, keys: entry.keys }) ?? "";
-    const { knowing } = entry;
-    const known = knowing?.by === "characters" ? lines?.line("lore_known_by", { names: knowing.names }) : knowing?.by === "gate" ? lines?.line("lore_gate", { gate: knowing.gate, ...knowing.open ? { open: true } : {} }) : undefined;
-    return joined5([head, known ?? "", entry.text]);
-  };
-  const reads = { file: "file_read", chat: "chat_read", prompt: "prompt" };
-  const own = async ({ ref: written, from }) => {
-    const ref = firstOff(written);
-    const kind = kindOf6(ref);
-    if (deps.hands !== undefined && from === "delegate" && (kind.kind === "file" || kind.kind === "chat" || kind.kind === "prompt") && !deps.hands.holds(reads[kind.kind]))
-      return { own: true, text: undefined, withheld: true };
-    try {
-      switch (kind.kind) {
-        case "file":
-          return { own: true, text: await fileText(kind.path) };
-        case "chat":
-          return { own: true, text: scope.chat === undefined ? undefined : await chatText(scope, kind.stretch) };
-        case "lore":
-          return { own: true, text: scope.chat === undefined ? undefined : await loreText(scope, kind.id) };
-        case "prompt":
-          return { own: true, text: await deps.slice?.(ref, reader) };
-        case "reply":
-          return { own: true, text: deps.draft?.(ref) };
-        case "shared":
-          return { own: true, text: await deps.windows?.(kind.name, kind.part, reader) };
-        case "window": {
-          const text = deps.window?.(ref);
-          return text !== undefined ? { own: true, text } : { own: false };
-        }
-        case "host":
-          return { own: false };
-      }
-    } catch (error) {
-      env.log.warn("Something an agent was to be given could not be read.", { agent: reader.id, ref, error: error instanceof Error ? error.message : String(error) });
-      return { own: true, text: undefined };
-    }
-  };
-  const found = await Promise.all(list.map((item) => own(item)));
-  const refs = list.map((item, at) => ({ ref: firstOff(item.ref), from: item.from, own: found[at]?.own ?? false }));
-  const moment = deps.hands !== undefined && list.some((item) => item.from === "delegate") ? { ...deps.moment, handedBy: deps.hands.plays } : deps.moment;
-  let hosted = [];
-  if (refs.length > 0) {
-    try {
-      hosted = await env.events.attachments(scope, reader, refs, moment);
-    } catch (error) {
-      env.log.error("The host could not be told what an agent is given, or give its part of it.", { agent: reader.id, error: error instanceof Error ? error.message : String(error) });
-    }
-  }
-  const given = { blocks: [], missing: [], withheld: [] };
-  for (const [at, item] of list.entries()) {
-    const mine = found[at];
-    const text = mine?.own === true ? mine.text : hosted.find((block) => block.name === firstOff(item.ref))?.text;
-    if (mine?.own === true && mine.withheld === true)
-      given.withheld.push(item.ref);
-    else if (text === undefined)
-      given.missing.push(item.ref);
-    else
-      given.blocks.push({ name: item.ref, text });
-  }
-  return given;
-}
-var HISTORY3, LAST2, BETWEEN3, NAMED4, WINDOW, SHARED5, FIRST2 = "first:";
-var init_attachments = __esm(() => {
-  HISTORY3 = /^chat:history\[(.+)\]$/;
-  LAST2 = /^-(\d+):$/;
-  BETWEEN3 = /^#(\d+)\.\.#(\d+)$/;
-  NAMED4 = /^[\w-]+$/;
-  WINDOW = /^(?:call:.+|work:.+\.\..+|briefing:.+|given:.+|carry)$/;
-  SHARED5 = /^window:([^/]+)(?:\/(.+))?$/;
 });
 
 // node_modules/rp-harness/src/tools/files.ts
@@ -272670,7 +274778,7 @@ class Registry {
         continue;
       const now = this.#tools.get(name);
       if (now !== undefined) {
-        tools.push({ ...now, description: as.description, parameters: as.parameters });
+        tools.push({ ...now, description: as.description, parameters: as.parameters, ...as.leftOut !== undefined && as.leftOut.length > 0 ? { leftOut: [...as.leftOut] } : {} });
         continue;
       }
       gone.push(name);
@@ -272682,9 +274790,10 @@ class Registry {
 async function worded2(tools, guidance) {
   return Promise.all(tools.map(async (tool) => {
     const file = await guidance.tool(tool.name);
+    const leaves = file?.format === "template" ? file.leavesOut?.names : undefined;
     const text = file?.of === undefined ? undefined : toolTextOf(file);
     if (text === undefined)
-      return tool;
+      return withoutLeftOut(tool, leaves);
     const properties = tool.parameters["properties"];
     if (typeof properties !== "object" || properties === null || Array.isArray(properties))
       return { ...tool, description: text.description };
@@ -272694,10 +274803,30 @@ async function worded2(tools, guidance) {
       described[name] = said !== undefined && typeof schema === "object" && schema !== null && !Array.isArray(schema) ? { ...schema, description: said } : schema;
     }
     const parameters = { ...tool.parameters, properties: described };
-    return { ...tool, description: text.description, parameters };
+    return withoutLeftOut({ ...tool, description: text.description, parameters }, leaves);
   }));
 }
-var init_registry = () => {};
+function leavingOutProblems(files, tools) {
+  const byName = new Map(tools.map((tool) => [tool.name, tool]));
+  return files.flatMap(({ tool: name, part }) => {
+    const tool = byName.get(name);
+    const named = part.leavesOut?.names ?? [];
+    if (tool === undefined)
+      return [];
+    const can = new Set(leftOutOf2(tool.parameters, named));
+    const properties = tool.parameters["properties"];
+    const at = { path: part.source.path, level: part.source.level };
+    return named.flatMap((argument) => {
+      if (can.has(argument))
+        return [];
+      const has = typeof properties === "object" && properties !== null && !Array.isArray(properties) && Object.hasOwn(properties, argument);
+      return [problemAt(at, part.leavesOut?.line, has ? `\`leaves_out:\` names ${argument}, which ${name} must be given, so an agent that reads this file is handed it all the same.` : `\`leaves_out:\` names ${argument}, and ${name} takes no argument of that name, so it leaves nothing out there.`)];
+    });
+  });
+}
+var init_registry = __esm(() => {
+  init_header();
+});
 
 // node_modules/rp-harness/src/tools/base/deps.ts
 async function linesOf9(guidance, name) {
@@ -272705,7 +274834,7 @@ async function linesOf9(guidance, name) {
   const lines = part?.format === "lines" ? part : undefined;
   return (line, fields) => lines?.line(line, fields);
 }
-function wordsOf12(guidance) {
+function wordsOf13(guidance) {
   return linesOf9(guidance, BASE_PART);
 }
 function noticesOf2(guidance) {
@@ -272727,7 +274856,7 @@ function linesAnswer(lines, between, error = false) {
 function heldLimit(named, most) {
   return named === undefined ? undefined : Math.min(named, most);
 }
-function textsOf2(value) {
+function textsOf3(value) {
   return Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
 }
 var BASE_PART = "base-tools", NOTICES_PART2 = "tool-notices";
@@ -272745,7 +274874,7 @@ function writeReply(work, own) {
     run: (args, ctx) => {
       const given = fieldsOf7(args);
       const part = text15(given, "part")?.trim();
-      return work.write({ brief: text15(given, "brief") ?? "", ...part !== undefined && part !== "" ? { part } : {}, attach: textsOf2(given["attach"]).map((name) => name.trim()).filter((name) => name !== ""), live: given["live"] === true }, ctx);
+      return work.write({ brief: text15(given, "brief") ?? "", ...part !== undefined && part !== "" ? { part } : {}, attach: textsOf3(given["attach"]).map((name) => name.trim()).filter((name) => name !== ""), live: given["live"] === true }, ctx);
     }
   };
 }
@@ -272827,7 +274956,7 @@ var init_tools7 = __esm(() => {
 });
 
 // node_modules/rp-harness/src/harness/means.ts
-function template(part) {
+function template2(part) {
   return part?.format === "template" ? part : undefined;
 }
 function lines3(part) {
@@ -272835,8 +274964,8 @@ function lines3(part) {
 }
 function runnerTexts(words, goOn, broke, schemaShown) {
   return {
-    continueAfterRule: (fields) => joined5([goOn?.render(fields).text ?? ""]),
-    continueAfterBreak: (fields) => joined5([broke?.render(fields).text ?? ""]),
+    continueAfterRule: (fields) => joined([goOn?.render(fields).text ?? ""]),
+    continueAfterBreak: (fields) => joined([broke?.render(fields).text ?? ""]),
     notFound: (fields) => words("not_held", fields),
     notHeldReachable: (fields) => words("not_held_reachable", fields),
     invalid: (fields) => words("invalid", invalidFields(fields, schemaShown)),
@@ -272846,20 +274975,21 @@ function runnerTexts(words, goOn, broke, schemaShown) {
     notStarted: (fields) => words("not_started", fields),
     pastAnswerCount: (fields) => words("past_answer_count", fields),
     pastMessageCount: (fields) => words("past_message_count", fields),
-    said: (fields) => words("said", fields)
+    said: (fields) => words("said", fields),
+    leftOut: (fields) => words("left_out", fields)
   };
 }
 async function runnerTextsOf(guidance, schemaShown) {
   const [notices, goOn, broke] = await Promise.all([guidance.part("tool-notices"), guidance.part("continue-after-rule"), guidance.part("continue-after-break")]);
   const answers = lines3(notices);
-  return runnerTexts((name, fields) => answers?.line(name, fields), template(goOn), template(broke), schemaShown);
+  return runnerTexts((name, fields) => answers?.line(name, fields), template2(goOn), template2(broke), schemaShown);
 }
 function onConnection(definition, connection) {
   return { ...definition, model: connection, [GIVEN]: true };
 }
-async function connectionOf2(connections, scope, definition, log, settings) {
+async function connectionOf2(connections, scope, definition, log, settings, at) {
   const outright = settings === undefined || GIVEN in definition;
-  const named = outright ? definition.model === undefined || definition.model === "default" ? null : definition.model : agentConnection(settings, definition).value;
+  const named = outright ? definition.model === undefined || definition.model === "default" ? null : definition.model : agentConnection(settings, definition, at).value;
   const list = await connections.list(scope.user).catch((error) => {
     log.warn("The connections could not be listed.", { error: error instanceof Error ? error.message : String(error) });
     return;
@@ -272867,8 +274997,8 @@ async function connectionOf2(connections, scope, definition, log, settings) {
   const view = list === undefined ? undefined : connectionNamed(list, named);
   const id = view?.id ?? named;
   const name = view?.name ?? named;
-  const effort = settings === undefined ? { value: definition.effort ?? null, from: { by: "definition" } } : agentEffort(settings, definition, { id, name, ...view?.effort !== undefined ? { effort: view.effort } : {} });
-  const model = outright ? undefined : agentModel(settings, definition, view);
+  const effort = settings === undefined ? { value: definition.effort ?? null, from: { by: "definition" } } : agentEffort(settings, definition, { id, name, ...view?.effort !== undefined ? { effort: view.effort } : {} }, at);
+  const model = outright ? undefined : agentModel(settings, definition, view, at);
   const kept = settings !== undefined && definition.name !== undefined && Object.hasOwn(settings.agents, definition.name) ? settings.agents[definition.name]?.cacheRetention : undefined;
   return {
     choice: {
@@ -274449,7 +276579,7 @@ class AgentRunner {
       await this.#o.stream?.fresh?.();
       const settings = this.#o.settings?.({ agent: this.agent, call: this.#calls + 1, model: this.#on.model.id }) ?? {};
       this.#settings = settings;
-      return { context: { messages: this.#request(), tools: [...this.#tools.values()] }, model: settings.model ?? this.#on.model, thinkingLevel: settings.effort ?? this.#on.thinkingLevel ?? "off" };
+      return { context: { messages: this.#prefilled(stint, this.#request()), tools: [...this.#tools.values()] }, model: settings.model ?? this.#on.model, thinkingLevel: settings.effort ?? this.#on.thinkingLevel ?? "off" };
     } catch (error) {
       if (stint !== undefined)
         stint.failure = error instanceof Error ? error.message : String(error);
@@ -274481,6 +276611,12 @@ class AgentRunner {
   }
   #request() {
     return [...this.#opening !== undefined ? [this.#opening] : [], ...this.#context, ...this.#pi.state.messages];
+  }
+  #prefilled(stint, messages) {
+    const prefill = this.#o.prefill;
+    if (prefill === undefined || stint === undefined || this.#pi.state.messages.slice(stint.from).some((message) => message.role === "assistant"))
+      return messages;
+    return [...messages, prefill];
   }
   async#atPoint(stint, point, refused) {
     const messages = this.#request();
@@ -274729,7 +276865,7 @@ ${this.#fixed}`;
             this.#emit(stint, event);
         },
         ...this.#o.terms.retry !== undefined ? { retries: 0 } : {},
-        cache: { ...this.#o.cache?.(), working: () => this.#stint === stint && stint.halt === undefined, by: this.agent.id }
+        cache: { ...this.#o.cache?.(), ...this.#tools.size === 0 && this.#o.readAgain !== true ? { oneCall: true } : {}, working: () => this.#stint === stint && stint.halt === undefined || this.#o.warmBetween?.() === true, by: this.agent.id }
       };
       source = Promise.resolve(this.#on.streamFn(model, context, layered));
     } catch (error) {
@@ -275382,8 +277518,17 @@ ${this.#fixed}`;
     };
   }
   async#run(tool, args, ctx) {
+    const sent = tool.leftOut === undefined || typeof args !== "object" || args === null || Array.isArray(args) ? [] : tool.leftOut.filter((name) => Object.hasOwn(args, name));
     try {
-      return await tool.run(args, ctx);
+      if (sent.length === 0)
+        return await tool.run(args, ctx);
+      const kept = {};
+      for (const [name, value] of Object.entries(args))
+        if (!sent.includes(name))
+          kept[name] = value;
+      const ran = await tool.run(kept, ctx);
+      const line = this.#o.texts.leftOut?.({ tool: tool.name, arguments: sent.join(", ") });
+      return line === undefined || line === "" ? ran : { ...ran, content: [...ran.content, { type: "text", text: line }] };
     } catch (error) {
       return this.#failed(tool.name, error);
     }
@@ -275653,7 +277798,7 @@ function yesNo(args, name) {
     return false;
   return;
 }
-function namesOf10(args, name) {
+function namesOf11(args, name) {
   const value = args[name];
   return Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
 }
@@ -275677,14 +277822,14 @@ function delegate(work, own) {
     run: (args, ctx) => {
       const given = fieldsOf7(args);
       const purpose = filled2(given, "for");
-      const leave = namesOf10(given, "leave");
+      const leave = namesOf11(given, "leave");
       const plays = filled2(given, "plays");
       const returns = filled2(given, "returns");
       const keep = yesNo(given, "keep");
       const call = {
         agent: text15(given, "agent") ?? "",
         brief: text15(given, "brief") ?? "",
-        attach: namesOf10(given, "attach"),
+        attach: namesOf11(given, "attach"),
         ...purpose !== undefined ? { for: purpose.trim() } : {},
         ...leave.length > 0 ? { leave } : {},
         ...plays !== undefined ? { plays } : {},
@@ -275701,7 +277846,7 @@ function pieceOf2(value) {
   const given = fieldsOf7(value);
   const agent = filled2(given, "agent");
   const purpose = filled2(given, "for");
-  const leave = namesOf10(given, "leave");
+  const leave = namesOf11(given, "leave");
   const fork = yesNo(given, "fork");
   const keep = yesNo(given, "keep");
   const name = filled2(given, "name");
@@ -275710,7 +277855,7 @@ function pieceOf2(value) {
   return [
     {
       brief: text15(given, "brief") ?? "",
-      attach: namesOf10(given, "attach"),
+      attach: namesOf11(given, "attach"),
       ...agent !== undefined ? { agent: agent.trim() } : {},
       ...purpose !== undefined ? { for: purpose.trim() } : {},
       ...leave.length > 0 ? { leave } : {},
@@ -275813,7 +277958,7 @@ var init_tools8 = __esm(() => {
 // node_modules/rp-harness/src/agents/listen.ts
 function oneOrMany(args, name) {
   const value = args[name];
-  const names = typeof value === "string" ? [value] : namesOf10(args, name);
+  const names = typeof value === "string" ? [value] : namesOf11(args, name);
   return names.map((each) => each.trim()).filter((each) => each !== "");
 }
 function listenTool(work, own) {
@@ -275856,14 +278001,14 @@ function sayTool(work, own) {
     run: (args, ctx) => {
       const given = fieldsOf7(args);
       const purpose = filled2(given, "for");
-      const leave = namesOf10(given, "leave");
+      const leave = namesOf11(given, "leave");
       const wait = yesNo(given, "wait");
       const wake = yesNo(given, "wake");
       const urgent = yesNo(given, "urgent");
       const call = {
         to: (text15(given, "to") ?? "").trim(),
         text: text15(given, "text") ?? "",
-        attach: namesOf10(given, "attach"),
+        attach: namesOf11(given, "attach"),
         ...wait !== undefined ? { wait } : {},
         ...wake !== undefined ? { wake } : {},
         ...urgent !== undefined ? { urgent } : {},
@@ -275883,7 +278028,7 @@ import { createHash as createHash19 } from "crypto";
 function agentFileName(agent) {
   return `${agent.definition}-${agent.id}`.replace(/[^A-Za-z0-9_-]/g, "-");
 }
-function placed2(message, block) {
+function placed3(message, block) {
   blocks3.set(message, block);
   return message;
 }
@@ -276207,7 +278352,7 @@ async function records(input, turns) {
   }));
   return read.flat();
 }
-var init_carry3 = __esm(() => {
+var init_carry4 = __esm(() => {
   init_header();
   init_tokens();
 });
@@ -276350,7 +278495,7 @@ class Compactor {
       if (hooked?.blocked !== undefined)
         return;
       const made = hooked?.summary ?? await this.#summarize(parts, layout, summary, turns, fits);
-      return made === undefined || hooked === undefined || hooked.added.length === 0 ? made : joined5([made, ...hooked.added]);
+      return made === undefined || hooked === undefined || hooked.added.length === 0 ? made : joined([made, ...hooked.added]);
     };
     if (earlier) {
       const done = await d.earlier.compact(summarize, { reason, before: size });
@@ -276452,7 +278597,7 @@ var init_compact = __esm(() => {
   init_loop();
   init_tokens();
   init_attachments();
-  init_carry3();
+  init_carry4();
 });
 
 // node_modules/rp-harness/src/tools/search/reach.ts
@@ -276596,10 +278741,19 @@ function guidesInMemory() {
     }
   };
 }
-async function wordsOf13(guidance) {
+async function wordsOf14(guidance) {
   const part = await guidance.part(SEARCH_PART);
   const lines = part?.format === "lines" ? part : undefined;
   return (name, fields) => lines?.line(name, fields);
+}
+async function handedReach(deps, agent) {
+  const reach = await deps.reach.of(agent);
+  const mine = deps.guidance.as?.(agent.definition) ?? deps.guidance;
+  const tools = await Promise.all(reach.tools.map(async (tool) => {
+    const file = await mine.tool(tool.name);
+    return withoutLeftOut(tool, file?.format === "template" ? file.leavesOut?.names : undefined);
+  }));
+  return { ...reach, tools };
 }
 function guideText(part) {
   const text = part?.format === "template" ? part.render().text.trim() : "";
@@ -276650,7 +278804,7 @@ function toolSearch(deps) {
       const given = fieldsOf7(args);
       const asked = (text15(given, "words") ?? "").trim();
       const named = (text15(given, "guide") ?? "").trim();
-      const [words, reach] = await Promise.all([wordsOf13(deps.guidance), deps.reach.of(ctx.agent)]);
+      const [words, reach] = await Promise.all([wordsOf14(deps.guidance), handedReach(deps, ctx.agent)]);
       if (asked === "" && named === "")
         return answer2(words("no_words"), true);
       const view = new Reach(reach, deps.switches, ctx.scope.user);
@@ -276726,7 +278880,7 @@ function toolUse(deps) {
     async run(args, ctx) {
       const given = fieldsOf7(args);
       const name = (text15(given, "name") ?? "").trim();
-      const [words, reach] = await Promise.all([wordsOf13(deps.guidance), deps.reach.of(ctx.agent)]);
+      const [words, reach] = await Promise.all([wordsOf14(deps.guidance), handedReach(deps, ctx.agent)]);
       const at = await new Reach(reach, deps.switches, ctx.scope.user).named(name);
       if (at.at === "unreached")
         return answer2(words("no_tool", { tool: name }), true);
@@ -276780,7 +278934,7 @@ function skillLoad(deps) {
     parameters: argumentsOf({ name: { type: "string" } }, ["name"], own),
     async run(args, ctx) {
       const name = (text15(fieldsOf7(args), "name") ?? "").trim();
-      const [words, skill, definition] = await Promise.all([wordsOf12(deps.guidance), name === "" ? undefined : deps.guidance.skill(name), deps.guidance.definition(ctx.agent.definition)]);
+      const [words, skill, definition] = await Promise.all([wordsOf13(deps.guidance), name === "" ? undefined : deps.guidance.skill(name), deps.guidance.definition(ctx.agent.definition)]);
       if (skill === undefined)
         return answer2(words("no_skill", { name }), true);
       const mode = skillStanding(skill.name, definition?.skills, deps.skills(ctx.agent.definition)).mode;
@@ -276809,7 +278963,7 @@ function suggest(deps) {
       const file = text15(given, "file")?.trim() || undefined;
       const lore = text15(given, "lore")?.trim() || undefined;
       const targets = [...file !== undefined ? [{ file }] : [], ...lore !== undefined ? [{ lore }] : [], ...given["new_lore"] === true ? [{ newLore: true }] : []];
-      const words = await wordsOf12(deps.guidance);
+      const words = await wordsOf13(deps.guidance);
       const [target] = targets;
       if (target === undefined || targets.length > 1)
         return answer2(words("suggest_target"), true);
@@ -276824,7 +278978,7 @@ function suggest(deps) {
       }
       const book = text15(given, "book")?.trim() || undefined;
       const title = text15(given, "title")?.trim() || undefined;
-      const keys = textsOf2(given["keys"]).map((key) => key.trim()).filter((key) => key !== "");
+      const keys = textsOf3(given["keys"]).map((key) => key.trim()).filter((key) => key !== "");
       const draft = "newLore" in handed ? { ...book !== undefined ? { book } : {}, ...title !== undefined ? { title } : {}, ...keys.length > 0 ? { keys } : {} } : {};
       const was = "lore" in handed ? text15(given, "was") : undefined;
       const filed = await deps.env.events.suggestion(at.scope, ctx.agent, { target: handed, text: text15(given, "text") ?? "", reason: text15(given, "reason") ?? "", ...Object.keys(draft).length > 0 ? { draft } : {}, ...was !== undefined && was !== "" ? { was } : {} });
@@ -276944,7 +279098,7 @@ function workflowTool(deps, own) {
         if (whole.length > 0)
           out.push(await skillsLaidOut(guidance, { loaded: whole }));
       }
-      const said = joined5(out.flatMap((line) => line === undefined ? [] : [line]));
+      const said = joined(out.flatMap((line) => line === undefined ? [] : [line]));
       return answer2(said === "" ? undefined : said);
     }
   };
@@ -277018,13 +279172,13 @@ async function openingOf2(o) {
   let contract;
   if (o.contract !== undefined) {
     const { part, form } = o.contract;
-    contract = joined5([part.render({ form: form === "tags" ? { tags: true } : { two_step: true } }).text]);
+    contract = joined([part.render({ form: form === "tags" ? { tags: true } : { two_step: true } }).text]);
     fronted(filePart("contract", `prompts/${part.name}`, part.source, contract));
   }
   for (const family of new Set(o.tools.map((tool) => tool.family))) {
     if (o.isTool(family))
       continue;
-    const guide = template(await guidance.tool(family));
+    const guide = template2(await guidance.tool(family));
     if (guide !== undefined)
       fronted(filePart("guide", `tools/${family}`, guide.source, guide.render().text));
   }
@@ -277060,28 +279214,28 @@ async function openingOf2(o) {
       parts.push({ ...at, left: "missing" });
       continue;
     }
-    const text = o.items.layout === undefined ? found.text : joined5([o.items.layout.render({ attachments: [{ name: found.name, text: found.text }] }).text]);
+    const text = o.items.layout === undefined ? found.text : joined([o.items.layout.render({ attachments: [{ name: found.name, text: found.text }] }).text]);
     parts.push({ ...at, hash: createHash20("sha256").update(text).digest("hex"), text });
   }
   for (const entry of stack.entries)
     if (entry.where === "briefing")
       parts.push(partOf5(entry, entry.text));
-  const text = joined5(parts.flatMap((part) => part.where === "opening" && part.kind !== "description" && part.left === undefined && part.text !== undefined ? [part.text] : []));
+  const text = joined(parts.flatMap((part) => part.where === "opening" && part.kind !== "description" && part.left === undefined && part.text !== undefined ? [part.text] : []));
   return { text, parts, stack, front, snapshot: snapshot(o.agent, front), skills, workflows, ...contract !== undefined ? { contract } : {} };
 }
 function changedText(made, now, notices) {
   const files = changesText(changes(made.snapshot, now.front), notices);
   const workflows = workflowsChangedText(made.workflows, now.workflows, notices);
   if (now.skills === (made.skills ?? ""))
-    return joined5([files, workflows]);
+    return joined([files, workflows]);
   const line = notices?.format === "lines" ? notices.line("skills_changed", now.skills !== "" ? { listed: true } : {}) : undefined;
-  return joined5([files, line ?? "", now.skills, workflows]);
+  return joined([files, line ?? "", now.skills, workflows]);
 }
 function workflowsChangedText(made, now, notices) {
   if (now === (made ?? ""))
     return "";
   const line = notices?.format === "lines" ? notices.line("workflows_changed", now !== "" ? { listed: true } : {}) : undefined;
-  return joined5([line ?? "", now]);
+  return joined([line ?? "", now]);
 }
 function guidanceChange(made, now) {
   const files = changes(made.snapshot, now.front);
@@ -277130,7 +279284,7 @@ async function leadOpening(o) {
   if (items.missing.length > 0)
     env.log.warn("What the lead's definition gives as its session opens could not be found.", { agent: definition.name, missing: items.missing });
   const own = await ownFolderOf(env.files, o.scope, o.lead, held);
-  const block = await openingOf2({ guidance, agent: definition.name, definition, tools: held, isTool: (name) => registry.has(name), skills: settings.agents[definition.name]?.skills, ...contract !== undefined ? { contract: { part: contract, form } } : {}, items: { given: items, layout: template(layout) }, log: env.log, ...own !== undefined ? { own } : {} });
+  const block = await openingOf2({ guidance, agent: definition.name, definition, tools: held, isTool: (name) => registry.has(name), skills: settings.agents[definition.name]?.skills, ...contract !== undefined ? { contract: { part: contract, form } } : {}, items: { given: items, layout: template2(layout) }, log: env.log, ...own !== undefined ? { own } : {} });
   const opened = block.parts.flatMap((part) => part.kind === "given" && part.where === "opening" && part.text !== undefined ? [{ name: part.part, chars: part.text.length }] : []);
   return {
     text: block.text,
@@ -277141,7 +279295,7 @@ async function leadOpening(o) {
     given: [...definition.given],
     ...opened.length > 0 ? { items: opened } : {},
     outOfReach: [...definition.outOfReach],
-    declared: Object.fromEntries(held.map((tool) => [tool.name, { description: tool.description, parameters: tool.parameters }])),
+    declared: Object.fromEntries(held.map((tool) => [tool.name, { description: tool.description, parameters: tool.parameters, ...tool.leftOut !== undefined ? { leftOut: [...tool.leftOut] } : {} }])),
     form,
     stream,
     ...tags !== undefined ? { tags } : {},
@@ -277600,6 +279754,7 @@ var init_kept = __esm(() => {
 });
 
 // node_modules/rp-harness/src/loop/window.ts
+import { createHash as createHash21 } from "crypto";
 function textOf10(message) {
   const m = message;
   if (typeof m.content === "string")
@@ -277646,7 +279801,7 @@ function callIds(message) {
     return [];
   return m.content.flatMap((part) => part.type === "toolCall" ? [part.id] : []);
 }
-function groupOf4(work, id) {
+function groupOf5(work, id) {
   const at = work.findIndex((message) => callIds(message).includes(id));
   if (at < 0)
     return;
@@ -277733,6 +279888,27 @@ function placeIn4(text, sought, from, taken) {
   }
   return -1;
 }
+function unreadableOf(saved) {
+  return saved.unreadable === true ? { unreadable: true, ...saved.textHash !== undefined ? { textHash: saved.textHash } : {} } : {};
+}
+function hashOf8(text) {
+  return createHash21("sha256").update(text, "utf8").digest("hex");
+}
+function movedBy2(cuts, start, end) {
+  let shift = 0;
+  for (const cut of cuts) {
+    if (cut.start === start && cut.end === end)
+      return [start + shift, start + shift + cut.text.length];
+    if (cut.end <= start) {
+      shift += cut.text.length - (cut.end - cut.start);
+      continue;
+    }
+    if (cut.start >= end)
+      break;
+    return;
+  }
+  return [start + shift, end + shift];
+}
 
 class Window {
   #d;
@@ -277746,11 +279922,21 @@ class Window {
   #named = new Map;
   #opened = new Map;
   #seenMoved = false;
+  #restored = new Map;
+  #pending = [];
+  #backs = [];
+  #earlierNext = new Map;
+  #renamed = new Set;
+  #replacing = [];
+  #unkept = false;
+  #words;
   constructor(deps, homes, things, kept) {
     this.#d = deps;
     this.#placeAll(homes, things, 0, false);
-    if (kept !== undefined)
+    if (kept !== undefined) {
+      this.#unkept = true;
       this.#restore(kept);
+    }
   }
   async open(name) {
     const shared = this.#d.shared;
@@ -277776,12 +279962,32 @@ class Window {
   place(homes, things) {
     this.#placeAll(homes, things, this.#last?.call ?? 0, true);
   }
+  async lay(message) {
+    const home = this.#homes.find((candidate) => candidate.placed === message);
+    if (home === undefined)
+      return message;
+    const words = await this.#d.words();
+    this.#words = words;
+    this.#remade(home, words);
+    if (home.things.some((thing) => thing.hash !== undefined))
+      this.#d.keep?.(this.kept());
+    return home.current;
+  }
   #placeAll(homes, things, since, later) {
     const added = homes.map((placed) => ({ placed: placed.message, current: placed.message, part: placed.part, ...placed.name !== undefined ? { partName: placed.name } : {}, things: [], ...later ? { later: true } : {} }));
     this.#homes.push(...added);
     for (const declared of things) {
-      if (this.#things.has(declared.name))
+      const held = this.#things.get(declared.name);
+      const earlier = held !== undefined && declared.adds === true && (declared.replaces === true || declared.hash !== undefined);
+      const replaces = held !== undefined && !earlier && declared.replaces === true && held.state !== "gone";
+      if (held !== undefined && !replaces && !earlier && !(declared.hash !== undefined && held.state === "gone"))
         continue;
+      if (held !== undefined)
+        this.#things.delete(declared.name);
+      if (replaces)
+        this.#replacing.push(held);
+      if (earlier)
+        this.#earlier(held);
       const places = declared.places.flatMap((place) => {
         const home = added.find((candidate) => candidate.placed === place.message);
         return home === undefined || place.ranges.length === 0 ? [] : [{ home, ranges: place.ranges }];
@@ -277791,7 +279997,7 @@ class Window {
       const text = places.flatMap((place) => place.ranges.map(([start, end]) => textOf10(place.home.placed).slice(start, end))).join(`
 
 `);
-      const thing = { name: declared.name, kind: declared.kind, what: declared.what ?? {}, since, text, tokens: tokensOf(text, this.#d.ratio), state: "carried", places, ...declared.piece !== undefined ? { piece: declared.piece } : {} };
+      const thing = { name: declared.name, kind: declared.kind, what: declared.what ?? {}, since, text, tokens: tokensOf(text, this.#d.ratio), state: declared.atHand !== undefined ? "let_go" : "carried", places, ...declared.piece !== undefined ? { piece: declared.piece } : {}, ...declared.atHand !== undefined ? { atHand: declared.atHand } : {}, ...declared.hash !== undefined ? { hash: declared.hash } : {}, ...declared.adds === true ? { adds: true } : {} };
       this.#things.set(thing.name, thing);
       for (const place of places)
         place.home.things.push(thing);
@@ -277836,8 +280042,8 @@ class Window {
   #span(work, first, last) {
     const own = this.#ownFrom(work);
     const mine = own === 0 ? work : work.slice(own);
-    const from = groupOf4(mine, first);
-    const to = groupOf4(mine, last);
+    const from = groupOf5(mine, first);
+    const to = groupOf5(mine, last);
     if (from === undefined || to === undefined)
       return;
     if (to[0] < from[0])
@@ -277851,14 +280057,20 @@ class Window {
   async check(request) {
     this.#seen(request);
     await this.#reopened();
-    const queued = this.#queued;
-    this.#queued = [];
     const { from, to } = request.context;
     const scene = { fixed: request.messages.slice(from, to), work: request.messages.slice(to) };
-    const done = queued.length === 0 ? [] : await this.#putAll(queued, scene, request.call - 1);
+    if (this.#backs.length > 0)
+      this.#refindBacks(scene);
+    const queued = this.#queued;
+    this.#queued = [];
+    const replaced = [...this.#pending.length === 0 ? [] : await this.#refind(scene), ...this.#replacing.length === 0 ? [] : await this.#replaceOld(scene)];
+    if (this.#restored.size > 0)
+      await this.#restoredLetGo(scene);
+    const renamed = this.#renamed.size > 0 && await this.#reshown(scene);
+    const done = [...replaced, ...queued.length === 0 ? [] : await this.#putAll(queued, scene, request.call - 1)];
     this.#told(queued, request.parent);
     const news = await this.#news(scene);
-    const moved = queued.length > 0 || news;
+    const moved = queued.length > 0 || news || replaced.length > 0 || renamed;
     const changed = [...request.messages.slice(0, from), ...scene.fixed, ...scene.work];
     const asked = !moved ? request : { ...request, messages: changed, context: { from, to: from + scene.fixed.length }, tokens: request.tokens + promptTokens(changed, this.#d.ratio) - promptTokens(request.messages, this.#d.ratio) };
     const inner = await this.#inner?.check(asked);
@@ -277868,9 +280080,10 @@ class Window {
     const now = compacted ? spliced2(asked, inner, this.#d.ratio) : asked;
     this.#last = now;
     if (!moved) {
-      if (compacted || this.#seenMoved)
+      if (compacted || this.#seenMoved || this.#unkept)
         this.#d.keep?.(this.kept());
       this.#seenMoved = false;
+      this.#unkept = false;
       return inner;
     }
     const spans = [differ(request.messages.slice(from, to), now.messages.slice(from, now.context.to), from, false), differ(request.messages.slice(to), now.messages.slice(now.context.to), to, true)].filter((span) => span !== undefined);
@@ -277886,10 +280099,12 @@ class Window {
     }
     this.#d.keep?.(this.kept());
     this.#seenMoved = false;
+    this.#unkept = false;
     return spans.length > 0 ? spans : undefined;
   }
   async#putAll(queued, scene, calls) {
     const words = await this.#d.words();
+    this.#words = words;
     return queued.flatMap((change) => this.#put(change, scene, words, calls));
   }
   async#reopened() {
@@ -277949,6 +280164,14 @@ class Window {
       if (this.#things.has(name))
         continue;
       const text = messageText2(message);
+      const saved = this.#restored.get(name);
+      const kept = saved?.text;
+      this.#restored.delete(name);
+      if (saved !== undefined && (saved.unreadable === true || kept !== undefined && kept !== text)) {
+        const result = kept === undefined ? message : { ...message, content: [{ type: "text", text: kept }] };
+        this.#things.set(name, { name, kind: "call", what: saved.what, since: saved.since, text: kept ?? text, tokens: saved.tokens, state: "let_go", ...saved.note !== undefined ? { note: saved.note } : {}, ...unreadableOf(saved), call: { id: message.toolCallId, tool: message.toolName, result, line: message } });
+        continue;
+      }
       this.#things.set(name, { name, kind: "call", what: { tool: message.toolName }, since: request.call - 1, text, tokens: tokensOf(text, this.#d.ratio), state: "carried", call: { id: message.toolCallId, tool: message.toolName, result: message } });
     }
   }
@@ -277963,6 +280186,7 @@ class Window {
           const text = textOf10(message);
           home.placed = message;
           home.current = message;
+          delete home.cuts;
           thing.places = [{ home, ranges: [[0, text.length]] }];
           thing.text = text;
           thing.tokens = tokensOf(text, this.#d.ratio);
@@ -278009,7 +280233,21 @@ class Window {
     const calls = last?.call ?? 0;
     const within = this.#within();
     const rows = [];
+    const copies = new Map;
     for (const thing of this.#things.values()) {
+      const base = EARLIER.exec(thing.name)?.[2] ?? thing.name;
+      copies.set(base, [...copies.get(base) ?? [], thing]);
+    }
+    const order = (thing) => Number(EARLIER.exec(thing.name)?.[1] ?? Number.MAX_SAFE_INTEGER);
+    const listed = new Set;
+    const things = [...this.#things.values()].flatMap((thing) => {
+      const base = EARLIER.exec(thing.name)?.[2] ?? thing.name;
+      if (listed.has(base))
+        return [];
+      listed.add(base);
+      return [...copies.get(base) ?? [thing]].sort((a, b) => order(a) - order(b));
+    });
+    for (const thing of things) {
       const inside = within.get(thing) ?? this.#letGoAround(thing);
       rows.push({
         name: this.#named.get(thing.name)?.alias ?? thing.name,
@@ -278017,7 +280255,7 @@ class Window {
         what: this.#whatOf(thing),
         tokens: thing.tokens,
         age: Math.max(0, calls - thing.since),
-        state: inside !== undefined ? "inside" : thing.state,
+        state: inside !== undefined ? "inside" : thing.atHand !== undefined && thing.state !== "gone" ? "at_hand" : thing.state,
         ...thing.note !== undefined ? { note: thing.note } : {},
         ...thing.left !== undefined && thing.state === "gone" ? { left: thing.left } : {},
         ...inside !== undefined ? { within: inside } : {}
@@ -278118,6 +280356,7 @@ class Window {
   }
   async ask(asked, callId) {
     const words = await this.#d.words();
+    this.#words = words;
     const last = this.#last;
     const ratio = this.#d.ratio;
     const calls = last?.call ?? 0;
@@ -278213,6 +280452,10 @@ class Window {
         }
         if (thing.state === "carried") {
           refused("not_let_go");
+          continue;
+        }
+        if (thing.unreadable === true) {
+          refused("unreadable");
           continue;
         }
         const after = thing.state === "gone";
@@ -278343,6 +280586,8 @@ class Window {
   }
   #line(words, thing, note) {
     const fields = { name: this.#named.get(thing.name)?.alias ?? thing.name, tokens: thing.tokens, ...this.#whatOf(thing), [thing.kind]: true, ...note !== undefined ? { note } : {} };
+    if (thing.atHand !== undefined)
+      return words.line("at_hand", { ...fields, ...thing.atHand.changed === true ? { changed: true } : {} }) ?? "";
     return words.line(note !== undefined ? "note_line" : "line", fields) ?? "";
   }
   #put(change, scene, words, calls) {
@@ -278412,7 +280657,7 @@ class Window {
       const after = change.quiet === true ? change.after : scene.work.flatMap(callIds).at(-1);
       const home = { placed: message, current: message, part: "brief", things: [thing], made: "back", ...after !== undefined ? { after } : {} };
       if (change.quiet === true) {
-        const group = after === undefined ? undefined : groupOf4(scene.work, after);
+        const group = after === undefined ? undefined : groupOf5(scene.work, after);
         let at = group === undefined ? 0 : group[1] + 1;
         while (at < scene.work.length && this.#homes.some((other) => other.made === "back" && other.current === scene.work[at]))
           at += 1;
@@ -278423,6 +280668,7 @@ class Window {
       thing.state = "carried";
       delete thing.note;
       delete thing.left;
+      delete thing.atHand;
       thing.places = [{ home, ranges: [laid.at.get(thing.name) ?? [0, laid.text.length]] }];
       delete thing.outer;
       if (thing.call !== undefined)
@@ -278434,11 +280680,15 @@ class Window {
     if (thing.places !== undefined) {
       thing.state = "carried";
       const note = thing.note;
+      const atHand = thing.atHand;
       delete thing.note;
+      delete thing.atHand;
       if (!this.#render(thing.places, scene, words)) {
         thing.state = "let_go";
         if (note !== undefined)
           thing.note = note;
+        if (atHand !== undefined)
+          thing.atHand = atHand;
         return [];
       }
       return measure("restore");
@@ -278498,14 +280748,12 @@ class Window {
       if (list === undefined)
         continue;
       const at = list.indexOf(home.current);
-      const message = this.#rendered(home, words);
-      list[at] = message;
-      home.current = message;
+      list[at] = this.#remade(home, words);
       any = true;
     }
     return any;
   }
-  #rendered(home, words) {
+  #cutsOf(home, words) {
     const cuts = [];
     for (const thing of home.things) {
       if (thing.state !== "let_go" || thing.outer !== undefined && !this.#shown(thing.outer))
@@ -278519,9 +280767,17 @@ class Window {
         }
       }
     }
+    return cuts.sort((a, b) => a.start - b.start);
+  }
+  #remade(home, words) {
+    const cuts = this.#cutsOf(home, words);
+    home.cuts = cuts;
+    home.current = this.#rendered(home, words, cuts);
+    return home.current;
+  }
+  #rendered(home, words, cuts = this.#cutsOf(home, words)) {
     if (cuts.length === 0)
       return home.placed;
-    cuts.sort((a, b) => a.start - b.start);
     const message = cutMessage(home.placed, cuts);
     this.#d.copied?.(home.placed, message);
     const made = madeOf3(home.placed);
@@ -278535,11 +280791,15 @@ class Window {
     const laid = this.#laid(words, change.note, kept);
     const message = madeAs({ role: "user", content: laid.text, timestamp: this.#d.trace.clock.now() }, "brief");
     const home = { placed: message, current: message, part: "brief", things: [], made: "handoff" };
-    const at = change.quiet === true ? groupOf4(scene.work, change.after) : undefined;
+    const at = change.quiet === true ? groupOf5(scene.work, change.after) : undefined;
     const stays = change.quiet === true ? scene.work.slice(at === undefined ? 0 : at[1] + 1) : [];
     const after = new Set(stays.flatMap((message_) => message_.role === "toolResult" ? [message_.toolCallId] : []));
+    const staying = new Set(stays);
+    const stayingHomes = this.#homes.filter((one) => staying.has(one.current));
     for (const thing of this.#things.values()) {
       if (thing.places === undefined && thing.call !== undefined && after.has(thing.call.id))
+        continue;
+      if (thing.places !== undefined && thing.places.length > 0 && thing.places.every((place) => staying.has(place.home.current)))
         continue;
       delete thing.places;
       delete thing.outer;
@@ -278563,9 +280823,10 @@ class Window {
       home.things.push(thing);
     }
     for (const home_ of this.#homes)
-      home_.things.length = 0;
+      if (!staying.has(home_.current))
+        home_.things.length = 0;
     this.#homes.length = 0;
-    this.#homes.push(home);
+    this.#homes.push(home, ...stayingHomes);
     this.#handedAfter = { note: change.note, keep: [...change.keep], after: change.after };
     scene.fixed.splice(0, scene.fixed.length, message);
     scene.work.splice(0, scene.work.length, ...stays);
@@ -278584,39 +280845,283 @@ class Window {
         return at.name;
     return;
   }
+  async#restoredLetGo(scene) {
+    const words = await this.#d.words();
+    this.#words = words;
+    for (const [name, saved] of this.#restored) {
+      const unreadable = unreadableOf(saved);
+      const text = saved.text ?? (saved.unreadable === true ? "" : undefined);
+      if (text === undefined)
+        continue;
+      if (saved.kind === "call") {
+        if (scene.work.some((message) => message.role === "toolResult" && `call:${message.toolCallId}` === name))
+          continue;
+      } else {
+        const range = stretchOf(name);
+        if (range === undefined)
+          continue;
+        const kept = saved.at?.message;
+        const line = kept === undefined ? this.#line(words, { name, kind: "work", what: saved.what, tokens: saved.tokens }, saved.note) : undefined;
+        const message = scene.work.find((one) => one.role === "user" && (kept !== undefined ? hashOf8(textOf10(one)) === kept : textOf10(one) === line));
+        if (message !== undefined) {
+          this.#restored.delete(name);
+          const original = madeAs({ role: "user", content: [{ type: "text", text }], timestamp: message.timestamp }, "brief");
+          this.#things.set(name, { name, kind: "work", what: saved.what, since: saved.since, text, tokens: saved.tokens, state: "let_go", ...saved.note !== undefined ? { note: saved.note } : {}, ...unreadable, work: { first: range.first, last: range.last, original: [original], line: message } });
+          continue;
+        }
+        if (this.#span(scene.work, range.first, range.last) !== undefined) {
+          this.#restored.delete(name);
+          continue;
+        }
+      }
+      this.#restored.delete(name);
+      if (!this.#things.has(name))
+        this.#things.set(name, { name, kind: saved.kind, what: saved.what, since: saved.since, text, tokens: saved.tokens, state: "gone", ...saved.left !== undefined ? { left: saved.left } : {}, ...unreadable });
+    }
+  }
+  #refindBacks(scene) {
+    const backs = this.#backs;
+    this.#backs = [];
+    const taken = new Set;
+    for (const saved of backs) {
+      const at = saved.at;
+      const index = at === undefined ? -1 : scene.work.findIndex((message, place) => !taken.has(place) && message.role === "user" && hashOf8(textOf10(message)) === at.message && hashOf8(textOf10(message).slice(at.start, at.end)) === at.hash);
+      const message = scene.work[index];
+      if (at === undefined || message === undefined) {
+        if (!this.#things.has(saved.name) && (saved.text !== undefined || saved.unreadable === true))
+          this.#things.set(saved.name, { name: saved.name, kind: saved.kind, what: saved.what, since: saved.since, text: saved.text ?? "", tokens: saved.tokens, state: "gone", ...saved.hash !== undefined ? { hash: saved.hash } : {}, ...unreadableOf(saved) });
+        this.#queued.push({ op: "bring_back", name: saved.name, quiet: true, ...saved.back?.after !== undefined ? { after: saved.back.after } : {} });
+        if (saved.state === "let_go")
+          this.#queued.push({ op: "let_go", name: saved.name, ...saved.note !== undefined ? { note: saved.note } : {}, quiet: true });
+        continue;
+      }
+      taken.add(index);
+      const letGo = saved.state === "let_go" && saved.text !== undefined;
+      const placed = letGo && saved.text !== undefined ? cutMessage(message, [{ start: at.start, end: at.end, text: saved.text }]) : message;
+      const range = letGo && saved.text !== undefined ? [at.start, at.start + saved.text.length] : [at.start, at.end];
+      if (placed !== message) {
+        const mark = madeOf3(message);
+        if (mark !== undefined)
+          madeAs(placed, mark);
+        this.#d.copied?.(message, placed);
+      }
+      const home = { placed, current: message, part: "brief", things: [], made: "back", ...saved.back?.after !== undefined ? { after: saved.back.after } : {}, ...letGo ? { cuts: [{ start: range[0], end: range[1], text: textOf10(message).slice(at.start, at.end) }] } : {} };
+      const thing = { name: saved.name, kind: saved.kind, what: saved.what, since: saved.since, text: saved.text ?? textOf10(message).slice(at.start, at.end), tokens: saved.tokens, state: letGo ? "let_go" : "carried", places: [{ home, ranges: [range] }], ...saved.note !== undefined && letGo ? { note: saved.note } : {}, ...saved.hash !== undefined ? { hash: saved.hash } : {}, ...unreadableOf(saved) };
+      this.#things.delete(saved.name);
+      this.#things.set(saved.name, thing);
+      home.things.push(thing);
+      this.#homes.push(home);
+    }
+  }
+  #sentAt(thing, home) {
+    const range = this.#rangesIn(thing, home)[0];
+    if (range === undefined)
+      return;
+    const cuts = home.current === home.placed ? [] : home.cuts;
+    if (cuts === undefined)
+      return;
+    const moved = movedBy2(cuts, range[0], range[1]);
+    if (moved === undefined)
+      return;
+    const sent = textOf10(home.current);
+    return { message: hashOf8(sent), start: moved[0], end: moved[1], hash: hashOf8(sent.slice(moved[0], moved[1])) };
+  }
+  async#refind(scene) {
+    const pending = this.#pending;
+    this.#pending = [];
+    const words = await this.#d.words();
+    this.#words = words;
+    const byMessage = new Map;
+    for (const saved of pending) {
+      const at = saved.at;
+      if (at === undefined)
+        continue;
+      byMessage.set(at.message, [...byMessage.get(at.message) ?? [], saved]);
+    }
+    const hashes = new Map;
+    const hashOfMessage = (message) => {
+      let hash = hashes.get(message);
+      if (hash === undefined) {
+        hash = hashOf8(textOf10(message));
+        hashes.set(message, hash);
+      }
+      return hash;
+    };
+    const taken = new Set;
+    const done = [];
+    for (const [whole, saved] of byMessage) {
+      const index = scene.work.findIndex((message, at) => !taken.has(at) && message.role === "user" && hashOfMessage(message) === whole && saved.every((one) => one.at !== undefined && hashOf8(textOf10(message).slice(one.at.start, one.at.end)) === one.at.hash));
+      if (index >= 0)
+        taken.add(index);
+      const message = scene.work[index];
+      if (message === undefined) {
+        for (const one of saved) {
+          if ((one.text !== undefined || one.unreadable === true) && !this.#things.has(one.name))
+            this.#things.set(one.name, { name: one.name, kind: one.kind, what: one.what, since: one.since, text: one.text ?? "", tokens: one.tokens, state: "gone", ...unreadableOf(one) });
+        }
+        continue;
+      }
+      const ordered = [...saved].sort((a, b) => (a.at?.start ?? 0) - (b.at?.start ?? 0));
+      const behind = ordered.flatMap((one) => one.state === "let_go" && one.text !== undefined && one.at !== undefined ? [{ start: one.at.start, end: one.at.end, text: one.text }] : []);
+      const placed = behind.length === 0 ? message : cutMessage(message, behind);
+      if (placed !== message) {
+        const mark = madeOf3(message);
+        if (mark !== undefined)
+          madeAs(placed, mark);
+        this.#d.copied?.(message, placed);
+      }
+      const cuts = ordered.flatMap((one) => {
+        const range = one.state === "let_go" && one.text !== undefined && one.at !== undefined ? movedBy2(behind, one.at.start, one.at.end) : undefined;
+        return range === undefined || one.at === undefined ? [] : [{ start: range[0], end: range[1], text: textOf10(message).slice(one.at.start, one.at.end) }];
+      });
+      const home = { placed, current: message, part: "brief", things: [], later: true, ...cuts.length > 0 ? { cuts } : {} };
+      const old = [];
+      for (const one of ordered) {
+        const range = one.at === undefined ? undefined : movedBy2(behind, one.at.start, one.at.end);
+        if (range === undefined)
+          continue;
+        const text = one.state === "let_go" && one.text !== undefined ? one.text : textOf10(placed).slice(range[0], range[1]);
+        const thing = { name: one.name, kind: one.kind, what: one.what, since: one.since, text, tokens: one.tokens, state: one.state === "let_go" ? "let_go" : "carried", places: [{ home, ranges: [range] }], ...one.note !== undefined ? { note: one.note } : {}, ...unreadableOf(one), ...one.atHand !== undefined ? { atHand: one.atHand } : {}, ...one.hash !== undefined ? { hash: one.hash } : {}, ...one.piece !== undefined ? { piece: one.piece } : {}, ...one.adds === true ? { adds: true } : {} };
+        const newer = this.#things.get(one.name);
+        if (newer !== undefined && newer.adds !== true)
+          old.push({ thing, range });
+        else {
+          home.things.push(thing);
+          if (newer !== undefined)
+            this.#earlier(thing);
+          else
+            this.#things.set(one.name, thing);
+        }
+      }
+      this.#homes.push(home);
+      if (old.length === 0)
+        continue;
+      const replaced = this.#replaceIn(home, old, scene, words);
+      if (replaced !== undefined)
+        done.push(replaced);
+    }
+    return done;
+  }
+  #earlier(thing) {
+    const n = this.#earlierNext.get(thing.name) ?? 1;
+    this.#earlierNext.set(thing.name, n + 1);
+    const name = `earlier:${n}:${thing.name}`;
+    if (this.#things.get(thing.name) === thing)
+      this.#things.delete(thing.name);
+    thing.name = name;
+    this.#things.set(name, thing);
+    const home = thing.places?.[0]?.home;
+    if (thing.state === "let_go" && home !== undefined)
+      this.#renamed.add(home);
+  }
+  async#reshown(scene) {
+    const words = await this.#d.words();
+    this.#words = words;
+    let any = false;
+    for (const home of this.#renamed) {
+      const list = scene.fixed.includes(home.current) ? scene.fixed : scene.work.includes(home.current) ? scene.work : undefined;
+      if (list === undefined)
+        continue;
+      list[list.indexOf(home.current)] = this.#remade(home, words);
+      any = true;
+    }
+    this.#renamed.clear();
+    return any;
+  }
+  async#replaceOld(scene) {
+    const replacing = this.#replacing;
+    this.#replacing = [];
+    const words = await this.#d.words();
+    this.#words = words;
+    const byHome = new Map;
+    for (const thing of replacing) {
+      const home = thing.places?.[0]?.home;
+      const range = home === undefined ? undefined : this.#rangesIn(thing, home)[0];
+      if (home === undefined || range === undefined)
+        continue;
+      byHome.set(home, [...byHome.get(home) ?? [], { thing, range }]);
+    }
+    return [...byHome].flatMap(([home, old]) => this.#replaceIn(home, old, scene, words) ?? []);
+  }
+  #replaceIn(home, old, scene, words) {
+    const list = scene.fixed.includes(home.current) ? scene.fixed : scene.work.includes(home.current) ? scene.work : undefined;
+    if (list === undefined || old.length === 0)
+      return;
+    const index = list.indexOf(home.current);
+    const before = promptTokens([...scene.fixed, ...scene.work], this.#d.ratio);
+    const lines = old.map(({ thing, range }) => ({ start: range[0], end: range[1], text: words.line("replaced", { name: thing.name, tokens: thing.tokens }) ?? "" })).sort((a, b) => a.start - b.start);
+    const gone = new Set(old.map(({ thing }) => thing));
+    home.things.splice(0, home.things.length, ...home.things.filter((thing) => !gone.has(thing)));
+    for (const thing of home.things) {
+      const range = this.#rangesIn(thing, home)[0];
+      const moved = range === undefined ? undefined : movedBy2(lines, range[0], range[1]);
+      if (moved !== undefined)
+        thing.places = [{ home, ranges: [moved] }];
+    }
+    const placed = cutMessage(home.placed, lines);
+    const mark = madeOf3(home.placed);
+    if (mark !== undefined)
+      madeAs(placed, mark);
+    this.#d.copied?.(home.placed, placed);
+    home.placed = placed;
+    list[index] = this.#remade(home, words);
+    const after = promptTokens([...scene.fixed, ...scene.work], this.#d.ratio);
+    return { action: "replaced", items: old.map(({ thing }) => ({ id: thing.name, tokens: thing.tokens })), spared: before - after, quiet: false };
+  }
   kept() {
     const things = [];
     for (const thing of this.#things.values()) {
       const home = thing.places?.[0]?.home;
-      if (thing.state === "carried" && (home?.made === undefined || home.made === "open"))
+      const handed = thing.hash !== undefined && thing.state !== "gone" && home !== undefined && home.later === true && home.made === undefined ? home : undefined;
+      const line = thing.state === "let_go" ? thing.work?.line : undefined;
+      const back = home?.made === "back" && thing.state !== "gone" ? home : undefined;
+      const at = handed !== undefined ? this.#sentAt(thing, handed) : line !== undefined ? { message: hashOf8(textOf10(line)), start: 0, end: textOf10(line).length, hash: hashOf8(textOf10(line)) } : back !== undefined ? this.#sentAt(thing, back) : undefined;
+      if (thing.state === "carried" && at === undefined && (home?.made === undefined || home.made === "open"))
         continue;
       things.push({
         name: thing.name,
         kind: thing.kind,
         what: thing.what,
-        text: thing.text,
+        ...handed !== undefined && thing.state === "carried" && at !== undefined ? {} : thing.unreadable === true ? { unreadable: true, ...thing.textHash !== undefined ? { textHash: thing.textHash } : {} } : { text: thing.text },
         tokens: thing.tokens,
         since: thing.since,
         state: thing.state,
         ...thing.note !== undefined ? { note: thing.note } : {},
         ...thing.left !== undefined ? { left: thing.left } : {},
-        ...home?.made === "back" ? { back: home.after !== undefined ? { after: home.after } : {} } : {}
+        ...home?.made === "back" ? { back: home.after !== undefined ? { after: home.after } : {} } : {},
+        ...thing.hash !== undefined ? { hash: thing.hash } : {},
+        ...at !== undefined ? { at } : {},
+        ...handed !== undefined && thing.atHand !== undefined ? { atHand: thing.atHand } : {},
+        ...handed !== undefined && thing.piece !== undefined ? { piece: thing.piece } : {},
+        ...thing.adds === true ? { adds: true } : {}
       });
     }
-    return { things, ...this.#handedAfter !== undefined ? { handoff: this.#handedAfter } : {}, ...this.#opened.size > 0 ? { opened: [...this.#opened].map(([name, open]) => ({ name, seen: open.seen })) } : {} };
+    return { things, ...this.#handedAfter !== undefined ? { handoff: this.#handedAfter } : {}, ...this.#opened.size > 0 ? { opened: [...this.#opened].map(([name, open]) => ({ name, seen: open.seen })) } : {}, ...this.#earlierNext.size > 0 ? { earlier: Object.fromEntries(this.#earlierNext) } : {} };
   }
   #restore(kept) {
+    for (const [name, next] of Object.entries(kept.earlier ?? {}))
+      this.#earlierNext.set(name, next);
     if (kept.handoff !== undefined)
       this.#queued.push({ op: "handoff", note: kept.handoff.note, keep: kept.handoff.keep, after: kept.handoff.after, quiet: true });
     for (const open of kept.opened ?? [])
       this.#queued.push({ op: "reopen", name: open.name, seen: open.seen });
     const handed = new Set(kept.handoff?.keep ?? []);
     for (const saved of kept.things) {
-      if ((saved.state === "gone" || saved.back !== undefined || handed.has(saved.name)) && !this.#things.has(saved.name)) {
-        this.#things.set(saved.name, { name: saved.name, kind: saved.kind, what: saved.what, since: saved.since, text: saved.text, tokens: saved.tokens, state: "gone", ...saved.state === "gone" && saved.left !== undefined ? { left: saved.left } : {} });
+      if (saved.back !== undefined && saved.at !== undefined && saved.state !== "gone" && !handed.has(saved.name)) {
+        this.#backs.push(saved);
+        continue;
+      }
+      if (saved.at !== undefined && saved.hash !== undefined && saved.state !== "gone" && saved.back === undefined && !handed.has(saved.name)) {
+        this.#pending.push(saved);
+        continue;
+      }
+      if ((saved.state === "gone" || saved.back !== undefined || handed.has(saved.name)) && !this.#things.has(saved.name) && (saved.text !== undefined || saved.unreadable === true)) {
+        this.#things.set(saved.name, { name: saved.name, kind: saved.kind, what: saved.what, since: saved.since, text: saved.text ?? "", tokens: saved.tokens, state: "gone", ...saved.state === "gone" && saved.left !== undefined ? { left: saved.left } : {}, ...saved.hash !== undefined ? { hash: saved.hash } : {}, ...unreadableOf(saved) });
       }
       if (saved.back !== undefined)
         this.#queued.push({ op: "bring_back", name: saved.name, quiet: true, ...saved.back.after !== undefined ? { after: saved.back.after } : {} });
+      if (saved.state === "let_go" && (saved.kind === "call" || saved.kind === "work") && (saved.text !== undefined || saved.unreadable === true))
+        this.#restored.set(saved.name, saved);
       if (saved.state === "let_go")
         this.#queued.push({ op: "let_go", name: saved.name, ...saved.note !== undefined ? { note: saved.note } : {}, quiet: true });
     }
@@ -278673,10 +281178,12 @@ function changeFields(change) {
     ...change.members !== undefined ? { members: true, ...change.members.add !== undefined ? { added: change.members.add.map((member) => ({ who: member.who, as: member.as, [member.as]: true })) } : {}, ...change.members.remove !== undefined ? { removed: change.members.remove } : {} } : {}
   };
 }
+var EARLIER;
 var init_window2 = __esm(() => {
   init_tokens();
   init_kept();
   init_runner();
+  EARLIER = /^earlier:(\d+):(.+)$/;
 });
 
 // node_modules/rp-harness/src/harness/window.ts
@@ -278781,7 +281288,22 @@ function leadPlaced(of) {
 }
 function givenThings(message, found, homes, part) {
   homes.push({ message, part });
-  return foundIn2(textOf10(message), found).map((item) => ({ name: `given:${item.name}`, kind: "given", places: [{ message, ranges: [[item.start, item.end]] }], piece: { part: "given", name: item.name } }));
+  const byName = new Map(found.map((item) => [item.name, item]));
+  return foundIn2(textOf10(message), found).map((at) => {
+    const item = byName.get(at.name);
+    const name = item?.thing ?? `given:${marksOff(at.name)}`;
+    const what = { ...item?.slice !== undefined ? { slice: item.slice } : {}, ...item?.title !== undefined ? { title: item.title } : {} };
+    return {
+      name,
+      kind: item?.thing !== undefined ? "prompt" : "given",
+      ...Object.keys(what).length > 0 ? { what } : {},
+      places: [{ message, ranges: [[at.start, at.end]] }],
+      piece: { part: "given", name: at.name },
+      ...item?.atHand !== undefined ? { atHand: item.atHand } : {},
+      ...item?.hash !== undefined ? { hash: item.hash } : {},
+      ...item?.adds === true ? { adds: true } : {}
+    };
+  });
 }
 function briefPlaced(brief, found) {
   const homes = [];
@@ -278816,8 +281338,8 @@ class Windows {
   words() {
     this.#words ??= Promise.all([this.#d.guidance.part(LINES_PART), this.#d.guidance.part(KEPT_PART), this.#d.guidance.part(CHANGED_PART)]).then(([part, kept, changed]) => {
       const said = lines3(part);
-      const layout = template(kept);
-      const changes = template(changed);
+      const layout = template2(kept);
+      const changes = template2(changed);
       const line = (name, fields) => said?.line(name, fields);
       return { lines: line, window: { line: (name, fields) => said?.line(name, fields), kept: (fields) => layout?.render(fields).text.trim(), changed: (fields) => changes?.render(fields).text.trim() } };
     });
@@ -278852,7 +281374,7 @@ class Windows {
       copied: (from, to) => {
         const block = placedAs(from);
         if (block !== undefined)
-          placed2(to, block);
+          placed3(to, block);
       }
     }, made.placed.homes, made.placed.things, kept);
     this.#all.set(agent.id, window2);
@@ -278896,13 +281418,14 @@ class Windows {
 }
 var KEPT5 = "cache/window/", LINES_PART = "window", KEPT_PART = "window-kept", CHANGED_PART = "window-changed";
 var init_window3 = __esm(() => {
+  init_attachments();
   init_window2();
   init_means();
   init_requests();
 });
 
 // node_modules/rp-harness/src/agents/team.ts
-import { createHash as createHash21 } from "crypto";
+import { createHash as createHash22 } from "crypto";
 function momentOf2(call) {
   return { task: call.brief, ...call.for !== undefined ? { purpose: call.for } : {} };
 }
@@ -278934,7 +281457,7 @@ function speakerFields(from) {
     return { owner: true };
   return "key" in from ? { from: addressOf5(from.key) } : { from: from.helper.id };
 }
-function template2(part) {
+function template3(part) {
   return part?.format === "template" ? part : undefined;
 }
 function fieldsOf9(ref) {
@@ -278942,7 +281465,26 @@ function fieldsOf9(ref) {
   return { ...fields };
 }
 function textHash4(text) {
-  return createHash21("sha256").update(text).digest("hex");
+  return createHash22("sha256").update(text).digest("hex");
+}
+function heldBy4(kept) {
+  const held = {};
+  for (const thing of kept?.things ?? [])
+    if (thing.hash !== undefined && thing.state !== "gone")
+      held[thing.name] = thing.hash;
+  return held;
+}
+function handedText(block, stretch, changed = stretch?.changed === true) {
+  return {
+    name: block.name,
+    text: block.text,
+    ...block.thing !== undefined ? { thing: block.thing } : {},
+    ...block.title !== undefined ? { title: block.title } : {},
+    ...block.slice !== undefined ? { slice: block.slice } : {},
+    ...block.atHand === true ? { atHand: changed ? { changed: true } : {} } : {},
+    ...stretch !== undefined ? { hash: stretch.hash } : {},
+    ...block.adds === true ? { adds: true } : {}
+  };
 }
 function workedFields(outcome) {
   const wrote = outcome.worked?.wrote.trim() ?? "";
@@ -279224,7 +281766,7 @@ class Team {
       this.#finish(member);
       this.#members.delete(member.ref.id);
       if (outcome.status === "done")
-        return said8(joined5([words("read", { ...fieldsOf9(member.ref), sources: sources.length }) ?? "", outcome.text]), { details: { agent: member.ref.id, status: outcome.status }, ...reports.length > 0 ? { reports: [...reports] } : {} });
+        return said8(joined([words("read", { ...fieldsOf9(member.ref), sources: sources.length }) ?? "", outcome.text]), { details: { agent: member.ref.id, status: outcome.status }, ...reports.length > 0 ? { reports: [...reports] } : {} });
       const { marks: _marks, ...rest } = this.#result(member.ref, outcome, reports, loaded);
       return rest;
     }).finally(back));
@@ -279247,7 +281789,7 @@ class Team {
   }
   #member(made, level, parent, task, kept, purpose) {
     const d = this.#d;
-    const member = { ref: made.ref, runner: made.runner, level, parent, messages: 0, waiting: false, kept, ending: false, over: false, away: 0, owed: false, task, ...purpose !== undefined ? { for: purpose } : {}, again: made.again, found: made.found, session: made.session, ...made.most !== undefined ? { most: made.most } : {}, ...made.anchor !== undefined ? { anchor: made.anchor } : {} };
+    const member = { ref: made.ref, runner: made.runner, level, parent, messages: 0, waiting: false, kept, ending: false, over: false, away: 0, owed: false, task, ...purpose !== undefined ? { for: purpose } : {}, again: made.again, ...made.texts !== undefined ? { texts: made.texts } : {}, ...made.holds !== undefined ? { holds: made.holds } : {}, found: made.found, session: made.session, ...made.most !== undefined ? { most: made.most } : {}, ...made.anchor !== undefined ? { anchor: made.anchor } : {} };
     this.#members.set(member.ref.id, member);
     d.session?.(member.ref, "agent", parent);
     d.gauge?.(member.ref, made.limits);
@@ -279324,7 +281866,7 @@ class Team {
     if (definition === undefined)
       return answer2(loaded.words("no_agent", { agent: call.agent }), true);
     const on = origin.on;
-    const connection = await d.connection(on?.connection !== undefined ? onConnection(definition, on.connection) : definition);
+    const connection = await d.connection(on?.connection !== undefined ? onConnection(definition, on.connection) : definition, origin.standing !== undefined ? { key: origin.standing.key } : origin.operation === "job" ? { job: true } : undefined);
     let model;
     try {
       model = await d.models.agentModel({ ...connection.choice, ...on?.model !== undefined ? { model: on.model } : {}, ...on?.effort !== undefined ? { effort: on.effort } : {} });
@@ -279353,27 +281895,54 @@ class Team {
     const block = await openingOf2({ guidance: d.guidance, agent: definition.name, definition, tools, isTool: (name) => d.hold([name]).tools.length > 0, skills: d.skills(definition.name), fields, log: d.env.log, ...ownFolder !== undefined ? { own: ownFolder } : {}, ...opened !== undefined ? { items: { given: opened, layout: own.given } } : {} });
     origin.opening?.(block);
     const instructions = block.text;
-    const wanted = await this.#wanted(definition, call);
+    const fixed = stand?.fixed;
+    const asked = await this.#wanted(definition, call);
+    const promptRefs = fixed === undefined ? [] : asked.named.filter((ref) => ref.startsWith("prompt:*"));
+    const wanted = fixed === undefined ? asked : { ...asked, list: asked.list.filter((item) => item.from !== "definition" || !item.ref.startsWith("prompt:*")), named: asked.named.filter((ref) => !ref.startsWith("prompt:*")) };
     const slice = d.slice?.bind(d);
+    const slices = d.slices?.bind(d);
     const callers = origin.agent === undefined ? undefined : d.windows?.of({ id: origin.agent });
-    const given = await attach({ env: d.env, scope: d.trace.scope, lines: own.lines, most: d.perCall(), moment, ...slice !== undefined ? { slice } : {}, ...this.#draft(), ...this.#sharedText(), ...callers !== undefined ? { window: (name) => callers.text(name) } : {}, ...origin.hands !== undefined ? { hands: origin.hands } : {} }, ref, wanted.list);
-    const fresh = stand === undefined ? undefined : given.blocks.map((block) => ({ block, hash: textHash4(block.text) })).filter(({ block, hash }) => stand.held?.[block.name] !== hash);
-    const blocks = fresh?.map(({ block }) => block) ?? given.blocks;
+    const holds = tools.some((tool) => tool.name === "window") && (stand !== undefined ? d.stretchWindows !== undefined : d.windows !== undefined);
+    const given = await attach({ env: d.env, scope: d.trace.scope, lines: own.lines, most: d.perCall(), moment, ...slice !== undefined ? { slice } : {}, ...holds && slices !== undefined ? { slices } : {}, ...holds ? { atHand: true } : {}, ...this.#draft(), ...this.#sharedText(), ...callers !== undefined ? { window: (name) => callers.text(name) } : {}, ...origin.hands !== undefined ? { hands: origin.hands } : {} }, ref, wanted.list);
+    const holding = stand === undefined ? undefined : { ...stand.held ?? {}, ...heldBy4(stand.window.kept) };
+    const hashed = given.blocks.map((block) => ({ block, thing: thingOf(block), hash: textHash4(block.text) }));
+    const fresh = holding === undefined ? undefined : hashed.filter(({ block, thing, hash }) => holding[thing] !== hash && stand?.held?.[block.name] !== hash);
+    const blocks = (fresh ?? hashed).map(({ block, thing, hash }) => handedText(block, holding === undefined ? undefined : { hash, changed: holding[thing] !== undefined }));
     const sources = (call.sources ?? []).map(({ name, text }) => ({ name, text }));
-    const attachments = [...blocks.map((block) => ({ name: block.name, text: block.text })), ...sources];
+    const attachments = [...blocks, ...sources];
+    const laidText = await this.#laidTexts(blocks, d.terms(definition.name).charsPerToken);
+    const asLaid = attachments.map((item) => ({ name: item.name, text: laidText.get(item.name) ?? item.text }));
     const found = [...attachments];
     const frame = origin.talk === true || stand !== undefined ? undefined : origin.agent === undefined ? own.jobBrief : own.brief;
-    const brief = frame?.render({ ...fields, ...ref.job !== undefined ? { job: true } : {}, task: call.brief, attachments, ...briefFields(call) }).text ?? joined5([call.shared ?? "", call.brief, ...attachments.map((block) => block.text)]);
+    const brief = frame?.render({ ...fields, ...ref.job !== undefined ? { job: true } : {}, task: call.brief, attachments: headed(attachments), ...briefFields(call) }).text ?? joined([call.shared ?? "", call.brief, ...attachments.map((block) => block.text)]);
     const rules = d.rules();
+    if (stand?.rules !== undefined)
+      rules.standing(ref, stand.rules);
     const keep = d.keep?.(ref);
     const fallback = d.fallback?.(definition);
     const questions = d.questions?.();
     const session = origin.session ?? d.ids();
-    const briefMessage = placed2(userMessage(joined5([brief]), d.trace.clock.now()), "brief");
+    const briefMessage = placed3(userMessage(joined([brief]), d.trace.clock.now()), "brief");
     const inBrief = brief !== "" && stand === undefined;
     const placedBrief = inBrief ? briefPlaced(briefMessage, found) : { homes: [], things: [] };
     const ratio = d.terms(definition.name).charsPerToken;
     const agentWindow = stand !== undefined && d.stretchWindows !== undefined ? await d.stretchWindows.open(ref, { session, placed: placedBrief, ratio, ...stand.window.kept !== undefined ? { kept: stand.window.kept } : {}, keep: stand.window.keep }) : await d.windows?.open(ref, { session, placed: placedBrief, ratio, again: origin.session !== undefined });
+    const briefLaid = inBrief && agentWindow !== undefined ? await agentWindow.lay(briefMessage) : briefMessage;
+    const at = d.trace.clock.now();
+    const laid = fixed === undefined || fixed.messages.length === 0 ? undefined : promptMessages(fixed.messages, model.model, at, fixed.mark);
+    if (laid !== undefined && laid.pictures.length > 0)
+      d.trace.event(ref, origin.parent, { kind: "prompt_notices", notices: [], pictures: [...laid.pictures] });
+    const promptAt = new Map;
+    const promptContext = (laid?.messages ?? []).map((message, index) => {
+      promptAt.set(message, index);
+      return placed3(message, "prompt");
+    });
+    const prefill = laid !== undefined && fixed?.prefill !== undefined && fixed.prefill !== "" ? placed3(assistantMessage(fixed.prefill, model.model, at), "prompt") : undefined;
+    if (prefill !== undefined)
+      promptAt.set(prefill, laid?.messages.length ?? 0);
+    const openingLaid = laid !== undefined && instructions !== "";
+    const settings = fixed === undefined ? undefined : { ...fixed.sampling !== undefined ? { sampling: fixed.sampling } : {}, ...fixed.maxTokens !== undefined ? { maxTokens: fixed.maxTokens } : {} };
+    const parts = partsOf6({ given: found, ...laid !== undefined ? { prompt: { at: promptAt, turn: fixed?.prompt } } : {} });
     const options = {
       agent: ref,
       trace: d.trace,
@@ -279384,8 +281953,13 @@ class Team {
       thinkingLevel: model.thinkingLevel,
       ...model.asked !== undefined ? { effortSet: model.asked } : {},
       terms: d.terms(definition.name),
-      ...instructions !== "" ? { instructions } : {},
-      context: inBrief ? [briefMessage] : [],
+      ...instructions !== "" && !openingLaid ? { instructions } : {},
+      context: [...promptContext, ...openingLaid ? [placed3(systemMessage(instructions, at), "opening")] : [], ...inBrief ? [briefLaid] : []],
+      ...prefill !== undefined ? { prefill } : {},
+      ...settings !== undefined ? { settings: () => settings } : {},
+      ...stand?.channel !== undefined ? { channel: stand.channel } : {},
+      ...stand !== undefined ? { readAgain: true } : {},
+      ...stand?.warmBetween !== undefined ? { warmBetween: () => stand.warmBetween?.(ref) === true } : {},
       tools,
       reachable: reachableName(tools, definition.outOfReach, (name) => d.hold([name]).tools[0]),
       texts: await d.texts(definition.name),
@@ -279409,17 +281983,17 @@ class Team {
       ...origin.purpose !== undefined ? { purpose: origin.purpose } : {},
       reader: (ctx, question, read) => this.reader(question, read, ctx),
       ...d.cache !== undefined ? { cache: () => d.cache?.() } : {},
-      describe: agentWindow !== undefined ? windowed(agentWindow, partsOf6({ given: found })) : partsOf6({ given: found })
+      describe: agentWindow !== undefined ? windowed(agentWindow, parts) : parts
     };
     const compaction = d.compaction?.();
     const window2 = model.limits.contextWindow?.tokens;
     if (window2 !== undefined && window2 > 0) {
       const ratio = options.terms.charsPerToken;
-      const size = tokensOf(instructions, ratio) + tokensOf(joined5([brief]), ratio) + tokensOf(JSON.stringify(tools.map(({ name, description, parameters }) => ({ name, description, parameters }))), ratio);
+      const size = tokensOf(instructions, ratio) + tokensOf(inBrief ? messageText2(briefLaid) : joined([call.shared ?? "", call.brief, ...asLaid.map((item) => item.text)]), ratio) + tokensOf(JSON.stringify(tools.map(({ name, description, parameters }) => ({ name, description, parameters }))), ratio);
       const room = window2 - (compaction?.reserveTokens ?? 0);
       if (size > room) {
         d.env.log.info("A sub-agent was not started: what it starts with would not fit its model.", { agent: ref.id, size, room });
-        return { ...answer2(loaded.words("too_large", { agent: definition.name, size, room, attachments: attachments.map((block) => ({ name: block.name, tokens: tokensOf(block.text, ratio) })) }), true), details: { tooLarge: { start: size, room } } };
+        return { ...answer2(loaded.words("too_large", { agent: definition.name, size, room, attachments: asLaid.map((block) => ({ name: block.name, tokens: tokensOf(block.text, ratio) })) }), true), details: { tooLarge: { start: size, room } } };
       }
     }
     const inner = this.#compactor(ref, model, connection.label, session, options)?.point(model.limits.contextWindow?.tokens);
@@ -279432,8 +282006,32 @@ class Team {
     const reports = [...unknown.filter((line) => line !== undefined), ...opened !== undefined ? this.#lost(opened, fields, loaded) : [], ...this.#lost(given, fields, loaded)];
     const chosen = [...wanted.list, ...sources.map((source) => ({ ref: source.name, from: "delegate" }))];
     const openedSent = (opened?.blocks ?? []).map((block) => ({ name: block.name, tokens: tokensOf(block.text, options.terms.charsPerToken), from: "opening" }));
-    const handed = fresh !== undefined ? { handed: { text: brief, items: Object.fromEntries(fresh.map(({ block, hash }) => [block.name, hash])) } } : {};
-    return { ref, runner, given: attachments.map((block) => block.name), missing: given.missing, reports, sent: [...openedSent, ...sentOf(attachments, chosen, options.terms.charsPerToken)], found, limits: model.limits, again, session, model: model.model, ...limits?.messages !== undefined ? { most: limits.messages } : {}, ...anchor !== undefined ? { anchor } : {}, ...handed };
+    const promptSent = laid === undefined ? [] : promptRefs.map((name) => ({ name, tokens: promptTokens(laid.messages, options.terms.charsPerToken) + tokensOf(fixed?.prefill ?? "", options.terms.charsPerToken), from: "definition" }));
+    const handed = fresh !== undefined ? { handed: { text: brief, items: Object.fromEntries(fresh.map(({ thing, hash }) => [thing, hash])) } } : {};
+    const input = async (text) => {
+      const message = madeAs({ role: "user", content: [{ type: "text", text: text.trimEnd() }], timestamp: d.trace.clock.now() }, "brief");
+      if (agentWindow === undefined || blocks.length === 0)
+        return message;
+      const homes = [];
+      agentWindow.place(homes, givenThings(message, blocks, homes, "brief"));
+      return await agentWindow.lay(message);
+    };
+    return { ref, runner, given: [...promptSent.map((item) => item.name), ...attachments.map((block) => block.name)], missing: given.missing, reports, sent: [...openedSent, ...promptSent, ...sentOf(asLaid, chosen, options.terms.charsPerToken)], found, limits: model.limits, again, texts: new Map(given.blocks.map((block) => [block.name, block.text])), holds: holds && agentWindow !== undefined, session, model: model.model, ...limits?.messages !== undefined ? { most: limits.messages } : {}, ...anchor !== undefined ? { anchor } : {}, ...handed, ...stand !== undefined ? { input } : {} };
+  }
+  async#laidTexts(items, ratio) {
+    const laid = new Map;
+    const windows = this.#d.windows;
+    if (windows === undefined || !items.some((item) => item.atHand !== undefined))
+      return laid;
+    const words = (await windows.words()).window;
+    for (const item of items) {
+      if (item.atHand === undefined)
+        continue;
+      const line = words.line("at_hand", { name: item.thing ?? `given:${marksOff(item.name)}`, tokens: tokensOf(item.text.trim(), ratio), ...item.slice !== undefined ? { slice: item.slice } : {}, ...item.title !== undefined ? { title: item.title } : {}, [item.thing !== undefined ? "prompt" : "given"]: true, ...item.atHand.changed === true ? { changed: true } : {} });
+      if (line !== undefined)
+        laid.set(item.name, line);
+    }
+    return laid;
   }
   #fields(ref, name) {
     const plays = name ?? (ref.plays !== undefined ? this.#d.shared?.names?.get(ref.plays) : undefined);
@@ -279450,7 +282048,7 @@ class Team {
   }
   #lost(given, fields, loaded) {
     const { words } = loaded;
-    return [...given.missing.map((ref) => words(firstOff(ref).startsWith("window:") ? "missing_window" : "missing", { ...fields, ref })), ...given.withheld.map((ref) => words("withheld", { ...fields, ref }))].filter((line) => line !== undefined);
+    return [...given.missing.map((ref) => words(marksOff(ref).startsWith("window:") ? "missing_window" : "missing", { ...fields, ref })), ...given.withheld.map((ref) => words("withheld", { ...fields, ref }))].filter((line) => line !== undefined);
   }
   #compactor(ref, model, connection, session, options) {
     const d = this.#d;
@@ -279470,7 +282068,7 @@ class Team {
       settings: compaction,
       parts: async () => {
         const [compacting, carried] = await Promise.all([d.guidance.part("compaction"), d.guidance.part("carried")]);
-        return { compaction: template2(compacting), carried: template2(carried) };
+        return { compaction: template3(compacting), carried: template3(carried) };
       },
       ids: () => d.ids(),
       log: d.env.log,
@@ -279516,9 +282114,9 @@ class Team {
     const given = await attach({ env: d.env, scope: d.trace.scope, lines: loaded.lines, most: d.perCall(), moment: momentOf2(start), ...slice !== undefined ? { slice } : {}, ...this.#draft(), ...this.#sharedText(), ...callers !== undefined ? { window: (name) => callers.text(name) } : {}, ...hands !== undefined ? { hands } : {} }, ref, wanted);
     const attachments = given.blocks.map((block) => ({ name: block.name, text: block.text }));
     const found = [...attachments];
-    const brief = loaded.brief?.render({ ...fields, fork: true, task: start.brief, attachments, ...briefFields(start) }).text ?? joined5([start.shared ?? "", start.brief, ...given.blocks.map((block) => block.text)]);
+    const brief = loaded.brief?.render({ ...fields, fork: true, task: start.brief, attachments: headed(attachments), ...briefFields(start) }).text ?? joined([start.shared ?? "", start.brief, ...given.blocks.map((block) => block.text)]);
     const now = d.trace.clock.now();
-    const briefMessage = placed2(userMessage(joined5([brief]), now), "brief");
+    const briefMessage = placed3(userMessage(joined([brief]), now), "brief");
     const answered = source.calls.map(({ id, tool }) => answeredCall(id, tool, loaded.words(id === ctx.callId ? "fork_here" : "fork_elsewhere", fields) ?? "", now));
     const session = d.ids();
     const rules = d.rules();
@@ -279529,7 +282127,7 @@ class Team {
     const own = partsOf6({ given: found });
     const theirs = source.options.describe;
     const describe = (message, made) => message === briefMessage || theirs === undefined ? own(message, made) : theirs(message, made) ?? own(message, made);
-    const { agent: _agent, session: _session, cacheSession, context: _context, channel: _channel, point: _point, gate: _gate, keep: _keep, stream: _stream, runEnd: _runEnd, afterMessage: _afterMessage, questions: _questions, atRunEnd: _atRunEnd, changed: _changed, judges: _judges, describe: _describe, operation: _operation, purpose: _purpose, ...same } = source.options;
+    const { agent: _agent, session: _session, cacheSession, context: _context, channel: _channel, prefill: _prefill, point: _point, gate: _gate, keep: _keep, stream: _stream, runEnd: _runEnd, afterMessage: _afterMessage, questions: _questions, atRunEnd: _atRunEnd, changed: _changed, judges: _judges, describe: _describe, operation: _operation, purpose: _purpose, ...same } = source.options;
     const options = {
       ...same,
       agent: ref,
@@ -279578,7 +282176,7 @@ class Team {
       const handle = one.made?.ref.id ?? one.handle ?? (one.session !== undefined ? addressOf5(one.session.to.key) : undefined);
       if (one.result === undefined || handle === undefined)
         return;
-      const text = joined5([resultText2(one.result), ...one.result.reports ?? []]);
+      const text = joined([resultText2(one.result), ...one.result.reports ?? []]);
       if (lines.length > 0)
         lines.push("");
       lines.push(words("piece_heading", { agent: handle, ...one.piece.name !== undefined ? { name: one.piece.name } : {} }) ?? handle, "");
@@ -279614,7 +282212,7 @@ class Team {
       const where = named !== undefined && whole !== undefined ? { file: named, from: whole.from, to: whole.to, tokens: tokensOf(whole.text, ratio) } : {};
       if (whole !== undefined && handle !== undefined && one.session !== undefined) {
         const shown = most === undefined ? whole.text : receiptOf2(whole.text, most * ratio);
-        said.push(joined5([words("piece_session", { agent: handle, ...name, ...where, ...shown.length < whole.text.length ? { cut: true, shown: tokensOf(shown, ratio) } : {} }) ?? "", shown]));
+        said.push(joined([words("piece_session", { agent: handle, ...name, ...where, ...shown.length < whole.text.length ? { cut: true, shown: tokensOf(shown, ratio) } : {} }) ?? "", shown]));
         return;
       }
       if (whole === undefined || handle === undefined || one.outcome === undefined) {
@@ -279632,7 +282230,7 @@ class Team {
         ...where,
         ...shown.length < whole.text.length ? { cut: true, shown: tokensOf(shown, ratio) } : {}
       });
-      said.push(joined5([line ?? "", shown]));
+      said.push(joined([line ?? "", shown]));
     });
     const asked = pieces.some((one) => one.outcome?.status === "asked" || one.result?.marks?.includes(QUESTION_MARK) === true);
     const text = said.filter((part) => part !== "").join(`
@@ -279690,7 +282288,7 @@ class Team {
     const fields = this.#fields(ref);
     const used = outcome.usage;
     const line = loaded.words("receipt", { ...fields, calls: used.calls, sent: used.input, written: used.output, file: kept, from: 1, to: whole.length, tokens: tokensOf(text, ratio), shown: tokensOf(shown, ratio), next });
-    return { ...result, content: [{ type: "text", text: joined5([loaded.words("answered", fields) ?? "", line ?? "", shown]) }], kept };
+    return { ...result, content: [{ type: "text", text: joined([loaded.words("answered", fields) ?? "", line ?? "", shown]) }], kept };
   }
   async preview(call, ctx, as) {
     const d = this.#d;
@@ -279705,15 +282303,19 @@ class Team {
     const slice = d.slice?.bind(d);
     const hands = await this.#hands(ctx.agent);
     const callers = d.windows?.of({ id: ctx.agent.id });
-    const given = await attach({ env: d.env, scope: d.trace.scope, lines: loaded.lines, most: d.perCall(), moment: { ...momentOf2(call), preview: true }, ...slice !== undefined ? { slice } : {}, ...this.#draft(), ...this.#sharedText(), ...callers !== undefined ? { window: (name) => callers.text(name) } : {}, ...hands !== undefined ? { hands } : {} }, ref, wanted.list);
+    const holds = definition.tools.includes("window") && d.windows !== undefined;
+    const slices = d.slices?.bind(d);
+    const given = await attach({ env: d.env, scope: d.trace.scope, lines: loaded.lines, most: d.perCall(), moment: { ...momentOf2(call), preview: true }, ...slice !== undefined ? { slice } : {}, ...holds && slices !== undefined ? { slices } : {}, ...holds ? { atHand: true } : {}, ...this.#draft(), ...this.#sharedText(), ...callers !== undefined ? { window: (name) => callers.text(name) } : {}, ...hands !== undefined ? { hands } : {} }, ref, wanted.list);
     const ratio = d.terms(definition.name).charsPerToken;
+    const laidText = await this.#laidTexts(given.blocks.map((block) => handedText(block, undefined)), ratio);
     const seen = new Set;
     const items = wanted.list.flatMap((item) => {
       if (seen.has(item.ref))
         return [];
       seen.add(item.ref);
-      const text = given.blocks.find((block) => block.name === item.ref)?.text;
-      return [{ ref: item.ref, from: item.from === "delegate" ? "caller" : item.from, ...text !== undefined ? { tokens: tokensOf(text, ratio) } : {} }];
+      const found = given.blocks.filter((block) => (block.of ?? block.name) === item.ref);
+      const tokens = found.length === 0 ? undefined : found.reduce((sum, block) => sum + tokensOf(laidText.get(block.name) ?? block.text, ratio), 0);
+      return [{ ref: item.ref, from: item.from === "delegate" ? "caller" : item.from, ...tokens !== undefined ? { tokens } : {} }];
     });
     const tokens = items.reduce((sum, item) => sum + (item.tokens ?? 0), 0);
     const head = words("preview", { agent: definition.name, tokens, ...call.for !== undefined ? { for: call.for } : {}, ...wanted.unknown && call.for !== undefined ? { unknown: true, ...purposeFields(definition, call.for) } : {} });
@@ -279735,7 +282337,7 @@ class Team {
   async stretch(input) {
     const d = this.#d;
     const call = { agent: input.definition, brief: "", attach: [], ...input.purpose !== undefined ? { for: input.purpose } : {}, ...input.leave !== undefined ? { leave: input.leave } : {}, ...input.plays !== undefined ? { plays: input.plays.id } : {} };
-    const standing = { key: input.key, ...input.plays !== undefined ? { name: input.plays.name } : {}, first: input.stretch.first, ...input.stretch.since !== undefined ? { since: input.stretch.since } : {}, ...input.stretch.sinceAt !== undefined ? { sinceAt: input.stretch.sinceAt } : {}, window: input.window, ...input.held !== undefined ? { held: input.held } : {} };
+    const standing = { key: input.key, ...input.plays !== undefined ? { name: input.plays.name } : {}, first: input.stretch.first, ...input.stretch.since !== undefined ? { since: input.stretch.since } : {}, ...input.stretch.sinceAt !== undefined ? { sinceAt: input.stretch.sinceAt } : {}, window: input.window, ...input.held !== undefined ? { held: input.held } : {}, ...input.rules !== undefined ? { rules: input.rules } : {}, ...input.fixed !== undefined ? { fixed: input.fixed } : {}, ...input.channel !== undefined ? { channel: input.channel } : {}, ...input.warmBetween !== undefined ? { warmBetween: input.warmBetween } : {} };
     const made = await this.#make(call, { session: input.session, id: input.handle, operation: "stretch", loop: input.loop, ...input.parent !== undefined ? { parent: input.parent } : {}, ...input.purpose !== undefined ? { purpose: input.purpose } : {}, standing }, await this.#load());
     if (!("runner" in made))
       return made;
@@ -279749,7 +282351,7 @@ class Team {
     }
     d.gauge?.(made.ref, made.limits);
     d.session?.(made.ref, "standing", input.parent);
-    return { ref: made.ref, runner: made.runner, given: made.given, missing: made.missing, sent: made.sent, handed: made.handed?.text ?? "", items: made.handed?.items ?? {} };
+    return { ref: made.ref, runner: made.runner, given: made.given, missing: made.missing, sent: made.sent, handed: made.handed?.text ?? "", items: made.handed?.items ?? {}, ...made.input !== undefined ? { input: made.input } : {}, ...input.warmBetween !== undefined ? { warmAfter: true } : {} };
   }
   async say(call, ctx) {
     const d = this.#d;
@@ -279772,13 +282374,15 @@ class Team {
     }
     if (this.#members.has(ctx.agent.id))
       return answer2(words("said_helper", { to: call.to }), true);
-    const reached = await this.#reach(target.session.definition, target.session.words, ctx.agent);
-    const key = reached?.key ?? target.session.written;
+    const resolved = await standing.resolve(scope, target.session.definition, target.session.words);
+    if (resolved !== undefined && "nobody" in resolved)
+      return answer2(words("said_off", { to: call.to, no_session: true, ...resolved.near !== undefined ? { near: listOnce(resolved.near) } : {} }), true);
+    const key = resolved?.key ?? target.session.written;
     if (key === ctx.agent.key)
       return answer2(words("said_self", { to: addressOf5(key) }), true);
-    if (!speaksTo(speaks, [addressOf5(key), call.to]))
+    if (!await this.#speaks(speaks, call.to, key, scope, standing))
       return refused(call.to);
-    const to = { key, ...reached?.plays !== undefined ? { plays: reached.plays } : {} };
+    const to = { key, ...resolved?.plays !== undefined ? { plays: resolved.plays } : {} };
     const { answer: back, reports } = await this.#tell(to, await this.#sessionRef(to), { text: call.text, attach: call.attach, wait, wake: call.wake !== false, urgent, ...purpose }, ctx, scope, standing, loaded);
     return this.#sayAnswer(back, addressOf5(key), reports, loaded);
   }
@@ -279790,22 +282394,31 @@ class Team {
     const standing = d.standing;
     if (scope === undefined || standing === undefined)
       return answer2(words("listen_none"));
+    const nobody = [];
     const sessions = async (names) => (await Promise.all(names.map(async (name) => {
       const target = targetOf3(name);
       if (!("session" in target))
         return [];
-      return [(await this.#reach(target.session.definition, target.session.words, ctx.agent))?.key ?? target.session.written];
+      const resolved = await standing.resolve(scope, target.session.definition, target.session.words);
+      if (resolved !== undefined && "nobody" in resolved) {
+        nobody.push({ who: name, ...resolved.near !== undefined ? { near: resolved.near } : {} });
+        return [];
+      }
+      return [resolved?.key ?? target.session.written];
     }))).flat();
     const [from, until] = await Promise.all([sessions(call.from), sessions(call.until)]);
+    const unfound = nobody.map((one) => words("listen_nobody", { who: one.who, ...one.near !== undefined ? { near: listOnce(one.near) } : {} }) ?? "").filter((line) => line !== "");
     const named = call.from.filter((name) => !name.startsWith("@"));
+    if (call.from.length > 0 && from.length === 0 && named.length === 0)
+      return answer2(joined(unfound), true);
     const shared = d.sharedWindows;
     const windows = shared === undefined ? [] : call.from.length === 0 ? await shared.writes(ctx.agent) : named.filter((name) => ["owner", "writer"].includes(shared.role(ctx.agent, name) ?? ""));
     const first = !this.#members.has(ctx.agent.id) && !this.#stretches.has(ctx.agent.id);
     const cause = first ? d.cause?.() : undefined;
     const heard = await this.#waited(ctx, "listen", standing.listen({ scope, who: this.#speaker(ctx.agent), ...cause !== undefined ? { cause } : {}, ...from.length > 0 ? { from } : {}, ...until.length > 0 ? { until } : {}, ...windows.length > 0 ? { windows } : {}, signal: ctx.signal }));
     if (heard.length === 0)
-      return answer2(words("listen_none"));
-    const text = joined5(heard.map((one) => words("heard", { ...speakerFields(one.from), text: one.text, ...one.window !== undefined ? { window: one.window } : {}, ...one.urgent ? { urgent: true } : {} }) ?? one.text));
+      return answer2(joined([...unfound, words("listen_none") ?? ""].filter((line) => line !== "")));
+    const text = joined([...unfound, ...heard.map((one) => words("heard", { ...speakerFields(one.from), text: one.text, ...one.window !== undefined ? { window: one.window } : {}, ...one.urgent ? { urgent: true } : {} }) ?? one.text)]);
     return said8(text, { details: { heard: heard.map((one) => one.item) } });
   }
   async ask(call, ctx) {
@@ -279825,7 +282438,7 @@ class Team {
     const nobody = () => answer2(loaded.words("nobody_to_ask", fieldsOf9(ctx.agent)), true);
     if (woke === undefined || scope === undefined || standing === undefined || "owner" in woke.from)
       return nobody();
-    const text = loaded.question?.render({ ...fieldsOf9(ctx.agent), agent: addressOf5(stretch.key), question: call.question, searched: call.searched }).text ?? joined5([call.question, call.searched]);
+    const text = loaded.question?.render({ ...fieldsOf9(ctx.agent), agent: addressOf5(stretch.key), question: call.question, searched: call.searched }).text ?? joined([call.question, call.searched]);
     const words = { text, attach: [], wait: true, wake: true, urgent: false };
     if (woke.window !== undefined)
       return this.#intoWindow(woke.window, words, ctx, scope, standing, loaded);
@@ -279849,6 +282462,21 @@ class Team {
       return;
     const as = caller.key === undefined && d.key !== undefined && this.#members.has(caller.id) ? { ...caller, key: d.key } : caller;
     return d.standing.route(scope, definition, plays, as);
+  }
+  async#speaks(patterns, to, key, scope, standing) {
+    if (speaksTo(patterns, [addressOf5(key), to]))
+      return true;
+    for (const pattern of patterns ?? []) {
+      if (pattern.includes("*"))
+        continue;
+      const target = targetOf3(pattern);
+      if (!("session" in target) || target.session.words === undefined)
+        continue;
+      const resolved = await standing.resolve(scope, target.session.definition, target.session.words);
+      if (resolved !== undefined && "key" in resolved && resolved.key === key)
+        return true;
+    }
+    return false;
   }
   async#named(handle, ctx) {
     if (this.#d.standing === undefined || this.#chat() === undefined)
@@ -279888,11 +282516,19 @@ class Team {
       return { answer: { kind: "off", why: "no-session" }, reports: [] };
     return this.#said(to, start, ctx, scope, standing, await this.#load(ctx.agent.definition), false, true);
   }
+  async writeTo(key, words, ctx) {
+    const loaded = await this.#load(ctx.agent.definition);
+    const scope = this.#chat();
+    const standing = this.#d.standing;
+    const to = { key };
+    const { answer: back, reports } = scope === undefined || standing === undefined ? { answer: { kind: "off", why: "no-session" }, reports: [] } : await this.#tell(to, await this.#sessionRef(to), { text: words.text, attach: words.attach, wait: true, wake: true, urgent: false }, ctx, scope, standing, loaded);
+    return { answer: back, reports, said: this.#sayAnswer(back, addressOf5(key), reports, loaded) };
+  }
   async#said(to, start, ctx, scope, standing, loaded, away, framed) {
     const reader = await this.#sessionRef(to);
     const own = await this.#load(reader.definition);
     const fields = { ...fieldsOf9(reader), ...to.plays !== undefined ? { plays: to.plays.name } : {} };
-    const text = framed ? own.brief?.render({ ...fields, task: start.brief, attachments: [], ...briefFields(start) }).text ?? joined5([start.shared ?? "", start.brief]) : start.brief;
+    const text = framed ? own.brief?.render({ ...fields, task: start.brief, attachments: [], ...briefFields(start) }).text ?? joined([start.shared ?? "", start.brief]) : start.brief;
     const words = { text, attach: start.attach, wait: true, wake: true, urgent: false, ...start.for !== undefined ? { purpose: start.for } : {}, ...start.leave !== undefined ? { leave: start.leave } : {} };
     return this.#tell(to, reader, words, ctx, scope, standing, loaded, away);
   }
@@ -279944,24 +282580,26 @@ class Team {
   #sayAnswer(back, to, reports, loaded) {
     const { words } = loaded;
     const extra = { details: { said: to, answer: back.kind }, ...reports.length > 0 ? { reports: [...reports] } : {} };
+    const unfound = (back.nobody ?? []).map((one) => words("said_off", { to: addressOf5(one.who), no_session: true, ...one.near !== undefined ? { near: listOnce(one.near) } : {} }) ?? "");
+    const withUnfound = (text) => joined([text, ...unfound]);
     switch (back.kind) {
       case "answered":
-        return said8(this.#stretchText(back, loaded), { ...back.status !== "done" ? { error: true } : {}, ...extra });
+        return said8(withUnfound(this.#stretchText(back, loaded)), { ...back.status !== "done" ? { error: true } : {}, ...extra });
       case "window":
-        return said8(joined5([words("said_window", { window: back.window, count: back.answers.length, ...back.answers.length === 0 ? { none: true } : {} }) ?? "", ...back.answers.map((one) => this.#stretchText(one, loaded))]), extra);
+        return said8(withUnfound(joined([words("said_window", { window: back.window, count: back.answers.length, ...back.answers.length === 0 ? { none: true } : {} }) ?? "", ...back.answers.map((one) => this.#stretchText(one, loaded))])), extra);
       case "asked":
-        return said8(joined5([words("said_asked", { agent: addressOf5(back.by), ...back.window !== undefined ? { window: back.window } : {} }) ?? "", back.words]), { marks: [QUESTION_MARK], ...extra });
+        return said8(withUnfound(joined([words("said_asked", { agent: addressOf5(back.by), ...back.window !== undefined ? { window: back.window } : {} }) ?? "", back.words])), { marks: [QUESTION_MARK], ...extra });
       case "given":
-        return said8(words("said_given", { to, [back.became === "at-work" ? "at_work" : back.became]: true }) ?? "", extra);
+        return said8(withUnfound(words("said_given", { to, [back.became === "at-work" ? "at_work" : back.became]: true }) ?? ""), extra);
       case "off":
-        return said8(words("said_off", { to, [back.why === "no-session" ? "no_session" : back.why]: true }) ?? "", { error: true, ...extra });
+        return said8(withUnfound(back.why === "no-session" && back.nobody !== undefined ? "" : words("said_off", { to, [back.why === "no-session" ? "no_session" : back.why]: true }) ?? ""), { error: true, ...extra });
     }
   }
   #stretchText(one, loaded) {
     const agent = addressOf5(one.by);
     if (one.status === "done")
-      return joined5([loaded.words("answered", { agent }) ?? "", one.words]);
-    return joined5([loaded.words("said_ended", { agent, status: one.status, [one.status]: true, ...one.words.trim() !== "" ? { said: true } : {} }) ?? "", one.words]);
+      return joined([loaded.words("answered", { agent }) ?? "", one.words]);
+    return joined([loaded.words("said_ended", { agent, status: one.status, [one.status]: true, ...one.words.trim() !== "" ? { said: true } : {} }) ?? "", one.words]);
   }
   async message(call, ctx) {
     const d = this.#d;
@@ -280025,10 +282663,20 @@ class Team {
       member.messages -= 1;
       return said8("");
     }
-    const work = this.#begin(member, { message: joined5([member.before?.() ?? "", again.text, call.message]) }, { parent, sent: again.sent, ...member.for !== undefined ? { for: member.for } : {} }, signal, free);
+    const text = joined([member.before?.() ?? "", again.text, call.message]);
+    const work = this.#begin(member, await this.#continuing(member, text, again.atHand), { parent, sent: again.sent, ...member.for !== undefined ? { for: member.for } : {} }, signal, free);
     if (call.consent !== undefined)
       await this.#consent(member.ref, call.consent, ctx);
     return this.#end(member, work, signal, again.reports, loaded, { agent: ctx.agent, callId: ctx.callId });
+  }
+  async#continuing(member, text, atHand) {
+    const window2 = this.#d.windows?.of(member.ref);
+    if (window2 === undefined || atHand === undefined || atHand.length === 0 || member.runner.asking)
+      return { message: text };
+    const message = madeAs({ role: "user", content: [{ type: "text", text: text.trimEnd() }], timestamp: this.#d.trace.clock.now() }, "brief");
+    const homes = [];
+    window2.place(homes, givenThings(message, atHand, homes, "brief").map((thing) => ({ ...thing, replaces: true })));
+    return { messages: [await window2.lay(message)] };
   }
   async#again(member, call, loaded) {
     const own = await this.#load(member.ref.definition);
@@ -280047,18 +282695,26 @@ class Team {
     if (names.length === 0)
       return { text: "", sent: [], reports };
     const slice = d.slice?.bind(d);
+    const slices = d.slices?.bind(d);
     const asked = names.map((ref) => ({ ref, from: member.again.has(ref) ? "again" : "definition" }));
     const moment = { task: member.task, message: call.message, ...member.for !== undefined ? { purpose: member.for } : {} };
-    const given = await attach({ env: d.env, scope: d.trace.scope, lines: own.lines, most: d.perCall(), moment, ...slice !== undefined ? { slice } : {}, ...this.#draft(), ...this.#sharedText() }, member.ref, asked);
-    const before = member.again;
-    const handed = given.blocks.filter((block) => before.get(block.name) !== block.text).map((block) => ({ name: block.name, text: block.text, had: before.get(block.name) !== undefined }));
-    member.again = new Map(names.map((name) => [name, given.blocks.find((block) => block.name === name)?.text ?? before.get(name)]));
+    const holds = member.holds === true;
+    const given = await attach({ env: d.env, scope: d.trace.scope, lines: own.lines, most: d.perCall(), moment, ...slice !== undefined ? { slice } : {}, ...holds && slices !== undefined ? { slices } : {}, ...holds ? { atHand: true } : {}, ...this.#draft(), ...this.#sharedText() }, member.ref, asked);
+    const before = member.texts ?? new Map([...member.again].flatMap(([name, text]) => text !== undefined ? [[name, text]] : []));
+    const asking = member.runner.asking;
+    const handed = given.blocks.filter((block) => before.get(block.name) !== block.text && !(asking && block.atHand === true)).map((block) => ({ block, name: block.name, text: block.text, had: before.has(block.name) }));
+    member.again = new Map(names.map((name) => [name, given.blocks.find((block) => block.name === name)?.text ?? member.again.get(name)]));
+    member.texts = new Map([...before, ...handed.map(({ name, text }) => [name, text])]);
     if (handed.length === 0)
       return { text: "", sent: [], reports };
     member.found.push(...handed.map(({ name, text }) => ({ name, text })));
-    const sent = sentOf(handed, asked, d.terms(member.ref.definition).charsPerToken);
-    const text = own.given?.render({ again: true, attachments: handed.map(({ name, text: body, had }) => ({ name, text: body, ...had ? { changed: true } : { new: true } })) }).text ?? joined5(handed.map((block) => block.text));
-    return { text, sent, reports };
+    const items = handed.map(({ block, had }) => handedText(block, undefined, had));
+    const ratio = d.terms(member.ref.definition).charsPerToken;
+    const laidText = await this.#laidTexts(items, ratio);
+    const sent = sentOf(items.map((item) => ({ name: item.name, text: laidText.get(item.name) ?? item.text })), asked, ratio);
+    const text = own.given?.render({ again: true, attachments: handed.map(({ name, text: body, had }) => ({ name: marksOff(name), text: body, ...had ? { changed: true } : { new: true } })) }).text ?? joined(handed.map((block) => block.text));
+    const atHand = items.filter((item) => item.atHand !== undefined);
+    return { text, sent, reports, ...atHand.length > 0 ? { atHand } : {} };
   }
   released() {
     for (const member of this.#members.values()) {
@@ -280156,7 +282812,7 @@ class Team {
       const guidance = definition === undefined ? this.#d.guidance : this.#d.guidance.as(definition);
       const [brief, jobBrief, question, lines, given] = await Promise.all([guidance.part(BRIEF_PART), guidance.part(JOB_BRIEF_PART), guidance.part(QUESTION_PART), guidance.part(LINES_PART2), guidance.part(GIVEN_PART2)]);
       const wordLines = lines?.format === "lines" ? lines : undefined;
-      return { brief: template2(brief), jobBrief: template2(jobBrief), question: template2(question), lines: wordLines, given: template2(given), words: (name, fields) => wordLines?.line(name, fields) };
+      return { brief: template3(brief), jobBrief: template3(jobBrief), question: template3(question), lines: wordLines, given: template3(given), words: (name, fields) => wordLines?.line(name, fields) };
     })().catch((error) => {
       this.#loaded.delete(key);
       throw error;
@@ -280252,11 +282908,11 @@ class Team {
     switch (outcome.status) {
       case "asked": {
         const asked = questionFields(outcome.question);
-        const text = loaded.question?.render({ ...fields, ...asked }).text ?? joined5([asked.question, asked.searched]);
-        return said8(joined5([text]), { marks: [QUESTION_MARK], ...extra });
+        const text = loaded.question?.render({ ...fields, ...asked }).text ?? joined([asked.question, asked.searched]);
+        return said8(joined([text]), { marks: [QUESTION_MARK], ...extra });
       }
       case "done":
-        return said8(joined5([words("answered", fields) ?? "", outcome.text]), extra);
+        return said8(joined([words("answered", fields) ?? "", outcome.text]), extra);
       case "limit": {
         const hit = outcome.limit;
         const floor = hit?.floor !== undefined ? { floor: hit.floor, left: hit.max - hit.value } : {};
@@ -280296,6 +282952,7 @@ class Team {
 var BRIEF_PART = "delegate-brief", JOB_BRIEF_PART = "job-brief", QUESTION_PART = "question", LINES_PART2 = "delegation", GIVEN_PART2 = "given", QUESTION_MARK = "question", FILE_READ = "file_read", FILES_FAMILY2 = "files";
 var init_team = __esm(() => {
   init_files3();
+  init_template();
   init_prompt2();
   init_parts5();
   init_requests();
@@ -280913,7 +283570,7 @@ var init_file = __esm(() => {
 });
 
 // node_modules/rp-harness/src/sessions/book.ts
-import { createHash as createHash22 } from "crypto";
+import { createHash as createHash23 } from "crypto";
 function sessionScope(scope, session) {
   return scope.chat === undefined ? { user: scope.user, session } : { user: scope.user, chat: scope.chat, session };
 }
@@ -281226,7 +283883,7 @@ class SessionBook {
       log.error("The session file could not be read; nothing of its earlier turns is known.", { session: scope.session, path, reason: read.reason });
       return new SessionFile(this.#fileDeps, backing(), scope, path, undefined, [], true, true, { reason: read.reason });
     }
-    const carry = { file: { path, bytes: Buffer.byteLength(read.text, "utf8"), hash: createHash22("sha256").update(read.text, "utf8").digest("hex") }, text: read.text };
+    const carry = { file: { path, bytes: Buffer.byteLength(read.text, "utf8"), hash: createHash23("sha256").update(read.text, "utf8").digest("hex") }, text: read.text };
     return this.#parsed(scope, path, read.text, backing(carry));
   }
   async#carriedNow(scope, root, pieces) {
@@ -281243,7 +283900,7 @@ class SessionBook {
     if (read.status !== "read")
       return {};
     const bytes = Buffer.from(read.text, "utf8");
-    const hashOf = (upTo) => createHash22("sha256").update(bytes.subarray(0, upTo)).digest("hex");
+    const hashOf = (upTo) => createHash23("sha256").update(bytes.subarray(0, upTo)).digest("hex");
     if (bytes.length >= carried.bytes && hashOf(carried.bytes) === carried.hash) {
       const end = bytes.lastIndexOf(10);
       if (end + 1 <= carried.bytes)
@@ -281531,7 +284188,7 @@ function saysYes(answer, yes) {
   return said.startsWith(word) && !/[\p{L}\p{N}]/u.test(said.charAt(word.length));
 }
 async function questionsCannot(guidance, connections, user, judge) {
-  const part = template(await guidance.part(JUDGE_PART));
+  const part = template2(await guidance.part(JUDGE_PART));
   if (part === undefined)
     return "part";
   const yes = part.header["yes"];
@@ -281576,13 +284233,13 @@ class Judges {
   }
   async#judge(question) {
     const d = this.#d;
-    const part = await (this.#part ??= d.guidance.part(JUDGE_PART).then(template));
+    const part = await (this.#part ??= d.guidance.part(JUDGE_PART).then(template2));
     const yes = part?.header["yes"];
     if (part === undefined || typeof yes !== "string" || yes.trim() === "") {
       this.#cannot(question, part === undefined ? "the judging model's part, .prompts/judge.md, is missing or switched off" : "the judging model's part names no yes: answer");
       return false;
     }
-    const text = joined5([part.render({ question: question.question, text: question.text, about: { [question.watched]: true }, rule: question.rule }).text]);
+    const text = joined([part.render({ question: question.question, text: question.text, about: { [question.watched]: true }, rule: question.rule }).text]);
     const named = question.judge ?? d.settings.judge;
     const connection = named !== undefined ? await connectionOf2(d.connections, d.trace.scope, { model: named }, d.env.log, undefined) : await d.author(question.agent);
     let model;
@@ -281655,14 +284312,14 @@ function jobStart(work, own, max, team) {
     run: (args, ctx) => {
       const given = fieldsOf7(args);
       const purpose = filled2(given, "for");
-      const leave = namesOf10(given, "leave");
+      const leave = namesOf11(given, "leave");
       const plays = text15(given, "plays");
       const returns = text15(given, "returns");
       const repeats = text15(given, "repeats");
       const call = {
         agent: text15(given, "agent") ?? "",
         brief: text15(given, "brief") ?? "",
-        attach: namesOf10(given, "attach"),
+        attach: namesOf11(given, "attach"),
         ...purpose !== undefined ? { for: purpose.trim() } : {},
         ...leave.length > 0 ? { leave } : {},
         ...plays !== undefined && plays.trim() !== "" ? { plays } : {},
@@ -281768,7 +284425,7 @@ function chatRead(deps) {
       const { scope } = at;
       const { chat } = deps.env;
       const most = deps.perCall;
-      const [words, notices, info] = await Promise.all([wordsOf12(deps.guidance), noticesOf2(deps.guidance), chat.info(scope)]);
+      const [words, notices, info] = await Promise.all([wordsOf13(deps.guidance), noticesOf2(deps.guidance), chat.info(scope)]);
       const { length } = info;
       if (length === 0)
         return answer2(words("chat_empty"));
@@ -281812,7 +284469,7 @@ function chatSearch(deps) {
       const story = given["story"] === true;
       const limit = heldLimit(whole9(given, "limit"), deps.perCall);
       const asked = story ? deps.perCall : limit;
-      const [words, found] = await Promise.all([wordsOf12(deps.guidance), deps.env.chat.search(at.scope, { text: text15(given, "query") ?? "", ...asked !== undefined ? { limit: asked } : {} })]);
+      const [words, found] = await Promise.all([wordsOf13(deps.guidance), deps.env.chat.search(at.scope, { text: text15(given, "query") ?? "", ...asked !== undefined ? { limit: asked } : {} })]);
       const hits = (story ? found.filter((hit) => hit.story !== false) : found).slice(0, limit ?? deps.perCall);
       if (hits.length === 0)
         return answer2(words("none_found"));
@@ -281843,10 +284500,10 @@ function gapCheck(deps) {
       const { scope } = at;
       const given = fieldsOf7(args);
       const topic = (text15(given, "topic") ?? "").trim();
-      const words = await wordsOf12(deps.guidance);
+      const words = await wordsOf13(deps.guidance);
       if (topic === "")
         return answer2(words("gap_no_topic"), true);
-      const terms = [...new Set(textsOf2(given["terms"]).map((term) => term.trim()))].filter((term) => term !== "" && term !== topic);
+      const terms = [...new Set(textsOf3(given["terms"]).map((term) => term.trim()))].filter((term) => term !== "" && term !== topic);
       const limit = Math.min(whole9(given, "limit") ?? deps.gapHits, deps.perCall);
       const looked = [topic, ...terms].join(" ");
       const searches = [
@@ -281939,10 +284596,10 @@ function loreRead(deps) {
         return at.answer;
       const given = fieldsOf7(args);
       const pull = pullOf(given);
-      const named = [...new Set(textsOf2(given["ids"]))];
+      const named = [...new Set(textsOf3(given["ids"]))];
       const ids = named.slice(0, deps.perCall);
       const unread = named.slice(deps.perCall);
-      const [words, notices, entries] = await Promise.all([wordsOf12(deps.guidance), noticesOf2(deps.guidance), ids.length === 0 ? [] : deps.env.lore.read(at.scope, ids, ctx.agent)]);
+      const [words, notices, entries] = await Promise.all([wordsOf13(deps.guidance), noticesOf2(deps.guidance), ids.length === 0 ? [] : deps.env.lore.read(at.scope, ids, ctx.agent)]);
       const left = unread.length > 0 ? words("lore_unread", { most: deps.perCall, ids: unread }) : undefined;
       if (entries.length === 0)
         return ids.length === 0 ? answer2(words("none_found"), true) : linesAnswer([...ids.map((id) => words("no_entry", { id })), left], `
@@ -281984,10 +284641,10 @@ function loreSearch2(deps) {
       if ("answer" in at)
         return at.answer;
       const given = fieldsOf7(args);
-      const sources = textsOf2(given["sources"]);
+      const sources = textsOf3(given["sources"]);
       const limit = heldLimit(whole9(given, "limit"), deps.perCall);
       const query = { text: text15(given, "query") ?? "", ...sources.length > 0 ? { sources } : {}, ...limit !== undefined ? { limit } : {} };
-      const [words, found] = await Promise.all([wordsOf12(deps.guidance), deps.env.lore.search(at.scope, query, ctx.agent)]);
+      const [words, found] = await Promise.all([wordsOf13(deps.guidance), deps.env.lore.search(at.scope, query, ctx.agent)]);
       const hits = found.slice(0, limit ?? deps.perCall);
       if (hits.length === 0)
         return answer2(words("none_found"));
@@ -282166,7 +284823,7 @@ function archiveSearch(deps, stores) {
         return at.answer;
       const { scope } = at;
       const given = fieldsOf7(args);
-      const words = await wordsOf12(deps.guidance);
+      const words = await wordsOf13(deps.guidance);
       const sessions = new SessionsStore(deps.env.files, words, deps.keptSessions);
       const ref = text15(given, "ref")?.trim() || undefined;
       if (ref !== undefined) {
@@ -282181,7 +284838,7 @@ function archiveSearch(deps, stores) {
       const own = sessions.info();
       const theirs = stores === undefined ? [] : (await stores.list(scope)).filter((store) => store.name !== own.name);
       const kept = [...theirs.map((store) => store.name), own.name];
-      const named = [...new Set(textsOf2(given["stores"]))];
+      const named = [...new Set(textsOf3(given["stores"]))];
       const unknown = named.find((name) => !kept.includes(name));
       if (unknown !== undefined)
         return answer2(words("no_store", { name: unknown, stores: kept.join(", ") }), true);
@@ -282195,6 +284852,45 @@ function archiveSearch(deps, stores) {
     }
   };
 }
+function namedCause(error) {
+  const cause = error.cause;
+  if (!isRecord3(cause))
+    return;
+  switch (cause.kind) {
+    case "status":
+      return typeof cause.status === "number" ? { kind: "status", status: cause.status } : undefined;
+    case "late":
+      return typeof cause.seconds === "number" ? { kind: "late", seconds: cause.seconds } : undefined;
+    case "other":
+      return typeof cause.words === "string" && cause.words.trim() !== "" ? { kind: "other", words: cause.words } : undefined;
+    case "page":
+    case "unreachable":
+    case "moved":
+      return { kind: cause.kind };
+    default:
+      return;
+  }
+}
+function webCause(thrown) {
+  const error = thrown instanceof Error ? thrown : new Error(String(thrown));
+  return namedCause(error) ?? { kind: "other", words: error.message.trim() || error.name };
+}
+function causeFields(cause) {
+  switch (cause.kind) {
+    case "status":
+      return { status: cause.status };
+    case "late":
+      return { late: true, seconds: cause.seconds };
+    case "other":
+      return { other: cause.words };
+    case "page":
+      return { page: true };
+    case "unreachable":
+      return { unreachable: true };
+    case "moved":
+      return { moved: true };
+  }
+}
 function webSearch(deps, web) {
   const own = deps.texts.get("web_search");
   return {
@@ -282205,11 +284901,19 @@ function webSearch(deps, web) {
     parameters: argumentsOf({ query: { type: "string" }, limit: { type: "integer", minimum: 1 } }, ["query"], own),
     async run(args, ctx) {
       const given = fieldsOf7(args);
-      const words = await wordsOf12(deps.guidance);
+      const words = await wordsOf13(deps.guidance);
       if (web === undefined || !await web.enabled(ctx.scope))
         return answer2(words("web_off"), true);
       const limit = heldLimit(whole9(given, "limit"), deps.perCall);
-      const found = await web.search(ctx.scope, { text: text15(given, "query") ?? "", ...limit !== undefined ? { limit } : {} });
+      let found;
+      try {
+        found = await web.search(ctx.scope, { text: text15(given, "query") ?? "", ...limit !== undefined ? { limit } : {} });
+      } catch (error) {
+        const cause = webCause(error);
+        const { kind, ...detail } = cause;
+        deps.env.log.warn("A web search was not answered.", { tool: "web_search", agent: ctx.agent.id, cause: kind, ...detail });
+        return answer2(words("web_failed", causeFields(cause)), true);
+      }
       return hitsAnswer(words, "web_hit", found.slice(0, limit ?? deps.perCall));
     }
   };
@@ -282264,9 +284968,39 @@ function membersOf5(value) {
   });
 }
 function refusedLine(refused, words) {
-  return words(`shared_${refused.refused}`, { window: refused.window, ...refused.part !== undefined ? { part: refused.part } : {}, ...refused.owner !== undefined ? { owner: refused.owner } : {}, ...refused.times !== undefined ? { times: refused.times } : {} });
+  return words(`shared_${refused.refused}`, { window: refused.window, ...refused.part !== undefined ? { part: refused.part } : {}, ...refused.owner !== undefined ? { owner: refused.owner } : {}, ...refused.times !== undefined ? { times: refused.times } : {}, ...refused.who !== undefined ? { who: refused.who } : {}, ...refused.near !== undefined ? { near: listOnce(refused.near) } : {} });
 }
-async function sharedAsked(given, agent, window2, shared, words) {
+async function membersNamed2(whos, window2, member) {
+  if (member === undefined)
+    return [...whos];
+  const kept = [];
+  for (const who of whos) {
+    const got = await member(who);
+    if ("nobody" in got)
+      return { refused: "no_member", window: window2, who, ...got.near !== undefined ? { near: got.near } : {} };
+    kept.push(got.who);
+  }
+  return kept;
+}
+async function removed(whos, agent, window2, shared, member) {
+  if (member === undefined || whos.length === 0)
+    return [...whos];
+  const view = await shared.read(agent, window2);
+  const held = "ok" in view ? new Set([view.ok.members.owner, ...view.ok.members.writers, ...view.ok.members.readers]) : new Set;
+  const out = new Set;
+  for (const who of whos) {
+    const got = await member(who);
+    if ("nobody" in got)
+      out.add(who);
+    else {
+      out.add(got.who);
+      if (held.has(who))
+        out.add(who);
+    }
+  }
+  return [...out];
+}
+async function sharedAsked(given, agent, window2, shared, member, words) {
   const make = given["make"] === undefined || given["make"] === null ? undefined : fieldsOf7(given["make"]);
   const members = given["members"] === undefined || given["members"] === null ? undefined : fieldsOf7(given["members"]);
   const lock = given["lock"] === undefined || given["lock"] === null ? undefined : fieldsOf7(given["lock"]);
@@ -282295,15 +285029,19 @@ async function sharedAsked(given, agent, window2, shared, words) {
       const part = text15(fields, "name");
       return part === undefined ? [] : [{ name: part.trim(), text: text15(fields, "text") ?? "" }];
     }) : [];
-    const got = await shared.make(agent, name, { life, members: membersOf5(make["members"]), parts });
+    const asked = membersOf5(make["members"]);
+    const named = await membersNamed2(asked.map((one) => one.who), name, member);
+    const got = Array.isArray(named) ? await shared.make(agent, name, { life, members: asked.map((one, at) => ({ who: named[at] ?? one.who, as: one.as })), parts }) : named;
     said(got, "made", { window: name, life, [life]: true, parts: "ok" in got ? got.ok.parts.length : 0 });
   }
   if (members !== undefined) {
     const name = text15(members, "name")?.trim() ?? "";
-    const add = membersOf5(members["add"]);
-    const remove = names2(members["remove"]).map((item) => item.name.trim());
-    const got = await shared.members(agent, name, { ...add.length > 0 ? { add } : {}, ...remove.length > 0 ? { remove } : {} });
-    said(got, "members_changed", { window: name, ...add.length > 0 ? { added: add.map((member) => `${member.who} (${member.as})`) } : {}, ...remove.length > 0 ? { removed: remove } : {} });
+    const asked = membersOf5(members["add"]);
+    const named = await membersNamed2(asked.map((one) => one.who), name, member);
+    const add = Array.isArray(named) ? asked.map((one, at) => ({ who: named[at] ?? one.who, as: one.as })) : [];
+    const remove = Array.isArray(named) ? await removed(names2(members["remove"]).map((item) => item.name.trim()), agent, name, shared, member) : [];
+    const got = Array.isArray(named) ? await shared.members(agent, name, { ...add.length > 0 ? { add } : {}, ...remove.length > 0 ? { remove } : {} }) : named;
+    said(got, "members_changed", { window: name, ...add.length > 0 ? { added: add.map((one) => `${one.who} (${one.as})`) } : {}, ...remove.length > 0 ? { removed: remove } : {} });
   }
   if (lock !== undefined) {
     const name = text15(lock, "name")?.trim() ?? "";
@@ -282406,7 +285144,7 @@ function windowTool(deps) {
       const words = await deps.words();
       const window2 = deps.of(ctx.agent);
       const given = fieldsOf7(args);
-      const shared = await sharedAsked(given, ctx.agent, window2, deps.shared, words);
+      const shared = await sharedAsked(given, ctx.agent, window2, deps.shared, deps.member, words);
       const handoff = given["handoff"] === undefined || given["handoff"] === null ? undefined : fieldsOf7(given["handoff"]);
       const asked = {
         letGo: names2(given["let_go"]),
@@ -282436,6 +285174,7 @@ function windowTool(deps) {
 }
 var WINDOW2 = "window", LIVES;
 var init_window4 = __esm(() => {
+  init_template();
   LIVES = ["turn", "scene", "chat"];
 });
 
@@ -282545,7 +285284,8 @@ function ownTools(d) {
       } : (await d.windows.words()).lines,
       text: texts.get(WINDOW2),
       weights: () => ({ cached: settings.cachedWeight, write: settings.cacheWriteWeight }),
-      ...d.shared !== undefined ? { shared: d.shared } : {}
+      ...d.shared !== undefined ? { shared: d.shared } : {},
+      ...d.member !== undefined ? { member: d.member } : {}
     }),
     windowWriteTool({ ...d.shared !== undefined ? { shared: d.shared } : {}, words: async () => d.windows === undefined ? () => {
       return;
@@ -296973,7 +299713,7 @@ async function liveJob(seats, port, owner, settings, job) {
     return;
   const held = await seats.hold(owner, settings);
   try {
-    const kept = await held.seat.harness.snapshot(JOBS3, job, context3);
+    const kept = await held.seat.harness.snapshot(JOBS4, job, context3);
     const record = kept === undefined ? undefined : await held.seat.harness.getTask(kept.task, context3);
     const state = record?.state;
     if (kept === undefined || state === undefined || state.status === "terminal" || state.status === "completing") {
@@ -297016,7 +299756,7 @@ async function seatJob(seats, port, owner, settings, job, log, found, goesOn) {
       ({ task, conversation } = found);
       loop = await seat.loop(conversation, { fresh: false });
     } else {
-      const earlier = await harness.snapshot(JOBS3, job, context3);
+      const earlier = await harness.snapshot(JOBS4, job, context3);
       const before = goesOn?.work === true && earlier !== undefined ? await seat.work(earlier.conversation).catch((error) => void log.warn("A job's earlier work could not be read from its database; it goes on from its session file.", { job, error: error instanceof Error ? error.message : String(error) })) : undefined;
       if (before !== undefined)
         priorWork = before;
@@ -297030,7 +299770,7 @@ async function seatJob(seats, port, owner, settings, job, log, found, goesOn) {
       ({ task, conversation } = await anchor.commit(async (tx) => {
         const made = await tx.createTask(anchors.task, { job }, { ownership: { kind: "conversation" } });
         const owned = await tx.createConversation({ ownership: { kind: "task", taskId: made } });
-        const doc = await tx.doc(JOBS3, job, { task: made, conversation: owned.id });
+        const doc = await tx.doc(JOBS4, job, { task: made, conversation: owned.id });
         doc.task = made;
         doc.conversation = owned.id;
         return { task: made, conversation: owned.id };
@@ -297119,13 +299859,13 @@ function batchesOf(checkpoint) {
     return [];
   return checkpoint.batches.filter((batch) => typeof batch === "object" && batch !== null && ("key" in batch) && typeof batch.key === "string" && ("call" in batch) && typeof batch.call === "string" && ("agent" in batch) && typeof batch.agent === "string" && ("outcome" in batch) && ("result" in batch));
 }
-var context3, JOBS3, ANCHORS, WORKING;
+var context3, JOBS4, ANCHORS, WORKING;
 var init_jobs4 = __esm(() => {
   init_context();
   init_dist5();
   init_kept2();
   context3 = BACKGROUND_CONTEXT;
-  JOBS3 = defineDocFamily({
+  JOBS4 = defineDocFamily({
     kind: "rph.job",
     version: 1,
     scope: "session",
@@ -297145,10 +299885,11 @@ async function prepareJob(core, ask) {
   const [settings, places, toolNotices, goOn, broke] = await Promise.all([readSettings(guidance, env, scope), env.files.places(scope), guidance.part("tool-notices"), guidance.part("continue-after-rule"), guidance.part("continue-after-break")]);
   const answers = lines3(toolNotices);
   const words = (name, fields) => answers?.line(name, fields);
-  const texts = runnerTexts(words, template(goOn), template(broke), settings.schemaShown);
+  const texts = runnerTexts(words, template2(goOn), template2(broke), settings.schemaShown);
   const textsBy = new Map;
   const trace = new RunTrace(core.hub.tee(env.trace, scope, () => settings.liveBacklog), scope, ask.id, env.clock, core.hub.hold(ask.id));
   const todos = new TodoLists;
+  const firstAt = {};
   const rules = await guidance.ruleRun({
     facts: createFacts(env.facts, (_scope, agent) => {
       const open = todos.get(agent.id).filter((item) => !item.done);
@@ -297172,7 +299913,8 @@ async function prepareJob(core, ask) {
       const definition = await guidance.definition(agent.definition);
       if (definition === undefined)
         return interruptFor(settings, { id: null, name: null }) === "stop";
-      const connection = await connectionOf2(core.connections, scope, definition, env.log, settings);
+      const job = agent.key !== undefined ? agent.key === firstAt.key : agent.id === firstAt.id;
+      const connection = await connectionOf2(core.connections, scope, definition, env.log, settings, agent.key !== undefined || job ? { ...agent.key !== undefined ? { key: agent.key } : {}, ...job ? { job: true } : {} } : undefined);
       return interruptFor(settings, connection) === "stop";
     },
     command: core.external.ruleCommands(scope.user, settings),
@@ -297266,7 +300008,7 @@ async function prepareJob(core, ask) {
     guidance,
     ids: () => core.ids(),
     models: core.models,
-    connection: (definition) => connectionOf2(core.connections, scope, definition, env.log, settings),
+    connection: (definition, at) => connectionOf2(core.connections, scope, definition, env.log, settings, at),
     fallback: (definition) => refusalFallback(settings.model.refusalFallback, definition, (named) => connectionOf2(core.connections, scope, named, env.log, settings), core.models),
     hold: (names) => registry?.hold(names) ?? { tools: [], missing: [...names] },
     unregistered: (name, tools) => void unheldTools(env.tools, env.log, tools).then(({ unknown, absent }) => {
@@ -297306,6 +300048,7 @@ async function prepareJob(core, ask) {
     compaction: () => settings.compaction,
     ...ask.talk === undefined && ask.owner === undefined ? { job: ask.id } : {},
     slice: promptSlice(prompt, guidance),
+    slices: promptSlices(prompt, guidance),
     session: (agent, kind, by) => runs.session(agent, kind, by),
     compacted: (agent, summary, facts) => runs.compacted(agent, summary, facts),
     atRunEnd: (agent, parent) => hooks.atRunEnd(scope, { agent, ...parent !== undefined ? { parent } : {} }),
@@ -297330,7 +300073,7 @@ async function prepareJob(core, ask) {
   const team = new Team(teamDeps);
   const stretchTeam = (key) => {
     const { loops: _loops, batches: _batches, ...own } = teamDeps;
-    const made = new Team({ ...own, key, stretchWindows: { open: (agent, opened) => windows.open(agent, opened) } });
+    const made = new Team({ ...own, key, connection: (definition, at) => connectionOf2(core.connections, scope, definition, env.log, settings, at?.key !== undefined && at.key === firstAt.key ? { ...at, job: true } : at), stretchWindows: { open: (agent, opened) => windows.open(agent, opened) } });
     const handles = [];
     return {
       make: async (input) => {
@@ -297400,7 +300143,7 @@ async function prepareJob(core, ask) {
       perCall: settings.perCall,
       schemaShown: settings.schemaShown
     }),
-    windowTool({ of: (agent) => windows.of(agent), words: async () => (await windows.words()).lines, text: own.get(WINDOW2), weights: () => ({ cached: settings.cachedWeight, write: settings.cacheWriteWeight }), ...shared !== undefined ? { shared } : {} }),
+    windowTool({ of: (agent) => windows.of(agent), words: async () => (await windows.words()).lines, text: own.get(WINDOW2), weights: () => ({ cached: settings.cachedWeight, write: settings.cacheWriteWeight }), ...shared !== undefined ? { shared } : {}, ...standing !== undefined && chat !== undefined ? { member: (who) => standing.member({ ...scope, chat }, who) } : {} }),
     windowWriteTool({ ...shared !== undefined ? { shared } : {}, words: async () => (await windows.words()).lines, text: own.get(WINDOW_WRITE) })
   ];
   registry = new Registry(tools, await env.tools.all(scope), await core.external.tools(guidance, settings, words));
@@ -297439,8 +300182,10 @@ async function prepareJob(core, ask) {
   const starting = ask.talk !== undefined ? { added: [] } : await hooks.run("job-start", { scope: scopeJson(scope), job: { id: ask.id, agent: ask.call.agent, brief: ask.call.brief, ...ask.goOn !== undefined ? { goesOn: true } : {} }, agent: agentJson(ask.by ?? asJob) }, { agent: ask.by ?? asJob, ...ask.parent !== undefined ? { parent: ask.parent } : {} });
   if ("blocked" in starting && starting.blocked !== undefined)
     return { blocked: starting.blocked };
-  const call = starting.added.length > 0 ? { ...ask.call, brief: joined5([ask.call.brief, ...starting.added]) } : ask.call;
+  const call = starting.added.length > 0 ? { ...ask.call, brief: joined([ask.call.brief, ...starting.added]) } : ask.call;
   const session = ask.talk === undefined && standing !== undefined && scope.chat !== undefined ? await standing.route(scope, ask.call.agent, ask.call.plays, ask.by ?? asJob) : undefined;
+  if (session !== undefined)
+    firstAt.key = session.key;
   if (ask.talk === undefined && session === undefined && core.seats !== undefined && env.durable !== undefined) {
     const owner = { user: scope.user, ...scope.chat !== undefined ? { chat: scope.chat } : {}, session: scope.session };
     seated = await seatJob(core.seats, env.durable, owner, settings.durable, ask.id, env.log, ask.resume, ask.goOn === undefined ? undefined : { work: ask.goOn.resume !== undefined }).catch((error) => {
@@ -297459,9 +300204,10 @@ async function prepareJob(core, ask) {
         return made;
       }
       first = made;
+      firstAt.id = made.ref.id;
     }
     const definition = await guidance.definition(ask.call.agent);
-    connection = definition === undefined ? { id: null, name: null } : await connectionOf2(core.connections, scope, definition, env.log, settings);
+    connection = definition === undefined ? { id: null, name: null } : await connectionOf2(core.connections, scope, definition, env.log, settings, session !== undefined ? { key: session.key, job: true } : { job: true });
   } catch (error) {
     await seated?.end();
     throw error;
@@ -297873,11 +300619,11 @@ async function prepareTagCheck(core, ask, named) {
   });
   if (played === undefined || played.length === 0)
     return { refused: "part", part: TAG_CHECK };
-  const tagged = template(contract);
+  const tagged = template2(contract);
   const tags = tagged === undefined ? undefined : tagsOf3(tagged.header);
   if (tagged === undefined || tags === undefined)
     return { refused: "part", part: "reply-contract" };
-  const instructions = joined5([tagged.render({ form: { tags: true } }).text, turns?.line(ASK) ?? ""]);
+  const instructions = joined([tagged.render({ form: { tags: true } }).text, turns?.line(ASK) ?? ""]);
   const trace = new RunTrace(core.hub.tee(env.trace, scope, () => settings.liveBacklog), scope, ask.id, env.clock, core.hub.hold(ask.id));
   const everyAgent = new Budget("day", settings.day.tokens !== undefined ? { tokens: settings.day.tokens } : {}, undefined, { spent: ask.spend.all, cachedWeight: settings.cachedWeight });
   const day = new Budget("day", settings.jobs.tokensPerDay !== undefined ? { tokens: settings.jobs.tokensPerDay } : {}, everyAgent, { spent: ask.spend.jobs, cachedWeight: settings.cachedWeight });
@@ -298522,10 +301268,12 @@ class Jobs2 {
   }
   #enqueue(view, prepared, own) {
     const { promise, resolve } = Promise.withResolvers();
+    const ofDefinition = Object.hasOwn(prepared.settings.agents, view.agent) ? prepared.settings.agents[view.agent]?.jobs?.atOnce : undefined;
     const live = {
       view,
       prepared,
       connections: own.map(({ key, counts }) => ({ key, ...counts.atOnce !== undefined ? { atOnce: counts.atOnce } : {} })),
+      ...ofDefinition !== undefined ? { ofDefinition } : {},
       ...view.limits?.askAt !== undefined ? { askAt: view.limits.askAt } : {},
       controller: new AbortController,
       done: promise,
@@ -298560,7 +301308,7 @@ class Jobs2 {
       if (running.length >= live.prepared.settings.jobs.atOnce)
         continue;
       const full = live.connections.some(({ key, atOnce }) => atOnce !== undefined && running.filter((other) => other.connections.some((c) => c.key === key)).length >= atOnce);
-      if (full)
+      if (full || live.ofDefinition !== undefined && running.filter((other) => other.view.agent === live.view.agent).length >= live.ofDefinition)
         continue;
       this.#queue.splice(this.#queue.indexOf(live), 1);
       this.#run(live);
@@ -298590,7 +301338,7 @@ class Jobs2 {
       if (outcome.status === "failed")
         this.#core.env.log.warn("A job's agent could not go on.", { job: live.view.id, failure: outcome.failure ?? "harness", error: outcome.error ?? "" });
       const said = outcome.text.trim() !== "" ? outcome.text : live.view.report;
-      const report = end.added !== undefined ? joined5([said ?? "", ...end.added]) : said;
+      const report = end.added !== undefined ? joined([said ?? "", ...end.added]) : said;
       this.#end(live, { ...live.view, state, usage: end.usage, ...report !== undefined ? { report } : {}, ...end.limit !== undefined && stoppedAs === undefined ? { limit: end.limit, stoppedBy: { by: "engine", reason: "limit" } } : {} });
     }, (error) => {
       if (live.left === true)
@@ -299438,9 +302186,9 @@ var init_external = __esm(() => {
 });
 
 // node_modules/rp-harness/src/sessions/listing.ts
-import { createHash as createHash23 } from "crypto";
+import { createHash as createHash24 } from "crypto";
 function indexKey(chat) {
-  return `sessions/index/${createHash23("sha256").update(chat).digest("hex").slice(0, 32)}`;
+  return `sessions/index/${createHash24("sha256").update(chat).digest("hex").slice(0, 32)}`;
 }
 function indexOf4(value) {
   return isMapping2(value) ? value : undefined;
@@ -299594,7 +302342,7 @@ function sessionsApi(book, d) {
       await file.settled();
       d.closed(scope);
       d.told(scope, { session: scope.session, change: "closed", ...turnOf(scope), ...by });
-      return { ...view(file, scope), ...hooked !== undefined && hooked.added.length > 0 ? { hooked: joined5(hooked.added) } : {} };
+      return { ...view(file, scope), ...hooked !== undefined && hooked.added.length > 0 ? { hooked: joined(hooked.added) } : {} };
     }),
     reopen: (scope) => book.with(scope, async (file) => {
       const his = standing6(file.log, new Set(pathTurns3(file.log, file.log.leaf).map((turn) => turn.entry.turn))).filter((closing) => closing.by === "user");
@@ -299705,7 +302453,7 @@ var ANY_SESSION = "any";
 var init_api2 = __esm(() => {
   init_attachments();
   init_cache();
-  init_carry3();
+  init_carry4();
   init_listing3();
 });
 
@@ -303290,7 +306038,7 @@ function inboxText(part, entries) {
   const words = entries.filter((entry) => entry.wake);
   const payloads = entries.filter((entry) => !entry.wake);
   if (part === undefined || part.format !== "template")
-    return joined5(entries.flatMap((entry) => [entry.text, ...entry.attached.map((one) => one.text)]));
+    return joined(entries.flatMap((entry) => [entry.text, ...entry.attached.map((one) => one.text)]));
   return part.render({
     ...words.length > 0 ? { words: { items: words.map(fieldsOf10) } } : {},
     ...payloads.length > 0 ? { payloads: { items: payloads.map(fieldsOf10) } } : {},
@@ -303865,6 +306613,7 @@ class Turn {
   #full;
   #draft;
   #writer;
+  #standingWriter;
   #parted = false;
   #owed;
   #released;
@@ -303894,6 +306643,7 @@ class Turn {
   #inPlay = false;
   #front = [];
   #stopped = false;
+  #played = false;
   #halt = new AbortController;
   #timer;
   #timeUp;
@@ -303945,6 +306695,7 @@ class Turn {
       this.#begin();
       outcome = this.#outcome({ status: "failed", error: { code: "failed", detail: errorWords3(error) } });
     }
+    this.#played = true;
     this.#keep?.stop();
     if (!this.#desk.released) {
       await this.#file?.flush();
@@ -303953,6 +306704,7 @@ class Turn {
     }
     await this.#team?.over();
     await this.#cause?.settled();
+    this.#coldStanding();
     signal.removeEventListener("abort", onAbort);
     if (this.#timer !== undefined)
       env.clock.clearTimeout(this.#timer);
@@ -303989,6 +306741,14 @@ class Turn {
   }
   #ended() {
     return this.#stopped || this.#timeUp !== undefined;
+  }
+  #warmBetween() {
+    return !this.#desk.released && !this.#ended() && !this.#played;
+  }
+  #coldStanding() {
+    const session = this.#standingWriter?.session;
+    if (session !== undefined)
+      this.#c.models.ended?.(this.scope.user, session);
   }
   #begin(resumes) {
     if (this.#begun)
@@ -304032,7 +306792,7 @@ class Turn {
     this.#roleMark = roleMark(roleNote);
     this.#places = places;
     const sharedWindows = openWindows({ files: env.files, scope, ...places.turn !== undefined ? { turn: places.turn } : {}, places: async () => places, line: this.#c.standing.line(scope), trace: this.#trace, track: (write) => void this.#tell(write), log: env.log, draft: places.turn === undefined ? [] : await readDraft(env.files, scope, places.turn) }, async () => {
-      const layout = template(await guidance.part("window-kept"));
+      const layout = template2(await guidance.part("window-kept"));
       return layout === undefined ? undefined : (fields) => layout.render(fields).text;
     });
     this.#shared = sharedWindows;
@@ -304128,7 +306888,7 @@ class Turn {
       },
       stops: async (agent) => {
         const own = agent.id === this.#lead.id ? definition : await guidance.definition(agent.definition);
-        return interruptFor(settings, own === undefined ? { id: null, name: null } : await this.#connection(own)) === "stop";
+        return interruptFor(settings, own === undefined ? { id: null, name: null } : await connectionOf2(this.#c.connections, this.scope, own, this.#c.env.log, this.#settings, agent.key !== undefined && this.#stretchRunners.has(agent.id) ? { key: agent.key } : undefined)) === "stop";
       },
       instance: (agent) => agent.parent !== undefined && (agent.parent === this.#lead.id ? this.#lead.definition : this.#team?.definitionOf(agent.parent)) === agent.definition,
       command: this.#c.external.ruleCommands(scope.user, settings),
@@ -304146,6 +306906,7 @@ class Turn {
     for (const [name, text] of texts)
       this.#doing.set(name, text.doing);
     const slice = promptSlice(async () => this.#prompt, guidance, this.#reading());
+    const slices = promptSlices(async () => this.#prompt, guidance, this.#reading());
     if (this.#seat !== undefined)
       this.#batches = await turnBatches(this.#seat.seat, scope.turn, this.#resuming !== undefined, env.log);
     else if (places.turn !== undefined)
@@ -304190,6 +306951,7 @@ class Turn {
       atRunEnd: (agent, parent) => hooks.atRunEnd(scope, { agent, ...parent !== undefined ? { parent } : {} }),
       hooks,
       slice,
+      slices,
       draft: (name) => this.#draftText(name),
       numbers: session.handles,
       end: (agent) => this.#agentRuns().end(agent),
@@ -304236,9 +306998,9 @@ class Turn {
     });
     this.#judges = judges;
     let opening = session.openings.get(req.lead) ?? keptOpening(file.log, req.lead);
-    const change = opening === undefined ? undefined : guidanceChange(opening, await this.#leadBlock(guidance, definition, template(contract), opening));
+    const change = opening === undefined ? undefined : guidanceChange(opening, await this.#leadBlock(guidance, definition, template2(contract), opening));
     if (opening === undefined || change !== undefined) {
-      const opened = await leadOpening({ env: this.#env, scope, lead: this.#lead, guidance, definition, registry, settings, connection, contract: template(contract), slice });
+      const opened = await leadOpening({ env: this.#env, scope, lead: this.#lead, guidance, definition, registry, settings, connection, contract: template2(contract), slice });
       if (typeof opened === "string")
         return this.#outcome({ status: "failed", error: { code: opened, agent: req.lead } });
       opening = opened;
@@ -304296,19 +307058,19 @@ class Turn {
     const sent = (opening.items ?? []).map(({ name, chars }) => ({ name, tokens: Math.ceil(chars / ratio), from: "opening" }));
     const promptAt = new Map;
     if (opening.given.some((ref) => ref.startsWith("prompt:*")) && req.prompt.length > 0) {
-      const framing = joined6([template(frame)?.render().text ?? ""]);
+      const framing = joined6([template2(frame)?.render().text ?? ""]);
       if (framing !== "")
-        messages.push(placed2(systemMessage(framing, at), "frame"));
+        messages.push(placed3(systemMessage(framing, at), "frame"));
       const prompt = promptMessages(req.prompt, model.model, at, this.#roleMark);
       this.#picturesLeft(this.#lead, undefined, prompt.pictures);
       prompt.messages.forEach((message, index) => promptAt.set(message, index));
-      messages.push(...prompt.messages.map((message) => placed2(message, "prompt")));
+      messages.push(...prompt.messages.map((message) => placed3(message, "prompt")));
       const refs = opening.given.filter((ref) => ref.startsWith("prompt:*"));
       handed.push(...refs);
       const tokens = promptTokens(prompt.messages, ratio);
       sent.push(...refs.map((name) => ({ name, tokens, from: "definition" })));
     }
-    const layout = template(carried);
+    const layout = template2(carried);
     const record = layout?.header["record"];
     const results = { charsPerToken: settings.tokens.charsPerToken, ...settings.sessions.carriedResult !== null ? { resultTokens: settings.sessions.carriedResult } : {} };
     const carry = { carry: req.carry, tree: file.log, from, scope, files: env.files, log: env.log, results, ...typeof record === "string" ? { record } : {} };
@@ -304318,7 +307080,7 @@ class Turn {
       carriedNow = await carriedFields(carry);
       const text = carriedNow === undefined ? "" : joined6([layout.render(carriedNow).text]);
       if (text !== "") {
-        carryMessage = placed2(systemMessage(text, at), "session:carry");
+        carryMessage = placed3(systemMessage(text, at), "session:carry");
         messages.push(carryMessage);
         handed.push("session:carry");
         sent.push({ name: "session:carry", tokens: tokensOf(text, ratio), from: "definition" });
@@ -304326,10 +307088,10 @@ class Turn {
     }
     let briefingMessage;
     if (opening.given.includes("briefing")) {
-      const text = await this.#briefing(guidance, definition, template(contract), template(briefing), opening, due.map((fired) => fired.text), places);
+      const text = await this.#briefing(guidance, definition, template2(contract), template2(briefing), opening, due.map((fired) => fired.text), places);
       if (text !== undefined) {
         const briefed = joined6([text]);
-        briefingMessage = placed2(systemMessage(briefed, at), "briefing");
+        briefingMessage = placed3(systemMessage(briefed, at), "briefing");
         messages.push(briefingMessage);
         handed.push("briefing");
         sent.push({ name: "briefing", tokens: tokensOf(briefed, ratio), from: "definition" });
@@ -304339,9 +307101,10 @@ class Turn {
     let givenFound = [];
     let givenMessage;
     if (wanted.length > 0) {
-      const given = await this.#given(guidance, this.#lead, wanted, slice);
+      const atHand = opening.tools.includes("window") ? { slices, holds: (thing) => promptAt.size > 0 && (this.#prompt?.slices.some((one) => `prompt:${one.marker}` === thing) ?? false) } : undefined;
+      const given = await this.#given(guidance, this.#lead, wanted, slice, atHand);
       if (given.text !== "") {
-        givenMessage = placed2(systemMessage(given.text, at), wanted.map((item) => item.ref).join(", "));
+        givenMessage = placed3(systemMessage(given.text, at), wanted.map((item) => item.ref).join(", "));
         messages.push(givenMessage);
       }
       handed.push(...given.handed);
@@ -304378,6 +307141,11 @@ class Turn {
     for (const part of this.#draft?.parts() ?? [])
       if (part.held !== undefined)
         this.#nameIn(this.#lead.id, part.name, part.held.thing, part.held.edits);
+    if (givenMessage !== undefined) {
+      const laid = await leadWindow.lay(givenMessage);
+      if (laid !== givenMessage)
+        messages.splice(messages.indexOf(givenMessage), 1, laid);
+    }
     if (req.letGo !== undefined && req.letGo.length > 0)
       messages.splice(0, messages.length, ...await leadWindow.start(req.letGo, messages));
     let carrying = carry;
@@ -304405,7 +307173,7 @@ class Turn {
         const compacted = file.add({ ...entry, after: facts.before - tokensOf(was, ratio) + tokensOf(now, ratio) });
         carrying = { ...carrying, compacted };
         carriedNow = fields;
-        return { replaces, message: placed2(systemMessage(now, env.clock.now()), "session:carry"), keptTurns: plan.keptTurns };
+        return { replaces, message: placed3(systemMessage(now, env.clock.now()), "session:carry"), keptTurns: plan.keptTurns };
       }
     };
     const track = (entry) => {
@@ -304422,7 +307190,7 @@ class Turn {
       texts: this.#texts,
       budget: this.#budget,
       settings: settings.compaction,
-      parts: async () => ({ compaction: template(await guidance.part("compaction")), carried: layout }),
+      parts: async () => ({ compaction: template2(await guidance.part("compaction")), carried: layout }),
       ids: () => this.#c.ids(),
       log: env.log,
       ended: (session) => this.#c.models.ended?.(scope.user, session),
@@ -304494,6 +307262,7 @@ class Turn {
       listSize,
       atRunEnd: () => hooks.atRunEnd(scope, { agent: this.#lead }),
       operation: "lead",
+      readAgain: true,
       reader: (ctx, question, sources) => team.reader(question, sources, ctx),
       cache: () => ({ inPlay: this.#inPlay, ...this.#front.length > 0 ? { front: this.#front } : {} }),
       describe: windowed(leadWindow, partsOf6({ prompt: { at: promptAt, turn: this.#prompt }, briefing: req.briefing, given: givenFound }))
@@ -304608,15 +307377,16 @@ class Turn {
       ...own !== undefined ? { own } : {}
     });
   }
-  async#given(guidance, reader, wanted, slice) {
+  async#given(guidance, reader, wanted, slice, atHand) {
     const [layout, delegation] = await Promise.all([guidance.part(GIVEN_PART), guidance.part(DELEGATION_PART)]);
-    const given = await attach({ env: this.#env, scope: this.scope, lines: lines3(delegation), most: this.#settings.perCall, moment: { task: "" }, slice, ...this.#sharedText() }, reader, wanted);
+    const given = await attach({ env: this.#env, scope: this.scope, lines: lines3(delegation), most: this.#settings.perCall, moment: { task: "" }, slice, ...atHand !== undefined ? { slices: atHand.slices, atHand: true } : {}, ...this.#sharedText() }, reader, wanted);
+    given.blocks = given.blocks.filter((block) => block.thing === undefined || atHand?.holds(block.thing) !== true);
     const handed = given.blocks.map((block) => block.name);
-    const found = given.blocks.map((block) => ({ name: block.name, text: block.text }));
-    const part = template(layout);
+    const found = given.blocks.map((block) => ({ name: block.name, text: block.text, ...block.thing !== undefined ? { thing: block.thing } : {}, ...block.title !== undefined ? { title: block.title } : {}, ...block.slice !== undefined ? { slice: block.slice } : {}, ...block.atHand === true ? { atHand: {} } : {} }));
+    const part = template2(layout);
     if (part === undefined)
       return { text: joined6(given.blocks.map((block) => block.text)), handed, found };
-    return { text: joined6([part.render({ ...given.blocks.length > 0 ? { attachments: found } : {}, ...given.missing.length > 0 ? { missing: given.missing } : {} }).text]), handed, found };
+    return { text: joined6([part.render({ ...given.blocks.length > 0 ? { attachments: headed(found) } : {}, ...given.missing.length > 0 ? { missing: given.missing } : {} }).text]), handed, found };
   }
   #connection(definition) {
     return connectionOf2(this.#c.connections, this.scope, definition, this.#c.env.log, this.#settings);
@@ -304769,6 +307539,7 @@ class Turn {
       guidesGiven: this.#guidesGiven(),
       ...this.#windows !== undefined ? { windows: this.#windows } : {},
       ...this.#shared !== undefined ? { shared: this.#shared } : {},
+      member: (who) => this.#c.standing.member(this.scope, who),
       loreKept: (id) => this.#loreKept(id),
       skillsGiven: (agent) => this.#rules?.skillsGiven(agent) ?? [],
       workflows: {
@@ -304851,11 +307622,15 @@ class Turn {
       throw new Error("A stretch's team was asked for before the turn's team was made.");
     const { loops: _loops, batches: _batches, delegated: _delegated, ...own } = deps;
     const windows = this.#windows;
-    const team = new Team({ ...own, key, stretchWindows: { open: (agent, made) => windows.open(agent, made) } });
+    const team = new Team({ ...own, key, connection: (definition, at) => connectionOf2(this.#c.connections, this.scope, definition, this.#c.env.log, this.#settings, at), stretchWindows: { open: (agent, made) => windows.open(agent, made) } });
     const made = [];
     return {
       make: async (input) => {
-        const stretch = await team.stretch(input);
+        const writer = this.#standingWriter;
+        const writing = writer?.key === key ? writer.writing : undefined;
+        const stretch = await team.stretch(writer !== undefined && writing !== undefined ? { ...input, ...this.#writerLaid(writer, input, writing) } : input);
+        if (writer !== undefined && writing !== undefined && "runner" in stretch)
+          await this.#writerMade(writer, writing, stretch.ref);
         if ("runner" in stretch) {
           this.#stretchRunners.set(stretch.ref.id, stretch.runner);
           made.push(stretch.ref.id);
@@ -305135,6 +307910,8 @@ ${text}` } : { op: "write", text };
       });
     }
     this.#team?.released();
+    if (this.#standingWriter?.writing === undefined)
+      this.#coldStanding();
     const hooks = this.#hooks;
     if (hooks !== undefined) {
       this.#tell(hooks.run("after-release", { scope: scopeJson(this.scope), release: { form, text, by: agentJson(by) } }, { agent: by }).then((hooked) => {
@@ -305163,6 +307940,8 @@ ${text}` } : { op: "write", text };
     const kept = this.#writer !== undefined && this.#team?.gone(this.#writer.ref.id) !== true ? this.#writer : undefined;
     if (kept?.runner.working === true)
       return answer2(words("writer_busy", { writer: kept.ref.definition }), true);
+    if (this.#standingWriter !== undefined)
+      return this.#writeStanding(call, ctx, this.#standingWriter);
     let ref;
     let fresh;
     if (kept !== undefined)
@@ -305174,19 +307953,25 @@ ${text}` } : { op: "write", text };
         const left = writer === undefined || guidance === undefined ? undefined : (await guidance.stack(writer)).entries.find((entry) => entry.kind === "definition")?.left;
         return answer2(words("no_writer", { ...writer !== undefined ? { writer } : {}, ...left !== undefined ? { [left]: true } : {} }), true);
       }
-      ref = { id: this.#c.ids(), definition: writer, parent: ctx.agent.id };
+      const routed = definition.standing === true ? await this.#c.standing.route(this.scope, writer, undefined, ctx.agent) : undefined;
+      if (routed !== undefined) {
+        const layout = template2(await guidance.part(REPLY_PART));
+        this.#standingWriter ??= { key: routed.key, definition, layout, shown: false };
+        return this.#writeStanding(call, ctx, this.#standingWriter);
+      }
+      ref = { id: this.#c.ids(), definition: writer, parent: ctx.agent.id, ...laneOf2(definition) };
       fresh = definition;
     }
     if (call.part !== undefined && !call.live)
       this.#parted = true;
-    const layout = kept?.layout ?? template(await guidance?.part(REPLY_PART));
+    const layout = kept?.layout ?? template2(await guidance?.part(REPLY_PART));
     const handed = kept?.handed ?? new Map;
     const attached = await this.#attached(ref, handed, call, ctx);
     const changed = draft?.seen() ?? [];
     const written = kept === undefined ? draft?.parts().map(({ name, text }) => ({ name, text })) ?? [] : [];
     const brief = partBrief(layout, { brief: call.brief, ...call.part !== undefined ? { part: call.part, again: draft?.part(part) !== undefined } : {}, changed: kept === undefined ? [] : changed, written });
     const text = joined6([brief, attached.text]);
-    const message = placed2(userMessage(text, env.clock.now()), WRITER_BRIEF);
+    const message = placed3(userMessage(text, env.clock.now()), WRITER_BRIEF);
     const things = briefPlaced(message, attached.found);
     const parent = { agent: ctx.agent.id, run: this.run, call: ctx.callId };
     this.#parents.set(ref.id, parent);
@@ -305274,6 +308059,73 @@ ${text}` } : { op: "write", text };
     const head = words("part_written", { writer: ref.definition, agent: ref.id, part, order: stood.order, count: stood.count, ...stood.file !== undefined ? { file: stood.file } : {}, ...stood.again ? { again: true } : {} });
     return { content: [{ type: "text", text: joined6([head ?? "", outcome.text, ...attached.reports]) }] };
   }
+  async#writeStanding(call, ctx, writer) {
+    const words = this.#words;
+    const name = writer.definition.name;
+    if (writer.writing !== undefined)
+      return answer2(words("writer_busy", { writer: name }), true);
+    const team = this.#team;
+    if (team === undefined)
+      throw new Error("write_reply was called before the turn's team was made.");
+    const draft = this.#draft;
+    const part = call.part ?? WHOLE_PART;
+    const changed = draft?.seen() ?? [];
+    const written = writer.shown ? [] : draft?.parts().map((one) => ({ name: one.name, text: one.text })) ?? [];
+    const brief = partBrief(writer.layout, { brief: call.brief, ...call.part !== undefined ? { part: call.part, again: draft?.part(part) !== undefined } : {}, changed: writer.shown ? changed : [], written });
+    if (ctx.signal.aborted || this.#stopped)
+      return { content: [] };
+    writer.shown = true;
+    const writing = { live: call.live, channel: new SwitchedReply(new SilentReply) };
+    writer.writing = writing;
+    if (!call.live)
+      this.#say("writing");
+    const said = await team.writeTo(writer.key, { text: brief, attach: call.attach }, ctx).finally(() => {
+      writer.writing = undefined;
+    });
+    const back = said.answer;
+    if (back.kind !== "answered")
+      return said.said;
+    const failed = { writer: name, ...back.status === "failed" || back.status === "limit" || back.status === "stopped" ? { [back.status]: true } : {} };
+    if (call.live)
+      return writing.shown?.released === true ? { content: [{ type: "text", text: writing.shown.shown }] } : answer2(words("not_written", failed), true);
+    if (back.status !== "done" || back.words.trim() === "")
+      return answer2(words("not_written", failed), true);
+    const by = writing.ref ?? { id: writer.key, definition: name, key: writer.key, ...laneOf2(writer.definition) };
+    const stood = this.#keepPart(part, back.words, by, { agent: ctx.agent.id, run: this.run, call: ctx.callId });
+    const head = words("part_written", { writer: name, agent: by.id, part, order: stood.order, count: stood.count, ...stood.file !== undefined ? { file: stood.file } : {}, ...stood.again ? { again: true } : {} });
+    return { content: [{ type: "text", text: joined6([head ?? "", back.words, ...said.reports]) }] };
+  }
+  #writerLaid(writer, input, writing) {
+    const req = this.#req;
+    const givesPrompt = writer.definition.given.some((item) => item.startsWith("prompt:*"));
+    const prefill = givesPrompt && req.prefill !== undefined && req.prefill !== "" ? req.prefill : undefined;
+    const last = req.prompt.at(-1);
+    const messages = !givesPrompt ? [] : req.prefill !== undefined && last?.role === "assistant" && promptText(last) === req.prefill ? req.prompt.slice(0, -1) : req.prompt;
+    const fixed = { messages, ...this.#roleMark !== undefined ? { mark: this.#roleMark } : {}, ...this.#prompt !== undefined ? { prompt: this.#prompt } : {}, ...req.presetSampling !== undefined ? { sampling: req.presetSampling } : {}, ...req.replyMaxTokens !== undefined ? { maxTokens: req.replyMaxTokens } : {}, ...prefill !== undefined ? { prefill } : {} };
+    const leave = writer.definition.given.includes(WRITER_BRIEF) ? [...input.leave ?? [], WRITER_BRIEF] : input.leave;
+    writer.session = input.session;
+    return { fixed, channel: writing.channel, ...leave !== undefined ? { leave } : {}, warmBetween: (agent) => writer.stretch === agent.id && writer.writing === undefined && this.#warmBetween() };
+  }
+  async#writerMade(writer, writing, ref) {
+    writing.ref = ref;
+    writer.stretch = ref.id;
+    if (!writing.live || writing.shown !== undefined)
+      return;
+    const check = await this.#releaseCheck(ref, "narrator-live");
+    const shown = new MessageReply({
+      sink: this.#keep?.sink ?? this.#sink,
+      stream: true,
+      heldSentences: heldSentences(this.#rulesRun().stream(ref), this.#settings.heldSentences, writer.definition.tools.length > 0),
+      tailSentences: this.#settings.tailSentences,
+      claim: () => this.#desk.claim("narrator-live"),
+      onBegin: () => this.#say("writing"),
+      onReleased: (text) => this.#release(text, "narrator-live", ref),
+      ...check !== undefined ? { beforeRelease: check } : {}
+    });
+    writing.channel.to = shown;
+    writing.shown = shown;
+    this.#channels.push(shown);
+  }
   async#makeWriter(ref, definition, guidance, parent, start) {
     const { env } = this.#c;
     const req = this.#req;
@@ -305300,7 +308152,7 @@ ${text}` } : { op: "write", text };
       const converted = promptMessages(prompt, model.model, at, this.#roleMark);
       this.#picturesLeft(ref, parent, converted.pictures);
       converted.messages.forEach((message, index) => promptAt.set(message, index));
-      messages.push(...converted.messages.map((message) => placed2(message, "prompt")));
+      messages.push(...converted.messages.map((message) => placed3(message, "prompt")));
       if (req.prompt.length > 0) {
         const refs = definition.given.filter((item) => item.startsWith("prompt:*"));
         given.push(...refs);
@@ -305309,20 +308161,20 @@ ${text}` } : { op: "write", text };
       }
     }
     if (block.text !== "")
-      messages.push(placed2(systemMessage(block.text, at), "opening"));
+      messages.push(placed3(systemMessage(block.text, at), "opening"));
     const wanted = [...definition.given.filter((item) => !item.startsWith("prompt:*") && item !== WRITER_BRIEF).map((item) => ({ ref: item, from: "definition" })), ...await pinsOf(guidance, name, env.log)];
     let givenFound = [];
     if (wanted.length > 0) {
       const found = await this.#given(guidance, ref, wanted, promptSlice(async () => this.#prompt, guidance, this.#reading()));
       if (found.text !== "")
-        messages.push(placed2(systemMessage(found.text, at), wanted.map((item) => item.ref).join(", ")));
+        messages.push(placed3(systemMessage(found.text, at), wanted.map((item) => item.ref).join(", ")));
       given.push(...found.handed);
       givenFound = found.found;
       sent.push(...sentOf(found.found, wanted, ratio));
     }
     messages.push(start.brief);
     if (prefilled) {
-      const prefill = placed2(assistantMessage(req.prefill ?? "", model.model, at), "prompt");
+      const prefill = placed3(assistantMessage(req.prefill ?? "", model.model, at), "prompt");
       if (promptAt.size < req.prompt.length)
         promptAt.set(prefill, req.prompt.length - 1);
       messages.push(prefill);
@@ -305359,6 +308211,8 @@ ${text}` } : { op: "write", text };
       ...this.#keeper(ref),
       ...this.#hooks !== undefined ? { atRunEnd: () => this.#hooks?.atRunEnd(this.scope, { agent: ref, parent: this.#parents.get(ref.id) ?? parent }) ?? Promise.resolve(undefined) } : {},
       operation: "writer",
+      readAgain: true,
+      warmBetween: () => this.#warmBetween() && this.#team?.gone(ref.id) !== true,
       reader: async (ctx, question, sources) => await this.#team?.reader(question, sources, ctx) ?? { content: [] },
       describe: window2 !== undefined ? windowed(window2, parts) : parts,
       ...window2 !== undefined ? { point: window2.point() } : {}
@@ -305380,8 +308234,8 @@ ${text}` } : { op: "write", text };
     for (const block of fresh)
       handed.set(block.name, block.text);
     const found = fresh.map(({ name, text }) => ({ name, text }));
-    const part = template(layout);
-    const text = fresh.length === 0 ? "" : part?.render({ attachments: fresh.map(({ name, text: body, had }) => ({ name, text: body, ...had ? { changed: true } : {} })) }).text ?? joined6(found.map((item) => item.text));
+    const part = template2(layout);
+    const text = fresh.length === 0 ? "" : part?.render({ attachments: fresh.map(({ name, text: body, had }) => ({ name: marksOff(name), text: body, ...had ? { changed: true } : {} })) }).text ?? joined6(found.map((item) => item.text));
     const reports = given.missing.flatMap((name) => said?.line("missing", { ...fieldsOf9(ref), ref: name }) ?? []);
     return { text: joined6([text]), found, sent: sentOf(found, wanted, this.#settings.tokens.charsPerToken), reports };
   }
@@ -305692,6 +308546,7 @@ ${text}` } : { op: "write", text };
 var RELEASED_FILE = "output/reply.md", BRIEFING_FILE = "briefing.md", THINKING_FILE = "cache/thinking.jsonl", DELEGATED_FILE = "cache/delegated.jsonl", WRITER_BRIEF = "brief", REPLY_PART = "reply-part";
 var init_turn2 = __esm(() => {
   init_agents4();
+  init_attachments();
   init_cache();
   init_files3();
   init_facts5();
@@ -305702,7 +308557,7 @@ var init_turn2 = __esm(() => {
   init_progress();
   init_draft();
   init_book2();
-  init_carry3();
+  init_carry4();
   init_compact();
   init_runs3();
   init_tools7();
@@ -306845,6 +309700,7 @@ var init_usage4 = __esm(() => {
 });
 
 // node_modules/rp-harness/src/durable/standing.ts
+import { createHash as createHash25 } from "crypto";
 import { existsSync as existsSync20 } from "fs";
 import { mkdir as mkdir19, rename as rename5, rm as rm18 } from "fs/promises";
 import { dirname as dirname20 } from "path";
@@ -306853,6 +309709,29 @@ function isObject13(value) {
 }
 function isStrings4(value) {
   return Array.isArray(value) && value.every((one) => typeof one === "string");
+}
+async function storedWindow(tx, kept) {
+  const things = kept["things"];
+  if (!Array.isArray(things))
+    return kept;
+  const stored = [];
+  for (const thing of things) {
+    if (!isObject13(thing) || typeof thing["text"] !== "string") {
+      if (isObject13(thing) && typeof thing["textHash"] === "string") {
+        const { unreadable: _unreadable, ...named } = thing;
+        stored.push(named);
+      } else
+        stored.push(thing);
+      continue;
+    }
+    const { text, ...rest } = thing;
+    const hash = createHash25("sha256").update(text, "utf8").digest("hex");
+    const doc = await tx.doc(TEXT5, hash, null);
+    if (typeof doc["text"] !== "string")
+      doc["text"] = text;
+    stored.push({ ...rest, textHash: hash });
+  }
+  return { ...kept, things: stored };
 }
 function plain9(value) {
   return JSON.parse(JSON.stringify(value));
@@ -307021,7 +309900,8 @@ class StandingRecord {
         took: [],
         status: "working",
         began: Date.now(),
-        from: entries.at(-1)?.id ?? 0
+        from: entries.at(-1)?.id ?? 0,
+        fired: []
       };
       record.took = await seat.harness.commit(async (tx) => {
         await tx.doc(STRETCH, id, plain9(record));
@@ -307044,7 +309924,8 @@ class StandingRecord {
         held: heldOf4(base, replayed, byId, (one) => {
           const input = work.input(one);
           return input !== undefined && holding.has(input);
-        })
+        }),
+        ...firedOf(base, replayed, byId)
       };
     } catch (error) {
       if (recorded)
@@ -307069,8 +309950,9 @@ class StandingRecord {
       one.pending = undefined;
       try {
         await this.#onSeat(stretch, (seat) => seat.harness.commit(async (tx) => {
+          const stored = await storedWindow(tx, value);
           const doc = await tx.doc(WINDOW3, stretch, null);
-          doc.kept = value;
+          doc.kept = stored;
         }, context6));
       } catch (error) {
         one.pending ??= value;
@@ -307080,6 +309962,14 @@ class StandingRecord {
   }
   async letGo() {
     await this.#seats.letGo(this.#owner);
+  }
+  async fired(stretch, keys) {
+    if (keys.length === 0)
+      return;
+    await this.#onSeat(stretch, (seat) => seat.harness.commit(async (tx) => {
+      const doc = await tx.doc(STRETCH, stretch, {});
+      doc.fired = [...new Set([...this.#stretch(stretch, doc).fired ?? [], ...keys])];
+    }, context6));
   }
   async handed(stretch, items) {
     if (Object.keys(items).length === 0)
@@ -307186,8 +310076,9 @@ class StandingRecord {
           existing.error = end.error;
       }
       if (kept !== undefined) {
+        const stored = await storedWindow(tx, kept);
         const window2 = await tx.doc(WINDOW3, stretch, null);
-        window2.kept = kept;
+        window2.kept = stored;
       }
       if (!laid)
         await this.#givingBack(tx, stretch, existing, stored);
@@ -307255,7 +310146,25 @@ class StandingRecord {
     const kept = doc["kept"];
     if (!isObject13(kept))
       throw new StandingRecordUnreadable(this.session, "window", stretch, "is not an object", doc);
-    return JSON.parse(JSON.stringify(kept));
+    const read = JSON.parse(JSON.stringify(kept));
+    if (Array.isArray(read.things)) {
+      for (const thing of read.things) {
+        if (!isObject13(thing) || typeof thing["textHash"] !== "string")
+          continue;
+        const hash = thing["textHash"];
+        const text = await seat.harness.snapshot(TEXT5, hash, context6).catch(() => {
+          return;
+        });
+        if (typeof text?.["text"] === "string") {
+          delete thing["textHash"];
+          thing["text"] = text["text"];
+        } else {
+          thing["unreadable"] = true;
+          this.#log.warn("A text a standing session's window keeps could not be read; its thing stays listed and cannot be brought back.", { session: this.session, stretch, hash });
+        }
+      }
+    }
+    return read;
   }
   async#lastEntry(seat) {
     const conversation = await this.#conversation(seat, await seat.conversation(this.#conversationKey()));
@@ -307322,6 +310231,8 @@ function whyNotStretch(id, value) {
   const handed = value["handed"];
   if (handed !== undefined && (!isObject13(handed) || !Object.values(handed).every((hash) => typeof hash === "string")))
     return "names what it was handed in a form that is not each item's name with its text's hash";
+  if (value["fired"] !== undefined && !isStrings4(value["fired"]))
+    return "names the rules given to its session in a form that is not a list of names";
   return;
 }
 function whyNotItem(id, value) {
@@ -307344,10 +310255,10 @@ function whyNotItem(id, value) {
   return;
 }
 function stretchRecord(stored) {
-  const { from: _from, last: _last, opening: _opening, handed: _handed, ...record } = stored;
+  const { from: _from, last: _last, opening: _opening, handed: _handed, fired: _fired, ...record } = stored;
   return record;
 }
-function wordsOf14(message) {
+function wordsOf15(message) {
   if (typeof message.content === "string")
     return message.content;
   return message.content.map((part) => part.type === "text" ? part.text : "").join("");
@@ -307399,6 +310310,28 @@ function heldOf4(base, replayed, byId, holds) {
   for (const stretch of replayed)
     add(stretch);
   return held;
+}
+function firedOf(base, replayed, byId) {
+  const fired = new Set;
+  const seen = new Set;
+  let older = false;
+  const add = (stretch) => {
+    if (stretch === undefined)
+      return;
+    if (stretch.fired === undefined)
+      older = true;
+    for (const key of stretch.fired ?? [])
+      fired.add(key);
+  };
+  for (let at = base;at !== undefined && !seen.has(at.id); at = at.base !== undefined ? byId.get(at.base) : undefined) {
+    seen.add(at.id);
+    add(at);
+    for (const id of at.replayed)
+      add(byId.get(id));
+  }
+  for (const stretch of replayed)
+    add(stretch);
+  return { fired: [...fired], ...older ? { older: true } : {} };
 }
 
 class Work3 {
@@ -307457,7 +310390,7 @@ class Work3 {
         heard.push({ m: item.m, ...after !== undefined ? { after } : {} });
       }
     }
-    const told = [...found.map(({ message }) => wordsOf14(message)), ...heard.map(({ m }) => wordsOf14(m))];
+    const told = [...found.map(({ message }) => wordsOf15(message)), ...heard.map(({ m }) => wordsOf15(m))];
     const unheard = [];
     for (const id of stretch.took.slice(stretch.opening ?? stretch.took.length)) {
       const item = this.#takenAtWork.get(id);
@@ -307502,8 +310435,8 @@ class Work3 {
     return stretch;
   }
 }
-var context6, INDEX3, STRETCH, ITEM2, WINDOW3, StandingRecordUnreadable, STATUSES4, STATES, COPYING;
-var init_standing2 = __esm(() => {
+var context6, INDEX3, STRETCH, ITEM2, WINDOW3, TEXT5, StandingRecordUnreadable, STATUSES4, STATES, COPYING;
+var init_standing3 = __esm(() => {
   init_context();
   init_dist5();
   init_seat();
@@ -307535,6 +310468,14 @@ var init_standing2 = __esm(() => {
   });
   WINDOW3 = defineDocFamily({
     kind: "rph.stretch-window",
+    version: 1,
+    scope: "session",
+    family: true,
+    initial: () => ({}),
+    checkpointWhen: () => true
+  });
+  TEXT5 = defineDocFamily({
+    kind: "rph.window-text",
     version: 1,
     scope: "session",
     family: true,
@@ -307586,10 +310527,13 @@ class Standing {
     this.#d = deps;
   }
   async route(scope, definition, plays, caller) {
-    const routed = await this.#routed(scope, definition, plays);
-    return routed === undefined || routed.key === caller.key ? undefined : routed;
+    const routed = await this.#resolved(scope, definition, plays);
+    return routed === undefined || !("key" in routed) || routed.key === caller.key ? undefined : routed;
   }
-  async#routed(scope, definition, plays) {
+  resolve(scope, definition, plays) {
+    return this.#resolved(scope, definition, plays);
+  }
+  async#resolved(scope, definition, plays) {
     if (this.#d.records === undefined)
       return;
     const found = await this.#d.guidance(scope).definition(definition);
@@ -307597,12 +310541,41 @@ class Standing {
       return;
     if (plays === undefined)
       return { key: definition };
-    const named = await this.#d.names?.played?.(scope, plays, definition);
-    if (named === undefined)
+    const names = this.#d.names;
+    if (names?.played === undefined)
       return;
+    const named = await names.played(scope, plays, definition);
+    if (named === undefined) {
+      const near = await names.near?.(scope, definition, plays);
+      return { nobody: true, ...near !== undefined && near.length > 0 ? { near } : {} };
+    }
     const key = `${definition}:${named.id}`;
     this.#chat(scope.user, scope.chat).named.set(key, named);
     return { key, plays: named };
+  }
+  async#keyOf(chat, scope, key) {
+    if (chat.leads.has(key) || chat.helpers.has(key) || chat.sessions.has(key) || chat.named.has(key))
+      return { key };
+    const { definition, plays } = splitKey(key);
+    if (plays === undefined)
+      return { key };
+    const resolved = await this.#resolved(scope, definition, plays);
+    if (resolved === undefined)
+      return { key };
+    if ("key" in resolved)
+      return { key: resolved.key };
+    return await this.#d.records?.exists(scope, key) === true ? { key } : resolved;
+  }
+  async member(scope, who) {
+    if (!who.startsWith("@"))
+      return { who };
+    const { definition, plays } = splitKey(who.slice(1).trim());
+    if (plays === undefined)
+      return { who };
+    const resolved = await this.#resolved(scope, definition.trim(), plays.trim());
+    if (resolved === undefined)
+      return { who };
+    return "key" in resolved ? { who: `@${resolved.key}` } : resolved;
   }
   async ownerKey(user, chat, to) {
     if (!to.startsWith("@"))
@@ -307611,9 +310584,9 @@ class Standing {
     const head = await this.#d.head(user, chat);
     const scope = { user, chat, session: head.session, ...head.turn !== undefined ? { turn: head.turn } : {} };
     const { definition, plays } = splitKey(at);
-    const routed = await this.#routed(scope, definition, plays);
+    const routed = await this.#resolved(scope, definition, plays);
     if (routed !== undefined)
-      return routed.key;
+      return "key" in routed ? routed.key : undefined;
     return await this.#target(this.#chat(user, chat), at, scope) !== undefined ? at : undefined;
   }
   async say(say) {
@@ -307623,22 +310596,53 @@ class Standing {
       chat.helpers.set(fromId, []);
     const cause = this.#causeOf(chat, say);
     const turn = say.scope.turn ?? (await this.#d.head(chat.user, chat.chat)).turn ?? BEFORE_ANY;
-    const waiter = say.wait ? this.#waiter(chat, fromId, typeof say.to === "string" ? say.to : say.to.window, typeof say.to === "string" ? undefined : say.to.window) : undefined;
+    let to = say.to;
+    if (typeof to === "string") {
+      const found = await this.#keyOf(chat, say.scope, to);
+      if ("nobody" in found)
+        return { kind: "off", why: "no-session" };
+      to = found.key;
+    }
+    const waiter = say.wait ? this.#waiter(chat, fromId, typeof to === "string" ? to : to.window, typeof to === "string" ? undefined : to.window) : undefined;
     const words = { scope: say.scope, from: say.from, text: say.text, attached: say.attached, wake: say.wake, urgent: say.urgent, turn, ...say.purpose !== undefined ? { purpose: say.purpose } : {}, ...say.leave !== undefined ? { leave: say.leave } : {}, ...cause !== undefined ? { cause } : {}, ...waiter !== undefined ? { waiter } : {} };
     let given;
-    if (typeof say.to === "string") {
-      given = await this.#deliver(chat, say.to, words);
-      if (given === undefined) {
-        if (waiter !== undefined)
-          chat.waiters.delete(waiter);
-        return { kind: "off", why: "no-session" };
+    let nobody = [];
+    try {
+      if (typeof to === "string") {
+        given = await this.#deliver(chat, to, words);
+        if (given === undefined) {
+          this.#unwait(chat, waiter);
+          return { kind: "off", why: "no-session" };
+        }
+      } else {
+        const into = await this.#intoWindow(chat, to.window, to.hear, words, say.wait);
+        nobody = into.nobody;
+        if (into.reached === 0) {
+          if (nobody.length > 0) {
+            this.#unwait(chat, waiter);
+            return { kind: "off", why: "no-session", nobody };
+          }
+          if (waiter !== undefined) {
+            this.#unwait(chat, waiter);
+            return { kind: "window", window: to.window, answers: [] };
+          }
+        }
+        given = into;
       }
-    } else {
-      given = await this.#intoWindow(chat, say.to.window, say.to.hear, words, say.wait);
+    } catch (error) {
+      this.#unwait(chat, waiter);
+      throw error;
     }
+    const unfound = nobody.length > 0 ? { nobody } : {};
     if (waiter === undefined)
-      return { kind: "given", item: given.id, became: given.became };
-    return await this.#waitOn(chat, say.from, waiter, say.signal);
+      return { kind: "given", item: given.id, became: given.became, ...unfound };
+    return { ...await this.#waitOn(chat, say.from, waiter, say.signal), ...unfound };
+  }
+  #unwait(chat, waiter) {
+    if (waiter === undefined)
+      return;
+    waiter.done = true;
+    chat.waiters.delete(waiter);
   }
   async#intoWindow(chat, window2, hear, words, wait) {
     const fromId = speakerId(words.from);
@@ -307656,21 +310660,44 @@ class Standing {
       endedFor.add(other.from);
       this.#finish(other, { kind: "asked", by: fromId, words: words.text, window: window2 });
     }
+    const members = new Map;
+    const nobody = [];
+    for (const named of new Set(hear)) {
+      const found = await this.#keyOf(chat, words.scope, named);
+      if ("nobody" in found) {
+        nobody.push({ who: named, ...found.near !== undefined ? { near: found.near } : {} });
+        continue;
+      }
+      if (found.key === fromId || members.has(found.key))
+        continue;
+      const kind = await this.#target(chat, found.key, words.scope);
+      if (kind === undefined)
+        nobody.push({ who: named });
+      else
+        members.set(found.key, kind);
+    }
+    const waiter = words.waiter !== undefined && words.wake ? words.waiter : undefined;
+    if (waiter !== undefined) {
+      for (const [key, kind] of members)
+        if (kind === "session" && !endedFor.has(key))
+          waiter.members.set(key, undefined);
+    }
     let became = "inbox";
-    for (const key of hear) {
-      if (key === fromId)
-        continue;
+    for (const key of members.keys()) {
       const got = await this.#deliver(chat, key, { ...words, window: window2, ...endedFor.has(key) ? { heard: true } : {} });
-      if (got === undefined)
+      if (got === undefined) {
+        if (waiter?.members.get(key) === undefined)
+          waiter?.members.delete(key);
         continue;
+      }
       line.delivered.add(key);
       if (got.became === "woken" || became === "inbox" && got.became === "at-work")
         became = got.became;
-      if (words.waiter !== undefined && words.wake && chat.sessions.has(key) && !endedFor.has(key))
-        words.waiter.members.set(key, undefined);
     }
+    if (waiter !== undefined && !waiter.done && waiter.members.size > 0 && [...waiter.members.values()].every((one) => one !== undefined))
+      this.#finish(waiter, { kind: "window", window: window2, answers: [...waiter.members.values()].map((one) => one) });
     this.#pulse();
-    return { id: line.id, became };
+    return { id: line.id, became, reached: line.delivered.size, nobody };
   }
   #waiter(chat, from, target, window2) {
     const { promise, resolve } = Promise.withResolvers();
@@ -308052,6 +311079,7 @@ class Standing {
     session.stretch = stretch;
     if (this.#closed)
       this.#stopStretch(stretch);
+    const wakings = new Map(items.flatMap((item) => session.waking.has(item.id) ? [[item.id, session.waking.get(item.id)]] : []));
     for (const item of items)
       this.#took(chat, session, stretch, item);
     this.#pulse();
@@ -308082,12 +311110,13 @@ class Standing {
         ...purposed?.leave !== undefined ? { leave: purposed.leave } : {},
         stretch: { first: begun.first, ...begun.since !== undefined ? { since: begun.since } : {}, ...begun.sinceAt !== undefined ? { sinceAt: begun.sinceAt } : {} },
         held: begun.held,
+        rules: { fired: begun.fired, ...begun.older === true ? { older: true } : {}, fire: (key) => void record.fired(stretch.id, [key]).catch((error) => this.#d.log.warn("A rule given to a standing session could not be kept with its record; a later stretch may be given it again.", { key: session.key, stretch: stretch.id, error: errorText6(error) })) },
         window: { ...begun.window !== undefined ? { kept: begun.window } : {}, keep: (kept) => record.keepWindow(stretch.id, kept) },
         ...waker !== undefined && !("owner" in waker.from) ? { woke: { from: waker.from, ...waker.window !== undefined ? { window: waker.window } : {} } } : {}
       });
       if (!("runner" in made)) {
         words = made.content.map((part) => part.type === "text" ? part.text : "").join("");
-        await record.end(stretch.id, "failed", { usage: emptyUsage(), words });
+        await record.end(stretch.id, "failed", { usage: emptyUsage(), words, ...words !== "" ? { error: words } : {} });
         ended = "failed";
         if (owner !== undefined)
           outcome = { status: "failed", released: false, usage: emptyUsage() };
@@ -308103,20 +311132,22 @@ class Standing {
           trace.host(event);
         chat.untold.delete(item.id);
       }
-      const woke = items.filter((item) => item.wake).length;
-      trace.event(made.ref, undefined, {
-        kind: "stretch_began",
-        stretch: { id: stretch.id, key: session.key, turn, cause: begun.record.cause, ...begun.record.base !== undefined ? { base: begun.record.base } : {}, ...begun.record.replayed.length > 0 ? { replayed: begun.record.replayed } : {}, took: { words: woke, payloads: items.length - woke } }
-      });
-      for (const item of items)
-        trace.event(made.ref, undefined, heardEvent(heardOf(item), item.wake, "start"));
       const usage = emptyUsage();
-      if (stretch.stopped)
+      const input = stretch.stopped ? undefined : joined([made.handed, inboxText(await this.#inboxPart(asked), items.map((item) => entryOf7(item, this.#waited(chat, item.id))))]);
+      const first = input === undefined ? undefined : made.input !== undefined ? { messages: [await made.input(input)] } : { message: input };
+      if (first !== undefined && !stretch.stopped)
+        await record.handed(stretch.id, made.items);
+      if (first === undefined || stretch.stopped)
         status = "stopped";
       else {
-        const input = joined5([made.handed, inboxText(await this.#inboxPart(asked), items.map((item) => entryOf7(item, this.#waited(chat, item.id))))]);
-        await record.handed(stretch.id, made.items);
-        stretch.work = made.runner.start({ message: input }, { given: made.given, sent: made.sent, ...purposed?.purpose !== undefined ? { for: purposed.purpose } : {} });
+        const woke = items.filter((item) => item.wake).length;
+        trace.event(made.ref, undefined, {
+          kind: "stretch_began",
+          stretch: { id: stretch.id, key: session.key, turn, cause: begun.record.cause, ...begun.record.base !== undefined ? { base: begun.record.base } : {}, ...begun.record.replayed.length > 0 ? { replayed: begun.record.replayed } : {}, took: { words: woke, payloads: items.length - woke } }
+        });
+        for (const item of items)
+          trace.event(made.ref, undefined, heardEvent(heardOf(item), item.wake, "start"));
+        stretch.work = made.runner.start(first, { given: made.given, sent: made.sent, ...purposed?.purpose !== undefined ? { for: purposed.purpose } : {} });
         const done = await stretch.work.done;
         status = stretch.stopped ? "stopped" : done.status;
         words = done.text !== "" ? done.text : done.worked?.wrote ?? "";
@@ -308131,12 +311162,13 @@ class Standing {
       const tokens = made.runner.windowSize().tokens;
       await record.end(stretch.id, status, { usage, words, ...failure !== undefined ? { error: failure } : {}, window: { tokens, of: made.runner.modelWindow() ?? null } });
       ended = status;
-      this.#d.ended?.(chat.user, record.session);
+      if (made.warmAfter !== true)
+        this.#d.ended?.(chat.user, record.session);
     } catch (error) {
       words = errorText6(error);
       this.#d.log.error("A standing session's stretch failed.", { user: chat.user, chat: chat.chat, key: session.key, stretch: stretch.id, error: words });
       if (ended === undefined)
-        await record.end(stretch.id, "failed", { usage: emptyUsage(), words }).catch(() => {
+        await record.end(stretch.id, "failed", { usage: emptyUsage(), words, error: words }).catch(() => {
           return;
         });
       status = "failed";
@@ -308149,11 +311181,34 @@ class Standing {
       session.stretch = undefined;
       for (const one of stretch.causes)
         one.stretches.delete(stretch);
+      if ((ended ?? status) === "failed" && stretch.work === undefined && !stretch.stopped && !this.#closed)
+        this.#again(session, stretch, wakings);
       this.#answer(chat, session, stretch, ended ?? status, words);
       this.#pulse();
       if (owner !== undefined)
         this.#hold(this.#ownerEnded(owner, cause, stretch.ref, outcome ?? { status: "failed", released: false, usage: emptyUsage() }));
     }
+  }
+  #again(session, stretch, wakings) {
+    const again = new Set;
+    for (const [id, waking] of wakings) {
+      if (session.again.has(id) || waking.cause !== undefined && (waking.cause.stopped || waking.cause.run.signal.aborted))
+        continue;
+      session.again.add(id);
+      again.add(id);
+      session.waking.set(id, waking);
+      if (waking.cause !== undefined) {
+        waking.cause.pending.add(id);
+        this.#itemCause.set(id, waking.cause);
+      }
+    }
+    if (again.size === 0)
+      return;
+    const kept = stretch.took.filter((item) => !again.has(item.id));
+    stretch.took.splice(0, stretch.took.length, ...kept);
+    for (const id of [...stretch.callers.keys()])
+      if (!kept.some((item) => speakerId(item.from) === id))
+        stretch.callers.delete(id);
   }
   async#ownerEnded(owner, cause, ref, outcome) {
     try {
@@ -308367,7 +311422,7 @@ class Standing {
         ...about.plays !== undefined ? { plays: about.plays } : {},
         state: this.#stateOf(user, chat, key, held),
         stretches: stretches.length,
-        ...newest !== undefined ? { last: { stretch: newest.id, turn: newest.turn, ..."job" in newest.cause && newest.cause.job !== undefined ? { job: newest.cause.job } : {}, status: newest.status, began: newest.began, ...newest.ended !== undefined ? { ended: newest.ended } : {}, usage: newest.usage ?? emptyUsage(), words: newest.words ?? "" } } : {},
+        ...newest !== undefined ? { last: { stretch: newest.id, turn: newest.turn, ..."job" in newest.cause && newest.cause.job !== undefined ? { job: newest.cause.job } : {}, status: newest.status, began: newest.began, ...newest.ended !== undefined ? { ended: newest.ended } : {}, usage: newest.usage ?? emptyUsage(), words: newest.words ?? "", ...newest.error !== undefined ? { error: newest.error } : {} } } : {},
         ...newest?.window !== undefined ? { window: newest.window } : {},
         waiting: { words, payloads: waiting.length - words },
         ...held !== undefined && this.#busy(state, held) ? { live: true } : {}
@@ -308384,7 +311439,7 @@ class Standing {
       for (const stretch of await this.#read(state, key, (record) => record.stretches())) {
         if (stretch.turn !== turn)
           continue;
-        out.push({ key, stretch: stretch.id, turn: stretch.turn, cause: stretch.cause, status: stretch.status, began: stretch.began, ...stretch.ended !== undefined ? { ended: stretch.ended } : {} });
+        out.push({ key, stretch: stretch.id, turn: stretch.turn, cause: stretch.cause, status: stretch.status, began: stretch.began, ...stretch.ended !== undefined ? { ended: stretch.ended } : {}, ...stretch.error !== undefined ? { error: stretch.error } : {} });
       }
     }
     return out;
@@ -308447,12 +311502,16 @@ class Standing {
     chat.sessions.delete(session.key);
     this.#hold(session.record.then((record) => record.letGo()));
   }
-  async tell(user, chat, key, words, options = {}) {
+  async tell(user, chat, named, words, options = {}) {
     if (words.trim() === "")
       return false;
     const state = this.#chat(user, chat);
     const head = await this.#d.head(user, chat);
     const scope = { user, chat, session: head.session, ...head.turn !== undefined ? { turn: head.turn } : {} };
+    const found = await this.#keyOf(state, scope, named);
+    if ("nobody" in found)
+      return false;
+    const key = found.key;
     const wake = options.wake ?? true;
     const urgent = options.urgent ?? false;
     const spoke = { kind: "spoke", to: key, text: words, wait: false, wake, urgent, from: "owner" };
@@ -308534,7 +311593,7 @@ class Standing {
       return opened;
     })();
     const plays = chat.named.get(key);
-    const session = { key, definition, session: sessionId, ...plays !== undefined ? { plays } : {}, record, pumping: false, waking: new Map, waits: 0, waitingOn: new Map, listening: 0, answering: 0, giving: 0 };
+    const session = { key, definition, session: sessionId, ...plays !== undefined ? { plays } : {}, record, pumping: false, waking: new Map, waits: 0, waitingOn: new Map, listening: 0, answering: 0, giving: 0, again: new Set };
     chat.sessions.set(key, session);
     const met = chat.known.has(key);
     chat.known.add(key);
@@ -308663,7 +311722,7 @@ function heardEvent(heard, wake, taken) {
   return { kind: "heard", item: heard.item, from: speakerId(heard.from), text: heard.text, wake, urgent: heard.urgent, ...heard.window !== undefined ? { window: heard.window } : {}, taken };
 }
 var BEFORE_ANY = "";
-var init_standing3 = __esm(() => {
+var init_standing4 = __esm(() => {
   init_keys2();
   init_attachments();
   init_inbox2();
@@ -308720,7 +311779,7 @@ function createHarness(env, options = {}) {
     now: () => env.clock.now(),
     id: ids,
     uuid: () => crypto.randomUUID(),
-    log: (text) => env.log.info(text),
+    log: (text, fields) => env.log.info(text, fields),
     fetch: options.fetch ?? globalThis.fetch,
     setTimeout: (run, ms) => env.clock.setTimeout(run, ms),
     clearTimeout: (handle) => env.clock.clearTimeout(handle),
@@ -308766,7 +311825,7 @@ function createHarness(env, options = {}) {
     const turn = scope.turn ?? at.turn;
     const where = { user: scope.user, chat: scope.chat, session: at.session !== "" ? at.session : scope.session, ...turn !== undefined ? { turn } : {} };
     const layout = async () => {
-      const kept = template(await loadGuidance2(env.files, where).part("window-kept"));
+      const kept = template2(await loadGuidance2(env.files, where).part("window-kept"));
       return kept === undefined ? undefined : (fields) => kept.render(fields).text;
     };
     return openWindows({ files: env.files, scope: where, places: () => env.files.places(where), line: standing.line(where), trace, track, log: env.log }, layout);
@@ -308825,14 +311884,14 @@ function createHarness(env, options = {}) {
   const registryOf = async (scope) => {
     const guidance = loadGuidance2(env.files, scope);
     const [settings, texts] = await Promise.all([readSettings(guidance, env, scope), ownTexts(guidance)]);
-    return { guidance, settings, registry: new Registry(listedTools(env, guidance, texts, settings, jobs), await env.tools.all(scope), await external.tools(guidance, settings, () => {
+    return { guidance, settings, registry: new Registry(listedTools(env, guidance, texts, settings, jobs), "chat" in scope ? await env.tools.all(scope) : [], await external.tools(guidance, settings, () => {
       return;
     })) };
   };
   const blockFor = async (scope, agent) => {
     const { guidance, settings, registry } = await registryOf(scope);
     const [definition, contract] = await Promise.all([guidance.definition(agent), guidance.part("reply-contract")]);
-    const lead = definition?.given.includes("briefing") === true ? template(contract) : undefined;
+    const lead = definition?.given.includes("briefing") === true ? template2(contract) : undefined;
     const form = lead === undefined || definition === undefined ? undefined : formFor(settings, await connectionOf2(layer.api, scope, definition, env.log, settings)).form;
     const tools = definition === undefined ? [] : await worded2(registry.hold(definition.tools).tools, guidance.as(agent));
     const own = await ownFolderOf(env.files, scope, { id: agent, definition: agent }, tools);
@@ -308954,7 +312013,7 @@ function createHarness(env, options = {}) {
       now: () => env.clock.now(),
       keepTurns: async (scope) => (await readSettings(loadGuidance2(env.files, scope), env, scope)).compaction.keepTurns,
       pageSize: async (scope) => (await readSettings(loadGuidance2(env.files, scope), env, scope)).sessions.page,
-      carriedPart: async (scope) => template(await loadGuidance2(env.files, scope).part("carried")),
+      carriedPart: async (scope) => template2(await loadGuidance2(env.files, scope).part("carried")),
       carriedResults: async (scope) => {
         const settings = await readSettings(loadGuidance2(env.files, scope), env, scope);
         return { charsPerToken: settings.tokens.charsPerToken, ...settings.sessions.carriedResult !== null ? { resultTokens: settings.sessions.carriedResult } : {} };
@@ -309017,7 +312076,7 @@ function createHarness(env, options = {}) {
         if (leads.length === 0)
           return;
         const { guidance, settings, registry } = await registryOf(scope);
-        const contract = template(await guidance.part("reply-contract"));
+        const contract = template2(await guidance.part("reply-contract"));
         let prompt;
         const slice = promptSlice(() => prompt ??= keptPrompt(env, scope).then((kept) => kept?.prompt), guidance);
         const made = new Map;
@@ -309076,8 +312135,12 @@ function createHarness(env, options = {}) {
     rebuildRequest(scope, file) {
       return rebuildRequest(env.files, scope, file);
     },
-    problems(scope) {
-      return loadGuidance2(env.files, scope).problems();
+    async problems(scope) {
+      const guidance = loadGuidance2(env.files, scope);
+      const [found, leaving] = await Promise.all([guidance.problems(), guidance.leavingOut()]);
+      if (leaving.length === 0)
+        return found;
+      return [...found, ...leavingOutProblems(leaving, (await registryOf(scope)).registry.all())];
     },
     async close() {
       for (const turn of turns.values())
@@ -309127,12 +312190,12 @@ var init_harness2 = __esm(() => {
   init_tools7();
   init_registry();
   init_usage4();
-  init_standing2();
   init_standing3();
+  init_standing4();
   init_windows();
   init_loop();
   init_run5();
-  init_carry3();
+  init_carry4();
   init_shipped();
   init_settings();
 });
@@ -309161,7 +312224,7 @@ function isObject14(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function assistantTool(spec, text, made) {
-  const properties = { ...spec.properties, ...spec.at !== undefined ? { chat: TEXT2 } : {}, ...spec.at === "level" ? { level: oneOf3(LEVELS8) } : {} };
+  const properties = { ...spec.properties, ...spec.at !== undefined ? { chat: TEXT2 } : {}, ...spec.at === "level" ? { level: oneOf3(LEVELS9) } : {} };
   const kitWords = Object.fromEntries(["chat", "level"].flatMap((arg) => Object.hasOwn(properties, arg) ? [[arg, made.kit.line(`arg_${arg}`) ?? ""]] : []));
   return {
     name: spec.name,
@@ -309174,7 +312237,7 @@ function assistantTool(spec, text, made) {
       const given = isObject14(args) ? args : {};
       const { chat: named, level: asked, ...own } = given;
       const chat = spec.at !== undefined && typeof named === "string" && named.trim() !== "" ? named.trim() : ctx.scope.chat ?? null;
-      const level = spec.at !== "level" ? null : LEVELS8.includes(asked ?? null) ? asked : chat !== null ? "chat" : "global";
+      const level = spec.at !== "level" ? null : LEVELS9.includes(asked ?? null) ? asked : chat !== null ? "chat" : "global";
       if (chat === null && (spec.at === "chat" || level === "character" || level === "chat"))
         return new Reply(made.kit).line("needs_chat", { tool: spec.name }).fail().result();
       const call = { scope: ctx.scope, chat, level, agent: ctx.agent, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines: made.lines, reply: () => new Reply(made.lines), deps: made.deps, settings: made.settings };
@@ -309204,11 +312267,11 @@ async function familyTools(families, deps, files, settings) {
   }
   return out;
 }
-var TALK_SESSION = "talk-", ASSISTANT_LANE = "assistant", KIT_PART = "assistant-answers", LEVELS8;
+var TALK_SESSION = "talk-", ASSISTANT_LANE = "assistant", KIT_PART = "assistant-answers", LEVELS9;
 var init_kit4 = __esm(() => {
   init_kit();
   init_texts();
-  LEVELS8 = ["shipped", "global", "character", "chat"];
+  LEVELS9 = ["shipped", "global", "character", "chat"];
 });
 
 // src/assistant/outline.ts
@@ -309435,7 +312498,7 @@ var init_cast_desk = __esm(() => {
         name: "cast_redraw",
         tier: "write",
         at: "chat",
-        properties: { who: TEXT2, seed: TEXT2, soul: TEXT2, inner_voice: TEXT2, background: TEXT2 },
+        properties: { who: TEXT2, ...Object.fromEntries(BASE_PARTS.map((part) => [part, TEXT2])) },
         required: ["who"],
         example: { who: "a-character-name", inner_voice: "the new text of the document" },
         async run(args, call) {
@@ -309444,7 +312507,7 @@ var init_cast_desk = __esm(() => {
             if (who === "")
               return call.reply().line("character_needed").fail();
             const body = {};
-            for (const part of ["seed", "soul", "inner_voice", "background"]) {
+            for (const part of BASE_PARTS) {
               const given = args[part];
               if (typeof given === "string")
                 body[part] = given;
@@ -309638,7 +312701,7 @@ var init_shapes5 = __esm(() => {
   opt6 = shape.optional;
   field7 = shape.field;
   nullable7 = shape.nullable;
-  runKind = shape.named("TurnRunKind", "A run's kind: the kind of turn Lumiverse asked for; a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat; or a resume, which went on with its turn's work where an earlier run of it stopped before it finished.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate", "settle", "resume"));
+  runKind = shape.named("TurnRunKind", "A run's kind: the kind of turn Lumiverse asked for; a Settle now run, where the player asked the Author to settle an edit now and nothing is written to the chat; a resume, which went on with its turn's work where an earlier run of it stopped before it finished; or a revision's run, a new attempt at a past reply he asked to have revised.", shape.oneOf("new", "swipe", "regenerate", "continue", "impersonate", "settle", "resume", "revise"));
   runState = shape.named("TurnState", "Where a turn or a run stands: running, or how it ended. A Settle now run owes no reply, so its ending with none (`no-reply`, and no error) is it settled.", shape.oneOf("running", "released", "no-reply", "stopped", "limit", "failed"));
   span = shape.named("Span", "A stretch of a model's own writing, in milliseconds since 1970: from its first token to its last; `to` null while it began and has not ended (a run stopped inside it).", shape.object({ from: N8, to: nullable7(N8) }));
   stoppedBy2 = shape.named("StoppedBy", "What stopped a run where it stood, its reply going out with what it had: one of RPH's limits (calls, tokens, time), or the hold of a reply asked for whole, in milliseconds from the request's arrival.", shape.union(shape.object({ limit: limitHit }), shape.object({ hold: N8 })));
@@ -309906,7 +312969,8 @@ var init_shapes5 = __esm(() => {
     values: shape.list(levelValue),
     facts: shape.list(levelFact),
     children: shape.list(T16),
-    parent: nullable7(T16)
+    parent: nullable7(T16),
+    away: opt6(T16, "Where an entity is gone to another reality the chat holds, having travelled there from the one the tree is of: that reality's name. Left out where it is not away.")
   }));
   worldReply = shape.named("WorldReply", "The level asked for, then each level below it to the depth asked for, at the chat's head or as it stood at a turn.", shape.object({ at: T16, nodes: shape.list(levelNode) }));
   valuesShown = shape.oneOf("none", "own", "all");
@@ -310193,6 +313257,55 @@ function providerOf(value) {
     return null;
   return { address: value.address, key: typeof value.key === "string" && value.key !== "" ? value.key : null };
 }
+function failure2(cause) {
+  return new Error(`The web search failed: ${JSON.stringify(cause)}`, { cause });
+}
+function unanswered(error, seconds) {
+  if (error instanceof Error && error.name === "TimeoutError")
+    return { kind: "late", seconds };
+  const said = error instanceof Error ? `${error.name} ${error.message} ${"code" in error ? String(error.code) : ""}` : String(error);
+  return REDIRECT_REFUSED2.test(said) ? { kind: "moved" } : { kind: "unreachable" };
+}
+function excerptOf(result) {
+  for (const name of ["snippet", "content", "description"]) {
+    const value = result[name];
+    if (typeof value === "string" && value !== "")
+      return value;
+  }
+  return "";
+}
+async function ask(deps, set, text, limit) {
+  const config = deps.config();
+  const most = limit ?? config.value(WEB_SETTING_DEFS.hits);
+  const seconds = config.value(WEB_SETTING_DEFS.timeout);
+  let url;
+  try {
+    url = new URL(set.address);
+  } catch {
+    return { cause: { kind: "other", words: "the provider's address is not a web address" } };
+  }
+  url.searchParams.set("q", text);
+  url.searchParams.set("limit", String(most));
+  if (!url.searchParams.has("format"))
+    url.searchParams.set("format", "json");
+  const headers = { accept: "application/json", ...set.key !== null ? { authorization: `Bearer ${set.key}` } : {} };
+  let response;
+  try {
+    response = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(seconds * 1000) });
+  } catch (error) {
+    return { cause: unanswered(error, seconds) };
+  }
+  if (!response.ok)
+    return { cause: { kind: "status", status: response.status } };
+  let body;
+  try {
+    body = await response.json();
+  } catch (error) {
+    return { cause: error instanceof SyntaxError ? { kind: "page" } : unanswered(error, seconds) };
+  }
+  const list = Array.isArray(body) ? body : isRecord(body) && Array.isArray(body.results) ? body.results : [];
+  return { hits: list.slice(0, most).flatMap((r) => isRecord(r) && typeof r.url === "string" ? [{ ref: r.url, title: typeof r.title === "string" ? r.title : r.url, snippet: excerptOf(r), how: "words" }] : []) };
+}
 function webSearcher(deps) {
   const provider = async () => providerOf(await deps.secrets.read(WEB_PART));
   return {
@@ -310201,25 +313314,46 @@ function webSearcher(deps) {
       const set = await provider();
       if (set === null)
         return [];
-      const config = deps.config();
-      const limit = query.limit ?? config.value(WEB_SETTING_DEFS.hits);
-      const url = new URL(set.address);
-      url.searchParams.set("q", query.text);
-      url.searchParams.set("limit", String(limit));
-      const headers = { accept: "application/json", ...set.key !== null ? { authorization: `Bearer ${set.key}` } : {} };
-      const response = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(config.value(WEB_SETTING_DEFS.timeout) * 1000) });
-      if (!response.ok)
-        throw new Error(`The web search answered ${response.status}.`);
-      const body = await response.json();
-      const list = Array.isArray(body) ? body : isRecord(body) && Array.isArray(body.results) ? body.results : [];
-      return list.slice(0, limit).flatMap((r) => isRecord(r) && typeof r.url === "string" ? [{ ref: r.url, title: typeof r.title === "string" ? r.title : r.url, snippet: typeof r.snippet === "string" ? r.snippet : "", how: "words" }] : []);
+      const found = await ask(deps, set, query.text, query.limit);
+      if ("cause" in found)
+        throw failure2(found.cause);
+      return found.hits;
     }
   };
+}
+function failsFields(cause) {
+  switch (cause.kind) {
+    case "status":
+      return { status: cause.status };
+    case "late":
+      return { late: true, seconds: cause.seconds };
+    case "other":
+      return { other: cause.words };
+    case "page":
+      return { page: true };
+    case "unreachable":
+      return { unreachable: true };
+    case "moved":
+      return { moved: true };
+  }
+}
+async function tested2(deps) {
+  const set = providerOf(await deps.secrets.read(WEB_PART));
+  if (set === null)
+    return { ok: false, ms: 0, said: await deps.words("web_none", {}) ?? null };
+  const began = performance.now();
+  const found = await ask(deps, set, "test");
+  const ms = Math.round(performance.now() - began);
+  if ("cause" in found)
+    return { ok: false, ms, said: await deps.words("web_fails", failsFields(found.cause)) ?? null };
+  const count = found.hits.length;
+  return { ok: true, ms, said: await deps.words("web_works", { ms, count, one: count === 1, bare: count > 0 && found.hits.every((hit) => hit.snippet === "") }) ?? null };
 }
 async function webShownOf(secrets) {
   return shown6(providerOf(await secrets.read(WEB_PART)));
 }
-function webRoutes(secrets) {
+function webRoutes(deps) {
+  const { secrets } = deps;
   return [
     route({
       method: "GET",
@@ -310258,10 +313392,19 @@ function webRoutes(secrets) {
         await secrets.write(WEB_PART, { address, key });
         return shown6(set);
       }
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/connections/web/test",
+      access: "page",
+      group: "connections",
+      does: "Makes one test search on the saved web search provider and says whether it answered and, where it did not, why. Changes nothing.",
+      reply: webTested,
+      handle: () => tested2(deps)
     })
   ];
 }
-var WEB_PART = "web", GLOBAL5, WEB_SETTING_DEFS, T17, webShown, webSet, shown6 = (set) => ({ address: set?.address ?? null, key: set?.key !== null && set?.key !== undefined });
+var CONNECTIONS_ANSWERS = "connections-answers", WEB_PART = "web", GLOBAL5, WEB_SETTING_DEFS, REDIRECT_REFUSED2, T17, webShown, webSet, webTested, shown6 = (set) => ({ address: set?.address ?? null, key: set?.key !== null && set?.key !== undefined });
 var init_web = __esm(() => {
   init_app2();
   init_json();
@@ -310270,9 +313413,15 @@ var init_web = __esm(() => {
     hits: { key: "web.hits", default: 10, takes: { type: "whole", least: 1 }, levels: GLOBAL5, perConnection: false, name: "Web search hits", about: "The hits a web search gives when the agent names no number.", effect: "use" },
     timeout: { key: "web.timeoutSeconds", default: 30, takes: { type: "number", least: 1 }, levels: GLOBAL5, perConnection: false, name: "Web search wait", about: "Seconds a web search waits for the provider's answer before it says the search failed.", effect: "use" }
   };
+  REDIRECT_REFUSED2 = /\bUnexpectedRedirect\b/;
   T17 = shape.text();
   webShown = shape.named("WebProviderShown", "The web search provider he set, as the Connections page shows it: its address (null: none, so web_search is off) and whether a key is kept for it; never the key.", shape.object({ address: shape.nullable(T17), key: shape.yesNo() }));
   webSet = shape.named("WebProviderSet", "The web search provider he sets: its address (null takes it away and web_search is off), and a key for it (left out: the kept key stays only if the address is the same; null: no key).", shape.object({ address: shape.nullable(T17), key: shape.optional(shape.nullable(T17)) }));
+  webTested = shape.object({
+    ok: shape.field(shape.yesNo(), "Whether the provider answered the test search."),
+    ms: shape.field(shape.whole(), "How long the test search took, in milliseconds."),
+    said: shape.field(shape.nullable(T17), "The sentence the page shows: that it answered, with how many results, or why it did not.")
+  });
 });
 
 // src/assistant/tools/connections.ts
@@ -310576,7 +313725,7 @@ function flowList(text) {
 function flowMap(text) {
   const map = {};
   for (const entry of cut4(text)) {
-    const key = KEY3.exec(entry);
+    const key = KEY5.exec(entry);
     if (key === null)
       throw new Unread;
     const value = entry.slice(key[0].length).trim();
@@ -310625,7 +313774,7 @@ function entries5(lines) {
     const line = lines[i];
     if (isBlank2(line) || isComment(line))
       continue;
-    const key = indentOf3(line) === margin ? KEY3.exec(line.slice(margin)) : null;
+    const key = indentOf3(line) === margin ? KEY5.exec(line.slice(margin)) : null;
     if (key === null)
       throw new Unread;
     const end = extent2(lines, i, margin, true);
@@ -310780,12 +313929,12 @@ ${text}`;
   return `${source.head}${lines.map((line) => `${line}
 `).join("")}${fence}${text}`;
 }
-var OPEN4, CLOSE2, FIELD, KEY3, NOT_TEXT, CLOSES2, isComment = (line) => /^[ \t]*#/.test(line), isBlank2 = (line) => /^[ \t]*$/.test(line), indentOf3 = (line) => /^[ \t]*/.exec(line)?.[0].length ?? 0, Unread, rewrite;
+var OPEN4, CLOSE2, FIELD, KEY5, NOT_TEXT, CLOSES2, isComment = (line) => /^[ \t]*#/.test(line), isBlank2 = (line) => /^[ \t]*$/.test(line), indentOf3 = (line) => /^[ \t]*/.exec(line)?.[0].length ?? 0, Unread, rewrite;
 var init_definition_file = __esm(() => {
   OPEN4 = /^---[ \t]*\n/;
   CLOSE2 = /(^|\n)---[ \t]*(\n|$)/;
   FIELD = /^([A-Za-z][A-Za-z0-9_-]*)[ \t]*:(?=[ \t]|$)/;
-  KEY3 = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#'"[\]{},:][^:#]*?)[ \t]*:(?=[ \t]|$)/;
+  KEY5 = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#'"[\]{},:][^:#]*?)[ \t]*:(?=[ \t]|$)/;
   NOT_TEXT = /^(?:true|True|TRUE|false|False|FALSE|null|Null|NULL|~|[-+]?(?:\d[\d_]*)?\.?\d+(?:[eE][-+]?\d+)?|0x[0-9a-fA-F]+|0o[0-7]+|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/;
   CLOSES2 = { "[": "]", "(": ")", "{": "}" };
   Unread = class Unread extends Error {
@@ -310804,9 +313953,6 @@ function kindOf7(ref) {
   if (ref.startsWith("chat:history["))
     return "chat";
   return ref === "ruleset" ? "ruleset" : "view";
-}
-function firstOff2(name) {
-  return name.startsWith(FIRST3) ? name.slice(FIRST3.length) : name;
 }
 async function givenIn(turns, user, chat) {
   const store = turns.store.user(user);
@@ -310827,11 +313973,11 @@ async function givenIn(turns, user, chat) {
     definitions: await Promise.all(definitions.map(async (d) => {
       const agent = { id: d.name, definition: d.name };
       const purposes = Object.entries(d.purposes ?? {});
-      const named = [...new Set([...d.given, ...purposes.flatMap(([, names]) => names)].map(firstOff2))];
+      const named = [...new Set([...d.given, ...purposes.flatMap(([, names]) => names)].map(marksOff))];
       const ours = named.filter((name) => !rphFinds(name));
       const read = new Map((await turns.given(scope, agent, ours, { task: "", preview: true })).map((g) => [g.ref, g.text]));
       const shown = (name) => {
-        const ref = firstOff2(name);
+        const ref = marksOff(name);
         const kind = kindOf7(ref);
         const rph = rphFinds(ref);
         const text = rph ? null : read.get(ref) ?? null;
@@ -310857,15 +314003,16 @@ function givenRoutes(turns) {
     })
   ];
 }
-var T18, GIVEN_KINDS, RPH_KINDS, RPH_OWN, FIRST3 = "first:", givenName, givenReply;
+var T18, GIVEN_KINDS, RPH_KINDS, RPH_OWN, givenName, givenReply;
 var init_given_routes = __esm(() => {
+  init_helpers();
   init_app2();
   init_settings13();
   init_turns();
   T18 = shape.text();
   GIVEN_KINDS = ["file", "chat", "lore", "prompt", "world", "story", "cast", "turn", "index", "ruleset", "map", "view"];
   RPH_KINDS = { file: true, chat: true, lore: true, prompt: true };
-  RPH_OWN = /^(?:briefing|brief|session:carry|carry|briefing:.+|call:.+|work:.+\.\..+|given:.+)$/;
+  RPH_OWN = /^(?:briefing|brief|session:carry|carry|briefing:.+|call:.+|work:.+\.\..+|given:.+|window:.+|reply:.+)$/;
   givenName = shape.named("GivenName", "A name a definition's `given:`, or one of its purposes, lists: what kind of thing it is, who finds it (RPH its own kinds, RPE its views), whether RPE gives it at the chat's newest turn (null for RPH's, found at the run), and its size there in tokens, at the chat's characters to a token (null for RPH's and for a name nothing provides).", shape.object({ name: T18, kind: shape.oneOf(...GIVEN_KINDS), by: shape.oneOf("rph", "rpe"), found: shape.nullable(shape.yesNo()), tokens: shape.nullable(shape.number()) }));
   givenReply = shape.named("GivenReply", "What each agent definition in force for a chat is given by name, for a start that names no purpose (`given`) and for each purpose a start may name (`purposes`: each with what the definition hands a start for it in place of `given`), read at the chat's newest turn (null: it has none yet) with each name's size there, and the names of RPE's that nothing provides.", shape.object({
     chat: T18,
@@ -311300,7 +314447,7 @@ var init_docs_sources = __esm(() => {
 });
 
 // src/assistant/tools/yourfiles-support.ts
-import { createHash as createHash24 } from "crypto";
+import { createHash as createHash26 } from "crypto";
 function textOf12(args, name) {
   const value = args[name];
   return typeof value === "string" ? value : undefined;
@@ -311354,7 +314501,7 @@ function slimEntry(entry) {
   };
 }
 function hashOfText(text) {
-  return createHash24("sha256").update(text).digest("hex");
+  return createHash26("sha256").update(text).digest("hex");
 }
 function changesOf(lines) {
   const changes = [];
@@ -311838,7 +314985,6 @@ var init_gm_desk = __esm(() => {
       editing("gm_edit", { ops: [{ op: "set", entity: "danny_okafor", field: "mood", value: "calm" }] }),
       gmEditUndo,
       gmTime,
-      editing("gm_mind_edit", { ops: [{ op: "mind_pin", entity: "danny_okafor", level: "live" }] }),
       editing("gm_routine_change", { ops: [{ op: "routine_follow", entity: "danny_okafor", mode: "no_invitations" }] }),
       gmMarker
     ]
@@ -311876,7 +315022,7 @@ function pageOf4(items, from, limit) {
   const end = limit === undefined ? items.length : Math.min(items.length, start + Math.max(1, limit));
   return { items: items.slice(start, end), from: start, to: end, count: items.length };
 }
-var building = (call, work) => acting3(call, call.deps.services.lorebuild?.(), work), proposing = (call, work) => acting3(call, call.deps.services.loreproposals?.(), work), loreBooksList, loreEntriesList, loreEntryRead, loreFieldsSet, loreIndexRead, lorePinsRead, loreSave, loreProposalsList, loreProposalAnswer, family9;
+var building = (call, work) => acting3(call, call.deps.services.lorebuild?.(), work), proposing = (call, work) => acting3(call, call.deps.services.loreproposals?.(), work), loreBooksList, loreEntriesList, loreEntryRead, loreFieldsSet, loreIndexRead, loreIndexNow, lorePinsRead, loreSave, loreProposalsList, loreProposalAnswer, family9;
 var init_lore_owner = __esm(() => {
   init_app2();
   init_kit();
@@ -311967,6 +315113,21 @@ var init_lore_owner = __esm(() => {
       return await building(call, async (lore) => call.reply().line("index_read", { world }).data({ world, index: jsonOf2(await lore.index(call.scope.user, world)) }));
     }
   };
+  loreIndexNow = {
+    name: "lore_index_now",
+    tier: "write",
+    at: "chat",
+    properties: {},
+    required: [],
+    example: {},
+    async run(_args, call) {
+      const chat = call.chat ?? "";
+      return await acting3(call, call.deps.services.loreindex?.(), async (index) => {
+        const started = await index.start(call.scope.user, chat);
+        return receipt(call.reply().line("index_started", { job: started.job, chat, state: started.state }).data(started), { changed: [`job:${started.job}`], changes: [] });
+      });
+    }
+  };
   lorePinsRead = {
     name: "lore_pins_read",
     tier: "read",
@@ -312047,7 +315208,7 @@ var init_lore_owner = __esm(() => {
   };
   family9 = {
     name: "lore_owner",
-    tools: [loreBooksList, loreEntriesList, loreEntryRead, loreFieldsSet, loreIndexRead, lorePinsRead, loreSave, loreProposalsList, loreProposalAnswer]
+    tools: [loreBooksList, loreEntriesList, loreEntryRead, loreFieldsSet, loreIndexRead, loreIndexNow, lorePinsRead, loreSave, loreProposalsList, loreProposalAnswer]
   };
 });
 
@@ -312494,7 +315655,7 @@ var init_migration_acts = __esm(() => {
 });
 
 // src/turn/approvals.ts
-function rowOf6(r) {
+function rowOf7(r) {
   return { id: r.id, chat: r.chat, turn: r.turn, job: r.job, agent: JSON.parse(r.agent), call: r.call, tool: r.tool, lane: r.lane, args: JSON.parse(r.args), asked: r.asked, state: r.state, answer: r.answer === null ? null : JSON.parse(r.answer), answered: r.answered };
 }
 
@@ -312568,17 +315729,17 @@ class Approvals {
       this.deps.jobAsked?.(user, job);
   }
   ofJob(user, job) {
-    return this.deps.db.query("SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE user = ?1 AND job = ?2 ORDER BY CASE state WHEN 'waiting' THEN 0 ELSE 1 END, asked, id").all(user, job).map(rowOf6);
+    return this.deps.db.query("SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE user = ?1 AND job = ?2 ORDER BY CASE state WHEN 'waiting' THEN 0 ELSE 1 END, asked, id").all(user, job).map(rowOf7);
   }
   ofTurn(user, chat, turn) {
     const rows = this.deps.db.query("SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE user = ?1 AND chat = ?2 AND turn IS ?3 ORDER BY CASE state WHEN 'waiting' THEN 0 ELSE 1 END, asked, id").all(user, chat, turn);
-    return rows.map(rowOf6);
+    return rows.map(rowOf7);
   }
   waitingIn(user, chat) {
-    return this.deps.db.query("SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE user = ?1 AND chat = ?2 AND state = 'waiting' ORDER BY asked, id").all(user, chat).map(rowOf6);
+    return this.deps.db.query("SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE user = ?1 AND chat = ?2 AND state = 'waiting' ORDER BY asked, id").all(user, chat).map(rowOf7);
   }
   waitingOf(user) {
-    return this.deps.db.query("SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE user = ?1 AND state = 'waiting' ORDER BY asked, id").all(user).map(rowOf6);
+    return this.deps.db.query("SELECT id, chat, turn, job, agent, call, tool, lane, args, asked, state, answer, answered FROM approval WHERE user = ?1 AND state = 'waiting' ORDER BY asked, id").all(user).map(rowOf7);
   }
   chipsOf(user, chat, turn) {
     return this.deps.db.query("SELECT id, kind, at, data FROM chip WHERE user = ?1 AND chat = ?2 AND turn = ?3 ORDER BY at, id").all(user, chat, turn).map((r) => ({ id: r.id, kind: r.kind, at: r.at, data: JSON.parse(r.data) }));
@@ -312984,6 +316145,32 @@ function statesIn(given) {
     throw new RouteError(400, `The query's state names ${unknown.map((s) => JSON.stringify(s)).join(", ")}, which is no state a job can be in: each is one of ${jobState2.values.join(", ")}, a comma between two.`);
   return named;
 }
+
+class Gate {
+  #tails = new Map;
+  run(key, work) {
+    const mine = (this.#tails.get(key) ?? Promise.resolve()).then(work, work);
+    const tail = mine.then(() => {
+      return;
+    }, () => {
+      return;
+    });
+    this.#tails.set(key, tail);
+    tail.then(() => {
+      if (this.#tails.get(key) === tail)
+        this.#tails.delete(key);
+    });
+    return mine;
+  }
+}
+function gateOf(turns) {
+  let gate = GATES.get(turns);
+  if (gate === undefined) {
+    gate = new Gate;
+    GATES.set(turns, gate);
+  }
+  return gate;
+}
 function ofChat(scope) {
   return scope.chat !== undefined;
 }
@@ -312995,6 +316182,91 @@ function jobOps(deps) {
     if (job === undefined)
       throw new RouteError(404, `There is no job ${id}.`);
     return wholeOf4(job);
+  };
+  const waitsHere = async (user, chat, jobsNow) => {
+    const here = castHere(turns.store, user, chat, null);
+    if (here === null)
+      return null;
+    const settings = await turnSettings(turns.files, { user, chat, session: NO_SESSION }, turns.env.log);
+    const playedBy = playedByIn(turns.store.db, user, here.chats);
+    const size = { tokens: tokenCount2(settings.charsPerToken), mindTokens: settings.castStart.mindTokens, clock: castClock(turns.store, user, chat, null) };
+    const all = recordWaits(here.record, here.characters, turns.store.user(user).playedOf(here.record.at.turns), jobsAt2(jobsNow, here.record.at, Number.POSITIVE_INFINITY, playedBy), size).map((waits) => ({ waits, player: playerOf(here.record, here.characters, waits.character) }));
+    return { ...here, all, playedBy };
+  };
+  const ownJobs = (user, chat, purpose, named, all) => gateOf(turns).run(`${user}\x00${chat}`, () => ownJobsNow(user, chat, purpose, named, all));
+  const ownJobsNow = async (user, chat, purpose, named, all) => {
+    const scope = { user, chat, session: NO_SESSION };
+    const names = [...new Set(named.map((name) => name.trim()).filter((name) => name !== ""))];
+    if (names.length === 0 && !all)
+      throw new RouteError(400, "No job was started: no character was named.");
+    const guidance = loadGuidance(turns.files, scope);
+    const [part, answers] = await Promise.all([guidance.part(CAST_JOBS_PART), guidance.part(CAST_ANSWERS)]);
+    const said = (line, fields) => (answers?.format === "lines" ? answers.line(line, fields) : undefined) ?? "";
+    const brief = (line, fields) => {
+      const text = part?.format === "lines" ? part.line(line, fields) : undefined;
+      if (text === undefined || text.trim() === "")
+        throw new RouteError(409, `No job was started: the part ${CAST_JOBS_PART} is switched off or has no line ${line}, which briefs the job.`);
+      return text;
+    };
+    const started = [];
+    const refused = [];
+    const jobsNow = await turns.castJobs({ user, chat }, 0);
+    const here = await waitsHere(user, chat, jobsNow);
+    if (here === null)
+      return { jobs: started, refused: names.map((name) => ({ character: name, why: said("no_character", { who: name }) })) };
+    const of = new Map(here.all.map((w) => [w.waits.character.id, w]));
+    const characters = new Map;
+    if (all) {
+      for (const w of here.all)
+        if (w.player !== null && waitsUnasked(w.waits))
+          characters.set(w.waits.character.id, w.waits.character);
+    }
+    for (const name of names) {
+      const character = findCharacter(turns.store.db, user, here.chats, name);
+      if (character === null)
+        refused.push({ character: name, why: said("no_character", { who: name }) });
+      else if (!characters.has(character.id))
+        characters.set(character.id, character);
+    }
+    const work = jobsNow.filter((job) => isGoing(job) && isOwnPurpose(job.for));
+    const lines = OWN_JOBS[purpose];
+    const units = [];
+    for (const character of characters.values()) {
+      const w = of.get(character.id);
+      const player = w?.player ?? null;
+      if (purpose === IN_ORDER_PURPOSE && player === null) {
+        const casting = castingInForce(here.record, character);
+        const as = casting === null ? {} : { as: casting.as };
+        refused.push({ character: character.name, why: said("page_in_order_not_played", { who: character.name, ...as }) });
+        continue;
+      }
+      const busy = work.find((job) => isFor(job, character, here.playedBy));
+      if (busy !== undefined) {
+        refused.push({ character: character.name, why: said(OWN_JOBS[busy.for].going, { who: character.name, job: busy.id }) });
+        continue;
+      }
+      if (purpose === IN_ORDER_PURPOSE && w !== undefined && !anyWaits(w.waits)) {
+        refused.push({ character: character.name, why: said("page_in_order_nothing", { who: character.name }) });
+        continue;
+      }
+      if (player !== null && "group" in player) {
+        const together = units.find((j) => ("group" in j) && j.group.key === player.group.key);
+        if (together !== undefined && "members" in together)
+          together.members.push(character);
+        else
+          units.push({ group: player.group, members: [character] });
+      } else
+        units.push({ character });
+    }
+    for (const j of units) {
+      const answer = "character" in j ? await jobs.start(scope, { agent: CHARACTER_DEFINITION2, brief: brief(lines.brief, { name: j.character.name }), plays: j.character.name, for: purpose }) : await jobs.start(scope, { agent: ENSEMBLE_DEFINITION, brief: brief(lines.members, { names: textOf2(j.members.map((m) => m.name)) }), plays: j.group.key, for: purpose });
+      const who = "character" in j ? j.character.name : textOf2(j.members.map((m) => m.name));
+      if ("refused" in answer)
+        refused.push({ character: who, why: refusalWords(answer) });
+      else
+        started.push({ character: who, job: answer });
+    }
+    return { jobs: started, refused };
   };
   const start = async (scope, ask) => {
     let expected;
@@ -313069,44 +316341,8 @@ function jobOps(deps) {
       }
     },
     answer: (user, id, word) => control(jobs.answer(user, id, word)),
-    async takeIn(user, chat, named) {
-      const scope = { user, chat, session: NO_SESSION };
-      const names = [...new Set(named.map((name) => name.trim()).filter((name) => name !== ""))];
-      if (names.length === 0)
-        throw new RouteError(400, "No job was started: no character was named.");
-      const guidance = loadGuidance(turns.files, scope);
-      const [part, answers] = await Promise.all([guidance.part(CAST_JOBS_PART), guidance.part(CAST_ANSWERS)]);
-      const started = [];
-      const refused = [];
-      const { db } = turns.store;
-      const chats = chatLine(turns.store.user(user), chat);
-      const characters = new Map;
-      for (const name of names) {
-        const character = findCharacter(db, user, chats, name);
-        if (character === null)
-          refused.push({ character: name, why: (answers?.format === "lines" ? answers.line("no_character", { who: name }) : undefined) ?? "" });
-        else if (!characters.has(character.id))
-          characters.set(character.id, character);
-      }
-      const going = characters.size === 0 ? [] : (await turns.castJobs({ user, chat }, Number.POSITIVE_INFINITY)).filter(isGoing);
-      const playedBy = playedByIn(db, user, chats);
-      for (const character of characters.values()) {
-        const busy = going.find((job) => job.plays !== null && playedBy(job.plays) === character.id);
-        if (busy !== undefined) {
-          refused.push({ character: character.name, why: (answers?.format === "lines" ? answers.line("page_take_in_going", { who: character.name, job: busy.id }) : undefined) ?? "" });
-          continue;
-        }
-        const brief = part?.format === "lines" ? part.line("take_in", { name: character.name }) : undefined;
-        if (brief === undefined || brief.trim() === "")
-          throw new RouteError(409, `No job was started: the part ${CAST_JOBS_PART} is switched off or has no line take_in, which briefs the job.`);
-        const answer = await jobs.start(scope, { agent: CHARACTER_DEFINITION2, brief, plays: character.name, for: TAKE_IN_PURPOSE });
-        if ("refused" in answer)
-          refused.push({ character: character.name, why: refusalWords(answer) });
-        else
-          started.push({ character: character.name, job: answer });
-      }
-      return { jobs: started, refused };
-    },
+    takeIn: (user, chat, named) => ownJobs(user, chat, TAKE_IN_PURPOSE, named, false),
+    inOrder: (user, chat, named, all) => ownJobs(user, chat, IN_ORDER_PURPOSE, named, all),
     carryOn: (user, id, limits) => control(jobs.carryOn(user, id, limits)),
     resume: (user, id, options = {}) => control(turns.resumes.jobResume(user, id, options)),
     async resumable(user, id) {
@@ -313176,10 +316412,10 @@ function jobRoutes(deps) {
       path: "/api/v1/chats/:chat/jobs/take-in",
       access: "page",
       group: "jobs",
-      does: "He starts jobs of the chat, as his own and tied to no turn, one for each character he names: in each, the character's own agent (the character definition, playing that character, started for the purpose take-in) takes in what it has perceived and not yet taken in, briefed by the line take_in of `.prompts/cast-jobs.md`. Where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character), or one whose own agent is at work already in a job of the chat, which is named (page_take_in_going); the others' jobs are started all the same.",
+      does: "He starts jobs of the chat, as his own and tied to no turn, in which the agent that plays a character works on its record: its own session, a principal's or a supporting character's in no group (the character definition, playing it), a group member's group's session (the ensemble definition, playing the group, one job for the members of it named). For take-in (for left out), it takes in what it has perceived and not yet taken in, briefed by the line take_in, or take_in_members for a group, of `.prompts/cast-jobs.md`; where a great deal waits, its agent hands it out in batches to instances of itself (the setting cast.takeInTokens); a character no session plays is taken in by the character definition, playing it. For in-order, it puts the record in order (takes in what waits, files the carried files, settles the mind), briefed by in_order or in_order_members; all true names every character a session plays that has something waiting (a perception not taken in, a carried file not filed, a mind larger than cast.mindTokens). Each name is found as the cast finds it, and two names of one character start one job. A character whose job was not started is answered with why, in the words of `.prompts/cast-answers.md` or RPE's own: a name the cast does not hold (no_character); a job of the chat going on for that character, of either work, which is named in its own line (page_take_in_going for a take-in, page_in_order_going for a record being put in order; a job of its session for anything else, or of its group's session for other members, holds nothing back); for in-order, a character no session plays (page_in_order_not_played) or one with nothing waiting (page_in_order_nothing). The others' jobs are started all the same.",
       body: takeInAsk,
       reply: takeInReply,
-      handle: ({ user, params, body }) => ops.takeIn(user, params.chat, body.characters)
+      handle: ({ user, params, body }) => body.for === IN_ORDER_PURPOSE ? ops.inOrder(user, params.chat, body.characters ?? [], body.all === true) : ops.takeIn(user, params.chat, body.characters ?? [])
     }),
     route({
       method: "GET",
@@ -313356,11 +316592,18 @@ function jobRoutes(deps) {
     ...ownerJobRoutes(turns)
   ];
 }
-var T21, N10, opt8, jobState2, WHOLE2, jobLimitsAsk, jobStartAsk, CAST_JOBS_PART = "cast-jobs", CHARACTER_DEFINITION2 = "character", TAKE_IN_PURPOSE = "take-in", takeInAsk, takeInReply, jobReply, runUsage2, windowGauge, jobShownReply, jobLimitShown, jobSwitchesReply;
+var T21, N10, opt8, jobState2, WHOLE2, jobLimitsAsk, jobStartAsk, CHARACTER_DEFINITION2 = "character", takeInAsk, takeInReply, jobReply, runUsage2, windowGauge, jobShownReply, jobLimitShown, jobSwitchesReply, GATES;
 var init_job_routes = __esm(() => {
   init_guidance();
   init_app2();
   init_cast();
+  init_ensemble();
+  init_kit2();
+  init_record2();
+  init_waiting();
+  init_texts();
+  init_cast_group();
+  init_group_jobs();
   init_config_read();
   init_setting_list();
   init_events4();
@@ -313383,7 +316626,7 @@ var init_job_routes = __esm(() => {
     leave: opt8(shape.list(T21), "Names of what it would be handed that this start leaves out."),
     limits: opt8(jobLimitsAsk, "Limits of its own: each holds in place of the setting's for this job.")
   }));
-  takeInAsk = shape.named("TakeInAsk", "The characters whose own agents are to take in what each has perceived and not yet taken in, by their names as the cast holds them: one character, several, or every one that holds any. A job is started for each.", shape.object({ characters: shape.list(shape.text({ blank: false })) }));
+  takeInAsk = shape.named("TakeInAsk", "The characters whose records the agents that play them are to work on, by their names as the cast holds them, and which work: take-in (left out), taking in what each has perceived and not yet taken in; in-order, putting each record in order, where all true names every character with something waiting in place of names. A job is started for each character its own session plays, and one for each group's session for the members of it named.", shape.object({ characters: opt8(shape.list(shape.text({ blank: false }))), for: opt8(shape.oneOf("take-in", "in-order")), all: opt8(shape.yesNo()) }));
   takeInReply = shape.named("TakeInReply", "The jobs started, one for each character, each as it stands after the call; and the characters no job was started for, each with why.", shape.object({ jobs: shape.list(shape.object({ character: T21, job: jobView2 })), refused: shape.list(shape.object({ character: T21, why: T21 })) }));
   jobReply = shape.named("JobReply", "A job as it stands after the call.", shape.object({ job: jobView2 }));
   runUsage2 = shape.named("RunUsage", "What a run spent, in all, by agent, and by what its agents' calls were for (an agent whose start named none counts in no operation; absent for a run kept before RPH split them).", shape.object({ run: T21, total: usage2, agents: shape.list(shape.object({ agent: agentRef, usage: usage2 })), operations: opt8(shape.list(shape.object({ operation: agentOperation, usage: usage2 }))) }));
@@ -313391,6 +316634,7 @@ var init_job_routes = __esm(() => {
   jobShownReply = shape.named("JobShownReply", "One job: its record, its run's trace as the live view shows a turn's, what its run spent by agent (null before it spent anything or after the record was let go), and how full each of its agents' windows is while it runs.", shape.object({ job: jobView2, trace: shape.list(traceRecord), usage: shape.nullable(runUsage2), windows: shape.list(shape.object({ agent: agentRef, gauge: windowGauge })) }));
   jobLimitShown = shape.named("JobLimitShown", "A limit in force for jobs: its setting's key, its value (null: none), and the use it is held against: the jobs running now for the jobs at once, the jobs started over the window for the jobs in a day (with the window and the limit as the harness counts them), else the tokens used over the last 24 hours; null where it counts no use.", shape.object({ key: T21, value: shape.json(), used: shape.nullable(N10), window: opt8(N10, "For the jobs in a day: the window the count is over, in milliseconds back from now.") }));
   jobSwitchesReply = shape.named("JobSwitchesReply", "His two switches over all his jobs (switched off: none starts; held: those running wait at their next call and none starts), and the limits in force for jobs with the day's use.", shape.object({ off: shape.yesNo(), held: shape.yesNo(), limits: shape.list(jobLimitShown) }));
+  GATES = new WeakMap;
 });
 
 // src/assistant/tools/owner-jobs.ts
@@ -313702,6 +316946,27 @@ var init_owner_jobs2 = __esm(() => {
               return call.reply().line("take_in_needs_characters").fail();
             const done = await ops.takeIn(call.scope.user, chatOf8(call), named);
             const reply = call.reply().line(done.jobs.length === 0 ? "take_in_none" : "take_in_started", { n: done.jobs.length, one: done.jobs.length === 1, refused: done.refused.length, anyRefused: done.refused.length > 0 }).data({ chat: chatOf8(call), started: plain10(done.jobs), refused: plain10(done.refused) });
+            return done.jobs.length === 0 ? reply : receipt(reply, { changed: done.jobs.map((j) => `job:${j.job.id}`), changes: [] });
+          });
+        }
+      },
+      {
+        name: "cast_put_in_order",
+        tier: "write",
+        at: "chat",
+        properties: { characters: TEXTS, all: YES_NO },
+        required: [],
+        example: { characters: ["a-character-name"] },
+        async run(args, call) {
+          return await refusing(call, async () => {
+            const { ops } = jobsOf2(call);
+            const named = names5(args.characters) ?? [];
+            const all = args.all === true;
+            if (named.length === 0 && !all)
+              return call.reply().line("in_order_needs_characters").fail();
+            const done = await ops.inOrder(call.scope.user, chatOf8(call), named, all);
+            const noneWaiting = named.length === 0 && done.jobs.length === 0 && done.refused.length === 0;
+            const reply = call.reply().line(done.jobs.length === 0 ? "in_order_none" : "in_order_started", { n: done.jobs.length, one: done.jobs.length === 1, refused: done.refused.length, anyRefused: done.refused.length > 0, noneWaiting }).data({ chat: chatOf8(call), started: plain10(done.jobs), refused: plain10(done.refused) });
             return done.jobs.length === 0 ? reply : receipt(reply, { changed: done.jobs.map((j) => `job:${j.job.id}`), changes: [] });
           });
         }
@@ -314468,6 +317733,135 @@ var init_quests_desk = __esm(() => {
   };
 });
 
+// src/assistant/tools/revisions.ts
+function text27(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+function chatOf13(call) {
+  if (call.chat === null)
+    throw new Error(`${call.tool} was run without a chat.`);
+  return call.chat;
+}
+async function revising(call, work) {
+  const chat = chatOf13(call);
+  const ops = call.deps.services.revise?.();
+  if (ops === undefined)
+    return call.reply().line("not_given").fail();
+  return await work(ops, call.scope.user, chat);
+}
+function shown7(call, chat, revision, lead) {
+  const fields = {
+    revision: revision.id,
+    revises: revision.revises,
+    asked: revision.asked,
+    message: revision.swipe?.message ?? "",
+    swipe: revision.swipe === null ? 0 : revision.swipe.index + 1,
+    notApplied: revision.notApplied.length,
+    oneNotApplied: revision.notApplied.length === 1,
+    told: revision.told.length,
+    oneTold: revision.told.length === 1,
+    error: revision.error ?? ""
+  };
+  const reply = call.reply();
+  if (lead !== undefined)
+    reply.line(lead, fields);
+  return reply.line(`revision_${revision.status}`, fields).data({ chat, revision: plain10(revision) });
+}
+function refused8(call, why) {
+  return call.reply().line("refused", { why }).fail();
+}
+var refOf = (chat, revision) => `chat:${chat}:revision:${revision}`, family17;
+var init_revisions2 = __esm(() => {
+  init_kit();
+  init_kit4();
+  family17 = {
+    name: "revisions",
+    tools: [
+      {
+        name: "turn_revise",
+        tier: "write",
+        at: "chat",
+        properties: { turn: TEXT2, change: TEXT2 },
+        required: ["turn", "change"],
+        example: { turn: "a-turn-id", change: "She refuses the offer instead of taking it." },
+        async run(args, call) {
+          return await revising(call, async (ops, user, chat) => {
+            const turn = text27(args.turn);
+            const change = text27(args.change);
+            if (turn === "" || change === "")
+              return call.reply().line("revise_needs_turn").fail();
+            const begun = await ops.start(user, chat, { turn, asked: change });
+            if ("refused" in begun)
+              return refused8(call, begun.refused);
+            return receipt(shown7(call, chat, begun, "revise_started"), { changed: [refOf(chat, begun.id)], changes: [] });
+          });
+        }
+      },
+      {
+        name: "turn_revision_read",
+        tier: "read",
+        at: "chat",
+        properties: { revision: TEXT2 },
+        required: [],
+        example: { revision: "a-revision-id" },
+        async run(args, call) {
+          return await revising(call, async (ops, user, chat) => {
+            const id = text27(args.revision);
+            if (id === "") {
+              const all = await ops.list(user, chat);
+              if (all.length === 0)
+                return call.reply().line("revisions_none", { chat });
+              return call.reply().line("revisions_listed", { chat, n: all.length, one: all.length === 1 }).data({ chat, revisions: plain10(all) });
+            }
+            const read = await ops.read(user, chat, id);
+            return "refused" in read ? refused8(call, read.refused) : shown7(call, chat, read);
+          });
+        }
+      },
+      {
+        name: "turn_revision_apply",
+        tier: "write",
+        at: "chat",
+        properties: { revision: TEXT2 },
+        required: ["revision"],
+        example: { revision: "a-revision-id" },
+        async run(args, call) {
+          return await revising(call, async (ops, user, chat) => {
+            const id = text27(args.revision);
+            if (id === "")
+              return call.reply().line("revision_needed").fail();
+            const done = await ops.apply(user, chat, id);
+            if ("refused" in done)
+              return refused8(call, done.refused);
+            const message = done.swipe?.message;
+            return receipt(shown7(call, chat, done), { changed: [refOf(chat, id), ...message === undefined ? [] : [`chat:${chat}:message:${message}`]], changes: [] });
+          });
+        }
+      },
+      {
+        name: "turn_revision_discard",
+        tier: "write",
+        at: "chat",
+        asks: true,
+        properties: { revision: TEXT2 },
+        required: ["revision"],
+        example: { revision: "a-revision-id" },
+        async run(args, call) {
+          return await revising(call, async (ops, user, chat) => {
+            const id = text27(args.revision);
+            if (id === "")
+              return call.reply().line("revision_needed").fail();
+            const done = await ops.discard(user, chat, id);
+            if ("refused" in done)
+              return refused8(call, done.refused);
+            return receipt(shown7(call, chat, done), { changed: [refOf(chat, id)], changes: [] });
+          });
+        }
+      }
+    ]
+  };
+});
+
 // src/turn/rules-routes.ts
 function rulesReads(turns) {
   const scopeOf = (user, chat) => ({ user, chat: chat ?? NO_CHAT, session: NO_SESSION });
@@ -314591,25 +317985,25 @@ var init_rules_routes = __esm(() => {
 });
 
 // src/assistant/tools/rulefiles.ts
-function text27(value) {
+function text28(value) {
   return typeof value === "string" ? value.trim() : "";
 }
 function viewOf5(call) {
   return call.level === "chat" || call.level === "character" ? call.chat : null;
 }
-function chatOf13(call) {
+function chatOf14(call) {
   if (call.chat === null)
     throw new Error(`${call.tool} was run without a chat.`);
   return call.chat;
 }
-var family17;
+var family18;
 var init_rulefiles = __esm(() => {
   init_store2();
   init_kit();
   init_rules_routes();
   init_kit4();
   init_refused();
-  family17 = {
+  family18 = {
     name: "rulefiles",
     tools: [
       {
@@ -314648,10 +318042,10 @@ var init_rulefiles = __esm(() => {
         required: [],
         example: { rule: "keep-the-ledger", limit: 20 },
         async run(args, call) {
-          const chat = chatOf13(call);
+          const chat = chatOf14(call);
           return await refusing(call, async () => {
-            const rule = text27(args.rule);
-            const cursor = text27(args.cursor);
+            const rule = text28(args.rule);
+            const cursor = text28(args.cursor);
             const limit = typeof args.limit === "number" ? args.limit : undefined;
             const page = await rulesReads(call.deps.turns()).firings(call.scope.user, chat, { ...rule === "" ? {} : { rule }, ...limit === undefined ? {} : { limit }, ...cursor === "" ? {} : { cursor } });
             const reply = call.reply();
@@ -314669,9 +318063,9 @@ var init_rulefiles = __esm(() => {
         required: ["rule", "turn"],
         example: { rule: "keep-the-ledger", turn: "turn-1" },
         async run(args, call) {
-          const chat = chatOf13(call);
-          const rule = text27(args.rule);
-          const turn = text27(args.turn);
+          const chat = chatOf14(call);
+          const rule = text28(args.rule);
+          const turn = text28(args.turn);
           try {
             return await refusing(call, async () => {
               const tested = await rulesReads(call.deps.turns()).test(call.scope.user, chat, rule, turn);
@@ -314699,7 +318093,7 @@ var init_rulefiles = __esm(() => {
           const level = call.level;
           if (level !== "chat" && level !== "global")
             return call.reply().line("switch_level", { level: level ?? "" }).fail();
-          const name = text27(args.rule);
+          const name = text28(args.rule);
           const on = args.on === true;
           return await refusing(call, async () => {
             const rule = await service.switchRule(call.scope.user, name, { on, level, chat: call.chat });
@@ -314896,7 +318290,7 @@ var init_live_routes = __esm(() => {
     plays: opt10(T23, "The host's id of the character or group it plays."),
     state: shape.oneOf("idle", "working", "waiting", "listening", "paused"),
     stretches: field8(N12, "Stretches recorded, on every line."),
-    last: opt10(shape.object({ stretch: T23, turn: T23, job: opt10(T23), status: stretchStatus, began: N12, ended: opt10(N12), usage: usage2, words: T23 }), "Its newest stretch on the chat's line at its head that has ended, whole."),
+    last: opt10(shape.object({ stretch: T23, turn: T23, job: opt10(T23), status: stretchStatus, began: N12, ended: opt10(N12), usage: usage2, words: T23, error: opt10(T23, "Where it failed, its cause, whole, as its record keeps it.") }), "Its newest stretch on the chat's line at its head that has ended, whole."),
     window: opt10(shape.object({ tokens: N12, of: shape.nullable(N12) }), "The tokens of its own work at that stretch's last request, and its model's window (null: not known)."),
     waiting: field8(shape.object({ words: N12, payloads: N12 }), "Words no stretch took that stand on the chat's line at its head."),
     live: opt10(shape.literal(true))
@@ -314921,10 +318315,10 @@ function moreOf(value) {
   }
   return Object.keys(out).length === 0 ? undefined : out;
 }
-function text28(value) {
+function text29(value) {
   return typeof value === "string" ? value.trim() : "";
 }
-function chatOf14(call) {
+function chatOf15(call) {
   if (call.chat === null)
     throw new Error(`${call.tool} was run without a chat.`);
   return call.chat;
@@ -314938,7 +318332,7 @@ async function acting5(call, work) {
     throw error;
   }
 }
-var EFFORTS5, MORE, family18;
+var EFFORTS5, MORE, family19;
 var init_runs4 = __esm(() => {
   init_kit();
   init_store2();
@@ -314948,7 +318342,7 @@ var init_runs4 = __esm(() => {
   init_refused();
   EFFORTS5 = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
   MORE = { type: "object", properties: { calls: WHOLE, tokensIn: WHOLE, tokensOut: WHOLE, toolRounds: WHOLE, seconds: WHOLE } };
-  family18 = {
+  family19 = {
     name: "runs",
     tools: [
       {
@@ -314960,7 +318354,7 @@ var init_runs4 = __esm(() => {
         async run(args, call) {
           const turns = call.deps.turns();
           const user = call.scope.user;
-          const chat = text28(args.chat);
+          const chat = text29(args.chat);
           const runs = liveOps(turns).running(user, chat === "" ? undefined : chat);
           const questions = reviewOps(turns).waiting(user).filter((q) => chat === "" || q.chat === chat);
           const reply = call.reply();
@@ -314979,9 +318373,9 @@ var init_runs4 = __esm(() => {
         required: ["turn"],
         example: { turn: "a-turn-id" },
         async run(args, call) {
-          const chat = chatOf14(call);
+          const chat = chatOf15(call);
           return await acting5(call, async () => {
-            const turn = text28(args.turn);
+            const turn = text29(args.turn);
             const done = await call.deps.services.turnReads?.().turns.stop(call.scope.user, chat, turn);
             if (done === undefined)
               return call.reply().line("not_given").fail();
@@ -314999,9 +318393,9 @@ var init_runs4 = __esm(() => {
         required: ["turn"],
         example: { turn: "a-turn-id" },
         async run(args, call) {
-          const chat = chatOf14(call);
+          const chat = chatOf15(call);
           return await acting5(call, async () => {
-            const turn = text28(args.turn);
+            const turn = text29(args.turn);
             const resume = args.resume === true;
             const live = liveOps(call.deps.turns());
             const done = resume ? live.resume(call.scope.user, chat, turn) : live.pause(call.scope.user, chat, turn);
@@ -315019,9 +318413,9 @@ var init_runs4 = __esm(() => {
         required: ["turn", "text"],
         example: { turn: "a-turn-id", text: "Keep the scene in the lamp room." },
         async run(args, call) {
-          const chat = chatOf14(call);
+          const chat = chatOf15(call);
           return await acting5(call, async () => {
-            const turn = text28(args.turn);
+            const turn = text29(args.turn);
             const said = typeof args.text === "string" ? args.text : "";
             const done = liveOps(call.deps.turns()).say(call.scope.user, chat, turn, said);
             if (!done.done)
@@ -315038,9 +318432,9 @@ var init_runs4 = __esm(() => {
         example: { approval: "an-approval-id", go: true },
         async run(args, call) {
           return await refusing(call, async () => {
-            const approval = text28(args.approval);
+            const approval = text29(args.approval);
             const go = args.go === true;
-            const reason = text28(args.reason);
+            const reason = text29(args.reason);
             const done = await reviewOps(call.deps.turns()).answer(call.scope.user, approval, { go, ...go || reason === "" ? {} : { reason } });
             const reply = call.reply();
             if (!done.answered)
@@ -315057,7 +318451,7 @@ var init_runs4 = __esm(() => {
         required: [],
         example: {},
         async run(_args, call) {
-          const chat = chatOf14(call);
+          const chat = chatOf15(call);
           return await acting5(call, async () => {
             const turns = call.deps.services.turnReads?.().turns;
             if (turns === undefined)
@@ -315075,12 +318469,12 @@ var init_runs4 = __esm(() => {
         required: [],
         example: {},
         async run(args, call) {
-          const chat = chatOf14(call);
+          const chat = chatOf15(call);
           return await acting5(call, async () => {
             const turns = call.deps.services.turnReads?.().turns;
             if (turns === undefined)
               return call.reply().line("not_given").fail();
-            const turn = text28(args.turn);
+            const turn = text29(args.turn);
             const { halted } = await turns.halted(call.scope.user, chat, turn === "" ? undefined : turn);
             if (halted.length === 0)
               return call.reply().line("turn_halted_none", turn === "" ? {} : { turn }).data({ chat, halted: [] });
@@ -315096,15 +318490,15 @@ var init_runs4 = __esm(() => {
         required: ["turn"],
         example: { turn: "a-turn-id", connection: "Spare" },
         async run(args, call) {
-          const chat = chatOf14(call);
+          const chat = chatOf15(call);
           return await acting5(call, async () => {
             const turns = call.deps.services.turnReads?.().turns;
             if (turns === undefined)
               return call.reply().line("not_given").fail();
-            const turn = text28(args.turn);
-            const connection = text28(args.connection);
-            const model = text28(args.model);
-            const effort = text28(args.effort);
+            const turn = text29(args.turn);
+            const connection = text29(args.connection);
+            const model = text29(args.model);
+            const effort = text29(args.effort);
             const from = typeof args.from === "number" && Number.isInteger(args.from) ? args.from : undefined;
             const more = moreOf(args.more);
             const answer = await turns.goOn(call.scope.user, chat, turn, {
@@ -315125,12 +318519,12 @@ var init_runs4 = __esm(() => {
 });
 
 // src/assistant/tools/service.ts
-var LEVELS9, timeOf3 = (ms) => new Date(ms).toISOString(), hayOf = (line) => `${line.message} ${line.area ?? ""} ${JSON.stringify(line.fields)}`.toLowerCase(), family19;
+var LEVELS10, timeOf3 = (ms) => new Date(ms).toISOString(), hayOf = (line) => `${line.message} ${line.area ?? ""} ${JSON.stringify(line.fields)}`.toLowerCase(), family20;
 var init_service3 = __esm(() => {
   init_kit();
   init_yourfiles_support();
-  LEVELS9 = ["debug", "info", "warn", "error"];
-  family19 = {
+  LEVELS10 = ["debug", "info", "warn", "error"];
+  family20 = {
     name: "service",
     tools: [
       {
@@ -315167,7 +318561,7 @@ var init_service3 = __esm(() => {
       {
         name: "service_log",
         tier: "read",
-        properties: { level: oneOf3(LEVELS9), area: TEXT2, chat: TEXT2, turn: TEXT2, job: TEXT2, words: TEXT2, limit: WHOLE },
+        properties: { level: oneOf3(LEVELS10), area: TEXT2, chat: TEXT2, turn: TEXT2, job: TEXT2, words: TEXT2, limit: WHOLE },
         required: [],
         example: { level: "warn", words: "refused" },
         async run(args, call) {
@@ -315175,7 +318569,7 @@ var init_service3 = __esm(() => {
           const reply = call.reply();
           if (ops === undefined)
             return reply.line("unavailable").fail();
-          const level = LEVELS9.find((l) => l === args.level);
+          const level = LEVELS10.find((l) => l === args.level);
           const ask = { level, area: textOf12(args, "area"), chat: textOf12(args, "chat"), turn: textOf12(args, "turn"), job: textOf12(args, "job") };
           const words = (textOf12(args, "words") ?? "").toLowerCase().split(/\s+/).filter((w) => w !== "");
           const limit = Math.max(1, wholeOf(args, "limit") ?? call.settings.logLines);
@@ -315224,6 +318618,21 @@ var init_service3 = __esm(() => {
           const builds = ops.builds();
           const newer = builds.disk !== null && builds.disk !== builds.running || builds.extension !== null && builds.extension !== builds.running;
           return reply.line(newer ? "update_newer" : "update_none", { running: builds.running, words: builds.words }).data(plain10({ newer, ...builds }));
+        }
+      },
+      {
+        name: "memory_free",
+        tier: "write",
+        properties: {},
+        required: [],
+        example: {},
+        async run(_args, call) {
+          const ops = call.deps.services.service?.();
+          const reply = call.reply();
+          if (ops === undefined)
+            return reply.line("unavailable").fail();
+          const freed = ops.free();
+          return reply.line("memory_freed", { ms: freed.ms, before: freed.before.holds, after: freed.after.holds, heapBefore: freed.before.heap.used, heapAfter: freed.after.heap.used }).data(plain10(freed));
         }
       }
     ]
@@ -315569,10 +318978,10 @@ var init_session_routes = __esm(() => {
 });
 
 // src/assistant/tools/sessions.ts
-function text29(value) {
+function text30(value) {
   return typeof value === "string" ? value.trim() : "";
 }
-function chatOf15(call) {
+function chatOf16(call) {
   if (call.chat === null)
     throw new Error(`${call.tool} was run without a chat.`);
   return call.chat;
@@ -315585,7 +318994,7 @@ function plainObject(value) {
   const out = plain10(value);
   return typeof out === "object" && out !== null && !Array.isArray(out) ? out : {};
 }
-var CARRY, family20;
+var CARRY, family21;
 var init_sessions11 = __esm(() => {
   init_kit();
   init_session_routes();
@@ -315593,7 +319002,7 @@ var init_sessions11 = __esm(() => {
   init_outline();
   init_refused();
   CARRY = ["continuing", "records", "nothing"];
-  family20 = {
+  family21 = {
     name: "sessions",
     tools: [
       {
@@ -315604,9 +319013,9 @@ var init_sessions11 = __esm(() => {
         required: [],
         example: { limit: 20 },
         async run(args, call) {
-          const chat = chatOf15(call);
+          const chat = chatOf16(call);
           return await refusing(call, async () => {
-            const after = text29(args.after);
+            const after = text30(args.after);
             const limit = typeof args.limit === "number" ? args.limit : undefined;
             const page = await opsOf2(call).list(call.scope.user, chat, { ...after === "" ? {} : { after }, ...limit === undefined ? {} : { limit } });
             const reply = call.reply();
@@ -315624,10 +319033,10 @@ var init_sessions11 = __esm(() => {
         required: ["session"],
         example: { session: "a-session-id", carry: "continuing" },
         async run(args, call) {
-          const chat = chatOf15(call);
+          const chat = chatOf16(call);
           return await refusing(call, async () => {
             const asked = CARRY.find((c) => c === args.carry);
-            const read = await opsOf2(call).read(call.scope.user, chat, text29(args.session), asked);
+            const read = await opsOf2(call).read(call.scope.user, chat, text30(args.session), asked);
             const turns = read.session.turns;
             const compactions = read.compactions.length;
             return call.reply().line("session_read", { session: read.session.id, kind: read.session.kind, state: read.session.state, turns, one: turns === 1, carry: read.carry, compactions, oneCompaction: compactions === 1 }).data({ chat, ...plainObject(read) });
@@ -315643,9 +319052,9 @@ var init_sessions11 = __esm(() => {
         required: ["session"],
         example: { session: "a-session-id" },
         async run(args, call) {
-          const chat = chatOf15(call);
+          const chat = chatOf16(call);
           return await refusing(call, async () => {
-            const closed = await opsOf2(call).close(call.scope.user, chat, text29(args.session));
+            const closed = await opsOf2(call).close(call.scope.user, chat, text30(args.session));
             const reply = call.reply().line("session_closed", { session: closed.session.id, scene: closed.scene ?? "", change: closed.change ?? "", changed: closed.change !== null }).data({ chat, session: plain10(closed.session), scene: closed.scene, change: closed.change });
             return receipt(reply, { changed: [`session:${closed.session.id}`], changes: [] });
           });
@@ -315659,10 +319068,10 @@ var init_sessions11 = __esm(() => {
         required: ["session"],
         example: { session: "a-session-id", change: 12 },
         async run(args, call) {
-          const chat = chatOf15(call);
+          const chat = chatOf16(call);
           return await refusing(call, async () => {
             const change = typeof args.change === "number" ? args.change : undefined;
-            const reopened = await opsOf2(call).reopen(call.scope.user, chat, text29(args.session), change);
+            const reopened = await opsOf2(call).reopen(call.scope.user, chat, text30(args.session), change);
             const reply = call.reply().line("session_reopened", { session: reopened.session.id, change: change ?? "", taken: change !== undefined }).data({ chat, session: plain10(reopened.session) });
             return receipt(reply, { changed: [`session:${reopened.session.id}`], changes: [] });
           });
@@ -315676,9 +319085,9 @@ var init_sessions11 = __esm(() => {
         required: ["session"],
         example: { session: "a-session-id" },
         async run(args, call) {
-          const chat = chatOf15(call);
+          const chat = chatOf16(call);
           return await refusing(call, async () => {
-            const done = await opsOf2(call).compact(call.scope.user, chat, text29(args.session));
+            const done = await opsOf2(call).compact(call.scope.user, chat, text30(args.session));
             const reply = call.reply();
             const data = { chat, session: plain10(done.session), asked: done.asked, already: done.already, turns: done.turns, kept: done.kept };
             if (!done.asked)
@@ -315696,10 +319105,10 @@ var init_sessions11 = __esm(() => {
         required: ["session", "compaction"],
         example: { session: "a-session-id", compaction: "a-compaction-id" },
         async run(args, call) {
-          const chat = chatOf15(call);
+          const chat = chatOf16(call);
           return await refusing(call, async () => {
-            const session = text29(args.session);
-            const compaction = text29(args.compaction);
+            const session = text30(args.session);
+            const compaction = text30(args.compaction);
             const done = await opsOf2(call).uncompact(call.scope.user, chat, session, compaction);
             const reply = call.reply().line("session_uncompacted", { session, compaction, n: done.compactions.length }).data({ chat, session, compactions: plain10(done.compactions) });
             return receipt(reply, { changed: [`session:${session}`], changes: [] });
@@ -315713,7 +319122,7 @@ var init_sessions11 = __esm(() => {
         required: [],
         example: { limit: 20 },
         async run(args, call) {
-          const after = text29(args.after);
+          const after = text30(args.after);
           const limit = typeof args.limit === "number" ? args.limit : undefined;
           const page = opsOf2(call).measurements(call.scope.user, { ...after === "" ? {} : { after }, limit: limit ?? opsOf2(call).pageSize() });
           const reply = call.reply();
@@ -315729,14 +319138,14 @@ var init_sessions11 = __esm(() => {
         required: ["id"],
         example: { id: "a-report-id" },
         async run(args, call) {
-          const id = text29(args.id);
+          const id = text30(args.id);
           if (id === "")
             return call.reply().line("measurement_needed").fail();
           return await refusing(call, async () => {
             const report = plain10(opsOf2(call).measurement(call.scope.user, id));
             const lines = { whole: "measurement_read", outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
             const base = { id };
-            return pointedAnswer(call.reply(), report, { at: text29(args.at), offset: typeof args.offset === "number" && Number.isInteger(args.offset) ? args.offset : undefined, chars: call.settings.worldChars }, lines, base, base);
+            return pointedAnswer(call.reply(), report, { at: text30(args.at), offset: typeof args.offset === "number" && Number.isInteger(args.offset) ? args.offset : undefined, chars: call.settings.worldChars }, lines, base, base);
           });
         }
       }
@@ -315745,7 +319154,7 @@ var init_sessions11 = __esm(() => {
 });
 
 // src/assistant/tools/settings.ts
-function text30(value) {
+function text31(value) {
   return typeof value === "string" ? value.trim() : "";
 }
 function whole19(s) {
@@ -315776,14 +319185,14 @@ function whole19(s) {
 function brief(s) {
   return { key: s.key, name: s.name, section: s.section, value: s.value };
 }
-var ANY3, family21;
+var ANY3, family22;
 var init_settings15 = __esm(() => {
   init_kit();
   init_kit4();
   init_switches();
   init_refused();
   ANY3 = { anyOf: [TEXT2, NUMBER2, YES_NO, TEXTS, { type: "array" }, OBJECT, { type: "null" }] };
-  family21 = {
+  family22 = {
     name: "settings",
     tools: [
       {
@@ -315800,8 +319209,8 @@ var init_settings15 = __esm(() => {
             return reply.line("not_given").fail();
           const chat = call.level === "chat" || call.level === "character" ? call.chat : null;
           const read = await service.read(call.scope.user, chat);
-          const key = text30(args.key);
-          const find = text30(args.find);
+          const key = text31(args.key);
+          const find = text31(args.find);
           const words = find.toLowerCase().split(/\s+/).filter((w) => w !== "");
           const matched = read.settings.filter((s) => {
             if (key !== "" && !s.key.startsWith(key) && s.pattern !== key)
@@ -315831,7 +319240,7 @@ var init_settings15 = __esm(() => {
           return await refusing(call, async () => {
             const level = call.level ?? "global";
             const chat = level === "chat" || level === "character" ? call.chat : null;
-            const key = text30(args.key);
+            const key = text31(args.key);
             const before = (await service.read(call.scope.user, chat)).settings.find((s) => s.key === key);
             const after = await service.write(call.scope.user, { level, chat, key, ...Object.hasOwn(args, "value") ? { value: args.value ?? null } : {}, ...args.none === true ? { none: true } : {} });
             const now = after.settings.find((s) => s.key === key);
@@ -315883,7 +319292,7 @@ function keptOf4(answer) {
 function countsOf4(answer) {
   return { n: answer.items.length, one: answer.items.length === 1, files: answer.files, oneFile: answer.files === 1, bytes: answer.bytes, ...keptOf4(answer) };
 }
-var BY, PRUNE_WHATS, PRUNE_ONLY, timeOf4 = (ms) => ms === null ? "" : new Date(ms).toISOString(), family22;
+var BY, PRUNE_WHATS, PRUNE_ONLY, timeOf4 = (ms) => ms === null ? "" : new Date(ms).toISOString(), family23;
 var init_storage3 = __esm(() => {
   init_kit();
   init_kit4();
@@ -315892,7 +319301,7 @@ var init_storage3 = __esm(() => {
   BY = ["kinds", "chats", "notes"];
   PRUNE_WHATS = ["turns", "sessions", "chat", "rows", "derived", "suggestions", "versions", "backup", "closed-sessions", "workspace", "job-sessions", "empty-folders", "tidy"];
   PRUNE_ONLY = PRUNE_WHATS.filter((w) => w !== "tidy");
-  family22 = {
+  family23 = {
     name: "storage",
     tools: [
       {
@@ -316369,13 +319778,13 @@ var init_routes6 = __esm(() => {
 });
 
 // src/assistant/tools/story-desk.ts
-function text31(value) {
+function text32(value) {
   return typeof value === "string" ? value.trim() : "";
 }
 function whole20(value) {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
-function chatOf16(call) {
+function chatOf17(call) {
   if (call.chat === null)
     throw new Error(`${call.tool} was run without a chat.`);
   return call.chat;
@@ -316384,17 +319793,17 @@ async function storying(call, work) {
   const story = call.deps.services.story?.();
   if (story === undefined)
     return call.reply().line("not_given").fail();
-  const chat = chatOf16(call);
+  const chat = chatOf17(call);
   return await refusing(call, () => work(story, call.scope.user, chat));
 }
 function partOf6(value) {
-  const named = text31(value);
+  const named = text32(value);
   return LIST_PARTS.find((each) => each === named);
 }
 function linesOf14(line) {
   return { whole: line, outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
 }
-var family23;
+var family24;
 var init_story_desk = __esm(() => {
   init_kit();
   init_json();
@@ -316403,7 +319812,7 @@ var init_story_desk = __esm(() => {
   init_kit4();
   init_outline();
   init_refused();
-  family23 = {
+  family24 = {
     name: "story_desk",
     tools: [
       {
@@ -316415,9 +319824,9 @@ var init_story_desk = __esm(() => {
         example: { part: "thread", at: "/model/thread" },
         async run(args, call) {
           return await storying(call, async (story, user, chat) => {
-            const turn = text31(args.turn);
+            const turn = text32(args.turn);
             const view = plain10(await story.read(user, chat, { turn: turn === "" ? undefined : turn, part: partOf6(args.part), skip: whole20(args.skip) }));
-            return pointedAnswer(call.reply(), view, { at: text31(args.at), offset: whole20(args.offset), chars: call.settings.worldChars }, linesOf14("story_read"), { chat }, { chat, ...turn === "" ? {} : { turn } });
+            return pointedAnswer(call.reply(), view, { at: text32(args.at), offset: whole20(args.offset), chars: call.settings.worldChars }, linesOf14("story_read"), { chat }, { chat, ...turn === "" ? {} : { turn } });
           });
         }
       },
@@ -316430,7 +319839,7 @@ var init_story_desk = __esm(() => {
         example: { limit: 20 },
         async run(args, call) {
           return await storying(call, async (story, user, chat) => {
-            const after = text31(args.after);
+            const after = text32(args.after);
             const page = await story.timeline(user, chat, { after: after === "" ? undefined : after, limit: whole20(args.limit) });
             return call.reply().line("timeline_read", { chat, n: page.items.length, one: page.items.length === 1, more: page.next !== null, next: page.next ?? "" }).data({ chat, page: plain10(page) });
           });
@@ -316446,7 +319855,7 @@ var init_story_desk = __esm(() => {
         async run(args, call) {
           return await storying(call, async (story, user, chat) => {
             const view = plain10(await story.coverage(user, chat));
-            return pointedAnswer(call.reply(), view, { at: text31(args.at), offset: whole20(args.offset), chars: call.settings.worldChars }, linesOf14("coverage_read"), { chat }, { chat });
+            return pointedAnswer(call.reply(), view, { at: text32(args.at), offset: whole20(args.offset), chars: call.settings.worldChars }, linesOf14("coverage_read"), { chat }, { chat });
           });
         }
       },
@@ -316460,7 +319869,7 @@ var init_story_desk = __esm(() => {
         async run(args, call) {
           return await storying(call, async (story, user, chat) => {
             const view = plain10(await story.soFar(user, chat));
-            return pointedAnswer(call.reply(), view, { at: text31(args.at), offset: whole20(args.offset), chars: call.settings.worldChars }, linesOf14("so_far_read"), { chat }, { chat });
+            return pointedAnswer(call.reply(), view, { at: text32(args.at), offset: whole20(args.offset), chars: call.settings.worldChars }, linesOf14("so_far_read"), { chat }, { chat });
           });
         }
       },
@@ -316473,7 +319882,7 @@ var init_story_desk = __esm(() => {
         example: { id: "an-item-id", fields: { text: "The corrected words." } },
         async run(args, call) {
           return await storying(call, async (story, user, chat) => {
-            const id = text31(args.id);
+            const id = text32(args.id);
             if (id === "")
               return call.reply().line("correct_needs_item").fail();
             const fields = args.fields;
@@ -316493,11 +319902,11 @@ var init_story_desk = __esm(() => {
         example: { id: "an-item-id", why: "it did not happen" },
         async run(args, call) {
           return await storying(call, async (story, user, chat) => {
-            const id = text31(args.id);
+            const id = text32(args.id);
             if (id === "")
               return call.reply().line("strike_needs_item").fail();
             const struck = args.struck !== false;
-            const why = text31(args.why);
+            const why = text32(args.why);
             const done = await story.strike(user, chat, { id, struck, ...why === "" ? {} : { why } });
             const reply = call.reply().line(done.changed ? struck ? "struck" : "strike_taken_back" : "strike_unchanged", { id }).data({ chat, strike: plain10(done) });
             return done.changed ? receipt(reply, { changed: [`chat:${chat}:story:${id}`], changes: [] }) : reply;
@@ -316515,7 +319924,7 @@ var init_story_desk = __esm(() => {
           const hide = call.deps.services.hide?.();
           if (hide === undefined)
             return call.reply().line("not_given").fail();
-          const chat = chatOf16(call);
+          const chat = chatOf17(call);
           return await refusing(call, async () => {
             const status = await hide.status(call.scope.user, chat);
             return call.reply().line(status.count === 0 ? "hidden_none" : "hidden_read", { chat, count: status.count, on: status.on, running: status.running, failed: status.failed !== null }).data({ chat, hide: plain10(status) });
@@ -316533,7 +319942,7 @@ var init_story_desk = __esm(() => {
           const hide = call.deps.services.hide?.();
           if (hide === undefined)
             return call.reply().line("not_given").fail();
-          const chat = chatOf16(call);
+          const chat = chatOf17(call);
           return await refusing(call, async () => {
             const done = await unhidden(hide, call.scope.user, chat);
             const data = { chat, shown: done.shown, calls: done.calls };
@@ -316552,7 +319961,7 @@ var init_story_desk = __esm(() => {
           const window2 = call.deps.services.chatWindow?.();
           if (window2 === undefined)
             return call.reply().line("not_given").fail();
-          const chat = chatOf16(call);
+          const chat = chatOf17(call);
           return await refusing(call, async () => {
             const marker = await window2(call.scope.user, chat);
             return call.reply().line(marker.on ? "window_on" : "window_off", { chat, above: marker.above, uncovered: marker.uncovered }).data({ chat, window: plain10(marker) });
@@ -316564,13 +319973,13 @@ var init_story_desk = __esm(() => {
 });
 
 // src/assistant/tools/turns.ts
-function text32(value) {
+function text33(value) {
   return typeof value === "string" ? value.trim() : "";
 }
 function whole21(value) {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
-function chatOf17(call) {
+function chatOf18(call) {
   if (call.chat === null)
     throw new Error(`${call.tool} was run without a chat.`);
   return call.chat;
@@ -316587,7 +319996,7 @@ async function reading2(call, work) {
     throw error;
   }
 }
-var family24;
+var family25;
 var init_turns5 = __esm(() => {
   init_kit();
   init_store2();
@@ -316595,7 +320004,7 @@ var init_turns5 = __esm(() => {
   init_kit4();
   init_outline();
   init_refused();
-  family24 = {
+  family25 = {
     name: "turns",
     tools: [
       {
@@ -316606,9 +320015,9 @@ var init_turns5 = __esm(() => {
         required: [],
         example: { limit: 10 },
         async run(args, call) {
-          const chat = chatOf17(call);
+          const chat = chatOf18(call);
           return await reading2(call, async (reads) => {
-            const before = text32(args.before);
+            const before = text33(args.before);
             const page = await reads.turns.list(call.scope.user, chat, { limit: whole21(args.limit), ...before === "" ? {} : { before } });
             const reply = call.reply();
             if (page.turns.length === 0)
@@ -316625,11 +320034,11 @@ var init_turns5 = __esm(() => {
         required: ["turn"],
         example: { turn: "a-turn-id" },
         async run(args, call) {
-          const chat = chatOf17(call);
+          const chat = chatOf18(call);
           return await reading2(call, async (reads) => {
             const user = call.scope.user;
-            const id = text32(args.turn);
-            const run = text32(args.run);
+            const id = text33(args.turn);
+            const run = text33(args.run);
             const turn = await reads.turns.read(user, chat, id, run === "" ? undefined : run, whole21(args.from) ?? 1);
             const files = await reads.turns.files(user, chat, id);
             return call.reply().line("turn_read", { turn: id, status: turn.status, runs: turn.runs.length, one: turn.runs.length === 1, files: files.files.length, oneFile: files.files.length === 1 }).data({ chat, turn: plain10(turn), files: plain10(files) });
@@ -316644,9 +320053,9 @@ var init_turns5 = __esm(() => {
         required: ["turn"],
         example: { turn: "a-turn-id" },
         async run(args, call) {
-          const chat = chatOf17(call);
+          const chat = chatOf18(call);
           return await reading2(call, async (reads) => {
-            const id = text32(args.turn);
+            const id = text33(args.turn);
             const used = await reads.usage.turn(call.scope.user, chat, id);
             return call.reply().line("turn_usage", { turn: id, agents: used.agents.length, one: used.agents.length === 1, calls: used.spent.calls, jobs: used.jobs.length, oneJob: used.jobs.length === 1 }).data({ chat, usage: plain10(used) });
           });
@@ -316660,10 +320069,10 @@ var init_turns5 = __esm(() => {
         required: ["turn", "change"],
         example: { turn: "a-turn-id", change: "42" },
         async run(args, call) {
-          const chat = chatOf17(call);
+          const chat = chatOf18(call);
           return await reading2(call, async () => {
-            const id = text32(args.turn);
-            const change = text32(args.change);
+            const id = text33(args.turn);
+            const change = text33(args.change);
             const done = await reviewOps(call.deps.turns()).undoChange(call.scope.user, chat, id, change);
             const reply = call.reply().line("turn_change_undone", { turn: id, change, n: done.recorded.length, one: done.recorded.length === 1, left: done.left.length }).data({ chat, turn: id, change, recorded: done.recorded, left: plain10(done.left), leftWords: done.leftWords });
             return receipt(reply, { changed: [`turn:${id}:change:${change}`], changes: [] });
@@ -316678,7 +320087,7 @@ var init_turns5 = __esm(() => {
         example: { turns: 20 },
         async run(args, call) {
           return await reading2(call, async (reads) => {
-            const chat = text32(args.chat);
+            const chat = text33(args.chat);
             const offset = typeof args.offset === "number" ? args.offset : undefined;
             const used = await reads.usage.span(call.scope.user, { ...chat === "" ? {} : { chat }, turns: whole21(args.turns), from: whole21(args.from), to: whole21(args.to), offset });
             return call.reply().line("usage_read", { calls: used.total.calls, turns: used.turns ?? 0, ofTurns: used.turns !== null, chat, named: chat !== "" }).data({ usage: plain10(used) });
@@ -316693,10 +320102,10 @@ var init_turns5 = __esm(() => {
         required: ["turn", "path"],
         example: { turn: "a-turn-id", path: "an-agent/notes.md" },
         async run(args, call) {
-          const chat = chatOf17(call);
+          const chat = chatOf18(call);
           return await reading2(call, async (reads) => {
-            const id = text32(args.turn);
-            const path = text32(args.path);
+            const id = text33(args.turn);
+            const path = text33(args.path);
             if (id === "" || path === "")
               return call.reply().line("turn_file_needs_path").fail();
             const file = await reads.turns.file(call.scope.user, chat, id, path);
@@ -316720,15 +320129,15 @@ var init_turns5 = __esm(() => {
         required: ["turn", "path"],
         example: { turn: "a-turn-id", path: "requests/call-1.json" },
         async run(args, call) {
-          const chat = chatOf17(call);
+          const chat = chatOf18(call);
           return await reading2(call, async (reads) => {
-            const id = text32(args.turn);
-            const path = text32(args.path);
+            const id = text33(args.turn);
+            const path = text33(args.path);
             if (id === "" || path === "")
               return call.reply().line("turn_file_needs_path").fail();
             const rebuilt = plain10(await reads.turns.request(call.scope.user, chat, id, path));
             const lines = { whole: "turn_request_read", outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
-            return pointedAnswer(call.reply(), rebuilt, { at: text32(args.at), offset: whole21(args.offset), chars: call.settings.worldChars }, lines, { chat, turn: id, path }, { chat, turn: id, path });
+            return pointedAnswer(call.reply(), rebuilt, { at: text33(args.at), offset: whole21(args.offset), chars: call.settings.worldChars }, lines, { chat, turn: id, path }, { chat, turn: id, path });
           });
         }
       },
@@ -317105,7 +320514,7 @@ function systemsRoutes(takes) {
     })
   ];
 }
-var SYSTEMS_PATH = "/api/v1/chats/:chat/state/systems", precision3, standing8, rowShown2, systemShown, systemsReply, section2 = (title, rows) => ({ title, rows }), nameOf13 = (ctx, id) => id === null || id === undefined ? "" : own2(ctx.state.entities, id)?.name ?? own2(ctx.world.places, id)?.name ?? id, placeName2 = (ctx, id) => id === null ? "Nowhere" : own2(ctx.world.places, id)?.name ?? id, hiddenFrom2 = (r, id) => !couldSeeEntity(r.ctx.registry, r.ctx.world, r.ctx.state, r.pov, id), money6 = (ctx, cents) => formatMoney(cents, ctx.world.currency), isVehicle2 = (ctx, id) => {
+var SYSTEMS_PATH = "/api/v1/chats/:chat/state/systems", precision3, standing8, rowShown, systemShown, systemsReply, section2 = (title, rows) => ({ title, rows }), nameOf13 = (ctx, id) => id === null || id === undefined ? "" : own2(ctx.state.entities, id)?.name ?? own2(ctx.world.places, id)?.name ?? id, placeName2 = (ctx, id) => id === null ? "Nowhere" : own2(ctx.world.places, id)?.name ?? id, hiddenFrom2 = (r, id) => !couldSeeEntity(r.ctx.registry, r.ctx.world, r.ctx.state, r.pov, id), money6 = (ctx, cents) => formatMoney(cents, ctx.world.currency), isVehicle2 = (ctx, id) => {
   const e = own2(ctx.state.entities, id);
   return e !== undefined && kindIs(ctx.registry, ctx.world, e.kind, "vehicle") && !isGone(ctx.state, id);
 }, SIDE_WORDS, SHEET_PARTS, SYSTEMS;
@@ -317132,7 +320541,7 @@ var init_systems = __esm(() => {
   init_store2();
   precision3 = shape.named("FactPrecision", "How exact a value or a fact is.", shape.oneOf("exact", "approximate", "vague", "unknown"));
   standing8 = shape.named("FactStanding", "How sure a value or a fact is.", shape.oneOf("established", "proposed", "assumed"));
-  rowShown2 = shape.named("SystemRowShown", "One row of a typed system's view at a level: its label, its value, a note, how exact and how sure it is where a change recorded it, and whether it is out of the player's sight.", shape.object({
+  rowShown = shape.named("SystemRowShown", "One row of a typed system's view at a level: its label, its value, a note, how exact and how sure it is where a change recorded it, and whether it is out of the player's sight.", shape.object({
     label: shape.text(),
     value: shape.text(),
     note: shape.nullable(shape.text()),
@@ -317143,7 +320552,7 @@ var init_systems = __esm(() => {
   systemShown = shape.named("SystemShown", "One typed system's view at a level, as the system keeps it, named as the source: its sections of rows.", shape.object({
     system: shape.field(shape.text(), "The system that keeps it: economy, gear, orgs, calendar, weather, vehicles, combat or sheets."),
     title: shape.text(),
-    sections: shape.list(shape.object({ title: shape.text(), rows: shape.list(rowShown2) }))
+    sections: shape.list(shape.object({ title: shape.text(), rows: shape.list(rowShown) }))
   }));
   systemsReply = shape.named("SystemsReply", "A level's typed systems, at the chat's head or at a turn: the level as the tree names it, and each system that keeps something there.", shape.object({ at: shape.field(shape.text(), "The level, as the tree names it."), systems: shape.list(systemShown) }));
   SIDE_WORDS = { party: "Party", foes: "Foes" };
@@ -317258,7 +320667,7 @@ var init_things4 = __esm(() => {
 function said11(v) {
   return v === null || v === undefined ? null : typeof v === "string" ? v : JSON.stringify(v);
 }
-function heldBy4(turns, user, chat, turn) {
+function heldBy5(turns, user, chat, turn) {
   const s = turns.store.user(user);
   if (turn !== undefined) {
     const row = s.turn(turn);
@@ -317272,7 +320681,7 @@ function heldBy4(turns, user, chat, turn) {
 function stateOps(turns) {
   return {
     history(user, chat, ask) {
-      const s = heldBy4(turns, user, chat, ask.turn);
+      const s = heldBy5(turns, user, chat, ask.turn);
       const env = turns.store.env;
       const all = (valueHistories(s, env, chat, [{ ref: ask.at, part: ask.part }], ask.turn)[0] ?? []).reverse();
       const from = ask.cursor === undefined ? 0 : all.findIndex((w) => String(w.change.id) === ask.cursor) + 1;
@@ -317303,7 +320712,7 @@ function stateOps(turns) {
       return { at: ask.at, part: ask.part, items, next: last < all.length ? items[items.length - 1]?.id ?? null : null };
     },
     notApplied(user, chat) {
-      const s = heldBy4(turns, user, chat);
+      const s = heldBy5(turns, user, chat);
       const folded = s.headState(chat);
       const path = s.path(chat).flatMap((e) => e.turn === null ? [] : [e.turn]);
       const first = path.findIndex((t) => folded.rebased.includes(t));
@@ -317318,7 +320727,7 @@ function stateOps(turns) {
 }
 function stateRoutes(turns) {
   const ops = stateOps(turns);
-  const held = (user, chat, turn) => heldBy4(turns, user, chat, turn);
+  const held = (user, chat, turn) => heldBy5(turns, user, chat, turn);
   return [
     route({
       method: "GET",
@@ -317559,7 +320968,7 @@ function worldRoutes(turns) {
         const most = query.limit ?? settings.searchHits;
         const things = readingOf2(reading.state, env);
         const view = reading.view();
-        const hits = found.slice(0, most).map((h) => ({ ref: h.ref, kind: (things === null ? null : thingOf(things, h.ref)?.kind) ?? "quest", name: h.name, what: h.what, where: h.where ?? null, whereName: h.where === undefined ? null : view.nameOf(h.where), matched: h.matched }));
+        const hits = found.slice(0, most).map((h) => ({ ref: h.ref, kind: (things === null ? null : thingOf2(things, h.ref)?.kind) ?? "quest", name: h.name, what: h.what, where: h.where ?? null, whereName: h.where === undefined ? null : view.nameOf(h.where), matched: h.matched }));
         return { words, hits, more: Math.max(0, found.length - most) };
       }
     }),
@@ -317725,26 +321134,26 @@ var init_world_routes = __esm(() => {
 });
 
 // src/assistant/tools/world-pages.ts
-function text33(value) {
+function text34(value) {
   return typeof value === "string" ? value.trim() : "";
 }
 function whole22(value) {
   return typeof value === "number" && Number.isInteger(value) ? value : undefined;
 }
-function chatOf18(call) {
+function chatOf19(call) {
   if (call.chat === null)
     throw new Error(`${call.tool} was run without a chat.`);
   return call.chat;
 }
 async function reading3(call, work) {
-  const chat = chatOf18(call);
+  const chat = chatOf19(call);
   return await refusing(call, async () => await work(call.scope.user, chat));
 }
 function seen3(call, line, view, args, chat, base = {}) {
   const lines = { whole: line, outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
-  return pointedAnswer(call.reply(), view, { at: text33(args.at), offset: whole22(args.offset), chars: call.settings.worldChars }, lines, { chat }, { chat, ...base });
+  return pointedAnswer(call.reply(), view, { at: text34(args.at), offset: whole22(args.offset), chars: call.settings.worldChars }, lines, { chat }, { chat, ...base });
 }
-var family25;
+var family26;
 var init_world_pages = __esm(() => {
   init_systems();
   init_kit();
@@ -317754,7 +321163,7 @@ var init_world_pages = __esm(() => {
   init_kit4();
   init_outline();
   init_refused();
-  family25 = {
+  family26 = {
     name: "world_pages",
     tools: [
       {
@@ -317766,12 +321175,12 @@ var init_world_pages = __esm(() => {
         example: { ref: "entity:a-person-id", part: "a-field-name", limit: 20 },
         async run(args, call) {
           return await reading3(call, (user, chat) => {
-            const level = text33(args.ref);
-            const part = text33(args.part);
+            const level = text34(args.ref);
+            const part = text34(args.part);
             if (level === "" || part === "")
               return call.reply().line("history_needs_value").fail();
-            const turn = text33(args.turn);
-            const cursor = text33(args.cursor);
+            const turn = text34(args.turn);
+            const cursor = text34(args.cursor);
             const page = plain10(stateOps(call.deps.turns()).history(user, chat, { at: level, part, turn: turn === "" ? undefined : turn, limit: whole22(args.limit), cursor: cursor === "" ? undefined : cursor }));
             return seen3(call, "history_read", page, args, chat, { level, part });
           });
@@ -317786,10 +321195,10 @@ var init_world_pages = __esm(() => {
         example: { from: "a-turn-id" },
         async run(args, call) {
           return await reading3(call, (user, chat) => {
-            const from = text33(args.from);
+            const from = text34(args.from);
             if (from === "")
               return call.reply().line("between_needs_turn").fail();
-            const to = text33(args.to);
+            const to = text34(args.to);
             const view = plain10(worldOps(call.deps.turns()).between(user, chat, { from, to: to === "" ? undefined : to }));
             return seen3(call, "between_read", view, args, chat, { from, ...to === "" ? {} : { to } });
           });
@@ -317815,10 +321224,10 @@ var init_world_pages = __esm(() => {
         example: { ref: "world" },
         async run(args, call) {
           return await reading3(call, (user, chat) => {
-            const level = text33(args.ref);
+            const level = text34(args.ref);
             if (level === "")
               return call.reply().line("systems_needs_level").fail();
-            const turn = text33(args.turn);
+            const turn = text34(args.turn);
             const view = plain10(systemsAt(call.deps.turns().store, user, chat, level, turn === "" ? null : turn));
             return seen3(call, "systems_read", view, args, chat, { level, ...turn === "" ? {} : { turn } });
           });
@@ -317844,7 +321253,7 @@ var init_world_pages = __esm(() => {
         example: { thing: "a-thing-id" },
         async run(args, call) {
           return await reading3(call, (user, chat) => {
-            const thing = text33(args.thing);
+            const thing = text34(args.thing);
             if (thing === "")
               return call.reply().line("thing_needed").fail();
             return seen3(call, "thing_read", thingsOps(call.deps.turns().store).thing(user, chat, thing), args, chat, { thing });
@@ -317888,7 +321297,7 @@ var init_world_pages = __esm(() => {
           if (things === undefined)
             return call.reply().line("not_given").fail();
           return await reading3(call, (user, chat) => {
-            const thing = text33(args.thing);
+            const thing = text34(args.thing);
             if (thing === "")
               return call.reply().line("thing_needed").fail();
             return seen3(call, "gm_thing_read", things.thing(user, chat, thing), args, chat, { thing });
@@ -317921,7 +321330,7 @@ var init_world_pages = __esm(() => {
           if (things === undefined)
             return call.reply().line("not_given").fail();
           return await reading3(call, async (user, chat) => {
-            const key = text33(args.key);
+            const key = text34(args.key);
             if (key === "")
               return call.reply().line("tidy_needs_key").fail();
             const left = args.left !== false;
@@ -318432,7 +321841,7 @@ var init_job_apply = __esm(() => {
 });
 
 // src/assistant/tools/worlds.ts
-function text34(value) {
+function text35(value) {
   return typeof value === "string" ? value.trim() : "";
 }
 function whole23(value) {
@@ -318465,14 +321874,14 @@ function fields3(view) {
   return isRecord(json) ? json : {};
 }
 function worldOf(call, args) {
-  const said = text34(args.world);
+  const said = text35(args.world);
   if (said !== "")
     return said;
-  const chat = text34(args.chat) === "" ? call.scope.chat : text34(args.chat);
+  const chat = text35(args.chat) === "" ? call.scope.chat : text35(args.chat);
   return chat === undefined ? null : call.deps.turns().store.user(call.scope.user).chat(chat)?.world ?? null;
 }
-function chatOf19(call, args) {
-  return text34(args.chat) === "" ? call.scope.chat ?? null : text34(args.chat);
+function chatOf20(call, args) {
+  return text35(args.chat) === "" ? call.scope.chat ?? null : text35(args.chat);
 }
 async function serving2(call, work) {
   const service = call.deps.services.worlds?.();
@@ -318494,7 +321903,7 @@ function wrote2(call, world, done, line, fields) {
 }
 function seen4(call, line, view, args, base) {
   const lines = { whole: line, outline: "read_outline", piece: "read_piece", badPointer: "read_bad_pointer", nothingAt: "read_nothing_at" };
-  return pointedAnswer(call.reply(), view, { at: text34(args.at), offset: whole23(args.offset), chars: call.settings.worldChars }, lines, base, base);
+  return pointedAnswer(call.reply(), view, { at: text35(args.at), offset: whole23(args.offset), chars: call.settings.worldChars }, lines, base, base);
 }
 async function buildJobs(call, work) {
   const home = call.deps.services.buildJobs?.();
@@ -318502,7 +321911,7 @@ async function buildJobs(call, work) {
     return call.reply().line("not_given").fail();
   return await refusing(call, () => guarded3(() => work(home, call.scope.user)));
 }
-var JOB_KINDS, JOB_INPUTS, family26;
+var JOB_KINDS, JOB_INPUTS, family27;
 var init_worlds4 = __esm(() => {
   init_routes7();
   init_worlds_routes();
@@ -318515,7 +321924,7 @@ var init_worlds4 = __esm(() => {
   init_refused();
   JOB_KINDS = ["import_lore", "refine", "describe_map", "propose_routines", "playtest", "check_world", "index_text"];
   JOB_INPUTS = { bookIds: TEXTS, text: TEXT2, instructions: TEXT2, scope: TEXT2, prose: TEXT2, mapId: TEXT2, owners: TEXTS, after: TEXT2, turns: TEXTS, days: WHOLE };
-  family26 = {
+  family27 = {
     name: "worlds",
     tools: [
       {
@@ -318555,8 +321964,8 @@ var init_worlds4 = __esm(() => {
         example: { name: "The lighthouse", starter: "a-starter-id" },
         async run(args, call) {
           return await serving2(call, async (service, user) => {
-            const starter = text34(args.starter);
-            const made = await service.create(user, text34(args.name), starter === "" ? null : starter);
+            const starter = text35(args.starter);
+            const made = await service.create(user, text35(args.name), starter === "" ? null : starter);
             return receipt(call.reply().line("world_created", { world: made.world.id, name: made.world.name, revision: made.revision, starter: starter !== "" }).data({ world: made.world.id, name: made.world.name, revision: made.revision }), { changed: [`world:${made.world.id}`], changes: [] });
           });
         }
@@ -318586,7 +321995,7 @@ var init_worlds4 = __esm(() => {
         example: { world: "w_a-world" },
         async run(args, call) {
           return await onWorld(call, args, async (service, user, world) => {
-            const revision = text34(args.revision);
+            const revision = text35(args.revision);
             const file = JSON.stringify(await service.exportFile(user, world, revision === "" ? undefined : revision));
             const from = Math.max(0, whole23(args.offset) ?? 0);
             const piece = file.slice(from, from + call.settings.worldChars);
@@ -318621,7 +322030,7 @@ var init_worlds4 = __esm(() => {
             if (ops === null)
               return call.reply().line("ops_needed").fail();
             const version = whole23(args.version);
-            const base = text34(args.base);
+            const base = text35(args.base);
             const done = await drafted(() => service.draft(user, world, { op: "patch", ops }, { base: base === "" ? null : base, ...version === undefined ? {} : { version } }));
             return wrote2(call, world, done, "draft_edited", { n: ops.length, one: ops.length === 1 });
           });
@@ -318635,7 +322044,7 @@ var init_worlds4 = __esm(() => {
         example: { world: "w_a-world", draft: true },
         async run(args, call) {
           return await onWorld(call, args, async (service, user, world) => {
-            const revision = text34(args.revision);
+            const revision = text35(args.revision);
             const lint = args.draft === true ? (await service.draft(user, world, { op: "get" })).lint : await service.lint(user, world, revision === "" ? undefined : revision);
             const shown = lintOf(lint, call.settings.worldListed, whole23(args.from) ?? 0);
             return call.reply().line("world_checked", { world, errors: shown.errors ?? 0, warnings: shown.warnings ?? 0, info: shown.info ?? 0, of: args.draft === true ? "draft" : revision === "" ? "head" : "revision" }).data({ world, lint: shown });
@@ -318650,8 +322059,8 @@ var init_worlds4 = __esm(() => {
         example: { world: "w_a-world" },
         async run(args, call) {
           return await onWorld(call, args, async (service, user, world) => {
-            const from = text34(args.from);
-            const to = text34(args.to);
+            const from = text35(args.from);
+            const to = text35(args.to);
             const changes = await service.changes(user, world, from === "" ? undefined : from, to === "" ? undefined : to);
             return call.reply().line("world_changes", { world }).data({ world, changes: plain10(changes) });
           });
@@ -318666,9 +322075,9 @@ var init_worlds4 = __esm(() => {
         async run(args, call) {
           return await onWorld(call, args, async (service, user, world) => {
             const now = await service.draft(user, world, { op: "get" });
-            const note = text34(args.note);
+            const note = text35(args.note);
             const version = whole23(args.version);
-            const made = await commitDraft(service, user, world, { base: text34(args.base) === "" ? now.base : text34(args.base), source: "agent", ...note === "" ? {} : { note }, ...version === undefined ? {} : { version } });
+            const made = await commitDraft(service, user, world, { base: text35(args.base) === "" ? now.base : text35(args.base), source: "agent", ...note === "" ? {} : { note }, ...version === undefined ? {} : { version } });
             const lint = lintOf(made.lint, call.settings.worldListed);
             if (made.revision === null)
               return call.reply().line("commit_blocked", { world, why: made.message ?? "" }).data({ world, committed: null, lint }).fail();
@@ -318699,9 +322108,9 @@ var init_worlds4 = __esm(() => {
         example: { world: "w_a-world", revision: "r-3", version: 4 },
         async run(args, call) {
           return await onWorld(call, args, async (service, user, world) => {
-            const revision = text34(args.revision);
+            const revision = text35(args.revision);
             const version = whole23(args.version);
-            const base = text34(args.base);
+            const base = text35(args.base);
             const done = await drafted(() => service.draft(user, world, { op: "restore", revision }, { base: base === "" ? null : base, ...version === undefined ? {} : { version } }));
             return wrote2(call, world, done, "draft_restored", { revision });
           });
@@ -318715,7 +322124,7 @@ var init_worlds4 = __esm(() => {
         required: ["world"],
         example: { world: "w_a-world" },
         async run(args, call) {
-          const world = text34(args.world);
+          const world = text35(args.world);
           if (world === "")
             return call.reply().line("world_not_named").fail();
           return await serving2(call, async (service, user) => {
@@ -318732,8 +322141,8 @@ var init_worlds4 = __esm(() => {
         example: { world: "w_a-world" },
         async run(args, call) {
           return await serving2(call, async (service, user) => {
-            const world = text34(args.world);
-            const chat = text34(args.chat);
+            const world = text35(args.world);
+            const chat = text35(args.chat);
             const { chats, unread } = await service.chats.chatsWithGaps(user, { ...world === "" ? {} : { world }, ...chat === "" ? {} : { chat } });
             const counted = new Map;
             for (const c of chats) {
@@ -318759,8 +322168,8 @@ var init_worlds4 = __esm(() => {
         required: ["world"],
         example: { world: "w_a-world", chat: "a-chat-id" },
         async run(args, call) {
-          const world = text34(args.world);
-          const chat = chatOf19(call, args);
+          const world = text35(args.world);
+          const chat = chatOf20(call, args);
           if (world === "")
             return call.reply().line("world_not_named").fail();
           if (chat === null)
@@ -318778,11 +322187,11 @@ var init_worlds4 = __esm(() => {
         required: [],
         example: { chat: "a-chat-id", to: "r-4" },
         async run(args, call) {
-          const chat = chatOf19(call, args);
+          const chat = chatOf20(call, args);
           if (chat === null)
             return call.reply().line("chat_not_named").fail();
           return await serving2(call, async (service, user) => {
-            const said = text34(args.to);
+            const said = text35(args.to);
             const world = call.deps.turns().store.user(user).chat(chat)?.world ?? null;
             const to = said !== "" ? said : world === null ? "" : (await service.read(user, world)).revision;
             if (to === "")
@@ -318802,11 +322211,11 @@ var init_worlds4 = __esm(() => {
         required: ["edit"],
         example: { chat: "a-chat-id", edit: "an-edit-id" },
         async run(args, call) {
-          const chat = chatOf19(call, args);
+          const chat = chatOf20(call, args);
           if (chat === null)
             return call.reply().line("chat_not_named").fail();
           return await serving2(call, async (service, user) => {
-            const done = await service.chats.undoUpgrade(user, chat, text34(args.edit));
+            const done = await service.chats.undoUpgrade(user, chat, text35(args.edit));
             if (!done.undone)
               return call.reply().line("chat_upgrade_not_undone", { chat, words: done.words }).data({ chat, ...fields3(done) }).fail();
             return receipt(call.reply().line("chat_upgrade_undone", { chat }).data({ chat, ...fields3(done) }), { changed: [`chat:${chat}:revision`], changes: [] });
@@ -318820,9 +322229,9 @@ var init_worlds4 = __esm(() => {
         required: ["kind"],
         example: { world: "w_a-world", kind: "refine", instructions: "Give the inn a cellar." },
         async run(args, call) {
-          const kind = JOB_KINDS.find((each) => each === text34(args.kind));
+          const kind = JOB_KINDS.find((each) => each === text35(args.kind));
           if (kind === undefined)
-            return call.reply().line("job_kind_unknown", { kind: text34(args.kind) }).fail();
+            return call.reply().line("job_kind_unknown", { kind: text35(args.kind) }).fail();
           const world = worldOf(call, args);
           if (world === null)
             return call.reply().line("world_not_named").fail();
@@ -318867,25 +322276,25 @@ var init_worlds4 = __esm(() => {
           if (world === null)
             return call.reply().line("world_not_named").fail();
           return await buildJobs(call, async (home, user) => {
-            const id = text34(args.job);
+            const id = text35(args.job);
             const job = home.list(user, world).find((each) => each.jobId === id);
             if (job === undefined)
               return call.reply().line("job_not_found", { job: id, world }).fail();
             let tokens;
             try {
-              tokens = parsePointer(text34(args.at));
+              tokens = parsePointer(text35(args.at));
             } catch (error) {
-              return call.reply().line("job_bad_pointer", { at: text34(args.at), why: error instanceof Error ? error.message : String(error) }).fail();
+              return call.reply().line("job_bad_pointer", { at: text35(args.at), why: error instanceof Error ? error.message : String(error) }).fail();
             }
             const value = getAt(plain10(job), tokens);
             if (value === undefined)
-              return call.reply().line("job_nothing_at", { at: text34(args.at) }).fail();
-            const base = { world, job: id, at: text34(args.at) };
+              return call.reply().line("job_nothing_at", { at: text35(args.at) }).fail();
+            const base = { world, job: id, at: text35(args.at) };
             const reading = readOf3(value, call.settings.worldChars, args.offset === undefined ? undefined : whole23(args.offset) ?? 0);
             if (reading.kind === "whole")
               return call.reply().line("job_read", { job: id, kind: job.kind, status: job.status }).data({ ...base, value: reading.value });
             if (reading.kind === "outline")
-              return call.reply().line("job_outline", { at: text34(args.at), size: reading.size }).data({ ...base, size: reading.size, outline: reading.outline });
+              return call.reply().line("job_outline", { at: text35(args.at), size: reading.size }).data({ ...base, size: reading.size, outline: reading.outline });
             return call.reply().line("job_piece", { from: reading.from, to: reading.to, size: reading.size }).data({ ...base, size: reading.size, offset: reading.from, next: reading.next, text: reading.text });
           });
         }
@@ -318906,7 +322315,7 @@ var init_worlds4 = __esm(() => {
             return call.reply().line("not_given").fail();
           return await refusing(call, () => guarded4(async () => {
             const user = call.scope.user;
-            const id = text34(args.job);
+            const id = text35(args.job);
             const job = home.list(user, world).find((each) => each.jobId === id);
             if (job === undefined)
               return call.reply().line("job_not_found", { job: id, world }).fail();
@@ -318940,7 +322349,7 @@ var init_worlds4 = __esm(() => {
         example: { job: "a-job-id" },
         async run(args, call) {
           return await buildJobs(call, async (home, user) => {
-            const job = text34(args.job);
+            const job = text35(args.job);
             await home.cancel(user, job);
             return receipt(call.reply().line("job_cancelled", { job }).data({ job }), { changed: [`build_job:${job}`], changes: [] });
           });
@@ -318954,7 +322363,7 @@ var init_worlds4 = __esm(() => {
         example: { job: "a-job-id" },
         async run(args, call) {
           return await buildJobs(call, async (home, user) => {
-            const job = text34(args.job);
+            const job = text35(args.job);
             await home.dismiss(user, job);
             return receipt(call.reply().line("job_dismissed", { job }).data({ job }), { changed: [`build_job:${job}`], changes: [] });
           });
@@ -318968,7 +322377,7 @@ var init_worlds4 = __esm(() => {
         example: { world: "w_a-world", profile: "a-profile-id", choices: { checks: "profile" }, version: 4 },
         async run(args, call) {
           return await onWorld(call, args, async (service, user, world) => {
-            const profile = text34(args.profile);
+            const profile = text35(args.profile);
             if (profile === "")
               return call.reply().line("profile_needed").fail();
             const choices = {};
@@ -318976,7 +322385,7 @@ var init_worlds4 = __esm(() => {
               if (choice === "mine" || choice === "profile")
                 choices[part] = choice;
             const version = whole23(args.version);
-            const base = text34(args.base);
+            const base = text35(args.base);
             const done = await drafted(() => service.draft(user, world, { op: "profile", profile, choices }, { base: base === "" ? null : base, ...version === undefined ? {} : { version } }));
             return wrote2(call, world, done, "profile_applied", { profile });
           });
@@ -318994,7 +322403,7 @@ var init_worlds4 = __esm(() => {
             if (tables.length === 0)
               return call.reply().line("tables_needed").fail();
             const version = whole23(args.version);
-            const base = text34(args.base);
+            const base = text35(args.base);
             const done = await drafted(() => service.draft(user, world, { op: "shipped", tables }, { base: base === "" ? null : base, ...version === undefined ? {} : { version } }));
             return wrote2(call, world, done, "shipped_taken", { n: tables.length, one: tables.length === 1 });
           });
@@ -319010,7 +322419,7 @@ var init_worlds4 = __esm(() => {
           return await onWorld(call, args, async (service, user, world) => {
             if (!isRecord(args.ruleset))
               return call.reply().line("ruleset_needed").fail();
-            const entity = text34(args.entity);
+            const entity = text35(args.entity);
             const previewed = await service.sheet(user, world, args.ruleset, entity === "" ? undefined : entity);
             return seen4(call, "sheet_read", plain10({ sheet: previewed.sheet ?? null }), args, { world });
           });
@@ -319024,7 +322433,7 @@ var init_worlds4 = __esm(() => {
         example: { world: "w_a-world" },
         async run(args, call) {
           return await onWorld(call, args, async (service, user, world) => {
-            const revision = text34(args.revision);
+            const revision = text35(args.revision);
             const updates = plain10({ updates: await service.updates(user, world, revision === "" ? undefined : revision) });
             return seen4(call, "updates_read", updates, args, { world, ...revision === "" ? {} : { revision } });
           });
@@ -319038,9 +322447,9 @@ var init_worlds4 = __esm(() => {
         example: { world: "w_a-world", of: "thing", entity: "a-thing-id" },
         async run(args, call) {
           return await onWorld(call, args, async (service, user, world) => {
-            const of = text34(args.of);
-            const words = text34(args.words);
-            const entity = text34(args.entity);
+            const of = text35(args.of);
+            const words = text35(args.words);
+            const entity = text35(args.entity);
             let read;
             if (of === "list" || of === "types")
               read = { op: of };
@@ -319066,7 +322475,7 @@ var init_worlds4 = __esm(() => {
         example: { world: "w_a-world", entity: "a-person-id" },
         async run(args, call) {
           return await onWorld(call, args, async (service, user, world) => {
-            const entity = text34(args.entity);
+            const entity = text35(args.entity);
             if (entity === "")
               return call.reply().line("character_needed").fail();
             return seen4(call, "draft_character_read", plain10(await service.character(user, world, entity)), args, { world, entity });
@@ -319219,7 +322628,7 @@ function marksOf4(call) {
 function markFields3(marks) {
   return { open: `${MERGE_MARKS.open} ${marks.mine}`.trimEnd(), middle: MERGE_MARKS.middle, close: `${MERGE_MARKS.close} ${marks.theirs}`.trimEnd() };
 }
-function namesOf11(settings) {
+function namesOf12(settings) {
   return settings.names.map((n) => `${n.key} ${n.entry} (${n.from}, moved to ${n.moved}) \u2192 ${n.to}`).join("; ");
 }
 function movedFields(file) {
@@ -319254,7 +322663,7 @@ var init_yourfiles_updates = __esm(() => {
           const one = read.files[0];
           const named = read.settings[0];
           if (named !== undefined)
-            return reply.line("settings_read", { path: named.path, level: named.level, hash: named.hash, n: named.names.length, one: named.names.length === 1, names: namesOf11(named) }).data(jsonOf(named));
+            return reply.line("settings_read", { path: named.path, level: named.level, hash: named.hash, n: named.names.length, one: named.names.length === 1, names: namesOf12(named) }).data(jsonOf(named));
           if (one === undefined)
             return reply.line("update_none_for", { path });
           const places = one.merged?.conflicts.length ?? 0;
@@ -319279,7 +322688,7 @@ var init_yourfiles_updates = __esm(() => {
         if (moved > 0)
           reply.line("updates_moved", { n: moved, one: moved === 1 });
         if (configs > 0)
-          reply.line("settings_moved", { n: configs, one: configs === 1, configs: listed.settings.map((c) => `${c.path} (${namesOf11(c)})`).join("; ") });
+          reply.line("settings_moved", { n: configs, one: configs === 1, configs: listed.settings.map((c) => `${c.path} (${namesOf12(c)})`).join("; ") });
         if (problems > 0)
           reply.line("moves_problems", { n: problems, one: problems === 1 });
         return reply.data(jsonOf(listed));
@@ -319338,7 +322747,7 @@ function relocating(name, copy) {
     }
   };
 }
-var PATH_PROPERTIES, filesList, fileOpen, fileSave, fileNew, fileDelete, fileCompare, family27;
+var PATH_PROPERTIES, filesList, fileOpen, fileSave, fileNew, fileDelete, fileCompare, family28;
 var init_yourfiles = __esm(() => {
   init_kit();
   init_kit4();
@@ -319494,7 +322903,7 @@ Be kind.
       });
     }
   };
-  family27 = {
+  family28 = {
     name: "yourfiles",
     tools: [filesList, fileOpen, fileSave, fileNew, relocating("file_move", false), relocating("file_copy", true), fileDelete, fileCompare, ...standingTools, ...updateTools]
   };
@@ -319518,6 +322927,7 @@ var init_list = __esm(() => {
   init_player();
   init_prompt_map();
   init_quests_desk();
+  init_revisions2();
   init_rulefiles();
   init_runs4();
   init_service3();
@@ -319529,7 +322939,7 @@ var init_list = __esm(() => {
   init_world_pages();
   init_worlds4();
   init_yourfiles();
-  FAMILIES3 = [family2, family3, family4, family5, family6, family7, family8, family9, family10, family11, family12, family13, family14, family15, family16, family17, family18, family19, family20, family21, family22, family23, family24, family25, family26, family27];
+  FAMILIES3 = [family2, family3, family4, family5, family6, family7, family8, family9, family10, family11, family12, family13, family14, family15, family16, family17, family18, family19, family20, family21, family22, family23, family24, family25, family26, family27, family28];
 });
 
 // src/assistant/index.ts
@@ -319565,7 +322975,7 @@ var init_holders2 = __esm(() => {
 });
 
 // src/lore/made.ts
-function namesOf12(raw) {
+function namesOf13(raw) {
   const list = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
   return list.flatMap((n) => typeof n === "string" && n.trim() !== "" ? [n.trim()] : []);
 }
@@ -319579,14 +322989,14 @@ function madeOf4(deps) {
       if (item.part !== "canon" || item.dropped)
         continue;
       const text = typeof item.fields.text === "string" ? item.fields.text.trim() : "";
-      const who = namesOf12(item.fields.who);
+      const who = namesOf13(item.fields.who);
       if (text !== "" && who.length > 0)
         out.push({ kind: "canon", title: who.join(", "), keys: who, facts: { text, who: who.join(", ") } });
     }
     const here = placeAt(deps.store, user, chat, null);
     if (here !== null) {
       for (const place of madePlaces(here.world)) {
-        const aliases = namesOf12(place.fields.aliases);
+        const aliases = namesOf13(place.fields.aliases);
         const described = baseAt(here, place.id, null).text?.trim() ?? "";
         const inside = here.ctx.world.places[place.parent]?.name ?? place.parent;
         out.push({ kind: "place", title: place.name, keys: [...new Set([place.name, ...aliases])], facts: { name: place.name, kind: place.made.as, inside, ...described === "" ? {} : { description: described } } });
@@ -319681,14 +323091,14 @@ class MeaningIndex {
     const gone = [...kept.keys()].filter((id) => !ids.has(id));
     if (gone.length > 0)
       await this.#d.index.dropRows(MEANING_TABLE, user, gone);
-    const stale = docs.filter((d) => kept.get(d.id)?.revision !== revisionOf2(d, made) && d.text.trim() !== "");
+    const stale = docs.filter((d) => kept.get(d.id)?.revision !== revisionOf3(d, made) && d.text.trim() !== "");
     if (stale.length > 0) {
       const embedded = vectorsOf2(await this.#d.embed(user, stale.map((d) => d.text)));
       if (embedded === null)
         return [];
       const fresh = stale.flatMap((d, i) => {
         const vector = embedded.vectors[i];
-        return vector === undefined ? [] : [{ id: d.id, revision: revisionOf2(d, embedded), scope, values: { vector: toBytes(vector) } }];
+        return vector === undefined ? [] : [{ id: d.id, revision: revisionOf3(d, embedded), scope, values: { vector: toBytes(vector) } }];
       });
       await this.#d.index.putRows(MEANING_TABLE, user, fresh);
       for (const row of fresh)
@@ -319696,11 +323106,11 @@ class MeaningIndex {
     }
     return docs.flatMap((d) => {
       const row = kept.get(d.id);
-      return row !== undefined && row.revision === revisionOf2(d, made) ? [row] : [];
+      return row !== undefined && row.revision === revisionOf3(d, made) ? [row] : [];
     });
   }
 }
-var MEANING_PLACES, MEANING_TABLE, scopeOf3 = (place, chat) => `${place}:${chat}`, revisionOf2 = (doc, made) => `${doc.revision}@${made.connection}/${made.model}`, toBytes = (vector) => new Uint8Array(Float32Array.from(vector).buffer), toVector = (bytes) => new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+var MEANING_PLACES, MEANING_TABLE, scopeOf3 = (place, chat) => `${place}:${chat}`, revisionOf3 = (doc, made) => `${doc.revision}@${made.connection}/${made.model}`, toBytes = (vector) => new Uint8Array(Float32Array.from(vector).buffer), toVector = (bytes) => new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
 var init_meaning = __esm(() => {
   MEANING_PLACES = ["lore", "chat", "state", "story"];
   MEANING_TABLE = { name: "meaning", columns: { vector: "blob" } };
@@ -320004,6 +323414,8 @@ function mayKnowInState(deps, scope, state, query) {
   const plays = query.reader.plays;
   if (plays === undefined)
     return () => true;
+  if (query.reader.definition === ENSEMBLE_DEFINITION)
+    return () => false;
   const who = deps.personPlayed(scope, plays);
   const doc = deps.store.env.worlds(state.world.revision);
   if (who === null || doc === undefined)
@@ -320017,7 +323429,7 @@ function mayKnowInState(deps, scope, state, query) {
     return id === who.id || playerKnows(reg, world, state.world, who.id, id);
   };
 }
-function textsOf3(item) {
+function textsOf4(item) {
   const out = [];
   for (const v of Object.values(item.fields)) {
     if (typeof v === "string")
@@ -320044,6 +323456,8 @@ function storySearcher(deps) {
       const mayKnow = (item) => {
         if (plays === undefined)
           return true;
+        if (query.reader.definition === ENSEMBLE_DEFINITION)
+          return false;
         if (LIVED[item.part] !== true)
           return false;
         const named = typeof item.fields.who === "string" ? [item.fields.who] : Array.isArray(item.fields.who) ? item.fields.who.filter((w) => typeof w === "string") : [];
@@ -320052,18 +323466,18 @@ function storySearcher(deps) {
       };
       const items = Object.values(slice.items).filter((item) => !item.dropped);
       const words = eachName(query, (name) => {
-        const said = wordsOf15(name);
+        const said = wordsOf16(name);
         if (said.length === 0)
           return [];
         const meets = (text) => {
-          const own = wordsOf15(text);
+          const own = wordsOf16(text);
           return said.every((w) => own.includes(w));
         };
         const hits = [];
         for (const item of items) {
           if (!mayKnow(item))
             continue;
-          const found = textsOf3(item).find(meets);
+          const found = textsOf4(item).find(meets);
           if (found === undefined)
             continue;
           hits.push({ ref: `story:${item.id}`, title: itemTitle(item), snippet: cut5(found, most), how: "words" });
@@ -320080,7 +323494,7 @@ function storySearcher(deps) {
       });
       const known = new Map(items.map((item) => [`story:${item.id}`, item]));
       const entries = () => items.map((item) => {
-        const texts = textsOf3(item);
+        const texts = textsOf4(item);
         return entryOf8(`story:${item.id}`, itemTitle(item), texts, texts.find((t) => t.trim() !== "" && t !== itemTitle(item)) ?? "");
       });
       return await withMeaning(deps, scope, "story", query, words, entries, (ref) => {
@@ -320090,13 +323504,14 @@ function storySearcher(deps) {
     }
   };
 }
-var LIVED, wordsOf15 = (s) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w !== ""), cut5 = (text, most) => text.length <= most ? text : text.slice(0, most), itemTitle = (item) => typeof item.fields.title === "string" ? item.fields.title : typeof item.fields.name === "string" ? item.fields.name : item.id;
+var LIVED, wordsOf16 = (s) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w !== ""), cut5 = (text, most) => text.length <= most ? text : text.slice(0, most), itemTitle = (item) => typeof item.fields.title === "string" ? item.fields.title : typeof item.fields.name === "string" ? item.fields.name : item.id;
 var init_searchers = __esm(() => {
   init_place_names();
   init_player_events();
   init_scope();
   init_visibility();
   init_search3();
+  init_cast_group();
   init_fold4();
   LIVED = { beat: true, scene: true, chapter: true };
 });
@@ -320732,14 +324147,14 @@ class HaltedTurns {
   }
   of(user, turn) {
     const r = this.db.query("SELECT turn, chat, run, session, message, cause, at, tried FROM turn_halted WHERE user = ? AND turn = ?").get(user, turn);
-    return r === null ? null : rowOf7(user, r);
+    return r === null ? null : rowOf8(user, r);
   }
   ofChat(user, chat) {
-    return this.db.query("SELECT turn, chat, run, session, message, cause, at, tried FROM turn_halted WHERE user = ? AND chat = ? ORDER BY at DESC, turn").all(user, chat).map((r) => rowOf7(user, r));
+    return this.db.query("SELECT turn, chat, run, session, message, cause, at, tried FROM turn_halted WHERE user = ? AND chat = ? ORDER BY at DESC, turn").all(user, chat).map((r) => rowOf8(user, r));
   }
   byMessage(user, chat, message) {
     const r = this.db.query("SELECT turn, chat, run, session, message, cause, at, tried FROM turn_halted WHERE user = ? AND chat = ? AND message = ? ORDER BY at DESC LIMIT 1").get(user, chat, message);
-    return r === null ? null : rowOf7(user, r);
+    return r === null ? null : rowOf8(user, r);
   }
   put(into, row) {
     into.run(`INSERT INTO turn_halted (user, turn, chat, run, session, message, cause, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -320770,7 +324185,7 @@ function haltedShownOf(row, r) {
     tried: row.tried
   };
 }
-var rowOf7 = (user, r) => ({ user, turn: r.turn, chat: r.chat, run: r.run, session: r.session, message: r.message, cause: r.cause, at: r.at, tried: r.tried });
+var rowOf8 = (user, r) => ({ user, turn: r.turn, chat: r.chat, run: r.run, session: r.session, message: r.message, cause: r.cause, at: r.at, tried: r.tried });
 
 // src/turn/usage.ts
 function weightsOf(weights, connection) {
@@ -321025,8 +324440,8 @@ class CallRows {
   sentOfTurns(user, turns) {
     return this.db.query("SELECT run, agent, started, ord, chat, turn, job, definition, name, tokens, chosen FROM agent_sent WHERE user = ? AND turn IN (SELECT value FROM json_each(?)) ORDER BY started, ord").all(user, JSON.stringify(turns)).map(({ chosen, ...row }) => ({ ...row, from: chosen }));
   }
-  hasOfTurn(user, turn) {
-    return this.db.query("SELECT EXISTS(SELECT 1 FROM call WHERE user = ? AND turn = ? AND job IS NULL) AS n").get(user, turn)?.n === 1;
+  keptOfTurn(user, turn) {
+    return this.db.query("SELECT count(*) AS n FROM call WHERE user = ? AND turn = ? AND job IS NULL").get(user, turn)?.n ?? 0;
   }
   weighedOfTurns(user, turns, weights) {
     const rows = this.db.query(`SELECT c.turn AS turn, c.job AS job, c.connection AS connection, ${SPENT} FROM call c WHERE c.user = ? AND c.turn IN (SELECT value FROM json_each(?)) GROUP BY 1, 2, 3`).all(user, JSON.stringify(turns));
@@ -321473,7 +324888,18 @@ ${e.text}` })))
         cursor = page.next;
       } while (cursor !== undefined);
     }
-    return out.map((j) => ({ id: j.id, plays: j.plays ?? null, state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null }));
+    const any = out.some((j) => playsGroup({ definition: j.agent }));
+    const groups = any ? castHere(store, user, chat, null) : null;
+    const byKey = groups === null ? new Map : groupsOn(groups.record, groups.characters);
+    const membersOf = any ? await groupJobReader(files, { user, chat, session: NO_SESSION }) : null;
+    return out.map((j) => {
+      const plays = j.plays ?? null;
+      if (!playsGroup({ definition: j.agent }))
+        return { id: j.id, plays, ...j.for !== undefined ? { for: j.for } : {}, state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null };
+      const group = plays === null ? undefined : byKey.get(groupKey2(plays));
+      const members = group === undefined || membersOf === null ? [] : membersOf(group, j);
+      return { id: j.id, plays: null, ...plays !== null ? { group: plays } : {}, ...members.length > 0 ? { members: members.map((m) => m.character.id) } : {}, ...j.for !== undefined ? { for: j.for } : {}, state: j.state, started: j.started, ended: j.ended ?? null, turn: j.scope.turn ?? null };
+    });
   };
   facts.add(castFacts({
     store,
@@ -321487,6 +324913,7 @@ ${e.text}` })))
       const of = new Map;
       return store.afar(() => ({ of: scenesOf(store, user, chat, turns, of), closed: closedScenesAt(store, user, chat, at) }));
     },
+    closedIn: ({ user, chat }, turn) => store.afar(() => scenesClosedIn(store, user, chat, turn)),
     jobs: castJobs,
     playerMind: async (scope) => playerMindOf(readConfig(await portTexts(files, scope), app.log, [CAST_PLAYER_MIND])),
     settings: async (scope) => (await turnSettings(files, scope, app.log)).cast,
@@ -321515,10 +324942,11 @@ ${e.text}` })))
     },
     {
       specs: CAST_TOOLS,
-      make: ({ texts, settings, tokens, receipts, asked }) => castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), search: memorySearch, now: () => clock.now(), settings: settings.cast, near: settings.engine, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, ...receipts, ...asked })
+      make: ({ texts, settings, tokens, receipts, asked }) => castTools({ store, writes: app.writes, files: texts, sources, books: bookTexts(options.books), secretFact: (user, shown) => secretFacts.secretFactOf(user, shown), secretShown: (user, fact, world) => secretFacts.shownSecretId(user, fact, world), search: memorySearch, now: () => clock.now(), settings: settings.cast, start: settings.castStart, jobs: castJobs, near: settings.engine, tokens, scenes: ({ user, chat }, at, turns) => scenesAcross(store, user, chat, at, turns), lastUse, ...receipts, ...asked })
     },
     { specs: STORY_TOOLS, make: ({ texts, settings, tokens, receipts }) => storyTools({ store, writes: app.writes, files: texts, overlay, settings: settings.story, lastUse, tokens, ...receipts }) },
-    { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) }
+    { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) },
+    { specs: REVISE_TOOLS, make: ({ scope, settings }) => reviseTools({ store, writes: app.writes, guidance: loadGuidance(files, scope), lead: settings.lead }) }
   ];
   const hostTools = async (scope) => {
     const texts = guidanceTexts(files, scope, app.log);
@@ -321536,7 +324964,12 @@ ${e.text}` })))
     const into = turns.turn(scope.turn) === null ? null : turns.joinedTo(scope.turn);
     return into === null ? scope : { ...scope, turn: into };
   };
-  const lorePorts = lorePort(lore, loreIndex);
+  const lorePorts = lorePort(lore, loreIndex, (scope, reader) => {
+    if (!playsGroup(reader))
+      return null;
+    const group = reader.plays === undefined ? null : groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays, reader.job ?? null);
+    return (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
+  });
   const talks = new Talks2({ db: app.db, writes: app.writes, store, files, live: app.live, log: app.log, now: () => clock.now(), harness: () => harness, place });
   const views = async (scope, agent, ref, moment) => await options.views?.(scope, agent, ref, moment) ?? await talks.view(scope, ref) ?? null;
   const eventsDeps = {
@@ -321558,6 +324991,10 @@ ${e.text}` })))
     now: () => clock.now(),
     jobEnded: (user, chat, turn) => lane.sessionsAfter(user, chat, turn),
     jobTold: (job) => JOB_KIND2.publish(app.live, LIVE_JOBS, { job: jobRowOf(job, globalConfig(app.paths.files, app.log)) }),
+    job: async (user, id) => {
+      const job = await harness.jobs.get(user, id);
+      return job === undefined ? null : { brief: job.brief, ...job.for !== undefined ? { for: job.for } : {} };
+    },
     kept: (user, chat, turn) => prompts.keptAt(user, chat, turn),
     log: app.log
   };
@@ -321614,16 +325051,14 @@ ${e.text}` })))
       const searcher = make({ store, meaning, personPlayed: (at, plays) => lore.personPlayed(at, plays), snippet: async (scope) => (await turnSettings(files, scope, app.log)).gapSnippet });
       return { name: searcher.name, search: (scope, query) => searcher.search(joined(scope), query) };
     }),
-    facts: { defs: () => facts.defs(), read: async (scope, names) => scope.chat === undefined ? {} : await facts.read(joined(scope), names) },
+    facts: { defs: () => facts.defs(), read: async (scope, names, agent) => scope.chat === undefined ? {} : await facts.read(joined(scope), names, agent) },
     models: app.models,
     approvals: { permission: (scope, lane) => approvals.permission(joined(scope), lane), ask: (scope, ask, signal) => approvals.ask(joined(scope), ask, signal) },
     switches: app.switches,
     names: {
-      agent: (scope, agent) => agentNaming(agent, scope.chat === undefined ? () => null : characterName(store, scope.user, scope.chat)),
-      played: async (scope, plays) => {
-        const found = findCharacter(store.db, scope.user, chatLine(store.user(scope.user), scope.chat), plays);
-        return found === null ? undefined : { id: found.id, name: found.name };
-      }
+      agent: (scope, agent) => agentNaming(agent, scope.chat === undefined ? () => null : playsGroup(agent) ? (plays) => groupAt(store, scope.user, scope.chat, scope.turn ?? null, plays)?.name ?? null : characterName(store, scope.user, scope.chat)),
+      played: async (scope, plays, definition) => playedAt(store, scope, plays, definition),
+      near: async (scope, definition, name) => nearAt(store, scope, definition, name, (await turnSettings(files, scope, app.log)).engine)
     },
     store: durable,
     trace,
@@ -321711,6 +325146,12 @@ ${e.text}` })))
         throw new Error("RPE cannot reach Lumiverse to ask for the reply.");
       return await writes.startGeneration(user, chat, how);
     },
+    addSwipe: async (user, chat, message, text) => {
+      const writes = options.lumiverse()?.writes;
+      if (writes === undefined)
+        throw new Error("RPE cannot reach Lumiverse to add the revised reply as a swipe.");
+      return await writes.addSwipe(user, chat, message, text);
+    },
     tryFirst: tryFirstStarter({ files, harness: () => harness, ownJobs, halted, told: (row) => TURN_HALTED_KIND.publish(app.live, row.chat, { turn: row.turn, message: row.message, cause: row.cause }), log: app.log }),
     owner,
     clock,
@@ -321757,6 +325198,9 @@ var init_lane = __esm(() => {
   init_app2();
   init_config_read();
   init_cast();
+  init_ensemble();
+  init_cast_group();
+  init_group_jobs();
   init_record2();
   init_holders2();
   init_registry_impl();
@@ -321786,12 +325230,13 @@ var init_lane = __esm(() => {
   init_turn_reads();
   init_spans();
   init_settings13();
-  init_since();
+  init_since2();
   init_stage2();
   init_texts2();
   init_talk3();
   init_trace2();
   init_turns();
+  init_revise();
   init_try_first();
   MACHINE_CLOCK = {
     now: () => Date.now(),
@@ -323291,12 +326736,20 @@ function turnRoutes(deps) {
         const ref = view.resolve(at);
         if (ref === null)
           throw new RouteError(404, `Nothing in the world of chat ${params.chat} is called ${at}.`);
+        let names = null;
+        const awayOf = (node) => {
+          const went = node.kind === "entity" ? awayTo(view.state.world.entities[node.ref.slice("entity:".length)]) : null;
+          if (went === null)
+            return {};
+          names ??= new Map(realitiesShown(view.state, turns.store.env.worlds).map((r) => [r.id, r.name]));
+          return { away: names.get(went) ?? went };
+        };
         const nodes = [];
         const walk = (level, down) => {
           const node = view.node(level);
           if (node === null)
             return;
-          nodes.push({ ...node, values: values === "none" ? [] : view.values(level, values === "all") });
+          nodes.push({ ...node, values: values === "none" ? [] : view.values(level, values === "all"), ...awayOf(node) });
           if (down < depth)
             for (const child of node.children)
               walk(child, down + 1);
@@ -323341,6 +326794,7 @@ var init_routes8 = __esm(() => {
   init_world_routes();
   init_shapes5();
   init_realities4();
+  init_scope();
   init_turns();
   WORLD_VIEW = { at: "world", depth: 1, values: "own" };
   NO_USAGE2 = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
@@ -323990,6 +327444,28 @@ CREATE TABLE turn_halted (
 );
 CREATE INDEX turn_halted_chat ON turn_halted (user, chat, at);
 `
+    },
+    {
+      version: 30,
+      name: "the revisions of past turns he asked for",
+      sql: `
+CREATE TABLE turn_revision (
+  user TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  id TEXT NOT NULL,
+  turn TEXT NOT NULL,
+  revises TEXT NOT NULL,
+  asked TEXT NOT NULL,
+  status TEXT NOT NULL,
+  text TEXT,
+  report TEXT,
+  created INTEGER NOT NULL,
+  ended INTEGER,
+  PRIMARY KEY (user, id)
+);
+CREATE INDEX turn_revision_chat ON turn_revision (user, chat, created);
+CREATE INDEX turn_revision_turn ON turn_revision (user, turn);
+`
     }
   ];
 });
@@ -324368,7 +327844,7 @@ function overlay(tag, body, joining) {
   }
   return found ?? best;
 }
-function textsOf4(laid, tag) {
+function textsOf5(laid, tag) {
   const texts = new Map;
   laid.messages.forEach((message, i) => {
     const x = laid.made[i];
@@ -324402,7 +327878,7 @@ function firstOf2(x) {
 function rebuild(laid, tag, removed) {
   if (!laid.complete)
     throw new Error("the prompt's listed messages were not all found");
-  const texts = textsOf4(laid, tag);
+  const texts = textsOf5(laid, tag);
   const before = laid.made.flatMap((x, i) => x === null ? [] : [{ x, message: laid.messages[i] }]);
   const mediaOf = new Map;
   const thinkingOf = new Map;
@@ -324674,11 +328150,11 @@ var init_receipt = __esm(() => {
 });
 
 // src/adapter/lumiverse/words.ts
-function wordsOf16(text) {
+function wordsOf17(text) {
   return [...text.matchAll(/[\p{L}\p{N}]+/gu)].map((m) => ({ word: m[0].toLowerCase(), at: m.index }));
 }
 function matchAt(text, wanted) {
-  const words = wordsOf16(text);
+  const words = wordsOf17(text);
   let first = null;
   for (const w of wanted) {
     const found = words.find((x) => x.word.startsWith(w));
@@ -324743,7 +328219,7 @@ function createChatReads(deps) {
     async search(scope, query) {
       const chat = own(scope);
       const settings = deps.search?.() ?? CHAT_SEARCH_DEFAULTS;
-      const wanted = [...new Set(wordsOf16(query.text).map((w) => w.word))];
+      const wanted = [...new Set(wordsOf17(query.text).map((w) => w.word))];
       const limit = Math.max(0, Math.floor(query.limit ?? settings.limit));
       if (wanted.length === 0 || limit === 0)
         return [];
@@ -325417,7 +328893,7 @@ function pageOf5(body, asked) {
     throw new LumiverseError("protocol", `Lumiverse answered ${asked} with something that is not a page.`);
   return { data: body.data, total: body.total };
 }
-function rowOf8(value, asked) {
+function rowOf9(value, asked) {
   if (!isRecord(value))
     throw new LumiverseError("protocol", `Lumiverse answered ${asked} with something RPE does not read.`);
   return value;
@@ -325456,7 +328932,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
         }
         rows.push(...next.data);
       }
-      const messages = rows.map((r) => mapped(`a message of chat ${chat}`, () => messageFrom(rowOf8(r, asked))));
+      const messages = rows.map((r) => mapped(`a message of chat ${chat}`, () => messageFrom(rowOf9(r, asked))));
       if (agreed && messages.length === page.total && new Set(messages.map((m) => m.id)).size === messages.length)
         return messages;
       if (attempt >= rereads)
@@ -325475,7 +328951,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
       if (body === null)
         return out;
       const page = pageOf5(body, asked);
-      out.push(...page.data.map((r) => rowOf8(r, asked)));
+      out.push(...page.data.map((r) => rowOf9(r, asked)));
       if (page.data.length === 0 || offset + PAGE3 >= page.total)
         return out;
     }
@@ -325488,7 +328964,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
         if (body === null)
           return [];
         const page = pageOf5(body, `the messages of chat ${chat}`);
-        out.push(...page.data.map((r) => mapped(`a message of chat ${chat}`, () => messageFrom(rowOf8(r, `chat ${chat}`)))));
+        out.push(...page.data.map((r) => mapped(`a message of chat ${chat}`, () => messageFrom(rowOf9(r, `chat ${chat}`)))));
         if (page.data.length === 0 || offset + page.data.length >= page.total)
           break;
       }
@@ -325503,7 +328979,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
       if (body === null)
         return [];
       const page = pageOf5(body, asked);
-      out.push(...page.data.map((r) => rowOf8(r, asked)));
+      out.push(...page.data.map((r) => rowOf9(r, asked)));
       if (page.data.length === 0 || offset + PAGE3 >= page.total)
         break;
     }
@@ -325514,7 +328990,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
     async chat(chat) {
       return held(KEEP.chat(chat), "row", async () => {
         const body = await get(`/api/v1/chats/${enc(chat)}?messages=false`);
-        return body === null ? null : mapped(`chat ${chat}`, () => chatFrom(rowOf8(body, `chat ${chat}`)));
+        return body === null ? null : mapped(`chat ${chat}`, () => chatFrom(rowOf9(body, `chat ${chat}`)));
       });
     },
     async chats() {
@@ -325554,7 +329030,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
     async book(book) {
       return held(KEEP.book(book), "row", async () => {
         const body = await get(`/api/v1/world-books/${enc(book)}?limit=1&offset=0`);
-        return body === null ? null : mapped(`world book ${book}`, () => bookFrom(rowOf8(body, `world book ${book}`)));
+        return body === null ? null : mapped(`world book ${book}`, () => bookFrom(rowOf9(body, `world book ${book}`)));
       });
     },
     async books() {
@@ -325580,7 +329056,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
     async character(character) {
       return heldOther(`character ${character}`, async () => {
         const body = await get(`/api/v1/characters/${enc(character)}`);
-        return body === null ? null : mapped(`character ${character}`, () => characterFrom(rowOf8(body, `character ${character}`)));
+        return body === null ? null : mapped(`character ${character}`, () => characterFrom(rowOf9(body, `character ${character}`)));
       });
     },
     async characters() {
@@ -325590,7 +329066,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
     async persona(persona) {
       return heldOther(`persona ${persona}`, async () => {
         const body = await get(`/api/v1/personas/${enc(persona)}`);
-        return body === null ? null : mapped(`persona ${persona}`, () => personaFrom(rowOf8(body, `persona ${persona}`)));
+        return body === null ? null : mapped(`persona ${persona}`, () => personaFrom(rowOf9(body, `persona ${persona}`)));
       });
     },
     async defaultPersona() {
@@ -325602,7 +329078,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
     async preset(preset) {
       return held(KEEP.preset(preset), "row", async () => {
         const body = await get(`/api/v1/presets/${enc(preset)}`);
-        return body === null ? null : mapped(`preset ${preset}`, () => presetFrom(rowOf8(body, `preset ${preset}`)));
+        return body === null ? null : mapped(`preset ${preset}`, () => presetFrom(rowOf9(body, `preset ${preset}`)));
       });
     },
     async setting(key) {
@@ -325610,7 +329086,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
         const body = await get(`/api/v1/settings/${enc(key)}`);
         if (body === null)
           return null;
-        const row = rowOf8(body, `setting ${key}`);
+        const row = rowOf9(body, `setting ${key}`);
         return mapped(`setting ${key}`, () => settingFrom({ ...row, value: JSON.stringify(row.value ?? null) }));
       });
     },
@@ -325618,7 +329094,7 @@ function createHttpReads(session, settings = () => HTTP_READ_DEFAULTS, deps = {}
       const body = await get(`/api/v1/chats/${enc(chat)}/messages?tail=true&limit=${settings().breakdownReplies}`);
       if (body === null)
         return null;
-      const replies = pageOf5(body, `the newest messages of chat ${chat}`).data.map((r) => mapped(`a message of chat ${chat}`, () => messageFrom(rowOf8(r, `chat ${chat}`)))).filter((m) => m.role !== "user").reverse();
+      const replies = pageOf5(body, `the newest messages of chat ${chat}`).data.map((r) => mapped(`a message of chat ${chat}`, () => messageFrom(rowOf9(r, `chat ${chat}`)))).filter((m) => m.role !== "user").reverse();
       for (const reply of replies) {
         const found = await get(`/api/v1/generate/breakdown/${enc(reply.id)}`);
         if (found !== null)
@@ -326779,7 +330255,7 @@ function createStores(deps) {
   async function searchDatabank(scope, text, limit, chars) {
     const characters = await charactersOf(scope.chat);
     const found = listOf11(await session.json("POST", "/api/v1/databanks/search", { query: text, chatId: scope.chat, characterId: characters, limit }), "a databank search");
-    const wanted = wordsOf16(text).map((w) => w.word);
+    const wanted = wordsOf17(text).map((w) => w.word);
     const seen = new Set;
     const hits = [];
     for (const r of found) {
@@ -326794,7 +330270,7 @@ function createStores(deps) {
     return hits;
   }
   async function searchMemory(scope, text, limit, chars) {
-    const wanted = wordsOf16(text).map((w) => w.word);
+    const wanted = wordsOf17(text).map((w) => w.word);
     if (wanted.length === 0)
       return [];
     const [entityRows, arcs, below] = await Promise.all([entities(scope.chat), consolidations(scope.chat, 2), consolidations(scope.chat, 1)]);
@@ -327209,6 +330685,16 @@ function createWrites(deps) {
         return false;
       const path = `/api/v1/chats/${enc4(chat)}/messages/${enc4(message)}${swipe === null ? "" : `/swipe/${swipe}`}`;
       return (await expect("DELETE", path, undefined, [200, 404])).status === 200;
+    },
+    async addSwipe(user, chat, message, text) {
+      own(user);
+      const now = (await deps.reads.messagesById(chat, [message]))[0];
+      if (now === undefined || now.role === "user")
+        throw new LumiverseError("protocol", `The chat ${chat} holds no reply ${message} to add a swipe to.`, 404);
+      const a = await expect("POST", `/api/v1/chats/${enc4(chat)}/messages/${enc4(message)}/swipe`, { content: text }, [200]);
+      if (!isRecord(a.body))
+        throw new LumiverseError("protocol", "Lumiverse answered a swipe's addition with something RPE does not read.");
+      return messageFrom(a.body);
     }
   };
 }
@@ -328242,7 +331728,7 @@ function picksOf2(preview, choose) {
   }
   return merge;
 }
-function movedBy2(change) {
+function movedBy3(change) {
   const cite = isRecord(change.cite) ? change.cite : {};
   const request = isRecord(cite.request) ? cite.request : {};
   return change.op === STORE_OPS.marker && request.kind === "migrate" && typeof request.from === "string" && typeof request.to === "string" ? { from: request.from, to: request.to } : null;
@@ -328333,8 +331819,8 @@ class WorldChats {
   async undoUpgrade(user, chat, edit) {
     const { s, state } = this.head(user, chat);
     const own = s.ownerChanges(chat);
-    const change = own.find((c) => isRecord(c.cite) && c.cite.tap === edit && movedBy2(c) !== null);
-    const moved = change === undefined ? null : movedBy2(change);
+    const change = own.find((c) => isRecord(c.cite) && c.cite.tap === edit && movedBy3(c) !== null);
+    const moved = change === undefined ? null : movedBy3(change);
     if (change === undefined || moved === null)
       throw new WorldError("not_found", `no Upgrade of this chat has the id ${edit}`);
     if (own.some((c) => isRecord(c.cite) && c.cite.undoes === change.id))
@@ -331580,9 +335066,237 @@ var init_area6 = __esm(() => {
   init_service5();
 });
 
+// src/cast/session-routes.ts
+function sessionProfileKey(key) {
+  return `standing.${key}.profile`;
+}
+function stateOf5(view, parked) {
+  if (view?.state === "paused")
+    return "paused";
+  if (view !== undefined && view.state !== "idle")
+    return view.state;
+  if (parked)
+    return "resting";
+  return view === undefined ? "not opened" : "idle";
+}
+function sessionOps2(deps) {
+  const session = (user, chat, who) => inWords(deps, user, chat, async () => {
+    const r = readingAt(deps.store, user, chat, null);
+    const character = findCharacter(deps.store.db, user, r.chats, who);
+    if (character === null)
+      throw new Refused(404, "no_character", { who });
+    const casting = castingInForce(r.record, character);
+    const sheet = sheetSettings(deps.store.db, user, r.chats, character.id);
+    const { key, definition: plays } = sessionKeyOf(character, casting);
+    const [views, definitions, settings] = await Promise.all([deps.standing(user, chat), deps.definitions(user, chat), deps.configs().read(user, chat)]);
+    const view = views.find((v) => v.key === key);
+    const definition = view?.definition ?? plays;
+    const def = definitions.find((d) => d.name === definition);
+    const profile = settings.settings.find((s) => s.key === sessionProfileKey(key))?.value;
+    const profiles = [...new Set(settings.settings.flatMap((s) => s.setFor?.kind === "profile" && s.setFor.names?.[0] !== undefined ? [s.setFor.names[0]] : []))];
+    const last = view?.last;
+    return {
+      key,
+      definition,
+      tier: def?.tier ?? null,
+      lane: def?.lane ?? null,
+      state: stateOf5(view, casting?.parked === true),
+      window: view?.window ?? null,
+      inbox: view?.waiting ?? { words: 0, payloads: 0 },
+      last: last === undefined ? null : { stretch: last.stretch, turn: last.turn, job: last.job ?? null, status: last.status, began: last.began, ended: last.ended ?? null, calls: last.usage.calls, tokensIn: last.usage.input, tokensOut: last.usage.output, text: last.words, error: last.error ?? null },
+      settings: { profile: typeof profile === "string" ? profile : null, line: sheet.line, offscreen: sheet.offscreen, group: casting?.group ?? null, parked: casting?.parked === true },
+      profiles
+    };
+  });
+  return {
+    session,
+    setProfile: (user, chat, who, body) => inWords(deps, user, chat, async () => {
+      const r = readingAt(deps.store, user, chat, null);
+      const character = findCharacter(deps.store.db, user, r.chats, who);
+      if (character === null)
+        throw new Refused(404, "no_character", { who });
+      const key = sessionProfileKey(sessionKeyOf(character, castingInForce(r.record, character)).key);
+      const configs = deps.configs();
+      const written = await configs.write(user, { level: "chat", chat, key, value: body.profile });
+      if (body.profile === null && (written.settings.find((s) => s.key === key)?.value ?? null) !== null)
+        await configs.write(user, { level: "chat", chat, key, none: true });
+      return await session(user, chat, character.id);
+    })
+  };
+}
+function sessionRoutes2(deps) {
+  const ops = sessionOps2(deps);
+  const refusal = formWords(deps);
+  return [
+    route({
+      method: "GET",
+      path: CHARACTER_SESSION_PATH,
+      access: "page",
+      group: "cast",
+      does: "A character's session as its sheet shows it: the standing session that plays it (its own, or its group's ensemble), where it stands, its window, what waits for it, its last stretch, its settings and the profiles it may run on.",
+      reply: castSessionReply,
+      refusal,
+      handle: ({ user, params }) => ops.session(user, params.chat, params.character)
+    }),
+    route({
+      method: "PUT",
+      path: CHARACTER_SESSION_PROFILE_PATH,
+      access: "page",
+      group: "cast",
+      does: "Sets the profile a character's session runs on in this chat (`standing.<key>.profile` at the chat's level), or with null none of its own here, so that it runs on the chat's; written as the Settings page writes a setting, outside turns. Answers the session as it then stands.",
+      body: profileBody,
+      reply: castSessionReply,
+      refusal,
+      handle: ({ user, params, body }) => ops.setProfile(user, params.chat, params.character, body)
+    })
+  ];
+}
+var CHARACTER_SESSION_PATH = "/api/v1/chats/:chat/cast/:character/session", CHARACTER_SESSION_PROFILE_PATH = "/api/v1/chats/:chat/cast/:character/session/profile", T39, N20, field15, nullable16, SESSION_STATES, sessionState, stretchStatus2, castSessionReply, profileBody;
+var init_session_routes2 = __esm(() => {
+  init_app2();
+  init_record2();
+  init_routes2();
+  init_shapes();
+  init_views();
+  T39 = shape.text();
+  N20 = shape.number();
+  field15 = shape.field;
+  nullable16 = shape.nullable;
+  SESSION_STATES = ["idle", "working", "waiting", "listening", "paused", "resting", "not opened"];
+  sessionState = shape.named("CastSessionState", "Where a character's session stands: open with nothing to do (idle), at work (working), waiting on an answer it asked for (waiting), listening in a window (listening), paused by the owner (paused), its character parked so that it is not woken (resting), or not opened yet: it opens at the first words said to it (not opened).", shape.oneOf(...SESSION_STATES));
+  stretchStatus2 = shape.named("StretchStatus", "How a stretch of a standing session ended, or that it is still at work.", shape.oneOf("working", "done", "asked", "limit", "stopped", "failed", "cut"));
+  castSessionReply = shape.named("CastSession", "A character's session as its sheet shows it: the session that plays it and its definition's tier and lane, where it stands, its window against its model's (null: it has not run), what waits for it, its last stretch (null: none yet), its settings (the profile it runs on in this chat, null for the chat's; trust for `line` and off-screen play from its sheet; its group and parking from its casting), and the profiles it may run on, by name.", shape.object({
+    key: field15(T39, "The session that plays it: `character:<id>`, or `ensemble:<key>` for a supporting character of a group."),
+    definition: field15(T39, "The agent definition the session is of."),
+    tier: field15(nullable16(T39), "Its definition's tier; null where its header names none."),
+    lane: field15(nullable16(T39), "Its definition's lane; null where its header names none."),
+    state: sessionState,
+    window: field15(nullable16(shape.object({ tokens: N20, of: field15(nullable16(N20), "Its model's window; null where it is not known.") })), "The tokens of its own work at its last stretch's last request."),
+    inbox: field15(shape.object({ words: N20, payloads: N20 }), "Words said to it that no stretch has taken yet, and payloads among what waits."),
+    last: field15(nullable16(shape.object({ stretch: T39, turn: T39, job: nullable16(T39), status: stretchStatus2, began: N20, ended: nullable16(N20), calls: N20, tokensIn: N20, tokensOut: N20, text: field15(T39, "Its last words at that stretch."), error: field15(nullable16(T39), "Where it failed, its cause, whole, as its record keeps it; null where it did not fail.") })), "Its newest stretch on the chat's line that has ended."),
+    settings: shape.object({ profile: nullable16(T39), line: shape.yesNo(), offscreen: nullable16(offscreenMode), group: nullable16(T39), parked: shape.yesNo() }),
+    profiles: field15(shape.list(T39), "Every profile the settings hold, by name.")
+  }));
+  profileBody = shape.named("CastSessionProfileAsk", "The profile a character's session runs on in this chat, by name; null: none of its own here, so it runs on the chat's.", shape.object({ profile: nullable16(shape.text({ blank: false })) }));
+});
+
+// src/cast/sheet-routes.ts
+function sheetOps(deps) {
+  return {
+    settings: (user, chat, who) => inWords(deps, user, chat, () => {
+      const chats = chatLine(deps.store.user(user), chat);
+      const character = findCharacter(deps.store.db, user, chats, who);
+      if (character === null)
+        throw new Refused(404, "no_character", { who });
+      return sheetSettings(deps.store.db, user, chats, character.id);
+    }),
+    setSettings: (user, chat, who, body) => inWords(deps, user, chat, async () => {
+      let id = "";
+      const done = await edited2(deps, user, chat, who, "setting a character's sheet from the Cast page", (e) => {
+        id = e.character.id;
+        const now = sheetSettings(e.db, user, e.r.chats, id);
+        const set = {};
+        if (body.line !== undefined && (body.line ?? false) !== now.line)
+          set.line = body.line;
+        if (body.offscreen !== undefined && body.offscreen !== now.offscreen)
+          set.offscreen = body.offscreen;
+        const keys = Object.keys(set);
+        if (keys.length === 0)
+          return { changed: false };
+        for (const key of keys)
+          setSheetSetting(e.db, user, chat, id, key, set[key] ?? null, e.now);
+        writeCast(deps.store, e.writer, [{ character: id, part: "edit", item: null, value: { what: "settings", ...set } }]);
+        return { changed: true };
+      });
+      return { changed: done.changed, ...sheetSettings(deps.store.db, user, chatLine(deps.store.user(user), chat), id), notes: done.notes };
+    }),
+    note: (user, chat, who, body) => inWords(deps, user, chat, async () => {
+      chatHeld(deps.store, user, chat);
+      let item = null;
+      const done = await edited2(deps, user, chat, who, "writing a note from the Cast page", (e) => {
+        const character = e.character.id;
+        if (body.id === undefined) {
+          if (body.text === undefined || body.text.trim() === "")
+            throw new Refused(400, "page_note_needs_text", { who: e.character.name });
+          const [row] = writeCast(deps.store, e.writer, [{ character, part: "note", item: null, value: { text: body.text, ...body.about !== undefined && body.about !== null ? { about: body.about } : {} } }]);
+          item = row?.item ?? null;
+          return { changed: true };
+        }
+        const found = e.r.record.items.get(body.id);
+        if (found === undefined || found.part !== "note" || found.character !== character)
+          throw new Refused(404, "page_no_entry", { who: e.character.name, id: body.id });
+        item = found.id;
+        const value = {};
+        if (body.text !== undefined && body.text !== found.fields.text)
+          value.text = body.text;
+        if (body.about !== undefined && body.about !== (found.fields.about ?? null))
+          value.about = body.about;
+        if (body.drop !== undefined && body.drop !== found.dropped) {
+          value.drop = body.drop;
+          if (body.drop && body.why !== undefined)
+            value.why = body.why;
+        }
+        if (Object.keys(value).length === 0)
+          return { changed: false };
+        writeCast(deps.store, e.writer, [{ character, part: "note", item: found.id, value }]);
+        return { changed: true };
+      });
+      const r = readingAt(deps.store, user, chat, null);
+      const entry = item === null ? undefined : r.record.items.get(item);
+      return { changed: done.changed, id: item, entry: entry === undefined ? null : entryShown(r, entry), character: done.character, notes: done.notes };
+    })
+  };
+}
+function sheetRoutes(deps) {
+  const ops = sheetOps(deps);
+  const refusal = formWords(deps);
+  return [
+    route({
+      method: "GET",
+      path: CHARACTER_SETTINGS_PATH,
+      access: "page",
+      group: "cast",
+      does: "The settings of a character's sheet as the chat sees them, kept outside turns: whether its own words may go out as the reply (`line`), and how it is played off-screen (`offscreen`, null: as its casting's dial says).",
+      reply: sheetSettingsReply,
+      refusal,
+      handle: ({ user, params }) => ops.settings(user, params.chat, params.character)
+    }),
+    route({
+      method: "PUT",
+      path: CHARACTER_SETTINGS_PATH,
+      access: "page",
+      group: "cast",
+      does: "Sets settings of a character's sheet in the chat, or takes them back with null, as the owner's own change outside turns: a swipe changes none of them, and a chat branched from this one after keeps them. Told to the Author in the next briefing.",
+      body: sheetSettingsBody,
+      reply: sheetSettingsEditedReply,
+      refusal,
+      handle: ({ user, params, body }) => ops.setSettings(user, params.chat, params.character, body)
+    }),
+    route({
+      method: "POST",
+      path: CHARACTER_NOTES_PATH,
+      access: "page",
+      group: "cast",
+      does: "Writes a note on a character, changes one, strikes one or takes its strike back, as the owner's own change placed after the newest reply. Told to the Author in the next briefing.",
+      body: noteBody,
+      reply: noteWrittenReply,
+      refusal,
+      handle: ({ user, params, body }) => ops.note(user, params.chat, params.character, body)
+    })
+  ];
+}
+var CHARACTER_SETTINGS_PATH = "/api/v1/chats/:chat/cast/:character/settings", CHARACTER_NOTES_PATH = "/api/v1/chats/:chat/cast/:character/notes";
+var init_sheet_routes = __esm(() => {
+  init_app2();
+  init_record2();
+  init_routes2();
+  init_shapes();
+});
+
 // src/cast/area.ts
 function castArea(takes) {
   let ops = null;
+  let stage = null;
   return {
     name: "cast",
     tables: [{ area: "cast", migrations: CAST_MIGRATIONS }],
@@ -331594,6 +335308,14 @@ function castArea(takes) {
             throw new Error("The cast is not mounted yet.");
           return ops;
         }
+      },
+      views: async (scope, agent, ref) => {
+        const said = CAST_STAGE.exec(ref.trim());
+        if (said?.[1] === undefined)
+          return null;
+        if (agent.plays !== undefined || stage === null)
+          return "";
+        return await stage(scope, agent.job ?? null, viewNames(said[1]));
       }
     },
     mounted: (at) => {
@@ -331605,23 +335327,754 @@ function castArea(takes) {
       };
       const deps = { ...taken, onStage, writes: at.writes, changed: (chat) => stateChanged(at.live, chat) };
       ops = castOps(deps);
-      at.routes.add("cast", castRoutes(deps));
+      const configs = () => {
+        const service = at.hooks.assistant.settings;
+        if (service === undefined)
+          throw new Error("The settings are not mounted: a session's profile cannot be read or written.");
+        return service;
+      };
+      at.routes.add("cast", [...castRoutes(deps), ...sheetRoutes(deps), ...sessionRoutes2({ ...deps, standing: taken.standing, definitions: taken.definitions, configs })]);
+      stage = async (run, job, names) => {
+        if (run.chat === undefined || taken.tokens === undefined)
+          return "";
+        const scope = run;
+        const { user, chat } = scope;
+        const turn = scope.turn ?? null;
+        const on = stageAt(taken.store, user, chat, turn);
+        if (on === null || on.who.length === 0)
+          return "";
+        const [layouts, settings, tokens] = await Promise.all([taken.layouts(scope, names), taken.settings(user, chat), taken.tokens(user, chat)]);
+        const views = await castPresentViews(names, { store: taken.store, user, chat, turn, job, present: on.who, cues: stageCues(on), sources: taken.sources, layouts, settings, tokens });
+        return views.flatMap((view) => view.text.trim() === "" ? [] : [view.text.trimEnd()]).join(`
+
+`);
+      };
     }
   };
 }
+var CAST_STAGE;
 var init_area7 = __esm(() => {
   init_live2();
   init_stage2();
   init_kit2();
   init_routes2();
   init_schema2();
+  init_session_routes2();
+  init_sheet_routes();
+  init_take_in();
+  init_views();
+  CAST_STAGE = /^cast:stage\((.*)\)$/;
+});
+
+// src/company/offscreen.ts
+function offscreenUnderWay(job) {
+  return job.for === OFFSCREEN_FOR && UNDER_WAY3.includes(job.state);
+}
+function clockText2(store, state) {
+  const doc = store.env.worlds(state.world.revision);
+  if (doc === undefined || !clockRecorded(state))
+    return null;
+  return formatClock(calendarOf(store.env.registry.context(doc, state.world).world), state.world.clock);
+}
+function realityOfPerson(state, realities, person) {
+  for (const listed of realities) {
+    const there = inReality(state, listed.id);
+    if (there === undefined)
+      continue;
+    const e = there.world.entities[person];
+    if (e !== undefined && awayTo(e) === null && !isGone(there.world, person))
+      return { listed, state: there };
+  }
+  const to = awayTo(state.world.entities[person]);
+  const listed = to === null ? undefined : realities.find((r) => r.id === to);
+  const there = listed === undefined ? undefined : inReality(state, listed.id);
+  return listed === undefined || there === undefined ? null : { listed, state: there };
+}
+function awayOf2(item) {
+  if (item === undefined || item.dropped)
+    return null;
+  let from = 0;
+  item.rows.forEach((row, i) => {
+    if (row.value.drop === true)
+      from = i + 1;
+  });
+  return { fields: item.fields, left: item.rows[from]?.at ?? null };
+}
+function playedAs(o, s, together) {
+  if (o.sheet !== null)
+    return { mode: o.sheet, sheet: true };
+  const mode = o.casting.as === "principal" ? together ? s.together : s.alone : o.casting.as === "supporting" ? s.supporting : s.extras;
+  return { mode, sheet: false };
+}
+async function offscreenView(deps, scope, agent, ref) {
+  if (ref !== OFFSCREEN_VIEW || agent.plays !== undefined)
+    return null;
+  const layout = await deps.parts(scope).part(OFFSCREEN_PART);
+  if (layout?.format !== "template")
+    return null;
+  const fields = await dueFields(deps, scope, agent.job ?? null);
+  deps.log.debug("The gm lane was given who is due off-screen.", { agent: agent.id, key: agent.key ?? null, people: Array.isArray(fields.places) ? fields.places.length : 0 });
+  return layout.render(fields).text.trim();
+}
+async function dueFields(deps, scope, job) {
+  const { store } = deps;
+  const { user, chat } = scope;
+  const turn = scope.turn ?? null;
+  const u = store.user(user);
+  if (u.chat(chat) === null)
+    return { none: true };
+  const s = await deps.settings(scope);
+  const clock = castClock(store, user, chat, turn);
+  const head = { ...clock !== null && clock.text(clock.now) !== null ? { clock: clock.text(clock.now) } : {} };
+  if (!s.on)
+    return { ...head, off: true };
+  const chats = chatLine(u, chat);
+  const record = CastRecord.read(store, user, castAt(u, chat, turn), job);
+  const state = (turn === null ? u.headFor(chat, job) : job === null ? u.stateAt(turn) : u.stateFor(turn, job)).state;
+  const doc = store.env.worlds(state.world.revision);
+  const realities = realitiesOf(state, store.env.worlds);
+  const many = realities.length > 1;
+  const stage = stageAt(store, user, chat, turn);
+  const onStage = new Set((stage === null ? [] : countedOn(stage).who).flatMap((said) => findCharacter(store.db, user, chats, said)?.id ?? []));
+  const out = [];
+  const withPrincipal = new Set;
+  for (const character of charactersOf(store.db, user, chats)) {
+    const casting = castingInForce(record, character);
+    if (casting === null)
+      continue;
+    const there = character.person === null ? null : realityOfPerson(state, realities, character.person);
+    if (casting.as === "principal")
+      withPrincipal.add(there?.listed.id ?? realities[0]?.id ?? "");
+    if (casting.parked || onStage.has(character.id) || doc !== undefined && character.person === doc.pov)
+      continue;
+    const away = awayOf2(record.items.get(awayItemId(character.id)));
+    const placeDoc = there === null ? doc : store.env.worlds(there.state.world.revision) ?? doc;
+    const placeRef = textOf17(away?.fields.place_ref)?.replace(/^place:/, "") ?? (there === null || character.person === null ? null : placeOfEntity(there.state.world, character.person));
+    const realityKey = there?.listed.id ?? "";
+    const named = placeRef === null ? undefined : placeDoc?.places[placeRef]?.name;
+    const where = named ?? textOf17(away?.fields.place) ?? textOf17(away?.fields.whereabouts);
+    const playedTo = typeof away?.fields.played_to_at === "number" ? away.fields.played_to_at : null;
+    const from = playedTo ?? away?.left ?? null;
+    const minutes = clock === null || from === null ? null : Math.max(0, clock.now - from);
+    const until = (typeof away?.fields.until_at === "number" ? clock?.text(away.fields.until_at) : null) ?? textOf17(away?.fields.until);
+    const fields = {
+      name: character.name,
+      id: character.id,
+      casting: casting.as,
+      ...casting.group !== null ? { group: casting.group } : {},
+      ...casting.as !== "extra" ? { session: sessionKeyOf(character, casting).key } : {},
+      ...away === null ? { unrecorded: true } : {},
+      ...textOf17(away?.fields.whereabouts) !== null ? { whereabouts: textOf17(away?.fields.whereabouts) } : {},
+      ...textOf17(away?.fields.intention) !== null ? { intention: textOf17(away?.fields.intention) } : {},
+      ...until !== null ? { until } : {},
+      ...from !== null ? { from: clock?.text(from) ?? String(from), ...playedTo !== null ? { played_to: true } : { left: true } } : {},
+      ...minutes !== null ? { minutes } : {},
+      ...minutes !== null && minutes < s.shortestMinutes ? { short: true } : {},
+      ...minutes !== null && s.longestMinutes !== null && minutes > s.longestMinutes ? { long: true, scenes: Math.ceil(minutes / s.longestMinutes) } : {}
+    };
+    out.push({ character, casting, sheet: sheetSettings(store.db, user, chats, character.id).offscreen, key: placeRef === null ? null : `${realityKey}\x00${placeRef}`, where, reality: there?.listed ?? null, fields });
+  }
+  const principalsAt = new Map;
+  for (const o of out)
+    if (o.key !== null && o.casting.as === "principal")
+      principalsAt.set(o.key, (principalsAt.get(o.key) ?? 0) + 1);
+  const places = [];
+  for (const o of out) {
+    const together = o.key !== null && (principalsAt.get(o.key) ?? 0) > 1;
+    const played = playedAs(o, s, together);
+    if (o.casting.as === "extra" && played.mode === "off")
+      continue;
+    const person = { ...o.fields, mode: played.mode, [played.mode]: true, ...played.sheet ? { by_sheet: true } : {} };
+    const at = o.key === null ? undefined : places.find((p) => p.key === o.key);
+    if (at !== undefined)
+      at.people.push(person);
+    else
+      places.push({ key: o.key, where: o.where, reality: o.reality, together: false, people: [person] });
+  }
+  for (const p of places)
+    p.together = p.key !== null && (principalsAt.get(p.key) ?? 0) > 1;
+  const path = storyAt(u, chat, null);
+  const scenes = (await deps.jobs(user, chat)).filter(offscreenUnderWay).map((j) => {
+    const message = j.scope.turn === undefined ? null : path.replyOf(j.scope.turn);
+    const brief = j.brief.split(`
+`).find((line) => line.trim() !== "")?.trim() ?? "";
+    return { job: j.id, state: j.state, agent: j.agent, ...j.scope.turn !== undefined ? { turn: j.scope.turn } : {}, ...message !== null ? { message } : {}, ...brief !== "" ? { brief } : {} };
+  });
+  const resting = realities.filter((r) => !r.scene && !withPrincipal.has(r.id)).map((r) => {
+    const there = inReality(state, r.id);
+    const text = there === undefined ? null : clockText2(store, there);
+    return { reality: r.id, name: r.name, ...text !== null ? { reality_clock: text } : {}, [s.realities]: true };
+  });
+  return {
+    ...head,
+    shortest: s.shortestMinutes,
+    ...s.longestMinutes !== null ? { longest: s.longestMinutes } : {},
+    ...places.length === 0 ? { nobody: true } : {},
+    ...places.length > 0 ? {
+      places: places.map((p) => ({
+        ...p.where !== null ? { where: p.where } : { unplaced: true },
+        ...many && p.reality !== null ? { reality: p.reality.name !== "" ? p.reality.name : p.reality.id } : {},
+        ...p.together ? { together: true } : {},
+        people: p.people
+      }))
+    } : {},
+    ...scenes.length > 0 ? { scenes: { items: scenes } } : {},
+    ...resting.length > 0 ? { realities: { items: resting } } : {},
+    [`world_${s.world}`]: true
+  };
+}
+var OFFSCREEN_VIEW = "offscreen:due", OFFSCREEN_PART = "offscreen-due", OFFSCREEN_FOR = "offscreen", UNDER_WAY3, textOf17 = (v) => typeof v === "string" && v.trim() !== "" ? v.trim() : null;
+var init_offscreen = __esm(() => {
+  init_kit2();
+  init_record2();
+  init_views();
+  init_calendar();
+  init_scope();
+  init_store2();
+  init_blank();
+  init_stage2();
+  UNDER_WAY3 = ["queued", "held", "running", "asking"];
+});
+
+// src/company/presence.ts
+class Presence {
+  deps;
+  #followed = new Set;
+  #held = new Map;
+  #queue = Promise.resolve();
+  constructor(deps) {
+    this.deps = deps;
+  }
+  followed(chat, present) {
+    if (chat.startsWith("~"))
+      return;
+    if (present)
+      this.#followed.add(chat);
+    else
+      this.#followed.delete(chat);
+    this.#then(() => present ? this.#back(chat) : this.#left(chat));
+  }
+  told(job) {
+    const chat = job.scope.chat;
+    if (chat === undefined || job.state !== "queued" && job.state !== "running")
+      return;
+    this.#then(async () => {
+      const mine = this.#held.get(chat)?.get(job.id);
+      if (mine?.as === "waiting") {
+        this.#held.get(chat)?.delete(job.id);
+        return;
+      }
+      if (mine !== undefined || this.#followed.has(chat))
+        return;
+      const view = await this.deps.jobs.get(job.scope.user, job.id);
+      if (view === undefined || !offscreenUnderWay(view) || await this.deps.whileAway(view.scope.user, chat))
+        return;
+      const held = await this.#hold(view);
+      if (held !== null)
+        this.deps.log.info("An off-screen scene of a chat no page follows was held where it stood, as offscreen.whileAway (off) says; it goes on when a page follows the chat again.", { chat, job: view.id, as: held });
+    });
+  }
+  settled() {
+    return this.#queue;
+  }
+  #then(step) {
+    this.#queue = this.#queue.then(step).catch((error) => this.deps.log.error("Off-screen scenes could not be held or let go as the chat's followers changed.", { error: error instanceof Error ? error.message : String(error) }));
+  }
+  async#hold(view) {
+    const user = view.scope.user;
+    const chat = view.scope.chat ?? "";
+    let as = null;
+    if (view.state === "queued")
+      as = refused9(await this.deps.jobs.hold(user, view.id)) ? null : "waiting";
+    else if (view.state === "running" || view.state === "asking")
+      as = this.deps.runs.pause(user, view.id) ? "working" : null;
+    if (as === null)
+      return null;
+    const mine = this.#held.get(chat) ?? new Map;
+    mine.set(view.id, { user, as });
+    this.#held.set(chat, mine);
+    return as;
+  }
+  async#left(chat) {
+    const user = this.deps.owner();
+    if (user === "" || this.#followed.has(chat) || await this.deps.whileAway(user, chat))
+      return;
+    const page = await this.deps.jobs.list({ user, chat, states: ["queued", "running", "asking"] });
+    const held = [];
+    for (const view of page.jobs.filter(offscreenUnderWay)) {
+      if (this.#followed.has(chat))
+        break;
+      if (await this.#hold(view) !== null)
+        held.push(view.id);
+    }
+    if (held.length > 0)
+      this.deps.log.info("No page follows the chat now, and offscreen.whileAway is off: its off-screen scenes are held where they stand until a page follows it again.", { chat, jobs: held });
+  }
+  async#back(chat) {
+    const mine = this.#held.get(chat);
+    if (mine === undefined)
+      return;
+    this.#held.delete(chat);
+    const gone = [];
+    for (const [id, { user, as }] of mine) {
+      const done = as === "waiting" ? !refused9(await this.deps.jobs.letGo(user, id)) : this.deps.runs.letGo(user, id);
+      if (done)
+        gone.push(id);
+    }
+    if (gone.length > 0)
+      this.deps.log.info("A page follows the chat again: its off-screen scenes held while nobody followed it go on.", { chat, jobs: gone });
+  }
+}
+var refused9 = (r) => ("refused" in r);
+var init_presence2 = __esm(() => {
+  init_offscreen();
+});
+
+// src/company/settings.ts
+async function companySettings(files, scope, log) {
+  const read = readConfig(await portTexts(files, scope), log, COMPANY_SETTINGS);
+  const d = COMPANY_SETTING_DEFS;
+  return {
+    sinceTokens: read.value(d.sinceTokens),
+    offscreen: {
+      on: read.value(d.on),
+      together: read.value(d.together),
+      alone: read.value(d.alone),
+      supporting: read.value(d.supporting),
+      extras: read.value(d.extras),
+      world: read.value(d.world),
+      realities: read.value(d.realities),
+      shortestMinutes: read.value(d.shortestMinutes),
+      longestMinutes: read.value(d.longestMinutes),
+      whileAway: read.value(d.whileAway)
+    }
+  };
+}
+var OFFSCREEN_WORLD, OFFSCREEN_REALITIES, COMPANY_DEFAULTS, MODES_SAID = "played (their own sessions play the span with them, in an off-screen scene the gm starts as a job), told (the gm lane settles it in a few lines and writes what each perceived), engine (the world's own step alone: routines move them) or off (nothing)", COMPANY_SETTING_DEFS, COMPANY_SETTINGS;
+var init_settings17 = __esm(() => {
+  init_config_read();
+  init_record2();
+  OFFSCREEN_WORLD = ["engine", "off"];
+  OFFSCREEN_REALITIES = ["engine", "rest"];
+  COMPANY_DEFAULTS = Object.freeze({
+    sinceTokens: 6000,
+    offscreen: Object.freeze({ on: true, together: "played", alone: "told", supporting: "told", extras: "off", world: "engine", realities: "rest", shortestMinutes: 60, longestMinutes: 480, whileAway: true })
+  });
+  COMPANY_SETTING_DEFS = {
+    sinceTokens: {
+      key: "briefing.sessionSinceTokens",
+      default: COMPANY_DEFAULTS.sinceTokens,
+      takes: { type: "whole", least: 0 },
+      orNone: true,
+      none: "every turn whole, however many",
+      perConnection: false,
+      name: "What changed, given whole to a head",
+      about: "Tokens of each view of what changed since a head of the company last worked (world:since, story:since, turn:since, chat:since) that its standing session is given whole at each stretch, the newest turns first. Nothing is cut to fit: each older turn is given as one line, naming what it holds and the call that reads it. None: every turn whole, however many there are.",
+      effect: "turn"
+    },
+    on: {
+      key: "offscreen.on",
+      default: COMPANY_DEFAULTS.offscreen.on,
+      takes: { type: "yesNo" },
+      perConnection: false,
+      name: "Off-screen life",
+      about: "Whether the people of the story who are out of the scene go on living while it goes on: after each reply the gm looks at who is due and plays, tells or steps their time as the dials below say. Off: nobody is played off-screen, and the gm is told so.",
+      effect: "turn"
+    },
+    together: {
+      key: "offscreen.principals.together",
+      default: COMPANY_DEFAULTS.offscreen.together,
+      takes: { type: "oneOf", values: OFFSCREEN_MODES },
+      perConnection: false,
+      name: "Principals together off-screen",
+      about: `How principals out of the scene who are at one place together spend the time that passed: ${MODES_SAID}. A character's own sheet on the Cast page may say otherwise for that character.`,
+      effect: "turn"
+    },
+    alone: {
+      key: "offscreen.principals.alone",
+      default: COMPANY_DEFAULTS.offscreen.alone,
+      takes: { type: "oneOf", values: OFFSCREEN_MODES },
+      perConnection: false,
+      name: "A principal alone off-screen",
+      about: `How a principal out of the scene with no other principal at its place spends the time that passed: ${MODES_SAID}. A character's own sheet may say otherwise.`,
+      effect: "turn"
+    },
+    supporting: {
+      key: "offscreen.supporting",
+      default: COMPANY_DEFAULTS.offscreen.supporting,
+      takes: { type: "oneOf", values: OFFSCREEN_MODES },
+      perConnection: false,
+      name: "Supporting characters off-screen",
+      about: `How supporting characters out of the scene spend the time that passed: ${MODES_SAID}. A character's own sheet may say otherwise.`,
+      effect: "turn"
+    },
+    extras: {
+      key: "offscreen.extras",
+      default: COMPANY_DEFAULTS.offscreen.extras,
+      takes: { type: "oneOf", values: OFFSCREEN_MODES },
+      perConnection: false,
+      name: "Extras off-screen",
+      about: `How extras out of the scene spend the time that passed: ${MODES_SAID}. Off by default: an extra is not looked at once it leaves. A character's own sheet may say otherwise.`,
+      effect: "turn"
+    },
+    world: {
+      key: "offscreen.world",
+      default: COMPANY_DEFAULTS.offscreen.world,
+      takes: { type: "oneOf", values: OFFSCREEN_WORLD },
+      perConnection: false,
+      name: "The world's own step",
+      about: "Whether the gm passes each turn's time with the engine's world step, which moves everyone with a routine and runs the world's processes and rules for the span (engine), or not (off).",
+      effect: "turn"
+    },
+    realities: {
+      key: "offscreen.realities",
+      default: COMPANY_DEFAULTS.offscreen.realities,
+      takes: { type: "oneOf", values: OFFSCREEN_REALITIES },
+      perConnection: false,
+      name: "A reality where no principal stands",
+      about: "Where the chat holds more than one reality: one where no principal stands rests, its clock waiting until the story comes back to it (rest), or runs, its time passed with the engine's world step as the scene's time passes (engine).",
+      effect: "turn"
+    },
+    shortestMinutes: {
+      key: "offscreen.shortestMinutes",
+      default: COMPANY_DEFAULTS.offscreen.shortestMinutes,
+      takes: { type: "whole", least: 0 },
+      perConnection: false,
+      name: "The shortest span worth playing",
+      about: "Story minutes that must have passed for someone out of the scene before their time is played or told: a shorter span waits and grows with the next turns. 0: every span, however short.",
+      effect: "turn"
+    },
+    longestMinutes: {
+      key: "offscreen.longestMinutes",
+      default: COMPANY_DEFAULTS.offscreen.longestMinutes,
+      takes: { type: "whole", least: 1 },
+      orNone: true,
+      none: "one scene, however long the span",
+      perConnection: false,
+      name: "The longest span one scene plays",
+      about: "Story minutes one off-screen scene plays at most: a longer span is played as several scenes, one after another, each from where the last left off. None: one scene, however long the span.",
+      effect: "turn"
+    },
+    whileAway: {
+      key: "offscreen.whileAway",
+      default: COMPANY_DEFAULTS.offscreen.whileAway,
+      takes: { type: "yesNo" },
+      perConnection: false,
+      name: "Off-screen scenes while you are away",
+      about: "Whether off-screen scenes go on while no page of yours follows the chat. Off: when the last page following the chat stops following it, its off-screen scenes are held where they stand, and one that would begin meanwhile waits; they go on when a page follows the chat again. Nothing is started by it, and each hold and let-go is logged.",
+      effect: "use"
+    }
+  };
+  COMPANY_SETTINGS = Object.values(COMPANY_SETTING_DEFS);
+});
+
+// src/company/since.ts
+function windowOf3(store, scope, moment) {
+  const u = store.user(scope.user);
+  const at = storyAt(u, scope.chat, scope.turn ?? null);
+  const { turns, order } = at;
+  const span = (from, after = null) => turns.slice(from).map((turn, i) => ({ turn, after: i === 0 ? after : null }));
+  const stretch = moment?.stretch;
+  const since = stretch === undefined || stretch.first ? undefined : stretch.since;
+  const base = since === undefined ? undefined : order.get(since);
+  if (base !== undefined)
+    return { at, turns: span(base, stretch?.sinceAt ?? null), from: "since" };
+  if (turns.length === 0)
+    return { at, turns: [], from: "now" };
+  const scene = StoryRecord.read(store, scope.user, at).current("scene");
+  const opened = scene === null || scene.closedBy !== null ? undefined : order.get(scene.opened);
+  return opened !== undefined ? { at, turns: span(opened), from: "scene" } : { at, turns: span(turns.length - 1), from: "now" };
+}
+function turnFields(at, turn) {
+  const reply = at.replyOf(turn);
+  return reply === null ? { turn, open: true } : { turn, message: reply };
+}
+function laid5(r, entries) {
+  const head = { [r.w.from]: true };
+  if (entries.length === 0)
+    return r.layout.render({ ...head, none: true }).text.trim();
+  const fieldsAt = (k) => {
+    const older = entries.slice(0, entries.length - k).map((e) => e.line);
+    const whole = entries.slice(entries.length - k).map((e) => e.whole);
+    return { ...head, ...older.length > 0 ? { older, ...whole.length > 0 ? { earlier: true } : {} } : {}, ...whole.length > 0 ? { turns: whole } : {} };
+  };
+  const held = newestWithin(entries.length, r.sizes.most, (k) => r.sizes.tokens(r.layout.render(fieldsAt(k)).text.trim()));
+  return r.layout.render(fieldsAt(held)).text.trim();
+}
+function madeBy(c) {
+  if (c.by === PERSON_BY)
+    return { player: true };
+  return c.job !== null ? { job: c.job } : {};
+}
+function changesAlong(u, w, lane) {
+  const ids = w.turns.map((s) => s.turn);
+  const placed = u.placedAlong(ids);
+  const own = u.ownChanges(ids);
+  return new Map(w.turns.map((s, i) => {
+    const before = i === 0 ? [] : placed.get(s.turn) ?? [];
+    const mine = (own.get(s.turn) ?? []).filter((c) => s.after === null || c.created > s.after);
+    return [s.turn, [...before, ...mine].filter((c) => c.lane === lane)];
+  }));
+}
+async function worldSince(r) {
+  const { store } = r.deps;
+  const u = store.user(r.scope.user);
+  const along = changesAlong(u, r.w, "engine");
+  const folded = r.scope.turn === undefined ? u.headState(r.scope.chat) : u.stateAt(r.scope.turn);
+  const world = folded.state.world;
+  const doc = store.env.worlds(world.revision);
+  const view = r.scope.turn === undefined ? u.view(r.scope.chat) : u.viewAt(r.scope.turn);
+  const answers = await playAnswers(RPE_GUIDANCE);
+  const say = (line, fields = {}) => answers.lines.get(line)?.render(answers.header, fields) ?? "";
+  const entries = [];
+  for (const s of r.w.turns) {
+    const changes = along.get(s.turn) ?? [];
+    const clocked = s.after === null || changes.some((c) => c.applied && c.op === "clock");
+    const due = clocked ? turnDue(store, r.scope.user, s.turn, r.sizes.dueItems, say) : null;
+    if (changes.length === 0 && (due === null || due.span === null))
+      continue;
+    const things = new Map;
+    for (const c of changes) {
+      const name = aboutOf(store.env, c.op, c.value).map((ref) => view.nameOf(ref) ?? ref).join(", ");
+      const words = changeSaid(answers, store.env.registry, doc, world, c);
+      const list = things.get(name) ?? [];
+      list.push({ ...words !== undefined ? { words } : { op: c.op, value: JSON.stringify(c.value) }, ...c.applied ? {} : { refused: true }, ...madeBy(c) });
+      things.set(name, list);
+    }
+    const head = turnFields(r.w.at, s.turn);
+    const listed = [...things].map(([name, list]) => ({ ...name !== "" ? { name } : {}, changes: list }));
+    const fell = due === null || due.span === null ? {} : { span: due.span, ...due.items.length > 0 ? { due: due.items.map((d) => ({ label: d.label, words: d.words, when: d.when, ...d.changes.length > 0 ? { answered: d.changes.join("; ") } : {} })) } : {}, ...due.more !== 0 ? { due_more: due.more === null ? true : due.more } : {} };
+    const names = [...things.keys()].filter((name) => name !== "");
+    entries.push({
+      whole: { ...head, ...listed.length > 0 ? { things: listed } : {}, ...fell },
+      line: { ...head, count: changes.length, one: changes.length === 1, ...names.length > 0 ? { names: names.join("; ") } : {}, ...due !== null && due.span !== null ? { clock: true } : {} }
+    });
+  }
+  return laid5(r, entries);
+}
+function storyWrite(c, opened) {
+  const v = typeof c.value === "object" && c.value !== null && !Array.isArray(c.value) ? c.value : {};
+  const mark = { ...c.applied ? {} : { refused: true }, ...madeBy(c) };
+  if (typeof v.entry === "string")
+    return { overlay: true, entry: v.entry, ...typeof v.note === "string" ? { note: v.note } : {}, ...c.op.endsWith("unoverlay") ? { lifted: true } : {}, ...mark };
+  const item = typeof v.item === "string" ? v.item : "";
+  const set = typeof v.value === "object" && v.value !== null && !Array.isArray(v.value) ? { ...v.value } : {};
+  const { close, drop, ...rest } = set;
+  return {
+    ...typeof v.part === "string" ? { part: v.part } : {},
+    item,
+    ...opened.has(item) ? { new: true } : {},
+    ...close === true ? { closed: true } : {},
+    ...drop === true ? { dropped: true } : {},
+    ...Object.keys(rest).length > 0 ? { value: JSON.stringify(rest) } : {},
+    ...c.op.endsWith("restore") ? { restored: true } : {},
+    ...mark
+  };
+}
+function storySince(r) {
+  const u = r.deps.store.user(r.scope.user);
+  const along = changesAlong(u, r.w, "story");
+  const record = StoryRecord.read(r.deps.store, r.scope.user, r.w.at);
+  const entries = [];
+  for (const s of r.w.turns) {
+    const changes = along.get(s.turn) ?? [];
+    if (changes.length === 0)
+      continue;
+    const opened = openedIn(u, record, s);
+    const writes = changes.map((c) => storyWrite(c, opened));
+    const parts = [...new Set(writes.flatMap((w) => typeof w.part === "string" ? [w.part] : []))];
+    const head = turnFields(r.w.at, s.turn);
+    const from = r.w.at.startOf(s.turn);
+    const reply = r.w.at.replyOf(s.turn);
+    entries.push({
+      whole: { ...head, writes },
+      line: { ...head, count: writes.length, one: writes.length === 1, ...parts.length > 0 ? { parts: parts.join(", ") } : {}, ...from !== null && reply !== null ? { reads: true, from, to: reply } : {} }
+    });
+  }
+  return laid5(r, entries);
+}
+function openedIn(u, record, s) {
+  const after = s.after;
+  const seen = new Set;
+  if (after !== null) {
+    for (const c of u.changes(s.turn))
+      if (c.lane === "story" && c.created <= after && typeof c.value === "object" && c.value !== null && !Array.isArray(c.value))
+        seen.add(c.value.item);
+  }
+  return new Set([...record.items.values()].flatMap((item) => item.opened === s.turn && !seen.has(item.id) ? [item.id] : []));
+}
+async function turnSince(r) {
+  const { store } = r.deps;
+  const u = store.user(r.scope.user);
+  const result = await r.deps.parts(r.scope).part(PARTS4.turnResult);
+  const record = StoryRecord.read(store, r.scope.user, r.w.at);
+  const turns = r.w.turns;
+  const entries = [];
+  for (const [i, s] of turns.entries()) {
+    const row = u.turn(s.turn);
+    if (row === null)
+      continue;
+    const next = turns[i + 1] === undefined ? null : u.turn(turns[i + 1]?.turn ?? "");
+    const saved = r.deps.reply(r.scope.user, s.turn);
+    const reply = saved !== null && (s.after === null || saved.at === null || saved.at > s.after) ? saved.text : null;
+    const own = u.changes(s.turn).filter((c) => s.after === null || c.created > s.after);
+    const opened = openedIn(u, record, s);
+    const beats = record.of("beat").flatMap((beat) => opened.has(beat.id) && typeof beat.fields.text === "string" ? [{ text: beat.fields.text }] : []);
+    const lane = (of) => own.filter((c) => c.lane === of).map((c) => ({ op: c.op, value: JSON.stringify(c.value), ...c.applied ? {} : { refused: true } }));
+    const [engine, story] = [lane("engine"), lane("story")];
+    const laidResult = result?.format === "template" && beats.length + engine.length + story.length > 0 ? result.render({ beats, engine, story }).text.trim() : "";
+    const ended = jobsEndedBetween(store.db, r.scope.user, r.scope.chat, Math.max(row.created, s.after ?? Number.MIN_SAFE_INTEGER), next?.created ?? Number.MAX_SAFE_INTEGER);
+    const jobs = ended.map(({ view }) => ({ job: view.id, agent: view.agent, state: view.state, ...view.plays !== undefined && view.plays !== "" ? { plays: view.plays } : {}, ...view.report !== undefined && view.report.trim() !== "" ? { report: view.report.trim() } : {} }));
+    if (reply === null && laidResult === "" && jobs.length === 0)
+      continue;
+    const head = turnFields(r.w.at, s.turn);
+    entries.push({
+      whole: { ...head, ...reply !== null ? { reply } : {}, ...laidResult !== "" ? { result: laidResult } : {}, ...jobs.length > 0 ? { jobs } : {} },
+      line: { ...head, ...reply !== null ? { replied: true } : {}, changes: engine.length + story.length, ...jobs.length > 0 ? { jobs: jobs.map((j) => j.job).join(", ") } : {} }
+    });
+  }
+  return laid5(r, entries);
+}
+function messageFields(m) {
+  return { n: m.index, name: m.name, ...m.role === "user" ? { player: true } : {}, ...m.text !== undefined ? { text: m.text } : { unread: true }, ...m.hidden ? { hidden: true } : {}, ...m.summarized ? { summarized: true } : {} };
+}
+async function chatSince(r, port) {
+  const { at } = r.w;
+  const ranges = r.w.turns.flatMap((s, i) => {
+    const reply = at.replyOf(s.turn);
+    if (i === 0 && r.w.from === "since") {
+      const saved = r.deps.reply(r.scope.user, s.turn);
+      const after = reply !== null && (s.after === null || saved === null || saved.at === null || saved.at > s.after);
+      return after ? [{ s, from: reply, to: reply }] : [];
+    }
+    const from = at.startOf(s.turn);
+    const to = reply ?? at.messages.length - 1;
+    return from === null || to < from ? [] : [{ s, from, to }];
+  });
+  const first = ranges[0];
+  const last = ranges.at(-1);
+  const messages = first === undefined || last === undefined ? [] : await port.read(r.scope, { from: first.from, to: last.to + 1 });
+  const entries = ranges.flatMap(({ s, from, to }) => {
+    const these = messages.filter((m) => m.index >= from && m.index <= to);
+    if (these.length === 0)
+      return [];
+    const head = turnFields(at, s.turn);
+    return [{ whole: { ...head, messages: these.map(messageFields) }, line: { ...head, from, to, count: these.length, one: these.length === 1 } }];
+  });
+  return laid5(r, entries);
+}
+async function sinceView(deps, scope, agent, ref, moment) {
+  if (!isSinceView(ref) || agent.plays !== undefined)
+    return null;
+  const layout = await deps.parts(scope).part(SINCE_VIEWS[ref]);
+  if (layout?.format !== "template")
+    return null;
+  const port = ref === "chat:since" ? deps.chat() : null;
+  if (ref === "chat:since" && port === null)
+    return null;
+  const w = windowOf3(deps.store, scope, moment);
+  const r = { deps, scope, w, sizes: await deps.sizes(scope), layout };
+  const text = ref === "world:since" ? await worldSince(r) : ref === "story:since" ? storySince(r) : ref === "turn:since" ? await turnSince(r) : port === null ? null : await chatSince(r, port);
+  deps.log.debug("A head was given what changed since it last worked.", { view: ref, agent: agent.id, key: agent.key ?? null, from: w.from, turns: w.turns.length });
+  return text;
+}
+var init_since3 = __esm(() => {
+  init_since();
+  init_zoom();
+  init_due2();
+  init_service2();
+  init_store2();
+  init_fold();
+  init_record4();
+  init_tree();
+  init_turn3();
+  init_card_words();
+  init_jobs2();
+});
+
+// src/company/area.ts
+function companyArea(takes) {
+  let deps = null;
+  let due = null;
+  const made = () => {
+    if (deps !== null)
+      return deps;
+    const t = takes();
+    deps = {
+      store: t.store,
+      parts: (scope) => loadGuidance(t.files, scope),
+      sizes: async (scope) => {
+        const [turn, company] = await Promise.all([turnSettings(t.files, scope, t.log), companySettings(t.files, scope, t.log)]);
+        return { tokens: tokenCount2(turn.charsPerToken), most: company.sinceTokens, dueItems: turn.engine.dueItems };
+      },
+      reply: t.reply,
+      chat: t.chat,
+      log: t.log
+    };
+    return deps;
+  };
+  const offscreen = () => {
+    if (due !== null)
+      return due;
+    const t = takes();
+    due = {
+      store: t.store,
+      parts: (scope) => loadGuidance(t.files, scope),
+      settings: async (scope) => (await companySettings(t.files, scope, t.log)).offscreen,
+      jobs: async (user, chat) => (await t.jobs().list({ user, chat, states: [...UNDER_WAY3] })).jobs,
+      log: t.log
+    };
+    return due;
+  };
+  return {
+    name: "company",
+    settings: COMPANY_SETTINGS,
+    fills: {
+      views: (scope, agent, ref, moment) => {
+        if (scope.chat === undefined)
+          return Promise.resolve(null);
+        return ref === OFFSCREEN_VIEW ? offscreenView(offscreen(), scope, agent, ref) : sinceView(made(), scope, agent, ref, moment);
+      }
+    },
+    mounted: (at) => {
+      const t = takes();
+      const presence = new Presence({
+        owner: () => at.config.lumiverse.user ?? "",
+        jobs: t.jobs(),
+        runs: t.runs(),
+        whileAway: async (user, chat) => (await companySettings(t.files, { user, chat, session: NO_SESSION }, t.log)).offscreen.whileAway,
+        log: t.log
+      });
+      at.live.presence((chat, present) => presence.followed(chat, present));
+      at.live.follow(LIVE_JOBS, {
+        own: true,
+        take: (batch) => {
+          for (const e of batch.events)
+            if (e.kind === JOB_KIND2.name && isRecord(e.data) && isRecord(e.data.job))
+              presence.told(e.data.job);
+          return true;
+        }
+      });
+    }
+  };
+}
+var init_area8 = __esm(() => {
+  init_guidance();
+  init_live();
+  init_json();
+  init_turn3();
+  init_jobs2();
+  init_offscreen();
+  init_presence2();
+  init_settings17();
+  init_since3();
 });
 
 // src/iface/area.ts
 function ifaceArea(takes) {
   return { name: "iface", settings: IFACE_SETTINGS, mounted: (at) => at.routes.add("iface", systemsRoutes(takes())) };
 }
-var init_area8 = __esm(() => {
+var init_area9 = __esm(() => {
   init_kit();
   init_systems();
 });
@@ -331630,7 +336083,7 @@ var init_area8 = __esm(() => {
 function assistantArea() {
   return { name: "assistant", settings: ASSISTANT_SETTINGS };
 }
-var init_area9 = __esm(() => {
+var init_area10 = __esm(() => {
   init_settings14();
 });
 
@@ -331658,26 +336111,26 @@ function loreRoutes2(deps) {
     })
   ];
 }
-var TURN_LORE_PATH = "/api/v1/chats/:chat/turns/:turn/lore", T39, field15, how, activatedRow, turnLoreReply;
+var TURN_LORE_PATH = "/api/v1/chats/:chat/turns/:turn/lore", T40, field16, how, activatedRow, turnLoreReply;
 var init_routes11 = __esm(() => {
   init_app2();
   init_store2();
   init_activated();
   init_lore3();
   init_sources2();
-  T39 = shape.text();
-  field15 = shape.field;
+  T40 = shape.text();
+  field16 = shape.field;
   how = shape.named("LoreActivation", "How Lumiverse activated an entry: always on, by one of its keys, by meaning, or still in force from an earlier turn.", shape.oneOf(...HOWS4));
   activatedRow = shape.named("TurnLoreRow", "An entry Lumiverse activated for a turn's prompt: its lore map id, its id and its book's id in Lumiverse, its title, how it activated where the turn's tag says, what RPE's check of the lore on receipt did to it, its size, how it stood against the turn before, and what the turn's lead did with it.", shape.object({
-    id: field15(T39, "The id the Author's lore map gives the entry: `e-` and its number."),
-    entry: field15(T39, "Lumiverse's id of the entry."),
-    book: field15(T39, "Lumiverse's id of its book; empty where the tag does not say."),
-    title: field15(T39, "Its title as Lumiverse gave it."),
-    how: field15(shape.nullable(how), "How it activated; null where the tag does not say."),
-    receipt: field15(shape.nullable(shape.oneOf(...LORE_RECEIPTS)), "Where the extension applied its own verdict on the secrets and RPE checked the lore on receipt: kept out of the prompt, worded otherwise, or its text not found in the prompt (so RPE's verdict was not applied to it); null where the check left it as it was, or nothing was checked."),
-    tokens: field15(shape.nullable(shape.whole({ least: 0 })), "The size of its text as the prompt carried it, in tokens as the chat counts them; null where its text was not found in the prompt, or the turn kept no list of what its prompt held."),
-    status: field15(shape.nullable(shape.oneOf("new", "changed", "same")), "Against the prompt of the turn before it on its path: new to the prompt, its text changed, or as it was; null where that turn kept nothing to compare with (the chat's first turn, or one played before RPE kept any)."),
-    lead: field15(shape.nullable(shape.oneOf("kept", "let_go")), "What the turn's lead did with it by the end of its run: kept it whole in its window, or let it go to one line; null where the turn's trace is not kept.")
+    id: field16(T40, "The id the Author's lore map gives the entry: `e-` and its number."),
+    entry: field16(T40, "Lumiverse's id of the entry."),
+    book: field16(T40, "Lumiverse's id of its book; empty where the tag does not say."),
+    title: field16(T40, "Its title as Lumiverse gave it."),
+    how: field16(shape.nullable(how), "How it activated; null where the tag does not say."),
+    receipt: field16(shape.nullable(shape.oneOf(...LORE_RECEIPTS)), "Where the extension applied its own verdict on the secrets and RPE checked the lore on receipt: kept out of the prompt, worded otherwise, or its text not found in the prompt (so RPE's verdict was not applied to it); null where the check left it as it was, or nothing was checked."),
+    tokens: field16(shape.nullable(shape.whole({ least: 0 })), "The size of its text as the prompt carried it, in tokens as the chat counts them; null where its text was not found in the prompt, or the turn kept no list of what its prompt held."),
+    status: field16(shape.nullable(shape.oneOf("new", "changed", "same")), "Against the prompt of the turn before it on its path: new to the prompt, its text changed, or as it was; null where that turn kept nothing to compare with (the chat's first turn, or one played before RPE kept any)."),
+    lead: field16(shape.nullable(shape.oneOf("kept", "let_go")), "What the turn's lead did with it by the end of its run: kept it whole in its window, or let it go to one line; null where the turn's trace is not kept.")
   }));
   turnLoreReply = shape.named("TurnLoreReply", "The lore Lumiverse activated for a turn's prompt, in the order the turn's tag lists it; none for a turn RPE holds no tag for.", shape.object({ entries: shape.list(activatedRow) }));
 });
@@ -331794,17 +336247,17 @@ function projectionRoutes(projection) {
     })
   ];
 }
-var T40, field16, LORE_PROJECTION_PATH = "/api/v1/chats/:chat/lore/projection", LORE_PROJECTION_REFRESH_PATH = "/api/v1/chats/:chat/lore/projection/refresh", stateReply, refreshedReply;
+var T41, field17, LORE_PROJECTION_PATH = "/api/v1/chats/:chat/lore/projection", LORE_PROJECTION_REFRESH_PATH = "/api/v1/chats/:chat/lore/projection/refresh", stateReply, refreshedReply;
 var init_projection_routes = __esm(() => {
   init_app2();
-  T40 = shape.text();
-  field16 = shape.field;
-  stateReply = shape.named("LoreProjectionState", "Whether a chat has the projection book on, and the book RPE made for it where it has.", shape.object({ on: field16(shape.yesNo(), "Whether the chat's setting `lore.projection` has it on."), book: field16(shape.nullable(T40), "Lumiverse's id of the chat's book; null where none is made.") }));
+  T41 = shape.text();
+  field17 = shape.field;
+  stateReply = shape.named("LoreProjectionState", "Whether a chat has the projection book on, and the book RPE made for it where it has.", shape.object({ on: field17(shape.yesNo(), "Whether the chat's setting `lore.projection` has it on."), book: field17(shape.nullable(T41), "Lumiverse's id of the chat's book; null where none is made.") }));
   refreshedReply = shape.named("LoreProjectionRefreshed", "What applying the setting did: the book as it now stands and whether it was rewritten, or, with the setting off, the book that was taken away.", shape.object({
-    on: field16(shape.yesNo(), "Whether the chat's setting has it on."),
-    book: field16(shape.nullable(T40), "Lumiverse's id of the chat's book after the press; null where there is none."),
-    written: field16(shape.yesNo(), "Whether the book was rewritten (false where it already held what the path says)."),
-    removed: field16(shape.nullable(T40), "The book taken away because the setting is off; null where none was.")
+    on: field17(shape.yesNo(), "Whether the chat's setting has it on."),
+    book: field17(shape.nullable(T41), "Lumiverse's id of the chat's book after the press; null where there is none."),
+    written: field17(shape.yesNo(), "Whether the book was rewritten (false where it already held what the path says)."),
+    removed: field17(shape.nullable(T41), "The book taken away because the setting is off; null where none was.")
   }));
 });
 
@@ -331863,7 +336316,7 @@ function loreArea(takes) {
     }
   };
 }
-var init_area10 = __esm(() => {
+var init_area11 = __esm(() => {
   init_ids2();
   init_index_routes();
   init_routes11();
@@ -332290,124 +336743,124 @@ var init_page2 = __esm(() => {
 });
 
 // src/migrate/shapes.ts
-var T41, N20, field17, nullable16, json10, outcome, difference, summary, rehearsalShown, done, waiting, offRpe, notCarried, migrationFailureReply, folders, migrationReply, ends, rowShown3, migrationRowsReply, chatShown, migrationChatsReply, migrationChatReply, migrationDifferencesReply, itemShown2, migrationItemsReply, migrationTextReply, migrationFileReply, rehearsalBody, rehearsalReply, switchOnBody, switchOnReply, pickBody, pickReply, answerBody2, answerReply2, oldText, oldEngine, carriedTurnReply, carriedTurnsReply;
+var T42, N21, field18, nullable17, json10, outcome, difference, summary, rehearsalShown, done, waiting, offRpe, notCarried, migrationFailureReply, folders, migrationReply, ends, rowShown2, migrationRowsReply, chatShown, migrationChatsReply, migrationChatReply, migrationDifferencesReply, itemShown2, migrationItemsReply, migrationTextReply, migrationFileReply, rehearsalBody, rehearsalReply, switchOnBody, switchOnReply, pickBody, pickReply, answerBody2, answerReply2, oldText, oldEngine, carriedTurnReply, carriedTurnsReply;
 var init_shapes7 = __esm(() => {
   init_app2();
-  T41 = shape.text();
-  N20 = shape.number();
-  field17 = shape.field;
-  nullable16 = shape.nullable;
+  T42 = shape.text();
+  N21 = shape.number();
+  field18 = shape.field;
+  nullable17 = shape.nullable;
   json10 = shape.json();
   outcome = shape.named("ChatImportOutcome", "What came of a chat the last run looked at, in the run's own words.", shape.oneOf("imported", "replaced", "played on RPE: left alone", "a chat made from it was played on RPE: left alone", "gone from Lumiverse: removed", "gone from Lumiverse, played on RPE: left alone", "gone from Lumiverse, a chat made from it was played on RPE: left alone", "not imported", "not asked for"));
-  difference = shape.named("FoldDifference", "Where RPE's fold of a chat differs from today's: at a swipe (its message and number) or at the chat's head; the values that differ, by path; and whether today's state there is kept as the turn's start.", shape.object({ at: shape.union(shape.object({ message: T41, swipe: N20 }), shape.literal("head")), turn: shape.turnId(), values: shape.list(T41), kept: shape.yesNo() }));
+  difference = shape.named("FoldDifference", "Where RPE's fold of a chat differs from today's: at a swipe (its message and number) or at the chat's head; the values that differ, by path; and whether today's state there is kept as the turn's start.", shape.object({ at: shape.union(shape.object({ message: T42, swipe: N21 }), shape.literal("head")), turn: shape.turnId(), values: shape.list(T42), kept: shape.yesNo() }));
   summary = shape.named("MigrationSummaryShown", "A migration report in brief: a rehearsal or the real run, when it read today's data, what you said there is no runtime of the previous build for and this user's found all the same (what was found, and what is therefore not carried), why the real run would not start on it (after a real run: what of it did not balance), how much of each part there is to page through, the disk it takes and the backup a real run took.", shape.object({
     mode: shape.oneOf("rehearsal", "real run"),
-    at: T41,
-    disowned: shape.list(T41),
-    refusals: shape.list(T41),
-    counts: shape.object({ rows: N20, chats: N20, items: N20, notClassified: N20, unreadable: N20, differences: N20, offRpe: N20 }),
-    disk: shape.object({ backup: N20, import: N20, total: N20, free: nullable16(N20) }),
-    backup: nullable16(shape.object({ path: T41, bytes: N20, sha256: T41 }))
+    at: T42,
+    disowned: shape.list(T42),
+    refusals: shape.list(T42),
+    counts: shape.object({ rows: N21, chats: N21, items: N21, notClassified: N21, unreadable: N21, differences: N21, offRpe: N21 }),
+    disk: shape.object({ backup: N21, import: N21, total: N21, free: nullable17(N21) }),
+    backup: nullable17(shape.object({ path: T42, bytes: N21, sha256: T42 }))
   }));
-  rehearsalShown = shape.named("RehearsalShown", "The rehearsal started from the page, held in memory by the running RPE: none since it started, under way since a time (ms), read (in brief), or failed with why.", shape.union(shape.object({ state: shape.literal("none") }), shape.object({ state: shape.literal("running"), since: N20 }), shape.object({ state: shape.literal("ready"), summary }), shape.object({ state: shape.literal("failed"), why: T41 })));
-  done = field17(shape.yesNo(), "Whether it is done: its line is struck.");
-  waiting = shape.named("WaitingOnUser", "One thing waiting on the user, by what it is, each with its press and whether it is done: his GUIDANCE.md, his own agents (with the pins carried for each and the tools it names that no longer exist) and skills, a model choice with no match, a paused chat's question, a staged change, a chat's chips and rollback, the filing, a file no row names, a pin carried for the Author, a text set apart.", shape.union(shape.object({ kind: shape.literal("guidance"), path: T41, done }), shape.object({ kind: shape.literal("agent"), id: T41, path: T41, done, pins: shape.list(T41), deadTools: shape.list(T41) }), shape.object({ kind: shape.literal("skill"), id: T41, path: T41, done }), shape.object({ kind: shape.literal("connection"), where: T41, connection: T41, agent: nullable16(T41), path: nullable16(T41), done }), shape.object({ kind: shape.literal("paused"), chat: T41, questions: N20, answered: nullable16(shape.oneOf("keep", "discard")), done }), shape.object({ kind: shape.literal("staged"), chat: T41, staged: N20, done }), shape.object({ kind: shape.literal("chat"), chat: T41, chips: N20, reviewCards: N20, rollback: shape.yesNo(), done }), shape.object({ kind: shape.literal("filing"), chat: T41, characters: N20, notes: shape.yesNo(), done }), shape.object({ kind: shape.literal("row"), path: T41, done }), shape.object({ kind: shape.literal("pin"), file: T41, role: T41, done }), shape.object({ kind: shape.literal("text"), id: T41, reason: T41, missing: shape.list(T41), path: T41, done })));
+  rehearsalShown = shape.named("RehearsalShown", "The rehearsal started from the page, held in memory by the running RPE: none since it started, under way since a time (ms), read (in brief), or failed with why.", shape.union(shape.object({ state: shape.literal("none") }), shape.object({ state: shape.literal("running"), since: N21 }), shape.object({ state: shape.literal("ready"), summary }), shape.object({ state: shape.literal("failed"), why: T42 })));
+  done = field18(shape.yesNo(), "Whether it is done: its line is struck.");
+  waiting = shape.named("WaitingOnUser", "One thing waiting on the user, by what it is, each with its press and whether it is done: his GUIDANCE.md, his own agents (with the pins carried for each and the tools it names that no longer exist) and skills, a model choice with no match, a paused chat's question, a staged change, a chat's chips and rollback, the filing, a file no row names, a pin carried for the Author, a text set apart.", shape.union(shape.object({ kind: shape.literal("guidance"), path: T42, done }), shape.object({ kind: shape.literal("agent"), id: T42, path: T42, done, pins: shape.list(T42), deadTools: shape.list(T42) }), shape.object({ kind: shape.literal("skill"), id: T42, path: T42, done }), shape.object({ kind: shape.literal("connection"), where: T42, connection: T42, agent: nullable17(T42), path: nullable17(T42), done }), shape.object({ kind: shape.literal("paused"), chat: T42, questions: N21, answered: nullable17(shape.oneOf("keep", "discard")), done }), shape.object({ kind: shape.literal("staged"), chat: T42, staged: N21, done }), shape.object({ kind: shape.literal("chat"), chat: T42, chips: N21, reviewCards: N21, rollback: shape.yesNo(), done }), shape.object({ kind: shape.literal("filing"), chat: T42, characters: N21, notes: shape.yesNo(), done }), shape.object({ kind: shape.literal("row"), path: T42, done }), shape.object({ kind: shape.literal("pin"), file: T42, role: T42, done }), shape.object({ kind: shape.literal("text"), id: T42, reason: T42, missing: shape.list(T42), path: T42, done })));
   offRpe = shape.named("OffRpeShown", "A chat that was on today and was on none of RPE's connections when the run read it, as it stands now: the connection it is pinned to in Lumiverse (null: none, so it follows the one active for you) and its name; where none, the connection active for you now with its name and whether it is one of RPE's; whether RPE has played it; and whether it is on RPE now (pinned to one of RPE's connections, or pinned to none while the one active for you is one of RPE's). Your step, in Lumiverse: choose one of RPE's connections for it.", shape.object({
-    chat: T41,
-    pinned: nullable16(T41),
-    pinnedName: nullable16(T41),
-    active: nullable16(shape.object({ id: T41, name: nullable16(T41), rpe: shape.yesNo() })),
+    chat: T42,
+    pinned: nullable17(T42),
+    pinnedName: nullable17(T42),
+    active: nullable17(shape.object({ id: T42, name: nullable17(T42), rpe: shape.yesNo() })),
     played: shape.yesNo(),
     done
   }));
-  notCarried = shape.named("NotCarriedShown", "The chats a real run did not carry that hold records of the previous build, while each one's record of why is kept, in the migration's own words (`.prompts/history-migration.md`): the head, with where the records are kept, and each chat by its id, with its line (its name and its character's as Lumiverse's database holds them, its id, and the cause: the stage, the message it stood at, the error's own words) and what of it RPE holds and what it does not, and what to do, and the file of its record (null where he removed it); and the chats the last real run carried that an earlier run could not, each with its line.", shape.object({ head: T41, chats: shape.list(shape.object({ chat: T41, line: T41, lines: shape.list(T41), record: nullable16(T41) })), carried: shape.list(shape.object({ chat: T41, line: T41 })) }));
+  notCarried = shape.named("NotCarriedShown", "The chats a real run did not carry that hold records of the previous build, while each one's record of why is kept, in the migration's own words (`.prompts/history-migration.md`): the head, with where the records are kept, and each chat by its id, with its line (its name and its character's as Lumiverse's database holds them, its id, and the cause: the stage, the message it stood at, the error's own words) and what of it RPE holds and what it does not, and what to do, and the file of its record (null where he removed it); and the chats the last real run carried that an earlier run could not, each with its line.", shape.object({ head: T42, chats: shape.list(shape.object({ chat: T42, line: T42, lines: shape.list(T42), record: nullable17(T42) })), carried: shape.list(shape.object({ chat: T42, line: T42 })) }));
   migrationFailureReply = shape.named("MigrationFailureReply", "One chat's record of why a run could not carry it, as RPE's data folder keeps it, and the file it is in: when that run read the previous build's data, the stage, the error's own name, message and stack, the world and revision, the message it stood at (its id, its place in the chat, the swipe), the record of the ledger that broke by its place, its kind and its shape alone (never its content), and where that record is in the previous build's files.", shape.object({
-    path: T41,
+    path: T42,
     failure: shape.object({
-      chat: T41,
-      at: T41,
+      chat: T42,
+      at: T42,
       stage: shape.oneOf("read", "fold", "store", "check"),
-      error: shape.object({ name: T41, message: T41, stack: nullable16(T41) }),
-      world: nullable16(shape.object({ id: T41, revision: T41 })),
-      message: nullable16(shape.object({ id: T41, number: N20, swipe: N20 })),
-      record: nullable16(shape.object({ place: T41, kind: T41, shape: json10 })),
-      file: nullable16(shape.object({ store: shape.oneOf("lumiverse-database", "user-storage", "runtime-copy"), path: T41, row: nullable16(T41), at: T41, inside: nullable16(T41) }))
+      error: shape.object({ name: T42, message: T42, stack: nullable17(T42) }),
+      world: nullable17(shape.object({ id: T42, revision: T42 })),
+      message: nullable17(shape.object({ id: T42, number: N21, swipe: N21 })),
+      record: nullable17(shape.object({ place: T42, kind: T42, shape: json10 })),
+      file: nullable17(shape.object({ store: shape.oneOf("lumiverse-database", "user-storage", "runtime-copy"), path: T42, row: nullable17(T42), at: T42, inside: nullable17(T42) }))
     })
   }));
-  folders = shape.object({ configDir: T41, dataDir: T41 });
+  folders = shape.object({ configDir: T42, dataDir: T42 });
   migrationReply = shape.named("MigrationReply", "The Migration page's summary: the last real run and the page's rehearsal in brief; the folders a rehearsal reads; the backup with its checksum and whether it is still there; what is waiting on the user; the swap's steps; going back's steps with the permissions the previous build asks for; and what today's build put in Lumiverse. Before any run as after.", shape.object({
-    run: field17(nullable16(summary), "Null before any real run."),
+    run: field18(nullable17(summary), "Null before any real run."),
     rehearsal: rehearsalShown,
-    sources: field17(shape.object({ lumiverse: nullable16(T41), runtime: nullable16(folders) }), "The folders a rehearsal from the page reads: the last run's, else Lumiverse's database's folder as RPE's config names it and today's runtime's own."),
-    backup: field17(nullable16(shape.object({ path: T41, bytes: N20, sha256: T41, present: field17(shape.yesNo(), "Whether a file of that size is still there.") })), "The backup the last run took before it wrote anything."),
-    notCarried: field17(nullable16(notCarried), "The chats a real run did not carry that hold records of the previous build, at the top of the page while each one's record of why is kept, and the chats the last real run carried that an earlier one could not; null where there is neither."),
-    offRpe: field17(shape.list(offRpe), "The chats still off RPE: a group of its own at the head of the page."),
-    waiting: field17(shape.list(waiting), "In the order the plan lists it: GUIDANCE.md first."),
-    given: field17(shape.list(shape.object({ path: T41, fate: shape.oneOf("archived", "attached"), line: T41 })), "The rows he has given (`migration.rows`)."),
-    swap: shape.list(T41),
-    goingBack: shape.object({ steps: shape.list(T41), permissions: shape.list(T41) }),
-    lumiverse: field17(nullable16(json10), "What today's build put in Lumiverse, left as it is until the user says they will not go back.")
+    sources: field18(shape.object({ lumiverse: nullable17(T42), runtime: nullable17(folders) }), "The folders a rehearsal from the page reads: the last run's, else Lumiverse's database's folder as RPE's config names it and today's runtime's own."),
+    backup: field18(nullable17(shape.object({ path: T42, bytes: N21, sha256: T42, present: field18(shape.yesNo(), "Whether a file of that size is still there.") })), "The backup the last run took before it wrote anything."),
+    notCarried: field18(nullable17(notCarried), "The chats a real run did not carry that hold records of the previous build, at the top of the page while each one's record of why is kept, and the chats the last real run carried that an earlier one could not; null where there is neither."),
+    offRpe: field18(shape.list(offRpe), "The chats still off RPE: a group of its own at the head of the page."),
+    waiting: field18(shape.list(waiting), "In the order the plan lists it: GUIDANCE.md first."),
+    given: field18(shape.list(shape.object({ path: T42, fate: shape.oneOf("archived", "attached"), line: T42 })), "The rows he has given (`migration.rows`)."),
+    swap: shape.list(T42),
+    goingBack: shape.object({ steps: shape.list(T42), permissions: shape.list(T42) }),
+    lumiverse: field18(nullable17(json10), "What today's build put in Lumiverse, left as it is until the user says they will not go back.")
   }));
-  ends = shape.object({ found: N20, carried: N20, attached: N20, archived: N20, backup: N20 });
-  rowShown3 = shape.named("MigrationRowShown", "A row of the plan's table as a report counts it: what it holds, how it is found, its things' ends (found, carried, attached, archived, kept in the backup only), those with no place and why, their bytes and digest, what it counts inside other rows' things (a document the migration kept as JSON), and after a real run where its things now are.", shape.object({
-    row: T41,
-    what: T41,
+  ends = shape.object({ found: N21, carried: N21, attached: N21, archived: N21, backup: N21 });
+  rowShown2 = shape.named("MigrationRowShown", "A row of the plan's table as a report counts it: what it holds, how it is found, its things' ends (found, carried, attached, archived, kept in the backup only), those with no place and why, their bytes and digest, what it counts inside other rows' things (a document the migration kept as JSON), and after a real run where its things now are.", shape.object({
+    row: T42,
+    what: T42,
     found: shape.oneOf("own", "inside", "not read"),
-    why: shape.optional(T41),
+    why: shape.optional(T42),
     count: ends,
-    stranded: nullable16(shape.object({ count: N20, why: shape.list(T41) })),
-    bytes: N20,
-    digest: T41,
-    inside: nullable16(json10),
-    landed: nullable16(T41)
+    stranded: nullable17(shape.object({ count: N21, why: shape.list(T42) })),
+    bytes: N21,
+    digest: T42,
+    inside: nullable17(json10),
+    landed: nullable17(T42)
   }));
-  migrationRowsReply = shape.named("MigrationRowsReply", "A page of a report's rows, in the plan's order.", shape.page(rowShown3));
+  migrationRowsReply = shape.named("MigrationRowsReply", "A page of a report's rows, in the plan's order.", shape.page(rowShown2));
   chatShown = shape.named("MigrationChatShown", "One chat of a report: its name in Lumiverse (null where Lumiverse's database can't be read), what today's readers found of it, what the real run did with it and why, its own turns imported, the messages it shares with the chat it was made from, its check (matched at the head and at how many swipes, where its swipes were placed, how many differences), and, where the report found it off RPE, where it stands now (the same read as the list at the head of the page; null where the report did not find it off RPE).", shape.object({
-    chat: T41,
-    name: nullable16(T41),
-    engine: nullable16(shape.oneOf("classic", "agents", "harness")),
-    turns: N20,
-    replies: N20,
-    journal: nullable16(shape.oneOf("read", "none", "unreadable", "malformed", "from another run of this chat", "not opened")),
-    waiting: nullable16(shape.object({ questions: N20, staged: N20, chips: N20, reviewCards: N20, rollback: shape.yesNo() })),
-    outcome: nullable16(outcome),
-    why: nullable16(T41),
-    imported: N20,
-    shares: nullable16(shape.object({ chat: T41, messages: N20 })),
-    check: nullable16(shape.object({ matched: shape.object({ head: shape.yesNo(), swipes: N20, of: N20 }), placed: shape.object({ own: N20, shown: N20, lost: N20 }), differences: N20 })),
-    offRpe: nullable16(offRpe)
+    chat: T42,
+    name: nullable17(T42),
+    engine: nullable17(shape.oneOf("classic", "agents", "harness")),
+    turns: N21,
+    replies: N21,
+    journal: nullable17(shape.oneOf("read", "none", "unreadable", "malformed", "from another run of this chat", "not opened")),
+    waiting: nullable17(shape.object({ questions: N21, staged: N21, chips: N21, reviewCards: N21, rollback: shape.yesNo() })),
+    outcome: nullable17(outcome),
+    why: nullable17(T42),
+    imported: N21,
+    shares: nullable17(shape.object({ chat: T42, messages: N21 })),
+    check: nullable17(shape.object({ matched: shape.object({ head: shape.yesNo(), swipes: N21, of: N21 }), placed: shape.object({ own: N21, shown: N21, lost: N21 }), differences: N21 })),
+    offRpe: nullable17(offRpe)
   }));
   migrationChatsReply = shape.named("MigrationChatsReply", "A page of a report's chats, in the order the report holds them.", shape.page(chatShown));
-  migrationChatReply = shape.named("MigrationChatReply", "One chat of a report in full: as listed, what today's readers found of it (a document the migration kept as JSON), and what the last real run that imported it carried of it.", shape.object({ chat: chatShown, read: nullable16(json10), carried: nullable16(json10) }));
+  migrationChatReply = shape.named("MigrationChatReply", "One chat of a report in full: as listed, what today's readers found of it (a document the migration kept as JSON), and what the last real run that imported it carried of it.", shape.object({ chat: chatShown, read: nullable17(json10), carried: nullable17(json10) }));
   migrationDifferencesReply = shape.named("MigrationDifferencesReply", "A page of where a chat's state differed from today's fold, in the order the run checked it.", shape.page(difference));
-  itemShown2 = shape.named("MigrationItemShown", "One thing a report found: where it is, its path, its size and SHA-256, its row and fate (null: found, not classified), and the report's note on it.", shape.object({ where: shape.oneOf("user storage", "extension storage", "runtime", "Lumiverse database"), path: T41, bytes: N20, sha256: T41, row: nullable16(T41), fate: nullable16(shape.oneOf("carried", "attached", "archived")), note: shape.optional(T41) }));
+  itemShown2 = shape.named("MigrationItemShown", "One thing a report found: where it is, its path, its size and SHA-256, its row and fate (null: found, not classified), and the report's note on it.", shape.object({ where: shape.oneOf("user storage", "extension storage", "runtime", "Lumiverse database"), path: T42, bytes: N21, sha256: T42, row: nullable17(T42), fate: nullable17(shape.oneOf("carried", "attached", "archived")), note: shape.optional(T42) }));
   migrationItemsReply = shape.named("MigrationItemsReply", "A page of the things a report found, in the order it found them.", shape.page(itemShown2));
-  migrationTextReply = shape.named("MigrationTextReply", "A report's printed text, as the rehearsal or the run printed it.", shape.object({ text: T41 }));
-  migrationFileReply = shape.named("MigrationFileReply", "A report whole, to be saved as a file: the name to save it under, the report (a document the migration made, as JSON: counts, paths and checksums, never content) and its printed text.", shape.object({ name: T41, report: json10, text: T41 }));
-  rehearsalBody = shape.named("RehearsalAsk", "Where a rehearsal from the page reads today's data: Lumiverse's data folder (the one holding lumiverse.db), and today's runtime's two folders, or none where the server runs no runtime of today's build. Left out: the folders the page's summary gives.", shape.object({ lumiverse: shape.optional(T41), runtime: shape.optional(nullable16(folders)) }));
+  migrationTextReply = shape.named("MigrationTextReply", "A report's printed text, as the rehearsal or the run printed it.", shape.object({ text: T42 }));
+  migrationFileReply = shape.named("MigrationFileReply", "A report whole, to be saved as a file: the name to save it under, the report (a document the migration made, as JSON: counts, paths and checksums, never content) and its printed text.", shape.object({ name: T42, report: json10, text: T42 }));
+  rehearsalBody = shape.named("RehearsalAsk", "Where a rehearsal from the page reads today's data: Lumiverse's data folder (the one holding lumiverse.db), and today's runtime's two folders, or none where the server runs no runtime of today's build. Left out: the folders the page's summary gives.", shape.object({ lumiverse: shape.optional(T42), runtime: shape.optional(nullable17(folders)) }));
   rehearsalReply = shape.named("RehearsalReply", "The rehearsal started from the page, once read: its report in brief, which the page then reads a page at a time.", shape.object({ summary }));
-  switchOnBody = shape.named("SwitchOnAsk", "One of his attached files to switch on: GUIDANCE.md, an agent or a skill under `imported/`, by its path below the user's level.", shape.object({ path: T41 }));
-  switchOnReply = shape.named("SwitchedOnShown", "What the press did: switched the file on where its kind is read (`to`, the path written), or left it off because a file of that name is in force there (`inForce`: its level and text, beside the attached file's text), for him to choose.", shape.union(shape.object({ switched: shape.literal(true), from: T41, to: T41 }), shape.object({ switched: shape.literal(false), from: T41, to: T41, inForce: shape.object({ level: shape.oneOf("global", "shipped"), text: T41 }), attached: T41 })));
-  pickBody = shape.named("ConnectionPick", "One of RPE's connections, by its id, picked for the work one of his own agents does, where today's choice named a connection that lives in Lumiverse.", shape.object({ agent: T41, connection: T41 }));
-  pickReply = shape.named("ConnectionPicked", "Each of the agent's files whose `model:` now names the connection picked: the attached one, and the one in force where it is switched on.", shape.object({ written: shape.list(T41) }));
-  answerBody2 = shape.named("PausedAnswerAsk", "His answer to the question today's build left the chat paused on: keep or discard; `message`, the edited message it names (the first where left out).", shape.object({ choice: shape.oneOf("keep", "discard"), message: shape.optional(T41) }));
-  answerReply2 = shape.named("PausedAnswered", "What his answer did: the answer kept; whether today's build holds it for a reply still under way in the chat (it lands at the run after that reply's window closes, as today's build lands it); each imported turn that took the held changes today's fold now applies there, with how many; and, per chat through them, what of the later turns no longer applies and the stretch its next briefing names.", shape.object({ answer: shape.object({ chat: T41, message: T41, choice: shape.oneOf("keep", "discard"), at: N20 }), held: shape.yesNo(), turns: shape.list(shape.object({ turn: shape.turnId(), changes: N20 })), landed: json10 }));
-  oldText = shape.named("CarriedText", "One text an old engine's record of a reply names, kept word for word beside its turn: the part of the record that names it, where it was in today's user storage, and its words (null where today's clean-up had removed it).", shape.object({ part: T41, path: T41, text: nullable16(T41) }));
+  switchOnBody = shape.named("SwitchOnAsk", "One of his attached files to switch on: GUIDANCE.md, an agent or a skill under `imported/`, by its path below the user's level.", shape.object({ path: T42 }));
+  switchOnReply = shape.named("SwitchedOnShown", "What the press did: switched the file on where its kind is read (`to`, the path written), or left it off because a file of that name is in force there (`inForce`: its level and text, beside the attached file's text), for him to choose.", shape.union(shape.object({ switched: shape.literal(true), from: T42, to: T42 }), shape.object({ switched: shape.literal(false), from: T42, to: T42, inForce: shape.object({ level: shape.oneOf("global", "shipped"), text: T42 }), attached: T42 })));
+  pickBody = shape.named("ConnectionPick", "One of RPE's connections, by its id, picked for the work one of his own agents does, where today's choice named a connection that lives in Lumiverse.", shape.object({ agent: T42, connection: T42 }));
+  pickReply = shape.named("ConnectionPicked", "Each of the agent's files whose `model:` now names the connection picked: the attached one, and the one in force where it is switched on.", shape.object({ written: shape.list(T42) }));
+  answerBody2 = shape.named("PausedAnswerAsk", "His answer to the question today's build left the chat paused on: keep or discard; `message`, the edited message it names (the first where left out).", shape.object({ choice: shape.oneOf("keep", "discard"), message: shape.optional(T42) }));
+  answerReply2 = shape.named("PausedAnswered", "What his answer did: the answer kept; whether today's build holds it for a reply still under way in the chat (it lands at the run after that reply's window closes, as today's build lands it); each imported turn that took the held changes today's fold now applies there, with how many; and, per chat through them, what of the later turns no longer applies and the stretch its next briefing names.", shape.object({ answer: shape.object({ chat: T42, message: T42, choice: shape.oneOf("keep", "discard"), at: N21 }), held: shape.yesNo(), turns: shape.list(shape.object({ turn: shape.turnId(), changes: N21 })), landed: json10 }));
+  oldText = shape.named("CarriedText", "One text an old engine's record of a reply names, kept word for word beside its turn: the part of the record that names it, where it was in today's user storage, and its words (null where today's clean-up had removed it).", shape.object({ part: T42, path: T42, text: nullable17(T42) }));
   oldEngine = shape.oneOf("classic", "agents", "harness");
   carriedTurnReply = shape.named("CarriedTurnReply", "What an old engine recorded on a reply the migration carried, for the reply's Turn page: the engine that played the chat, each part of the record by name, every text it names, why the reply stood with no turn played, and each line where it says something against its turn.", shape.object({
     turn: shape.turnId(),
-    chat: T41,
-    message: T41,
-    swipe: N20,
-    engine: field17(nullable16(oldEngine), "The engine that played the chat as today's build had it; null where it was not read."),
-    fields: field17(shape.list(shape.object({ name: T41, value: json10 })), "The record's parts that hold what an old engine recorded (session, agents, memoryNext, finalEdits, finalParts, prompts, diag, harness), by name, as they were."),
+    chat: T42,
+    message: T42,
+    swipe: N21,
+    engine: field18(nullable17(oldEngine), "The engine that played the chat as today's build had it; null where it was not read."),
+    fields: field18(shape.list(shape.object({ name: T42, value: json10 })), "The record's parts that hold what an old engine recorded (session, agents, memoryNext, finalEdits, finalParts, prompts, diag, harness), by name, as they were."),
     texts: shape.list(oldText),
-    unplayed: field17(nullable16(T41), "Why the reply stood with no turn played (stopped, failed, restarted); null where a turn was played."),
-    departures: field17(shape.list(T41), "Each line where the reply says something against what its turn decided.")
+    unplayed: field18(nullable17(T42), "Why the reply stood with no turn played (stopped, failed, restarted); null where a turn was played."),
+    departures: field18(shape.list(T42), "Each line where the reply says something against what its turn decided.")
   }));
   carriedTurnsReply = shape.named("CarriedTurnsReply", "A page of a migrated chat's carried turns, in the order the run imported them: each tied to its message and swipe, with the engine that played it, why it stood unplayed, how many departures and texts it holds. `more` says whether turns follow.", shape.object({
-    turns: shape.list(shape.object({ turn: shape.turnId(), message: T41, swipe: N20, engine: nullable16(oldEngine), unplayed: nullable16(T41), departures: N20, texts: N20 })),
-    total: N20,
+    turns: shape.list(shape.object({ turn: shape.turnId(), message: T42, swipe: N21, engine: nullable17(oldEngine), unplayed: nullable17(T42), departures: N21, texts: N21 })),
+    total: N21,
     more: shape.yesNo()
   }));
 });
@@ -332875,7 +337328,7 @@ function migrateArea(takes) {
     }
   };
 }
-var init_area11 = __esm(() => {
+var init_area12 = __esm(() => {
   init_registry_impl();
   init_packs();
   init_migrate();
@@ -332998,38 +337451,38 @@ function goingBackArea(takes) {
     }
   };
 }
-var isEngineBook = (book) => book.metadata.lumi_rp_engine === true, T42, N21, field18, nullable17, engineBook, goingBackReply, wordBody, wordReply, removedReply;
+var isEngineBook = (book) => book.metadata.lumi_rp_engine === true, T43, N22, field19, nullable18, engineBook, goingBackReply, wordBody, wordReply, removedReply;
 var init_engine_book = __esm(() => {
   init_app2();
   init_going_back();
   init_routes12();
   init_tables3();
-  T42 = shape.text();
-  N21 = shape.whole({ least: 0 });
-  field18 = shape.field;
-  nullable17 = shape.nullable;
+  T43 = shape.text();
+  N22 = shape.whole({ least: 0 });
+  field19 = shape.field;
+  nullable18 = shape.nullable;
   engineBook = shape.named("EngineBookShown", "A book today's build made for its worlds, as the press beside it would remove it: its entries, and every chat it is attached to, by name.", shape.object({
-    book: T42,
-    name: T42,
-    entries: field18(N21, "How many entries the book holds, all removed with it."),
-    chats: field18(shape.list(shape.object({ chat: T42, name: T42 })), "The chats it is attached to: the press takes it out of each, and changes nothing else of them.")
+    book: T43,
+    name: T43,
+    entries: field19(N22, "How many entries the book holds, all removed with it."),
+    chats: field19(shape.list(shape.object({ chat: T43, name: T43 })), "The chats it is attached to: the press takes it out of each, and changes nothing else of them.")
   }));
   goingBackReply = shape.named("GoingBackShown", "Going back as it stands, and his word: the steps with the configured branch and what the swap recorded, the permissions by name, what today's build put in Lumiverse, and, only once he has said he will not go back, each engine book with a press.", shape.object({
-    branch: field18(T42, "The branch the previous build is kept on (`migration.previousBranch`)."),
-    steps: field18(shape.list(T42), "The steps of going back, as rpe down prints them."),
-    permissions: field18(shape.list(T42), "The permissions the previous build asks for, by name."),
-    said: field18(nullable17(T42), "When he said he will not go back; null where he has not."),
-    lumiverse: field18(nullable17(shape.json()), "What today's build put in Lumiverse, counted, as the last real run found it; null before any run."),
-    books: field18(nullable17(shape.list(engineBook)), "The engine books in Lumiverse now, each with a press: null until he has said he will not go back."),
-    booksWhy: field18(nullable17(T42), "Why no engine book is listed where he has said it: RPE is not set up for a Lumiverse, or Lumiverse could not be read.")
+    branch: field19(T43, "The branch the previous build is kept on (`migration.previousBranch`)."),
+    steps: field19(shape.list(T43), "The steps of going back, as rpe down prints them."),
+    permissions: field19(shape.list(T43), "The permissions the previous build asks for, by name."),
+    said: field19(nullable18(T43), "When he said he will not go back; null where he has not."),
+    lumiverse: field19(nullable18(shape.json()), "What today's build put in Lumiverse, counted, as the last real run found it; null before any run."),
+    books: field19(nullable18(shape.list(engineBook)), "The engine books in Lumiverse now, each with a press: null until he has said he will not go back."),
+    booksWhy: field19(nullable18(T43), "Why no engine book is listed where he has said it: RPE is not set up for a Lumiverse, or Lumiverse could not be read.")
   }));
-  wordBody = shape.named("NoGoingBackAsk", "His word that he will not go back, confirmed.", shape.object({ sure: field18(shape.yesNo(), "true: he confirmed he will not go back; kept once, and the first time stands.") }));
-  wordReply = shape.named("NoGoingBackSaid", "When he said he will not go back.", shape.object({ said: T42 }));
+  wordBody = shape.named("NoGoingBackAsk", "His word that he will not go back, confirmed.", shape.object({ sure: field19(shape.yesNo(), "true: he confirmed he will not go back; kept once, and the first time stands.") }));
+  wordReply = shape.named("NoGoingBackSaid", "When he said he will not go back.", shape.object({ said: T43 }));
   removedReply = shape.named("EngineBookRemoved", "What the press removed: the book, the chats it was taken out of, whether the book itself was deleted, and what could not be done.", shape.object({
-    book: T42,
-    detached: field18(shape.list(T42), "The chats the book was taken out of."),
-    removed: field18(shape.yesNo(), "The book was deleted; false where Lumiverse had it no longer, or the removal stopped."),
-    failed: field18(nullable17(T42), "Why the removal stopped part way, in Lumiverse's words; null where it went through.")
+    book: T43,
+    detached: field19(shape.list(T43), "The chats the book was taken out of."),
+    removed: field19(shape.yesNo(), "The book was deleted; false where Lumiverse had it no longer, or the removal stopped."),
+    failed: field19(nullable18(T43), "Why the removal stopped part way, in Lumiverse's words; null where it went through.")
   }));
 });
 
@@ -333084,7 +337537,7 @@ function mapTravelRoutes(store) {
       access: "page",
       group: "state",
       does: "The quickest way's minutes to each place the player's character knows and can go to from where it is now, for the map's list of places.",
-      reply: shape.object({ ways: shape.list(shape.object({ to: T43, minutes: shape.number() })) }),
+      reply: shape.object({ ways: shape.list(shape.object({ to: T44, minutes: shape.number() })) }),
       handle: ({ user, params }) => readPass(() => {
         const quickest = new Map;
         for (const way of travelWays(chatContext(store, user, params.chat), null)) {
@@ -333106,24 +337559,24 @@ function mapTravelRoutes(store) {
     })
   ];
 }
-var T43, travelPart, travelWay;
+var T44, travelPart, travelWay;
 var init_map_travel = __esm(() => {
   init_app2();
   init_view2();
   init_things4();
-  T43 = shape.text();
-  travelPart = shape.object({ kind: shape.oneOf("fetch", "start", "drive", "park", "walk"), minutes: shape.number(), words: T43 });
+  T44 = shape.text();
+  travelPart = shape.object({ kind: shape.oneOf("fetch", "start", "drive", "park", "walk"), minutes: shape.number(), words: T44 });
   travelWay = shape.named("TravelWay", "One way to a place: what it is called, how it goes (walk, road, offroad, water, air), its minutes and how a vehicle trip's minutes break down, its fare, the vehicle, the action and values that take it, and why it is greyed where it is.", shape.object({
-    to: T43,
-    label: T43,
+    to: T44,
+    label: T44,
     mode: shape.oneOf("walk", "road", "offroad", "water", "air"),
     minutes: shape.number(),
     parts: shape.optional(shape.list(travelPart), "How a vehicle trip's minutes break down, each part in words; left out for a walk."),
     cents: shape.optional(shape.number(), "Its fare, where it has one."),
-    vehicle: shape.optional(T43, "The vehicle, by name, for a trip in one."),
-    action: T43,
+    vehicle: shape.optional(T44, "The vehicle, by name, for a trip in one."),
+    action: T44,
     params: shape.record(shape.json()),
-    disabled: shape.optional(T43, "Why it cannot be taken now; left out where it can.")
+    disabled: shape.optional(T44, "Why it cannot be taken now; left out where it can.")
   }));
 });
 
@@ -333156,7 +337609,7 @@ var init_map_walk = __esm(() => {
 });
 
 // src/play/own.ts
-function shown7(world, state) {
+function shown8(world, state) {
   const floors = levelFloors(world);
   const policy = policyOf(world, state);
   return {
@@ -333204,7 +337657,7 @@ class OwnService {
   async values(user, chat) {
     try {
       const head = headOf2(this.deps.store, user, chat);
-      return shown7(head.world, head.state);
+      return shown8(head.world, head.state);
     } catch (error) {
       if (!(error instanceof Refused3))
         throw error;
@@ -333261,7 +337714,7 @@ function ownRoutes(own) {
     })
   ];
 }
-var OWN_PATH = "/api/v1/chats/:chat/own-values", T44, opt20, level3, share2, minutes2, ownAsk, ownValues, ownAnswer, STATUS5;
+var OWN_PATH = "/api/v1/chats/:chat/own-values", T45, opt20, level3, share2, minutes2, ownAsk, ownValues, ownAnswer, STATUS5;
 var init_own3 = __esm(() => {
   init_adjudication2();
   init_events();
@@ -333275,7 +337728,7 @@ var init_own3 = __esm(() => {
   init_types();
   init_owner_edits();
   init_service2();
-  T44 = shape.text();
+  T45 = shape.text();
   opt20 = shape.optional;
   level3 = shape.whole({ least: 0, most: 4 });
   share2 = shape.number({ least: 0, most: 1 });
@@ -333296,7 +337749,7 @@ var init_own3 = __esm(() => {
       levels: shape.record(level3),
       caps: shape.record(shape.record(level3)),
       floors: shape.record(level3),
-      tiers: shape.record(shape.list(T44))
+      tiers: shape.record(shape.list(T45))
     }),
     claims: shape.object({ mode: shape.oneOf(...CLAIM_MODES), capped: shape.yesNo(), own: shape.yesNo() }),
     checks: shape.object({
@@ -333309,7 +337762,7 @@ var init_own3 = __esm(() => {
       own: shape.yesNo()
     })
   }), shape.object({ world: shape.literal(false) })));
-  ownAnswer = shape.named("OwnAnswer", "What a change to a chat's own values came to: whether it was recorded, the id its Undo takes (null where nothing was recorded), and the answer in words.", shape.object({ applied: shape.yesNo(), undo: shape.nullable(T44), words: T44 }));
+  ownAnswer = shape.named("OwnAnswer", "What a change to a chat's own values came to: whether it was recorded, the id its Undo takes (null where nothing was recorded), and the answer in words.", shape.object({ applied: shape.yesNo(), undo: shape.nullable(T45), words: T45 }));
   STATUS5 = { bad_request: 400, not_found: 404, not_world_chat: 404, conflict: 409, paused: 409, validation: 422, forbidden: 403, unavailable: 409, internal: 500 };
 });
 
@@ -333371,7 +337824,7 @@ function playRoutes(play) {
       access: "page",
       group: "state",
       does: "One of the HUD's time controls (Pause clock, Resume clock, and the others the clock's controls carry), at its scope and with its value, recorded at once as his own edit; a refusal is answered in words with nothing changed.",
-      body: shape.object({ control: T45, scope: shape.field(shape.json(), "Where it holds: every scene, a kind of scene, an activity, or an interrupt."), to: shape.json(), reality: shown8 }),
+      body: shape.object({ control: T46, scope: shape.field(shape.json(), "Where it holds: every scene, a kind of scene, an activity, or an interrupt."), to: shape.json(), reality: shown9 }),
       reply: tapReply,
       handle: ({ user, params, body }) => play.time(user, params.chat, { control: body.control, scope: body.scope, to: body.to }, body.reality ?? null)
     }),
@@ -333430,40 +337883,40 @@ function playRoutes(play) {
     })
   ];
 }
-var STATE_PATH = "/api/v1/chats/:chat/state", ORG_PAGE_PATH = "/api/v1/chats/:chat/state/orgs/:org", THING_USE_PATH = "/api/v1/chats/:chat/state/things/:thing/use", JOURNAL_PATH = "/api/v1/chats/:chat/state/journal", DUE_PATH = "/api/v1/chats/:chat/state/due", TAPS_PATH = "/api/v1/chats/:chat/taps", EDIT_UNDO_PATH = "/api/v1/chats/:chat/edits/:edit/undo", TIME_PATH = "/api/v1/chats/:chat/time", PANEL_REQUEST_PATH = "/api/v1/chats/:chat/requests/panel", PLAYS_PATH = "/api/v1/chats/:chat/plays", REALITIES_PATH = "/api/v1/chats/:chat/realities", T45, opt21, tell2, shown8, looked3, realityShown, editOpAsk, tapAsk, values3, panelTapAsk, panelHeldReply, playAsk, playedReply, tapAsked, tapReply, dueShown2, dueReply, journalNote, orgPage, accessChip;
+var STATE_PATH = "/api/v1/chats/:chat/state", ORG_PAGE_PATH = "/api/v1/chats/:chat/state/orgs/:org", THING_USE_PATH = "/api/v1/chats/:chat/state/things/:thing/use", JOURNAL_PATH = "/api/v1/chats/:chat/state/journal", DUE_PATH = "/api/v1/chats/:chat/state/due", TAPS_PATH = "/api/v1/chats/:chat/taps", EDIT_UNDO_PATH = "/api/v1/chats/:chat/edits/:edit/undo", TIME_PATH = "/api/v1/chats/:chat/time", PANEL_REQUEST_PATH = "/api/v1/chats/:chat/requests/panel", PLAYS_PATH = "/api/v1/chats/:chat/plays", REALITIES_PATH = "/api/v1/chats/:chat/realities", T46, opt21, tell2, shown9, looked3, realityShown, editOpAsk, tapAsk, values3, panelTapAsk, panelHeldReply, playAsk, playedReply, tapAsked, tapReply, dueShown2, dueReply, journalNote, orgPage, accessChip;
 var init_routes13 = __esm(() => {
   init_json();
   init_things();
   init_app2();
   init_shapes5();
-  T45 = shape.text();
+  T46 = shape.text();
   opt21 = shape.optional;
   tell2 = opt21(shape.yesNo(), `Whether the next turn's briefing tells the Author of it (his "Tell the story" choice); left out, the tap's group decides.`);
-  shown8 = opt21(T45, "The reality the page showed when he made it, by its id: refused, with nothing changed, unless the scene is in it, for an edit is made only where the scene is. Left out where the page names none.");
-  looked3 = opt21(T45, "A reality the chat holds, by its id: the world as it is there, which a page only looks at. Left out, the scene's.");
-  realityShown = shape.named("RealityShown", "One reality of a chat as the pages offer it: its id, its name, the name of the world it is of, and whether the scene is in it.", shape.object({ id: T45, name: T45, world: T45, scene: shape.yesNo() }));
+  shown9 = opt21(T46, "The reality the page showed when he made it, by its id: refused, with nothing changed, unless the scene is in it, for an edit is made only where the scene is. Left out where the page names none.");
+  looked3 = opt21(T46, "A reality the chat holds, by its id: the world as it is there, which a page only looks at. Left out, the scene's.");
+  realityShown = shape.named("RealityShown", "One reality of a chat as the pages offer it: its id, its name, the name of the world it is of, and whether the scene is in it.", shape.object({ id: T46, name: T46, world: T46, scene: shape.yesNo() }));
   editOpAsk = shape.named("EditOpAsk", "One field of the World page's edit: a value or a fact at a level (world, place:<id>, entity:<id>), set or removed, with how exact and how sure he says a fact is.", shape.object({
     op: shape.oneOf("set", "remove"),
-    at: T45,
-    key: T45,
+    at: T46,
+    key: T46,
     as: shape.oneOf("value", "fact"),
-    value: opt21(T45),
+    value: opt21(T46),
     precision: opt21(shape.oneOf("exact", "approximate", "vague", "unknown")),
     standing: opt21(shape.oneOf("established", "proposed", "assumed"))
   }));
-  tapAsk = shape.named("TapAsk", `A tap that manages, recorded at once as his own edit: one of the world's actions done at once (money, a group, gear, a vehicle); one \u270E form (a hint, the time, a thing, things with a label, or a field); the World page's edit of values and facts; or an edit of operations ("Make this a property").`, shape.union(shape.object({ kind: shape.literal("action"), action: T45, params: shape.record(shape.json()), source: T45, text: opt21(T45), now: opt21(shape.yesNo()), tell: tell2, reality: shown8 }), shape.object({
+  tapAsk = shape.named("TapAsk", `A tap that manages, recorded at once as his own edit: one of the world's actions done at once (money, a group, gear, a vehicle); one \u270E form (a hint, the time, a thing, things with a label, or a field); the World page's edit of values and facts; or an edit of operations ("Make this a property").`, shape.union(shape.object({ kind: shape.literal("action"), action: T46, params: shape.record(shape.json()), source: T46, text: opt21(T46), now: opt21(shape.yesNo()), tell: tell2, reality: shown9 }), shape.object({
     kind: shape.literal("fix"),
-    fix: shape.union(shape.object({ hint: T45 }), shape.object({ time: T45 }), shape.object({ thing: shape.json() }), shape.object({ things: shape.list(shape.json()), label: T45 }), shape.object({ entity: T45, field: T45, value: shape.json() })),
+    fix: shape.union(shape.object({ hint: T46 }), shape.object({ time: T46 }), shape.object({ thing: shape.json() }), shape.object({ things: shape.list(shape.json()), label: T46 }), shape.object({ entity: T46, field: T46, value: shape.json() })),
     tell: tell2,
-    reality: shown8
-  }), shape.object({ kind: shape.literal("edit"), ops: shape.list(editOpAsk), tell: tell2, reality: shown8 }), shape.object({ kind: shape.literal("ops"), ops: shape.list(shape.json()), tell: tell2, reality: shown8 })));
+    reality: shown9
+  }), shape.object({ kind: shape.literal("edit"), ops: shape.list(editOpAsk), tell: tell2, reality: shown9 }), shape.object({ kind: shape.literal("ops"), ops: shape.list(shape.json()), tell: tell2, reality: shown9 })));
   values3 = shape.record(shape.json());
-  panelTapAsk = shape.named("PanelTapAsk", `A panel's tap for his next message: one of the world's actions (Walk here among them, or a Timelapse with its label and its "follow my routine" choice among its values), its values, and where it was made.`, shape.object({ action: T45, values: values3, from: shape.oneOf("palette", "map", "panel") }));
+  panelTapAsk = shape.named("PanelTapAsk", `A panel's tap for his next message: one of the world's actions (Walk here among them, or a Timelapse with its label and its "follow my routine" choice among its values), its values, and where it was made.`, shape.object({ action: T46, values: values3, from: shape.oneOf("palette", "map", "panel") }));
   panelHeldReply = shape.named("PanelHeldReply", "The tap held: it waits for his next message, in place of a panel's tap that waited; null where the same tap again took the one that waited back.", shape.object({ request: shape.nullable(requestShown) }));
-  playAsk = shape.named("PlayAsk", "A tap that plays now: one of the world's actions with its values, where it was made, and any words typed with it (its line in the chat; with none, what was pressed); or the id of a request that waits (Send now).", shape.union(shape.object({ action: T45, values: values3, from: shape.oneOf("palette", "map", "panel", "chip", "send-now", "command"), words: opt21(T45, "Words typed with it: the line put in the chat as his message.") }), shape.object({ request: T45 })));
-  playedReply = shape.named("PlayedReply", "The tap played: the message its line went into the chat as, the generation Lumiverse started to answer it, and the request kept with it as played now.", shape.object({ message: T45, generation: T45, request: T45 }));
+  playAsk = shape.named("PlayAsk", "A tap that plays now: one of the world's actions with its values, where it was made, and any words typed with it (its line in the chat; with none, what was pressed); or the id of a request that waits (Send now).", shape.union(shape.object({ action: T46, values: values3, from: shape.oneOf("palette", "map", "panel", "chip", "send-now", "command"), words: opt21(T46, "Words typed with it: the line put in the chat as his message.") }), shape.object({ request: T46 })));
+  playedReply = shape.named("PlayedReply", "The tap played: the message its line went into the chat as, the generation Lumiverse started to answer it, and the request kept with it as played now.", shape.object({ message: T46, generation: T46, request: T46 }));
   tapAsked = shape.named("TapAsked", "What became of a tap that is no tap that manages: held for his next message (the request that waits; null where the same tap again took the one that waited back), or played now.", shape.union(shape.object({ held: shape.nullable(requestShown) }), playedReply));
-  tapReply = shape.named("TapReply", "What a tap or its Undo came to: whether it was applied, what the world's rules reported of it (kept with it, listed under unsettled), the id its Undo takes (null where nothing was recorded), the answer in words, and, for a tap that is no tap that manages, what became of it.", shape.object({ applied: shape.yesNo(), reports: shape.list(T45), undo: shape.nullable(T45), words: T45, asked: opt21(tapAsked, "Held for his next message or played now; left out for a tap that manages, an Undo and a time control.") }));
+  tapReply = shape.named("TapReply", "What a tap or its Undo came to: whether it was applied, what the world's rules reported of it (kept with it, listed under unsettled), the id its Undo takes (null where nothing was recorded), the answer in words, and, for a tap that is no tap that manages, what became of it.", shape.object({ applied: shape.yesNo(), reports: shape.list(T46), undo: shape.nullable(T46), words: T46, asked: opt21(tapAsked, "Held for his next message or played now; left out for a tap that manages, an Undo and a time control.") }));
   dueShown2 = shape.named("DueShown", "One thing a turn's time brought due: what kind it is in a person's words, what it is (whose it is by name, what, and where), when it fell due as the world prints it, the level it concerns (null where none), and each change of the turn that concerns it, one to a line in the words the GM view uses for a change (none while there were none).", shape.object({ label: shape.text(), words: shape.text(), when: shape.text(), at: shape.nullable(shape.text()), changes: shape.list(shape.text()) }));
   dueReply = shape.named("DueReply", "What a turn's time brought due, soonest first, as many as the chat's engine.maxDueItems lists, and how many more fell due (null: more did, uncounted).", shape.object({
     turn: shape.turnId(),
@@ -333473,7 +337926,7 @@ var init_routes13 = __esm(() => {
   }));
   journalNote = shape.carried("JournalNote", "../ledger", "One of the Journal's notes: what a turn recorded that the player may read (a line of what happened, as his character knows it, or a beat the story wrote), or what it recorded that took no effect, with why; under the reply its turn made.", "a Journal note", (value) => isRecord(value));
   orgPage = shape.carried("OrgView", "../org-view", "One organization's page as Orgs draws it: the reader's place there, who runs it, its people, positions and delegations, the organizations holding it and held by it, and the packs' sections the reader may see.", "an organization's page", (value) => isRecord(value));
-  accessChip = shape.named("AccessChip", "One ground on which people may use a thing beyond a grant, as Owner & use shows it: what it rests on, its words, and the people it covers by name.", shape.object({ basis: shape.oneOf(...ACCESS_BASES), label: T45, who: shape.list(T45) }));
+  accessChip = shape.named("AccessChip", "One ground on which people may use a thing beyond a grant, as Owner & use shows it: what it rests on, its words, and the people it covers by name.", shape.object({ basis: shape.oneOf(...ACCESS_BASES), label: T46, who: shape.list(T46) }));
 });
 
 // src/play/rules.ts
@@ -333525,16 +337978,16 @@ function rulesRoutes2(rules) {
     })
   ];
 }
-var RULES_PATH = "/api/v1/chats/:chat/rule-set", T46, opt22, rulesAsk, rulesAnswer;
+var RULES_PATH = "/api/v1/chats/:chat/rule-set", T47, opt22, rulesAsk, rulesAnswer;
 var init_rules8 = __esm(() => {
   init_app2();
   init_rules4();
   init_worlds2();
   init_service2();
-  T46 = shape.text();
+  T47 = shape.text();
   opt22 = shape.optional;
-  rulesAsk = shape.named("RulesAsk", "A rule set to put on a chat's world, by its id, and whether to only say what it would add and keep, with nothing changed.", shape.object({ rules: T46, preview: opt22(shape.yesNo()) }));
-  rulesAnswer = shape.named("RulesAnswer", "What putting a rule set on the chat's world came to: whether the world has a new revision this chat moves to or the chat's rules were switched on, the id the Undo of the Upgrade takes (null where nothing was recorded), and the answer in words, one sentence each.", shape.object({ made: shape.yesNo(), undo: shape.nullable(T46), words: shape.list(T46) }));
+  rulesAsk = shape.named("RulesAsk", "A rule set to put on a chat's world, by its id, and whether to only say what it would add and keep, with nothing changed.", shape.object({ rules: T47, preview: opt22(shape.yesNo()) }));
+  rulesAnswer = shape.named("RulesAnswer", "What putting a rule set on the chat's world came to: whether the world has a new revision this chat moves to or the chat's rules were switched on, the id the Undo of the Upgrade takes (null where nothing was recorded), and the answer in words, one sentence each.", shape.object({ made: shape.yesNo(), undo: shape.nullable(T47), words: shape.list(T47) }));
 });
 
 // src/play/area.ts
@@ -333579,7 +338032,7 @@ function playArea(takes) {
     }
   };
 }
-var init_area12 = __esm(() => {
+var init_area13 = __esm(() => {
   init_desk();
   init_gm_read();
   init_map_travel();
@@ -333595,7 +338048,7 @@ var init_area12 = __esm(() => {
 function storeArea() {
   return { name: "store", tables: [{ area: "store", migrations: STORE_MIGRATIONS }], settings: STORE_SETTINGS };
 }
-var init_area13 = __esm(() => {
+var init_area14 = __esm(() => {
   init_schema();
   init_settings2();
 });
@@ -333657,53 +338110,53 @@ var init_journal4 = __esm(() => {
 });
 
 // src/quests/shapes.ts
-var T47, field19, nullable18, kind, call, stageRow, closedRow, record5, journalRow, journalReply, recordRow, questsReply, questReply;
+var T48, field20, nullable19, kind, call, stageRow, closedRow, record5, journalRow, journalReply, recordRow, questsReply, questReply;
 var init_shapes8 = __esm(() => {
   init_app2();
-  T47 = shape.text();
-  field19 = shape.field;
-  nullable18 = shape.nullable;
+  T48 = shape.text();
+  field20 = shape.field;
+  nullable19 = shape.nullable;
   kind = shape.oneOf("quest", "secret", "puzzle", "agenda");
   call = shape.oneOf("met", "failed", "open");
   stageRow = shape.named("QuestStageRow", "A stage of a quest: its label, the condition that moves the quest past it in words, what the story called on it (null: nothing yet) and why, and whether the quest stands on it now.", shape.object({
-    id: T47,
-    label: T47,
-    condition: T47,
-    state: field19(nullable18(call), "What the Author or the GM called on the stage; for a stage the world's quest was moved past and nothing was called on, how the move went (its outcome, or failed where it took the stage's failing way, else met); null where nothing was called and the quest has not moved on."),
-    why: field19(nullable18(T47), "The reason given with that call, or with the move."),
-    current: field19(nullable18(shape.yesNo()), "Whether the quest stands on this stage now; null for a quest the story opened, which has no single place to stand."),
-    objectives: field19(shape.list(shape.object({ label: T47, met: shape.yesNo() })), "A world's stage's objectives, each with whether it holds on the record now; none for a stage the story wrote."),
-    way: field19(nullable18(shape.object({ to: T47, fails: shape.yesNo() })), "For the stage a world's quest stands on, the way on that holds on the record now: the stage it leads to and whether it is how the stage fails. The Author moves the quest; null where no way holds.")
+    id: T48,
+    label: T48,
+    condition: T48,
+    state: field20(nullable19(call), "What the Author or the GM called on the stage; for a stage the world's quest was moved past and nothing was called on, how the move went (its outcome, or failed where it took the stage's failing way, else met); null where nothing was called and the quest has not moved on."),
+    why: field20(nullable19(T48), "The reason given with that call, or with the move."),
+    current: field20(nullable19(shape.yesNo()), "Whether the quest stands on this stage now; null for a quest the story opened, which has no single place to stand."),
+    objectives: field20(shape.list(shape.object({ label: T48, met: shape.yesNo() })), "A world's stage's objectives, each with whether it holds on the record now; none for a stage the story wrote."),
+    way: field20(nullable19(shape.object({ to: T48, fails: shape.yesNo() })), "For the stage a world's quest stands on, the way on that holds on the record now: the stage it leads to and whether it is how the stage fails. The Author moves the quest; null where no way holds.")
   }));
-  closedRow = shape.named("QuestClosedRow", "How a quest closed: its outcome and the reason given.", shape.object({ outcome: T47, why: nullable18(T47) }));
+  closedRow = shape.named("QuestClosedRow", "How a quest closed: its outcome and the reason given.", shape.object({ outcome: T48, why: nullable19(T48) }));
   record5 = {
-    id: T47,
+    id: T48,
     kind,
-    name: T47,
-    world: field19(shape.yesNo(), "The world defines the quest: its labels and conditions are as the world wrote them."),
-    objective: field19(nullable18(T47), "What it is."),
-    why: field19(nullable18(T47), "Why it matters."),
-    stakes: nullable18(T47),
-    rewards: nullable18(T47),
+    name: T48,
+    world: field20(shape.yesNo(), "The world defines the quest: its labels and conditions are as the world wrote them."),
+    objective: field20(nullable19(T48), "What it is."),
+    why: field20(nullable19(T48), "Why it matters."),
+    stakes: nullable19(T48),
+    rewards: nullable19(T48),
     stages: shape.list(stageRow),
-    who: field19(shape.list(T47), "Who it involves, as tree refs."),
-    where: field19(shape.list(T47), "Where it takes place, as tree refs."),
-    things: field19(shape.list(T47), "What it involves, as tree refs."),
-    closed: field19(nullable18(closedRow), "How it closed; null while it is open. A quest of the world's standing on an end stage the story never closed is closed as that stage ended it.")
+    who: field20(shape.list(T48), "Who it involves, as tree refs."),
+    where: field20(shape.list(T48), "Where it takes place, as tree refs."),
+    things: field20(shape.list(T48), "What it involves, as tree refs."),
+    closed: field20(nullable19(closedRow), "How it closed; null while it is open. A quest of the world's standing on an end stage the story never closed is closed as that stage ended it.")
   };
-  journalRow = shape.named("JournalQuestRow", "A quest the player may see, as his journal shows it: whole, with what it is and its stakes, or only its name and the stages the Author showed him.", shape.object({ ...record5, whole: field19(shape.yesNo(), "The player sees the whole quest; false: only its name and the stages named."), thread: field19(nullable18(T47), "The thread of the story it belongs to, for a quest seen whole; never given for one seen by stages.") }));
-  journalReply = shape.named("Journal", "The player's journal: each quest he may see, at the chat's newest turn or as it stood at one of its turns. A quest set to show him nothing is absent: no row, no count.", shape.object({ chat: T47, turn: field19(nullable18(shape.turnId()), "The turn read at; null: the chat's newest."), open: field19(shape.whole({ least: 0 }), "How many of the quests he may see are open."), quests: shape.list(journalRow) }));
+  journalRow = shape.named("JournalQuestRow", "A quest the player may see, as his journal shows it: whole, with what it is and its stakes, or only its name and the stages the Author showed him.", shape.object({ ...record5, whole: field20(shape.yesNo(), "The player sees the whole quest; false: only its name and the stages named."), thread: field20(nullable19(T48), "The thread of the story it belongs to, for a quest seen whole; never given for one seen by stages.") }));
+  journalReply = shape.named("Journal", "The player's journal: each quest he may see, at the chat's newest turn or as it stood at one of its turns. A quest set to show him nothing is absent: no row, no count.", shape.object({ chat: T48, turn: field20(nullable19(shape.turnId()), "The turn read at; null: the chat's newest."), open: field20(shape.whole({ least: 0 }), "How many of the quests he may see are open."), quests: shape.list(journalRow) }));
   recordRow = shape.named("QuestRecordRow", "A quest of the chat as the record holds it, whatever the player may see: what it is, its stages with their calls, who and where, its stakes, how it was shown to the player and where it came from.", shape.object({
     ...record5,
-    thread: nullable18(T47),
-    visibility: field19(nullable18(shape.oneOf("public", "known_by", "secret")), "The quest's own visibility; null where it was not said."),
-    shown: field19(nullable18(shape.union(shape.oneOf("all", "none"), shape.list(T47))), "What the Author set the player to be shown: all, none, the stages named; null: as the quest's own visibility says."),
+    thread: nullable19(T48),
+    visibility: field20(nullable19(shape.oneOf("public", "known_by", "secret")), "The quest's own visibility; null where it was not said."),
+    shown: field20(nullable19(shape.union(shape.oneOf("all", "none"), shape.list(T48))), "What the Author set the player to be shown: all, none, the stages named; null: as the quest's own visibility says."),
     open: shape.yesNo()
   }));
   questsReply = shape.named("QuestRecords", "A page of the chat's quests, the world's and those opened in play, in the order they are kept.", shape.page(recordRow));
   questReply = shape.named("QuestRecord", "One quest in full: its record, and every write made to it in the order made (the writes of a quest opened in play, and each move of the world's own quest from one stage to another, with how it went and the reason it came with).", shape.object({
     quest: recordRow,
-    history: shape.list(shape.object({ turn: nullable18(shape.turnId()), by: nullable18(T47), op: T47, value: shape.record(shape.json()) }))
+    history: shape.list(shape.object({ turn: nullable19(shape.turnId()), by: nullable19(T48), op: T48, value: shape.record(shape.json()) }))
   }));
 });
 
@@ -333874,7 +338327,7 @@ function storyArea(takes) {
     }
   };
 }
-var init_area14 = __esm(() => {
+var init_area15 = __esm(() => {
   init_routes3();
   init_settings4();
   init_routes14();
@@ -333947,7 +338400,7 @@ function treeArea(takes) {
     }
   };
 }
-var init_area15 = __esm(() => {
+var init_area16 = __esm(() => {
   init_helpers();
   init_app2();
   init_chats2();
@@ -334092,7 +338545,7 @@ function mapRoutes(deps) {
       access: "page",
       group: "places",
       does: "Drags someone or something to a square of the grid of a place: his own change, applied at once on the chat's line, with an Undo, told to the Author at the next turn unless he says not to. Dropped on the area of another room of the place, it is in that room (at the room's entrance when the room has a grid of its own); one that lies on or in something is taken off it and stands on the square.",
-      body: shape.object({ who: shape.field(T48, "Who or what is moved: its id, or its name."), square: shape.field(SQUARE2, "Where: [column, row], counted from 1 at the top left."), tell: opt23(shape.yesNo(), "Whether the Author is told; the chat's setting when left out."), reality: shown9 }),
+      body: shape.object({ who: shape.field(T49, "Who or what is moved: its id, or its name."), square: shape.field(SQUARE2, "Where: [column, row], counted from 1 at the top left."), tell: opt23(shape.yesNo(), "Whether the Author is told; the chat's setting when left out."), reality: shown10 }),
       reply: wroteReply,
       handle: async ({ user, params, body }) => {
         held(user, params.chat);
@@ -334133,10 +338586,10 @@ function mapRoutes(deps) {
       group: "places",
       does: "Edits squares of the grid of a place, by the same code as the `map_edit` tool: strokes of one symbol over squares, a rectangle or a line, and what a symbol stands for. His own change, applied at once, with an Undo, told to the Author at the next turn unless he says not to.",
       body: shape.object({
-        strokes: shape.field(shape.list(shape.object({ symbol: T48, squares: opt23(shape.list(SQUARE2)), rect: opt23(shape.list(SQUARE2)), line: opt23(shape.list(SQUARE2)) })), "The strokes, drawn in order: a symbol over each square, a rectangle's two corners, or a line's two ends."),
+        strokes: shape.field(shape.list(shape.object({ symbol: T49, squares: opt23(shape.list(SQUARE2)), rect: opt23(shape.list(SQUARE2)), line: opt23(shape.list(SQUARE2)) })), "The strokes, drawn in order: a symbol over each square, a rectangle's two corners, or a line's two ends."),
         legend: opt23(shape.record(shape.json()), "What symbols stand for: a symbol to what the map's format holds for it, or null to take it out."),
         tell: opt23(shape.yesNo(), "Whether the Author is told; the chat's setting when left out."),
-        reality: shown9
+        reality: shown10
       }),
       reply: wroteReply,
       handle: async ({ user, params, body }) => {
@@ -334155,18 +338608,18 @@ function mapRoutes(deps) {
       group: "places",
       does: "Lays a grid for a place, by the same code as the `map_lay` tool: rows of symbols, or a walled room of a width and a height; over one square of a coarser map with `over` and `square`. His own change, applied at once, with an Undo, told to the Author at the next turn unless he says not to.",
       body: shape.object({
-        place: shape.field(T48, "The place to lay it for: its id or name; with `over`, a new place made on that square when none is drawn there."),
-        rows: opt23(shape.list(T48), "The rows, top first, one symbol to a square."),
+        place: shape.field(T49, "The place to lay it for: its id or name; with `over`, a new place made on that square when none is drawn there."),
+        rows: opt23(shape.list(T49), "The rows, top first, one symbol to a square."),
         width: opt23(W, "Without rows: a walled room this many squares wide."),
         height: opt23(W, "Without rows: this many squares high."),
         doors: opt23(shape.list(SQUARE2), "Without rows: the squares of the walls that are doors."),
         legend: opt23(shape.record(shape.json()), "What the symbols stand for, as the map's format holds them."),
-        feet: opt23(N22, "How wide a square is, in feet; the settings' when left out."),
-        title: opt23(T48, "The map's title."),
-        over: opt23(T48, "The place whose coarser map this lies over one square of."),
+        feet: opt23(N23, "How wide a square is, in feet; the settings' when left out."),
+        title: opt23(T49, "The map's title."),
+        over: opt23(T49, "The place whose coarser map this lies over one square of."),
         square: opt23(SQUARE2, "With `over`: that square of the coarser map."),
         tell: opt23(shape.yesNo(), "Whether the Author is told; the chat's setting when left out."),
-        reality: shown9
+        reality: shown10
       }),
       reply: wroteReply,
       handle: async ({ user, params, body }) => {
@@ -334203,7 +338656,7 @@ function mapRoutes(deps) {
       access: "page",
       group: "places",
       does: "Keeps the chat's map of a place in the world: its map as the chat plays it, with the squares drawn on it, copied into the world's draft, the working copy Build edits, with the places, paths and settings named; the chat keeps its own changes until the world takes them in.",
-      body: shape.object({ places: opt23(shape.list(T48), "Places of the world's own this chat changed, to keep with the map."), paths: opt23(shape.list(T48), "Paths of the world's own this chat changed, to keep with the map."), settings: opt23(shape.yesNo(), "Whether to keep the map settings this chat changed.") }),
+      body: shape.object({ places: opt23(shape.list(T49), "Places of the world's own this chat changed, to keep with the map."), paths: opt23(shape.list(T49), "Paths of the world's own this chat changed, to keep with the map."), settings: opt23(shape.yesNo(), "Whether to keep the map settings this chat changed.") }),
       reply: keptReply,
       takesChat: false,
       handle: async ({ user, params, body }) => {
@@ -334220,7 +338673,7 @@ function mapRoutes(deps) {
     })
   ];
 }
-var T48, N22, W, opt23, nullable19, SQUARE2, looked4, shown9, mapListed, mapsReply, pieceShown, mapGridReply, wroteReply, keptReply;
+var T49, N23, W, opt23, nullable20, SQUARE2, looked4, shown10, mapListed, mapsReply, pieceShown, mapGridReply, wroteReply, keptReply;
 var init_routes15 = __esm(() => {
   init_app2();
   init_places_in_play();
@@ -334239,39 +338692,95 @@ var init_routes15 = __esm(() => {
   init_lay();
   init_record3();
   init_words3();
-  T48 = shape.text();
-  N22 = shape.number();
+  T49 = shape.text();
+  N23 = shape.number();
   W = shape.whole();
   opt23 = shape.optional;
-  nullable19 = shape.nullable;
+  nullable20 = shape.nullable;
   SQUARE2 = shape.list(shape.whole({ least: 1 }));
-  looked4 = opt23(T48, "A reality the chat holds, by its id: the grid as it is there, which the page only looks at. Left out, the scene's.");
-  shown9 = opt23(T48, "The reality the page showed when he made it, by its id: refused, with nothing changed, unless the scene is in it, for an edit is made only where the scene is. Left out where the page names none.");
-  mapListed = shape.named("MapListed", "A grid of a chat as the Places page lists it: the place it is the grid of and its name, the grid's id, the map that draws it (none for a grid authored without one), where it comes from (the world's own, laid in play, or the world's own changed in play), its size in squares and how wide a square is.", shape.object({ place: T48, name: T48, grid: T48, map: nullable19(T48), from: shape.oneOf("world", "laid", "changed"), width: W, height: W, feet: N22, unit: shape.oneOf("feet", "metres") }));
+  looked4 = opt23(T49, "A reality the chat holds, by its id: the grid as it is there, which the page only looks at. Left out, the scene's.");
+  shown10 = opt23(T49, "The reality the page showed when he made it, by its id: refused, with nothing changed, unless the scene is in it, for an edit is made only where the scene is. Left out where the page names none.");
+  mapListed = shape.named("MapListed", "A grid of a chat as the Places page lists it: the place it is the grid of and its name, the grid's id, the map that draws it (none for a grid authored without one), where it comes from (the world's own, laid in play, or the world's own changed in play), its size in squares and how wide a square is.", shape.object({ place: T49, name: T49, grid: T49, map: nullable20(T49), from: shape.oneOf("world", "laid", "changed"), width: W, height: W, feet: N23, unit: shape.oneOf("feet", "metres") }));
   mapsReply = shape.named("MapsReply", "The grids of a chat, by place.", shape.object({ maps: shape.list(mapListed) }));
-  pieceShown = shape.named("MapPieceShown", "Someone or something on a grid: its id, name and kind, its square (the top left of its footprint), its footprint when it covers more than one square, what it blocks, what it lies on or in, and its life state when it is not alive.", shape.object({ id: T48, name: T48, kind: T48, square: SQUARE2, size: opt23(shape.list(W)), blocks: opt23(shape.object({ way: opt23(shape.yesNo()), view: opt23(shape.yesNo()) })), on: opt23(T48), within: opt23(shape.yesNo()), state: opt23(T48) }));
+  pieceShown = shape.named("MapPieceShown", "Someone or something on a grid: its id, name and kind, its square (the top left of its footprint), its footprint when it covers more than one square, what it blocks, what it lies on or in, and its life state when it is not alive.", shape.object({ id: T49, name: T49, kind: T49, square: SQUARE2, size: opt23(shape.list(W)), blocks: opt23(shape.object({ way: opt23(shape.yesNo()), view: opt23(shape.yesNo()) })), on: opt23(T49), within: opt23(shape.yesNo()), state: opt23(T49) }));
   mapGridReply = shape.named("MapGridReply", "One grid in full, as the chat plays it: both layers as data. What is drawn (its rows of symbols with the squares the chat changed laid over, its legend, where it comes from), what moves (everyone and everything on a square, those at the place with none and where they are kept, each door's state), the squares and symbols the chat changed, and the scale and time step.", shape.object({
-    place: T48,
-    name: T48,
-    grid: T48,
-    map: nullable19(T48),
+    place: T49,
+    name: T49,
+    grid: T49,
+    map: nullable20(T49),
     from: shape.oneOf("world", "laid", "changed"),
     width: W,
     height: W,
     scale: shape.json(),
-    rows: shape.list(T48),
+    rows: shape.list(T49),
     legend: shape.record(shape.json()),
     doors: shape.list(shape.object({ square: SQUARE2, state: shape.oneOf("open", "closed", "locked") })),
     pieces: shape.list(pieceShown),
-    unplaced: shape.list(shape.object({ id: T48, name: T48, kind: T48, zone: opt23(T48), words: opt23(T48) })),
-    edits: shape.object({ squares: W, legend: shape.list(T48) })
+    unplaced: shape.list(shape.object({ id: T49, name: T49, kind: T49, zone: opt23(T49), words: opt23(T49) })),
+    edits: shape.object({ squares: W, legend: shape.list(T49) })
   }));
-  wroteReply = shape.named("MapWrote", "What an edit of his on a map came to: the id its Undo takes (null when it changed nothing), and what the grid found that does not add up, which was done all the same.", shape.object({ undo: nullable19(T48), advised: shape.list(shape.json()) }));
+  wroteReply = shape.named("MapWrote", "What an edit of his on a map came to: the id its Undo takes (null when it changed nothing), and what the grid found that does not add up, which was done all the same.", shape.object({ undo: nullable20(T49), advised: shape.list(shape.json()) }));
   keptReply = shape.named("MapKept", "What keeping a chat's map in the world came to: what was copied into the world's draft, what was left (the id and why), and the draft's version after it, with whether anything was written.", shape.object({
-    kept: shape.object({ maps: shape.list(T48), places: shape.list(T48), paths: shape.list(T48), settings: shape.yesNo() }),
-    skipped: shape.list(shape.object({ id: T48, code: shape.oneOf("not_changed", "in_draft_already", "no_map") })),
+    kept: shape.object({ maps: shape.list(T49), places: shape.list(T49), paths: shape.list(T49), settings: shape.yesNo() }),
+    skipped: shape.list(shape.object({ id: T49, code: shape.oneOf("not_changed", "in_draft_already", "no_map") })),
     draft: shape.object({ version: W, written: shape.yesNo() })
   }));
+});
+
+// src/turn/revise-routes.ts
+function reviseRoutes(ops) {
+  return [
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/revisions",
+      access: "page",
+      group: "turns",
+      does: "The chat's revisions of past turns, the newest first, each with what he asked, where it stands and what came of it.",
+      reply: revisionsReply,
+      handle: async ({ user, params }) => ({ revisions: await ops.list(user, params.chat) })
+    }),
+    route({
+      method: "GET",
+      path: "/api/v1/chats/:chat/revisions/:revision",
+      access: "page",
+      group: "turns",
+      does: "One revision of a past turn: what he asked, where it stands, the text its run wrote and what came of it. A revision the chat has none of is refused in the turn-errors part's words.",
+      reply: revisionShown2,
+      handle: async ({ user, params }) => {
+        const read = await ops.read(user, params.chat, params.revision);
+        if ("refused" in read)
+          throw new RouteError(404, read.refused);
+        return read;
+      }
+    })
+  ];
+}
+var T50, N24, opt24, nullable21, reportShown2, revisionShown2, revisionsReply;
+var init_revise_routes = __esm(() => {
+  init_app2();
+  init_store2();
+  init_revisions();
+  T50 = shape.text();
+  N24 = shape.number();
+  opt24 = shape.optional;
+  nullable21 = shape.nullable;
+  reportShown2 = shape.object({ code: T50, values: opt24(shape.record(shape.json())) });
+  revisionShown2 = shape.named("RevisionShown", "A revision of a past turn he asked for: its id, the attempt begun for it and the turn it revises, his words, where it stands (running, applied as a new swipe, its text waiting for him to paste, failed, or discarded), the text its run wrote, what of the turns after it no longer applies on top of it, the stretch applied again on it, the sessions its run told, the swipe Lumiverse added for it (its message, its place among the message's swipes, its date and the hash of the text Lumiverse stored; one at most, ever), why it failed or the refusal of its swipe whole, and when it began and last ended.", shape.object({
+    id: T50,
+    turn: shape.turnId(),
+    revises: shape.turnId(),
+    asked: T50,
+    status: shape.oneOf(...REVISION_STATUSES),
+    text: nullable21(T50),
+    notApplied: shape.list(shape.object({ change: N24, turn: T50, op: T50, lane: shape.oneOf(...LANES), reports: shape.list(reportShown2), about: shape.list(T50), value: shape.json() })),
+    rebased: nullable21(shape.object({ from: T50, to: T50, turns: shape.list(T50) })),
+    told: shape.list(T50),
+    swipe: nullable21(shape.object({ message: T50, index: shape.whole({ least: 0 }), date: nullable21(N24), hash: T50 })),
+    error: nullable21(T50),
+    created: N24,
+    ended: nullable21(N24)
+  }));
+  revisionsReply = shape.named("RevisionsReply", "A chat's revisions of past turns, the newest first.", shape.object({ revisions: shape.list(revisionShown2) }));
 });
 
 // src/turn/usage-routes.ts
@@ -334397,11 +338906,11 @@ function usageOps(deps) {
         }
       };
       for (const folder of runs.playedFolders(user)) {
-        if (runs.running(user, folder.turn) !== undefined || calls.hasOfTurn(user, folder.turn))
+        if (runs.running(user, folder.turn) !== undefined || calls.keptOfTurn(user, folder.turn) >= (folder.told ?? 1))
           continue;
         await take("turns", { chat: folder.chat, turn: folder.turn }, () => deps.kept({ user, chat: folder.chat, session: folder.session, turn: folder.turn }));
       }
-      for (const job of jobsWithoutCalls(deps.db, user))
+      for (const job of jobsShortOfCalls(deps.db, user))
         await take("jobs", { job: job.id }, async () => (await deps.kept(job.scope)).filter((record) => record.run === job.id));
       return read;
     }
@@ -334427,11 +338936,11 @@ function usageRoutes(deps) {
       group: "turns",
       does: "What a span of his model calls spent, in tokens and as the weighted figure, in all and by definition, by operation, by part, by chat and by day: the calls of his newest turns (`turns`), their jobs' among them, or the calls that began in a stretch of time (`from`, `to`), of one chat or of every chat and of none; with the weights in force, and how long the rows are kept where that is not for good.",
       query: {
-        chat: opt24(T49, "Only this chat's: its turns, for a span of turns; its calls, for a span of time. Left out: every chat's, and the calls of jobs of no chat."),
-        turns: opt24(shape.whole({ least: 1 }), "A span of turns: the calls of this many of the newest turns he played, each turn's runs' and its jobs' alike, among the turns received at or after `from` and before `to` where those are given."),
-        from: opt24(shape.whole({ least: 0 }), "In milliseconds since 1970: for a span of time, only the calls that began at or after it; for a span of turns, only the turns received at or after it."),
-        to: opt24(shape.whole({ least: 0 }), "In milliseconds since 1970: for a span of time, only the calls that began before it; for a span of turns, only the turns received before it."),
-        offset: opt24(N23, "For the sums by day: the minutes east of UTC the days are counted in, as the page's own clock stands; 0, UTC, when left out.")
+        chat: opt25(T51, "Only this chat's: its turns, for a span of turns; its calls, for a span of time. Left out: every chat's, and the calls of jobs of no chat."),
+        turns: opt25(shape.whole({ least: 1 }), "A span of turns: the calls of this many of the newest turns he played, each turn's runs' and its jobs' alike, among the turns received at or after `from` and before `to` where those are given."),
+        from: opt25(shape.whole({ least: 0 }), "In milliseconds since 1970: for a span of time, only the calls that began at or after it; for a span of turns, only the turns received at or after it."),
+        to: opt25(shape.whole({ least: 0 }), "In milliseconds since 1970: for a span of time, only the calls that began before it; for a span of turns, only the turns received before it."),
+        offset: opt25(N25, "For the sums by day: the minutes east of UTC the days are counted in, as the page's own clock stands; 0, UTC, when left out.")
       },
       reply: usageReply,
       handle: ({ user, query }) => ops.span(user, query)
@@ -334441,98 +338950,98 @@ function usageRoutes(deps) {
       path: "/api/v1/usage/read-in",
       access: "page",
       group: "turns",
-      does: "On his press, reads in what was played before each model call was kept as a row: every turn folder of his whose runs have no row yet, and the own trace of every job that ended with none, each read from the trace it keeps, and each call found added with its totals. A trace kept before RPH told a request by part gives no parts, and the answer says how many calls were added without them. A row kept as its call ran is never written over, and a turn or a job going on now is left to its own records.",
+      does: "On his press, reads in what was played before each model call was kept as a row, and a row lost since: every turn folder of his whose runs keep fewer rows than the calls their use tells (none, where no run told it), and the own trace of every job that ended so, each read from the trace it keeps, and each call found added with its totals. A trace kept before RPH told a request by part gives no parts, and the answer says how many calls were added without them. A row kept as its call ran is never written over, and a turn or a job going on now is left to its own records.",
       reply: readInReply,
       long: true,
       handle: ({ user }) => ops.readIn(user)
     })
   ];
 }
-var T49, N23, opt24, field20, nullable20, spent2, weights, weightsShown, callShown, windowChange, agentUse, jobUse, turnUseReply, usageReply, readInReply, agentKey = (run, agent) => `${run}\x00${agent}`;
+var T51, N25, opt25, field21, nullable22, spent2, weights, weightsShown, callShown, windowChange, agentUse, jobUse, turnUseReply, usageReply, readInReply, agentKey = (run, agent) => `${run}\x00${agent}`;
 var init_usage_routes = __esm(() => {
   init_app2();
   init_store2();
   init_jobs2();
   init_settings13();
-  T49 = shape.text();
-  N23 = shape.number();
-  opt24 = shape.optional;
-  field20 = shape.field;
-  nullable20 = shape.nullable;
+  T51 = shape.text();
+  N25 = shape.number();
+  opt25 = shape.optional;
+  field21 = shape.field;
+  nullable22 = shape.nullable;
   spent2 = shape.named("CallsSpent", "What a set of model calls spent together: how many; the tokens sent, those read from the provider's cache and written to it among them; of those, the tokens read from the cache and the tokens written to it, and of the written ones those of the calls that asked the cache's long lifetime; the tokens the model wrote, its reasoning among them; and its reasoning, where the provider reported it. No figure adds a cached token twice: input already holds them. And the same as one weighted figure.", shape.object({
-    calls: N23,
-    input: N23,
-    cacheRead: N23,
-    cacheWrite: N23,
-    cacheWriteLong: N23,
-    output: N23,
-    reasoning: N23,
-    weighted: field20(N23, "The weighted figure, a whole number: each token sent fresh counted 1, and each read from the cache, written to it (at its long lifetime, or not) and written by the model counted by its weight, each call by the weights of its connection as the settings stood when this was read. Tokens weighed, never money.")
+    calls: N25,
+    input: N25,
+    cacheRead: N25,
+    cacheWrite: N25,
+    cacheWriteLong: N25,
+    output: N25,
+    reasoning: N25,
+    weighted: field21(N25, "The weighted figure, a whole number: each token sent fresh counted 1, and each read from the cache, written to it (at its long lifetime, or not) and written by the model counted by its weight, each call by the weights of its connection as the settings stood when this was read. Tokens weighed, never money.")
   }));
-  weights = { cacheRead: field20(N23, "A token read from the provider's cache."), cacheWrite: field20(N23, "A token written to it by a call that did not ask the cache's long lifetime."), cacheWriteLong: field20(N23, "A token written to it by a call that asked the long lifetime."), output: field20(N23, "A token the model wrote, its reasoning among them.") };
-  weightsShown = shape.named("UsageWeightsShown", "What each kind of token counts in the weighted figure, a token sent fresh counting 1, as the settings stood when this was read: every connection's (`usage.weights.*`), and those of each connection that has its own (`connections.<connection>.usage.weights.*`), whose calls are weighed by them. They ship as the terms of one provider; another's differ.", shape.object({ ...weights, connections: field20(shape.list(shape.object({ connection: field20(T49, "The connection, by the name its calls carry."), ...weights })), "The connections that have weights of their own, by name.") }));
+  weights = { cacheRead: field21(N25, "A token read from the provider's cache."), cacheWrite: field21(N25, "A token written to it by a call that did not ask the cache's long lifetime."), cacheWriteLong: field21(N25, "A token written to it by a call that asked the long lifetime."), output: field21(N25, "A token the model wrote, its reasoning among them.") };
+  weightsShown = shape.named("UsageWeightsShown", "What each kind of token counts in the weighted figure, a token sent fresh counting 1, as the settings stood when this was read: every connection's (`usage.weights.*`), and those of each connection that has its own (`connections.<connection>.usage.weights.*`), whose calls are weighed by them. They ship as the terms of one provider; another's differ.", shape.object({ ...weights, connections: field21(shape.list(shape.object({ connection: field21(T51, "The connection, by the name its calls carry."), ...weights })), "The connections that have weights of their own, by name.") }));
   callShown = shape.named("CallShown", "One model call as its row keeps it: what it was for, on what, when, its tokens, its request by part, and what it asked of the provider's cache.", shape.object({
-    n: field20(N23, "Its number as its agent counted it, from 1; a save before a compaction counts from 1 again under the agent's own handle."),
-    operation: field20(nullable20(agentOperation), "What it was for; null for a call kept before RPH named it."),
-    purpose: field20(nullable20(T49), "The purpose its agent was started for, where one was known."),
-    model: T49,
-    connection: T49,
-    api: field20(nullable20(T49), "The model layer's name for the API its connection's provider speaks."),
-    effort: nullable20(effort),
-    started: field20(N23, "When its request went out, in milliseconds since 1970."),
-    ended: field20(N23, "When its answer ended; for a call a stop or a limit cut off, when its agent ended."),
-    sinceLast: field20(nullable20(N23), "Milliseconds since its agent's last request ended; null on the agent's first."),
-    input: field20(N23, "Tokens sent, those read from and written to the cache among them."),
-    cacheRead: N23,
-    cacheWrite: N23,
-    output: field20(N23, "Tokens written, reasoning among them."),
-    reasoning: nullable20(N23),
-    weighted: field20(N23, "What it weighs: its tokens as one figure, by the weights of its connection as the settings stood when this was read."),
-    parts: field20(nullable20(shape.list(requestPart)), "Its request by part; null for a call of a turn played before RPH told them, whose row carries its totals alone."),
-    cache: field20(nullable20(callCache), "What it asked of its provider's cache and what came of it; null where its record gave none."),
-    stop: field20(T49, "Why it stopped, in the provider's word; for a call a stop or a limit cut off, how its agent ended."),
-    error: nullable20(T49)
+    n: field21(N25, "Its number as its agent counted it, from 1; a save before a compaction counts from 1 again under the agent's own handle."),
+    operation: field21(nullable22(agentOperation), "What it was for; null for a call kept before RPH named it."),
+    purpose: field21(nullable22(T51), "The purpose its agent was started for, where one was known."),
+    model: T51,
+    connection: T51,
+    api: field21(nullable22(T51), "The model layer's name for the API its connection's provider speaks."),
+    effort: nullable22(effort),
+    started: field21(N25, "When its request went out, in milliseconds since 1970."),
+    ended: field21(N25, "When its answer ended; for a call a stop or a limit cut off, when its agent ended."),
+    sinceLast: field21(nullable22(N25), "Milliseconds since its agent's last request ended; null on the agent's first."),
+    input: field21(N25, "Tokens sent, those read from and written to the cache among them."),
+    cacheRead: N25,
+    cacheWrite: N25,
+    output: field21(N25, "Tokens written, reasoning among them."),
+    reasoning: nullable22(N25),
+    weighted: field21(N25, "What it weighs: its tokens as one figure, by the weights of its connection as the settings stood when this was read."),
+    parts: field21(nullable22(shape.list(requestPart)), "Its request by part; null for a call of a turn played before RPH told them, whose row carries its totals alone."),
+    cache: field21(nullable22(callCache), "What it asked of its provider's cache and what came of it; null where its record gave none."),
+    stop: field21(T51, "Why it stopped, in the provider's word; for a call a stop or a limit cut off, how its agent ended."),
+    error: nullable22(T51)
   }));
   windowChange = shape.named("WindowChange", "What an agent did to its own window once (plan 3.2 \xA77.2), as the trace its folder keeps tells it: when; whether it let things go, put a note of its own in their place, brought them back whole, or went on in a fresh window with what it kept; each thing by its name in the window with its size; and what the change spares on each later call and takes once, in tokens by RPH's own estimate.", shape.object({
-    at: field20(N23, "When, in milliseconds since 1970."),
-    action: shape.oneOf("let_go", "note", "restore", "handoff"),
-    items: field20(shape.list(shape.object({ id: T49, tokens: N23 })), "Each thing by its name in the window's ledger, with its size in tokens."),
-    spared: field20(N23, "The tokens the change spares on each later call."),
-    once: field20(N23, "The tokens it takes once, on the next call.")
+    at: field21(N25, "When, in milliseconds since 1970."),
+    action: shape.oneOf("let_go", "note", "restore", "handoff", "replaced"),
+    items: field21(shape.list(shape.object({ id: T51, tokens: N25 })), "Each thing by its name in the window's ledger, with its size in tokens."),
+    spared: field21(N25, "The tokens the change spares on each later call."),
+    once: field21(N25, "The tokens it takes once, on the next call.")
   }));
   agentUse = shape.named("AgentUse", "One agent of a run and what it used: what its calls add up to, what it was handed each time it was started, its calls in the order their requests went out, and what it did to its own window.", shape.object({
-    run: field20(T49, "RPH's own id for the run it worked in; a job's run is the job's id."),
-    agent: field20(T49, "Its handle."),
-    definition: T49,
-    plays: field20(nullable20(T49), "The character it plays; null for an agent that plays none."),
+    run: field21(T51, "RPH's own id for the run it worked in; a job's run is the job's id."),
+    agent: field21(T51, "Its handle."),
+    definition: T51,
+    plays: field21(nullable22(T51), "The character it plays; null for an agent that plays none."),
     spent: spent2,
-    sent: field20(shape.list(shape.object({ at: N23, items: shape.list(sentItem) })), "What it was handed, each time it was started (its own work, a message that continues it): when, and each item with its size and who chose it. None for an agent of a turn played before RPH told them."),
+    sent: field21(shape.list(shape.object({ at: N25, items: shape.list(sentItem) })), "What it was handed, each time it was started (its own work, a message that continues it): when, and each item with its size and who chose it. None for an agent of a turn played before RPH told them."),
     calls: shape.list(callShown),
-    window: field20(shape.list(windowChange), "What it did to its own window, in order, read from the trace its folder keeps: none where it did nothing to it, or the folder no longer keeps its trace.")
+    window: field21(shape.list(windowChange), "What it did to its own window, in order, read from the trace its folder keeps: none where it did nothing to it, or the folder no longer keeps its trace.")
   }));
-  jobUse = shape.named("JobUse", "A job a turn's runs started and what it used: its row as a list of jobs shows it, with what it spent as RPH counts it (null where RPE no longer keeps its record), what the rows of its calls add up to, and its agents with their calls.", shape.object({ id: T49, job: nullable20(jobRow), spent: spent2, agents: shape.list(agentUse) }));
+  jobUse = shape.named("JobUse", "A job a turn's runs started and what it used: its row as a list of jobs shows it, with what it spent as RPH counts it (null where RPE no longer keeps its record), what the rows of its calls add up to, and its agents with their calls.", shape.object({ id: T51, job: nullable22(jobRow), spent: spent2, agents: shape.list(agentUse) }));
   turnUseReply = shape.named("TurnUseReply", "Where a turn's tokens went: what the calls of its own runs add up to, the agents of its runs with what each was handed and its calls, and the jobs its runs started, each with its own use.", shape.object({
     turn: shape.turnId(),
-    spent: field20(spent2, "What the calls of its own runs add up to; its jobs' calls are not among them."),
-    agents: field20(shape.list(agentUse), "The agents of its runs, in the order each first worked."),
-    jobs: field20(shape.list(jobUse), "The jobs its runs started, the first started first."),
-    weights: field20(weightsShown, "The weights every weighted figure here was worked out by.")
+    spent: field21(spent2, "What the calls of its own runs add up to; its jobs' calls are not among them."),
+    agents: field21(shape.list(agentUse), "The agents of its runs, in the order each first worked."),
+    jobs: field21(shape.list(jobUse), "The jobs its runs started, the first started first."),
+    weights: field21(weightsShown, "The weights every weighted figure here was worked out by.")
   }));
   usageReply = shape.named("UsageReply", "What a span of his model calls spent: in all, and by the definition that made them, by what they were for, by the parts of their requests, by chat and by day.", shape.object({
-    from: field20(nullable20(N23), "Where the span begins, in milliseconds since 1970: as asked, or for a span of turns when the oldest of its turns was received (ask the span before it with this as `to`); null for one that names no beginning, or holds no turn."),
-    to: field20(nullable20(N23), "Where the span ends, as asked; null for one that runs to now."),
-    turns: field20(nullable20(N23), "For a span of turns: how many turns it holds, fewer than asked where no more were played; null for a span of time."),
+    from: field21(nullable22(N25), "Where the span begins, in milliseconds since 1970: as asked, or for a span of turns when the oldest of its turns was received (ask the span before it with this as `to`); null for one that names no beginning, or holds no turn."),
+    to: field21(nullable22(N25), "Where the span ends, as asked; null for one that runs to now."),
+    turns: field21(nullable22(N25), "For a span of turns: how many turns it holds, fewer than asked where no more were played; null for a span of time."),
     total: spent2,
-    withParts: field20(N23, "How many of its calls carry their request by part: the sums by part are of those alone. A call of a turn read in from a trace kept before RPH told the parts carries none."),
-    byDefinition: field20(shape.list(shape.object({ definition: T49, spent: spent2 })), "By the agent definition that made the calls, the one that weighs most first."),
-    byOperation: field20(shape.list(shape.object({ operation: nullable20(agentOperation), spent: spent2 })), "By what the calls were for, the operation that weighs most first; null gathers the calls kept before RPH named it."),
-    byPart: field20(shape.list(shape.object({ part: requestPartKind, name: nullable20(T49), calls: N23, chars: N23, tokens: N23 })), "By the part of the requests, and its name where it has one, the largest first: the calls that carried it, and its characters and its tokens by RPH's own estimate, added up over them."),
-    byChat: field20(shape.list(shape.object({ chat: nullable20(T49), spent: spent2 })), "By chat, the one that weighs most first; null gathers the jobs of no chat."),
-    byDay: field20(shape.list(shape.object({ day: T49, spent: spent2 })), "By the day each call began, as YYYY-MM-DD, the earliest first, counted in the offset asked."),
-    weights: field20(weightsShown, "The weights every weighted figure here was worked out by."),
-    kept: field20(nullable20(shape.object({ setting: field20(T49, "The setting's key."), name: field20(T49, "What the Settings page calls it."), days: N23 })), "Where the rows of model calls are kept for a number of days alone (`usage.rowsKeptDays`): the setting and the days, so that a page can say that a reading in adds rows older than that, which the next turn's end removes. Null where they are kept for good.")
+    withParts: field21(N25, "How many of its calls carry their request by part: the sums by part are of those alone. A call of a turn read in from a trace kept before RPH told the parts carries none."),
+    byDefinition: field21(shape.list(shape.object({ definition: T51, spent: spent2 })), "By the agent definition that made the calls, the one that weighs most first."),
+    byOperation: field21(shape.list(shape.object({ operation: nullable22(agentOperation), spent: spent2 })), "By what the calls were for, the operation that weighs most first; null gathers the calls kept before RPH named it."),
+    byPart: field21(shape.list(shape.object({ part: requestPartKind, name: nullable22(T51), calls: N25, chars: N25, tokens: N25 })), "By the part of the requests, and its name where it has one, the largest first: the calls that carried it, and its characters and its tokens by RPH's own estimate, added up over them."),
+    byChat: field21(shape.list(shape.object({ chat: nullable22(T51), spent: spent2 })), "By chat, the one that weighs most first; null gathers the jobs of no chat."),
+    byDay: field21(shape.list(shape.object({ day: T51, spent: spent2 })), "By the day each call began, as YYYY-MM-DD, the earliest first, counted in the offset asked."),
+    weights: field21(weightsShown, "The weights every weighted figure here was worked out by."),
+    kept: field21(nullable22(shape.object({ setting: field21(T51, "The setting's key."), name: field21(T51, "What the Settings page calls it."), days: N25 })), "Where the rows of model calls are kept for a number of days alone (`usage.rowsKeptDays`): the setting and the days, so that a page can say that a reading in adds rows older than that, which the next turn's end removes. Null where they are kept for good.")
   }));
-  readInReply = shape.named("UsageReadInReply", "What a reading in of past use found: the turn folders and the jobs' own traces it read, those it could not read, the rows of model calls and of items handed it added, and how many of the calls added carry no parts (their totals alone: a trace kept before RPH told a request by part holds no more).", shape.object({ turns: N23, jobs: N23, unread: N23, calls: N23, sent: N23, withoutParts: N23 }));
+  readInReply = shape.named("UsageReadInReply", "What a reading in of past use found: the turn folders and the jobs' own traces it read, those it could not read, the rows of model calls and of items handed it added, and how many of the calls added carry no parts (their totals alone: a trace kept before RPH told a request by part holds no more).", shape.object({ turns: N25, jobs: N25, unread: N25, calls: N25, sent: N25, withoutParts: N25 }));
 });
 
 // src/turn/area.ts
@@ -334542,6 +339051,7 @@ function turnArea(takes) {
   let turns = null;
   let preparer = null;
   let reads = null;
+  let revisions = null;
   const made = () => {
     if (turns === null)
       throw new Error("RPE's turn lane is not mounted yet.");
@@ -334602,6 +339112,7 @@ function turnArea(takes) {
     settings: [...harnessSettings(), ...TURN_SETTINGS, ...Object.values(WEB_SETTING_DEFS)],
     liveKinds: [REQUESTS_KIND, FOLDER_KIND, JOB_KIND2, EMPTY_REPLY_KIND, TURN_HALTED_KIND, TALK_KIND],
     fills: {
+      views: async (scope, agent, ref) => turns === null ? null : await revisionViews(turns.lane.revisionViewDeps())(scope, agent, ref),
       chatNamed: async (user, chat) => {
         await made().take(user, chat);
       },
@@ -334614,6 +339125,11 @@ function turnArea(takes) {
           if (reads === null)
             throw new Error("The turn routes are not made yet.");
           return reads;
+        },
+        revise: () => {
+          if (revisions === null)
+            throw new Error("RPE's turn lane is not mounted yet.");
+          return revisions;
         }
       },
       door: {
@@ -334761,12 +339277,22 @@ function turnArea(takes) {
       at.routes.add("jobs", jobRoutes({ turns, shared }));
       at.routes.add("usage", usageRoutes(usageDeps));
       at.routes.add("sessions", sessionRoutes({ turns, writes: at.writes, files: at.paths.files, log: at.log }));
-      at.routes.add("web", webRoutes(at.secrets));
+      const ops = revisionOps({ lane, db: at.db, words: (user, chat, line, fields) => turnErrorWords(made().files, { user, chat }, line, fields) });
+      revisions = ops;
+      at.routes.add("revisions", reviseRoutes(ops));
+      const webWords = async (line, fields) => {
+        const part = await loadGuidance(made().files, { user: owner(), session: NO_SESSION }).part(CONNECTIONS_ANSWERS);
+        return part?.format === "lines" ? part.line(line, fields) : undefined;
+      };
+      at.routes.add("web", webRoutes({ secrets: at.secrets, config: shared, words: webWords }));
       at.routes.add("maps", mapRoutes({ store: turns.store, writes: at.writes, live: at.live, config: async (chat) => (await chatSettings(chat)).map }));
       await lane.preload();
       preparer = new Preparer({ store, user: owner, write: (write, label) => at.writes.run(() => write(), label), log: at.log });
     },
-    started: () => preparer?.start(),
+    started: () => {
+      preparer?.start();
+      turns?.lane.finishRevisions(async (user, chat) => await preparer?.ready(user, chat));
+    },
     stopping: async () => {
       await preparer?.stop();
       turns?.lane.stopping();
@@ -334774,9 +339300,9 @@ function turnArea(takes) {
       await turns?.lane.wound();
     }
   };
-  return { area, turns: () => turns };
+  return { area, turns: () => turns, revisions: () => revisions };
 }
-var init_area16 = __esm(() => {
+var init_area17 = __esm(() => {
   init_guidance();
   init_books2();
   init_app2();
@@ -334794,6 +339320,8 @@ var init_area16 = __esm(() => {
   init_requests2();
   init_talk3();
   init_routes8();
+  init_revise();
+  init_revise_routes();
   init_session_routes();
   init_settings13();
   init_stage2();
@@ -334864,7 +339392,7 @@ function storyFact(deps, user, chat, principals) {
   const of = (part) => record?.of(part) ?? [];
   const threads = of("thread");
   const arcs = of("arc");
-  const arcFor = new Set(arcs.flatMap((a) => namesOf7(a).map(nameKey3)));
+  const arcFor = new Set(arcs.flatMap((a) => namesOf8(a).map(nameKey3)));
   return {
     premise: of("premise").length,
     chapters: of("chapter").length,
@@ -334974,11 +339502,11 @@ async function bootstrapSettings(files, scope, log) {
   const read = readConfig(await portTexts(files, scope), log, BOOTSTRAP_SETTINGS);
   return { tokenLimit: read.value(BOOTSTRAP_SETTING_DEFS.tokenLimit), runCalls: read.value(BOOTSTRAP_SETTING_DEFS.runCalls), runTime: read.value(BOOTSTRAP_SETTING_DEFS.runTime) };
 }
-var BOOTSTRAP_DEFAULTS, OWN2, BOOTSTRAP_SETTING_DEFS, BOOTSTRAP_SETTINGS;
-var init_settings17 = __esm(() => {
+var BOOTSTRAP_DEFAULTS, OWN3, BOOTSTRAP_SETTING_DEFS, BOOTSTRAP_SETTINGS;
+var init_settings18 = __esm(() => {
   init_config_read();
   BOOTSTRAP_DEFAULTS = Object.freeze({ tokenLimit: 200000 });
-  OWN2 = { default: null, orNone: true, none: "none of its own: every job's limit holds" };
+  OWN3 = { default: null, orNone: true, none: "none of its own: every job's limit holds" };
   BOOTSTRAP_SETTING_DEFS = {
     tokenLimit: {
       key: "bootstrap.askAtTokens",
@@ -334992,7 +339520,7 @@ var init_settings17 = __esm(() => {
     },
     runCalls: {
       key: "bootstrap.run.calls",
-      ...OWN2,
+      ...OWN3,
       takes: { type: "whole", least: 1 },
       perConnection: false,
       name: "Calls in a bootstrap job's run",
@@ -335001,7 +339529,7 @@ var init_settings17 = __esm(() => {
     },
     runTime: {
       key: "bootstrap.run.seconds",
-      ...OWN2,
+      ...OWN3,
       takes: { type: "whole", least: 1 },
       perConnection: false,
       name: "Time for a bootstrap job's run",
@@ -335020,7 +339548,7 @@ function keptOf6(value) {
   const jobs = isRecord(value) && Array.isArray(value.jobs) ? value.jobs : [];
   return jobs.flatMap((j) => isRecord(j) && typeof j.job === "string" && typeof j.tokenLimit === "number" ? [{ job: j.job, relive: typeof j.relive === "string" ? j.relive : null, tokenLimit: j.tokenLimit }] : []);
 }
-function refused8(status, why) {
+function refused10(status, why) {
   return { refused: { status, why } };
 }
 function relivingLines(body) {
@@ -335111,7 +339639,7 @@ class BootstrapJobs {
     const turns = this.#deps.turns();
     const kept = keptOf6(await turns.env.store.get({ user }, keyOf15(chat)));
     const asks = new Map(kept.map((k) => [k.job, k]));
-    const [facts, start, going] = await Promise.all([this.facts(user, chat), this.startShown(user, chat), turns.harness.jobs.list({ user, chat, states: Object.keys(UNDER_WAY3) })]);
+    const [facts, start, going] = await Promise.all([this.facts(user, chat), this.startShown(user, chat), turns.harness.jobs.list({ user, chat, states: Object.keys(UNDER_WAY4) })]);
     const underWay = going.jobs.flatMap((view) => {
       const ask = asks.get(view.id);
       return ask === undefined ? [] : [{ id: view.id, relive: ask.relive, tokenLimit: ask.tokenLimit, view }];
@@ -335132,7 +339660,7 @@ class BootstrapJobs {
     const view = job?.view ?? null;
     if (job === null || view === null)
       return { chat, state: "none", job: null, question: null, start };
-    const state = UNDER_WAY3[view.state] === true ? view.state : "ended";
+    const state = UNDER_WAY4[view.state] === true ? view.state : "ended";
     if (view.asks === undefined)
       return { chat, state, job, question: null, start };
     return { chat, state, job, question: this.#question(view, job.tokenLimit, start.cachedWeight, await this.facts(user, chat)), start };
@@ -335141,14 +339669,14 @@ class BootstrapJobs {
     const turns = this.#deps.turns();
     const kept = keptOf6(await turns.env.store.get({ user }, keyOf15(chat))).find((k) => k.job === job);
     if (kept === undefined)
-      return refused8(404, `Chat ${chat} has no bootstrap job ${job}.`);
+      return refused10(404, `Chat ${chat} has no bootstrap job ${job}.`);
     const view = await turns.harness.jobs.get(user, job);
     if (view === undefined)
-      return refused8(404, `There is no job ${job}.`);
+      return refused10(404, `There is no job ${job}.`);
     if (view.state !== "asking" || view.asks === undefined)
-      return refused8(409, `Bootstrap job ${job} is not waiting for your word: it is ${view.state}.`);
+      return refused10(409, `Bootstrap job ${job} is not waiting for your word: it is ${view.state}.`);
     const answered = await turns.harness.jobs.answer(user, job, word.go === "end" ? { go: "end" } : { go: "on", askAt: view.asks.tokens + (word.more ?? kept.tokenLimit) });
-    return "refused" in answered ? refused8(409, `Nothing was done: ${refusalWords(answered)}`) : { started: answered };
+    return "refused" in answered ? refused10(409, `Nothing was done: ${refusalWords(answered)}`) : { started: answered };
   }
   async view(scope, agent, ref) {
     if (ref === BOOTSTRAP_FACTS)
@@ -335169,14 +339697,14 @@ class BootstrapJobs {
     try {
       await turns.env.chat.info(scope);
     } catch (error) {
-      return refused8(404, `No bootstrap job was started: ${error instanceof Error ? error.message : String(error)}`);
+      return refused10(404, `No bootstrap job was started: ${error instanceof Error ? error.message : String(error)}`);
     }
     const [skill, shown, { lead }, settings] = await Promise.all([loadGuidance(turns.files, scope).skill(BOOTSTRAP_SKILL), this.startShown(user, chat), turnSettings(turns.files, scope, turns.env.log), bootstrapSettings(turns.files, scope, turns.env.log)]);
     if (ask.relive !== null && !shown.relive.includes(ask.relive)) {
-      return refused8(400, shown.relive.length === 0 ? `No bootstrap job was started: the bootstrap skill offers no relive words here, so "${ask.relive}" is none of them; start it without one.` : `No bootstrap job was started: "${ask.relive}" is not a relive word of the bootstrap skill. It takes ${shown.relive.map((w) => `"${w}"`).join(", ")}, or none.`);
+      return refused10(400, shown.relive.length === 0 ? `No bootstrap job was started: the bootstrap skill offers no relive words here, so "${ask.relive}" is none of them; start it without one.` : `No bootstrap job was started: "${ask.relive}" is not a relive word of the bootstrap skill. It takes ${shown.relive.map((w) => `"${w}"`).join(", ")}, or none.`);
     }
     if (lead === null)
-      return refused8(409, await turnErrorWords(turns.files, scope, "no_lead"));
+      return refused10(409, await turnErrorWords(turns.files, scope, "no_lead"));
     const given = { relive: ask.relive, tokenLimit: ask.tokenLimit ?? settings.tokenLimit };
     this.#asking.set(place, given);
     try {
@@ -335190,10 +339718,10 @@ class BootstrapJobs {
           limits: { askAt: given.tokenLimit, ...settings.runCalls === null ? {} : { calls: settings.runCalls }, ...settings.runTime === null ? {} : { time: settings.runTime } }
         });
       } catch (error) {
-        return refused8(409, error instanceof Error ? error.message : String(error));
+        return refused10(409, error instanceof Error ? error.message : String(error));
       }
       if ("refused" in view)
-        return refused8(409, `No bootstrap job was started: ${refusalWords(view)}`);
+        return refused10(409, `No bootstrap job was started: ${refusalWords(view)}`);
       const job = { job: view.id, ...given };
       await turns.env.store.update(scope, keyOf15(chat), (current) => ({ jobs: [...keptOf6(current), job] }));
       return { started: view };
@@ -335202,7 +339730,7 @@ class BootstrapJobs {
     }
   }
 }
-var BOOTSTRAP_SKILL = "bootstrap", BOOTSTRAP_JOB = "bootstrap:job", BOOTSTRAP_PURPOSE = "bootstrap", BOOTSTRAP_FACTS = "bootstrap:facts", KEPT9 = "rpe/bootstrap/", UNDER_WAY3, RPH_CAPS, RELIVE_PART = "bootstrap-relive", RELIVING_SECTION = "Reliving", NO_CHOICE = "No choice";
+var BOOTSTRAP_SKILL = "bootstrap", BOOTSTRAP_JOB = "bootstrap:job", BOOTSTRAP_PURPOSE = "bootstrap", BOOTSTRAP_FACTS = "bootstrap:facts", KEPT9 = "rpe/bootstrap/", UNDER_WAY4, RPH_CAPS, RELIVE_PART = "bootstrap-relive", RELIVING_SECTION = "Reliving", NO_CHOICE = "No choice";
 var init_jobs7 = __esm(() => {
   init_config_read();
   init_guidance();
@@ -335213,48 +339741,48 @@ var init_jobs7 = __esm(() => {
   init_settings13();
   init_turns();
   init_facts6();
-  init_settings17();
-  UNDER_WAY3 = { queued: true, held: true, running: true, asking: true };
+  init_settings18();
+  UNDER_WAY4 = { queued: true, held: true, running: true, asking: true };
   RPH_CAPS = ["jobs.run.tokensIn", "jobs.run.tokensOut"];
 });
 
 // src/turn/bootstrap/shapes.ts
-var T50, N24, opt25, MIGRATED = "migrated", relive, tokenLimit, bootstrapStartBody, bootstrapBatchBody, bootstrapAnswerBody, notKnown, fact2 = (fields) => shape.union(shape.object({ known: shape.literal(true), ...fields }), notKnown), stretch, horizonPart, doneEnough2, bootstrapJob, startShown, question2, bootstrapChatReply, carriedBootstrap, bootstrapBatchReply;
+var T52, N26, opt26, MIGRATED = "migrated", relive, tokenLimit, bootstrapStartBody, bootstrapBatchBody, bootstrapAnswerBody, notKnown, fact2 = (fields) => shape.union(shape.object({ known: shape.literal(true), ...fields }), notKnown), stretch, horizonPart, doneEnough2, bootstrapJob, startShown, question2, bootstrapChatReply, carriedBootstrap, bootstrapBatchReply;
 var init_shapes9 = __esm(() => {
   init_app2();
-  T50 = shape.text();
-  N24 = shape.number();
-  opt25 = shape.optional;
-  relive = opt25(shape.nullable(shape.text({ blank: false })), "His choice of what to relive: one of the words the bootstrap skill's header offers (`relive:`); left out or null, the skill decides. Another word is refused with the words it takes.");
-  tokenLimit = opt25(shape.whole({ least: 1 }), "His own token limit for this job, a whole number above 0, at which it asks him whether to go on; left out, the setting `bootstrap.askAtTokens` in force for the chat.");
+  T52 = shape.text();
+  N26 = shape.number();
+  opt26 = shape.optional;
+  relive = opt26(shape.nullable(shape.text({ blank: false })), "His choice of what to relive: one of the words the bootstrap skill's header offers (`relive:`); left out or null, the skill decides. Another word is refused with the words it takes.");
+  tokenLimit = opt26(shape.whole({ least: 1 }), "His own token limit for this job, a whole number above 0, at which it asks him whether to go on; left out, the setting `bootstrap.askAtTokens` in force for the chat.");
   bootstrapStartBody = shape.named("BootstrapStartAsk", "What starts a chat's bootstrap job: his choice of what to relive, and his own token limit for it, where he made them.", shape.object({ relive, tokenLimit }));
   bootstrapBatchBody = shape.named("BootstrapBatchAsk", `The chats to start the bootstrap job for, one after another: a list of chat ids, or "${MIGRATED}" for every chat the last migration carried; his choice of what to relive, and his token limit for each job.`, shape.object({ chats: shape.union(shape.literal(MIGRATED), shape.list(shape.text({ blank: false }))), relive, tokenLimit }));
-  bootstrapAnswerBody = shape.named("BootstrapAnswerAsk", "His word to a bootstrap job that waits for it: go on, asking again after `more` tokens (its token limit again when left out), or end with what it has.", shape.union(shape.object({ go: shape.literal("on"), more: opt25(shape.whole({ least: 1 })) }), shape.object({ go: shape.literal("end") })));
+  bootstrapAnswerBody = shape.named("BootstrapAnswerAsk", "His word to a bootstrap job that waits for it: go on, asking again after `more` tokens (its token limit again when left out), or end with what it has.", shape.union(shape.object({ go: shape.literal("on"), more: opt26(shape.whole({ least: 1 })) }), shape.object({ go: shape.literal("end") })));
   notKnown = shape.named("FactNotKnown", 'A fact of "done enough" that could not be read, and why, as a code: `unreadable`, its records could not be read (RPE\'s log has what failed).', shape.object({ known: shape.literal(false), why: shape.literal("unreadable") }));
-  stretch = shape.named("MessageStretch", "Messages from `from` to `to`, both kept, as the chat numbers them from 0.", shape.object({ from: N24, to: N24 }));
-  horizonPart = shape.named("HorizonPartShown", "One part of the horizon's seed: whether it is recorded, and how many of its values stand established, assumed or proposed by the change that set each, and how many carry no standing.", shape.object({ recorded: shape.yesNo(), established: N24, assumed: N24, proposed: N24, none: N24 }));
+  stretch = shape.named("MessageStretch", "Messages from `from` to `to`, both kept, as the chat numbers them from 0.", shape.object({ from: N26, to: N26 }));
+  horizonPart = shape.named("HorizonPartShown", "One part of the horizon's seed: whether it is recorded, and how many of its values stand established, assumed or proposed by the change that set each, and how many carry no standing.", shape.object({ recorded: shape.yesNo(), established: N26, assumed: N26, proposed: N26, none: N26 }));
   doneEnough2 = shape.named("DoneEnoughShown", `The six facts of "done enough", in the order the bootstrap skill names them: the lore index, the history the window leaves out, the cast, the story model, the horizon, and each principal's base and memories.`, shape.object({
-    lore: fact2({ entries: N24, indexed: N24, stale: N24 }),
-    history: fact2({ messages: N24, leftOut: N24, covered: N24, stretches: N24, summarized: N24, nearestUncovered: shape.nullable(stretch), nearestUnsummarized: shape.nullable(stretch) }),
-    cast: fact2({ listed: N24, cast: N24, uncast: shape.list(T50) }),
-    story: fact2({ premise: N24, chapters: N24, scenes: N24, beats: N24, threads: N24, openThreads: N24, arcs: N24, principals: N24, principalsWithArc: N24, player: N24 }),
-    horizon: fact2({ entries: N24, named: N24, clock: shape.yesNo(), time: horizonPart, place: horizonPart, onStage: horizonPart, holdings: horizonPart }),
-    principals: fact2({ principals: shape.list(shape.object({ id: T50, name: T50, base: shape.list(T50), memories: N24, own: N24, ownFromPerceptions: N24 })) })
+    lore: fact2({ entries: N26, indexed: N26, stale: N26 }),
+    history: fact2({ messages: N26, leftOut: N26, covered: N26, stretches: N26, summarized: N26, nearestUncovered: shape.nullable(stretch), nearestUnsummarized: shape.nullable(stretch) }),
+    cast: fact2({ listed: N26, cast: N26, uncast: shape.list(T52) }),
+    story: fact2({ premise: N26, chapters: N26, scenes: N26, beats: N26, threads: N26, openThreads: N26, arcs: N26, principals: N26, principalsWithArc: N26, player: N26 }),
+    horizon: fact2({ entries: N26, named: N26, clock: shape.yesNo(), time: horizonPart, place: horizonPart, onStage: horizonPart, holdings: horizonPart }),
+    principals: fact2({ principals: shape.list(shape.object({ id: T52, name: T52, base: shape.list(T52), memories: N26, own: N26, ownFromPerceptions: N26 })) })
   }));
-  bootstrapJob = shape.named("BootstrapJobShown", "A bootstrap job of a chat: what it was given (his relive word, the token limit at which it asks), and its view as RPH gives it (null: RPH no longer holds it).", shape.object({ id: T50, relive: shape.nullable(T50), tokenLimit: N24, view: shape.nullable(jobView2) }));
+  bootstrapJob = shape.named("BootstrapJobShown", "A bootstrap job of a chat: what it was given (his relive word, the token limit at which it asks), and its view as RPH gives it (null: RPH no longer holds it).", shape.object({ id: T52, relive: shape.nullable(T52), tokenLimit: N26, view: shape.nullable(jobView2) }));
   startShown = shape.named("BootstrapStartShown", "The start as it stands for the chat, before any press: whether the bootstrap skill is in force; the relive words its header offers (none while it is off); what each means, as the skill's Reliving section says it (only the words it has a line for), and what a start with no word means there (null: no such line); the token limit at which a job asks him whether to go on, counted as tokens sent and written by every agent of the job with a cached token at `cachedWeight`; and each cap that ends a bootstrap job's run, as in force for the chat (null: none).", shape.object({
     skill: shape.yesNo(),
-    relive: shape.list(T50),
-    means: shape.field(shape.list(shape.object({ word: T50, line: T50 })), "Each relive word the skill's Reliving section has a line for, with that line as written."),
-    noChoice: shape.field(shape.nullable(T50), "The skill's Reliving line for a start with no word; null where it has none."),
-    tokenLimit: N24,
-    cachedWeight: N24,
-    caps: shape.list(shape.object({ key: T50, value: shape.nullable(N24) }))
+    relive: shape.list(T52),
+    means: shape.field(shape.list(shape.object({ word: T52, line: T52 })), "Each relive word the skill's Reliving section has a line for, with that line as written."),
+    noChoice: shape.field(shape.nullable(T52), "The skill's Reliving line for a start with no word; null where it has none."),
+    tokenLimit: N26,
+    cachedWeight: N26,
+    caps: shape.list(shape.object({ key: T52, value: shape.nullable(N26) }))
   }));
-  question2 = shape.named("BootstrapQuestion", "A bootstrap job held at its token limit, waiting for his word: the point it reached and the tokens counted when it did, what it spent and how a cached token counts, what its agent last wrote, the six facts as they stand now, and how many more tokens a go-on gives by default.", shape.object({ job: T50, at: N24, tokens: N24, usage: usage2, cachedWeight: N24, wrote: shape.nullable(T50), facts: doneEnough2, more: N24 }));
-  bootstrapChatReply = shape.named("BootstrapChatReply", "A chat's bootstrap: the six facts, the start as it stands, the chat's bootstrap jobs under way (newest first), and the question of each that waits for his word.", shape.object({ chat: T50, facts: doneEnough2, start: startShown, underWay: shape.list(bootstrapJob), questions: shape.list(question2) }));
-  carriedBootstrap = shape.named("CarriedBootstrap", "A chat the last migration carried, with how its bootstrap stands (none: no job yet; queued, held, running, asking: its newest job; ended: its newest job ended, how and with what on the job), its newest bootstrap job, that job's question when it waits for his word, and the start as it stands for the chat.", shape.object({ chat: T50, state: shape.oneOf("none", "queued", "held", "running", "asking", "ended"), job: shape.nullable(bootstrapJob), question: shape.nullable(question2), start: startShown }));
-  bootstrapBatchReply = shape.named("BootstrapBatchReply", "What came of starting the job for several chats, one after another: each chat started, with its job's view, and each refused, with why.", shape.object({ started: shape.list(shape.object({ chat: T50, job: jobView2 })), refused: shape.list(shape.object({ chat: T50, why: T50 })) }));
+  question2 = shape.named("BootstrapQuestion", "A bootstrap job held at its token limit, waiting for his word: the point it reached and the tokens counted when it did, what it spent and how a cached token counts, what its agent last wrote, the six facts as they stand now, and how many more tokens a go-on gives by default.", shape.object({ job: T52, at: N26, tokens: N26, usage: usage2, cachedWeight: N26, wrote: shape.nullable(T52), facts: doneEnough2, more: N26 }));
+  bootstrapChatReply = shape.named("BootstrapChatReply", "A chat's bootstrap: the six facts, the start as it stands, the chat's bootstrap jobs under way (newest first), and the question of each that waits for his word.", shape.object({ chat: T52, facts: doneEnough2, start: startShown, underWay: shape.list(bootstrapJob), questions: shape.list(question2) }));
+  carriedBootstrap = shape.named("CarriedBootstrap", "A chat the last migration carried, with how its bootstrap stands (none: no job yet; queued, held, running, asking: its newest job; ended: its newest job ended, how and with what on the job), its newest bootstrap job, that job's question when it waits for his word, and the start as it stands for the chat.", shape.object({ chat: T52, state: shape.oneOf("none", "queued", "held", "running", "asking", "ended"), job: shape.nullable(bootstrapJob), question: shape.nullable(question2), start: startShown }));
+  bootstrapBatchReply = shape.named("BootstrapBatchReply", "What came of starting the job for several chats, one after another: each chat started, with its job's view, and each refused, with why.", shape.object({ started: shape.list(shape.object({ chat: T52, job: jobView2 })), refused: shape.list(shape.object({ chat: T52, why: T52 })) }));
 });
 
 // src/turn/bootstrap/routes.ts
@@ -335368,11 +339896,11 @@ function bootstrapArea(takes) {
     }))
   };
 }
-var init_area17 = __esm(() => {
+var init_area18 = __esm(() => {
   init_settings13();
   init_jobs7();
   init_routes16();
-  init_settings17();
+  init_settings18();
 });
 
 // src/app/switches-listing.ts
@@ -335734,9 +340262,26 @@ function compose(options = {}) {
       store: made().store,
       files,
       settings: async (user, chat) => (await settings(user, chat)).cast,
+      near: async (user, chat) => (await settings(user, chat)).engine,
       sources: made().sources,
       tokens: async (user, chat) => tokenCount2((await settings(user, chat)).charsPerToken),
-      jobs: made().castJobs
+      start: async (user, chat) => (await settings(user, chat)).castStart,
+      jobs: made().castJobs,
+      standing: (user, chat) => made().harness.sessions.standing(user, chat),
+      definitions: (user, chat) => made().harness.definitions.list(scope(user, chat)),
+      layouts: (at, names) => castLayouts(loadGuidance(made().files, at), names)
+    })),
+    companyArea(() => ({
+      store: made().store,
+      files: made().files,
+      reply: (user, turn) => {
+        const run = made().runs.reply(user, turn);
+        return run === null || run.released === null ? null : { text: run.saved ?? run.base + run.reply, at: run.released };
+      },
+      chat: () => door.lumiverse()?.chat ?? null,
+      jobs: () => made().harness.jobs,
+      runs: () => made().harness.live,
+      log: made().env.log
     })),
     storyArea(() => ({
       store: made().store,
@@ -335777,27 +340322,29 @@ var init_compose = __esm(() => {
   init_area6();
   init_area4();
   init_area7();
-  init_iface();
   init_area8();
+  init_iface();
   init_area9();
   init_area10();
+  init_area11();
   init_lore4();
   init_settings8();
   init_briefing();
   init_old_records();
-  init_area11();
+  init_area12();
   init_tables3();
   init_engine_book();
-  init_area12();
   init_area13();
   init_area14();
   init_area15();
+  init_area16();
   init_tree();
   init_layout2();
   init_turn3();
-  init_area16();
-  init_settings13();
   init_area17();
+  init_settings13();
+  init_turns();
+  init_area18();
   init_texts2();
   init_switches_listing();
   init_guidance();
@@ -336226,7 +340773,7 @@ function raisedBy(error) {
 function cannotOpenDatabase(error) {
   return error instanceof Error && (fieldOf4(error, "code") === "SQLITE_CANTOPEN" || error.message === "unable to open database file");
 }
-function shown10(path, paths) {
+function shown11(path, paths) {
   if (paths === undefined)
     return path;
   if (path === paths.root)
@@ -336248,7 +340795,7 @@ function plainError(error, paths) {
     return own;
   const { code, syscall } = raised;
   const path = syscall === "mkdtemp" ? dirname23(raised.path) : raised.path;
-  const at = shown10(path, paths);
+  const at = shown11(path, paths);
   switch (code) {
     case "ENOENT": {
       if (syscall === "mkdtemp")
@@ -337177,7 +341724,7 @@ async function secret(question) {
   stdin.resume();
   return await answered.promise;
 }
-async function ask(question) {
+async function ask2(question) {
   if (!process.stdin.isTTY)
     return await nextPiped();
   const terminal = createInterface2({ input: process.stdin, output: process.stderr });
@@ -337205,9 +341752,9 @@ if (Bun.isMainThread) {
     home: homedir2(),
     now: Date.now,
     secret,
-    ask,
+    ask: ask2,
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "56860398", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "4aec050e", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }

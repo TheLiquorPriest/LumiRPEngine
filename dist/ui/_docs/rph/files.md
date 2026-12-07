@@ -109,7 +109,7 @@ You are the lead of this roleplay ...
 | `starts` | The profiles its agent may start, by their definitions' names (`starts: [character]`): a start of another, by `delegate`, a piece of `task` or `job_start`, is answered with why. Left out, it may start any. |
 | `limits` | Its own limits: `calls`, `tokensIn`, `tokensOut`, `time` (s), `callTokensIn`, `callTokensOut`, `callTime` (s), `toolRounds`, `toolsPerAnswer`, `toolsAtOnce`, `messages`. Each setting `agents.<definition>.limits.<limit>` stands over the header's, `~` lifting it; the settings for `time` and `callTime` are `seconds` and `callSeconds` ([settings](settings.md)). |
 | `skills` | How each skill stands before its agents, by the skill's name, `"*"` (in quotes: YAML reads a bare `*` as something else) for every skill it does not name: `skills: { "*": listed, combat: always, sandbox: off, verse: when }` ([Skills](#skills-skillsnameskillmd)). Left out, every skill is listed. |
-| `writer` | The definition `write_reply` hands the prose to. The writer is an agent like the others: it holds the tools its own `tools:` lists, `skill_load` among them, and its opening lists its skills as `skills:` says, so it may load a skill and read before it writes. Its reply, or the part of it a call asks for, is the text of its message that calls no tool. Live, the reply streams as it is written; a message that begins a tool call is working text from there, and what it held back of that message (`reply.heldSentences`) is dropped, so a line it writes before a call does not reach the chat. One writer serves a turn ([The reply draft](#the-reply-draft)). |
+| `writer` | The definition `write_reply` hands the prose to. The writer is an agent like the others: it holds the tools its own `tools:` lists, `skill_load` among them, and its opening lists its skills as `skills:` says, so it may load a skill and read before it writes. Its reply, or the part of it a call asks for, is the text of its message that calls no tool. Live, the reply streams as it is written; a message that begins a tool call is working text from there, and what it held back of that message (`reply.heldSentences`) is dropped, so a line it writes before a call does not reach the chat. One writer serves a turn ([The reply draft](#the-reply-draft)). A writer whose definition says `standing: true` serves the chat, where the host keeps standing sessions: it is the session keyed by its name, each `write_reply` is words said to it with `wait` (the brief laid out by `.prompts/reply-part.md`, what the call attaches given with them), and its stretch is laid the turn's prompt as sent before its work, with the preset's sampling, the reply's longest answer and the prefilled start, at each request and kept in neither its conversation nor its record, so the session goes on from what it wrote in earlier turns and keeps no turn's prompt ([Standing sessions](#standing-sessions)). |
 | `tier`, `lane` | Its place in the company and its line of work, each one name (`tier: head`, `lane: record`; `none` for one outside them). A profile's `tier:<tier>` and `lane:<lane>` rows select it by them ([settings](settings.md)); code refuses nothing by either. |
 
 The body is a template ([Templates](#templates)); a sub-agent's may name `{{agent}}`, `{{definition}}`
@@ -124,7 +124,14 @@ Names `given:`, `purposes:` and `opening:` take: `prompt:<name>` (`prompt:*` the
 `reply:*` (a part of the turn's reply draft, and the whole draft, as they stand), and `window:<name>` and
 `window:<name>/<part>` (a shared window, or one part of it, as the agent handed it may read it:
 [Shared windows](#shared-windows)). Any name written `first:<name>` is that name, handed only where
-the agent is no standing session's or it is the session's first stretch. Any other name is a view the
+the agent is no standing session's or it is the session's first stretch. Any name written
+`at-hand:<name>` is that name given at hand: found as any other, never laid whole. It stands in the
+agent's window as one line (`.prompts/window.md`, `at_hand`: its name, its size, its title where it has
+one, and the `window` call that brings it whole), and the agent brings it whole with `bring_back` when
+its work needs it and lets it go again. `at-hand:prompt:kind(style)` gives each slice of that kind as
+a thing of its own, `prompt:<marker>`, with the line the prompt's map keeps for it as its title. The
+two marks may stand together, `first:at-hand:<name>`. An agent whose definition does not hold
+`window` is handed an at-hand item whole, since it could not bring it. Any other name is a view the
 host offers. `prompt:kind(lore)`, handed to an agent of a turn, holds the entries
 the lead keeps whole in its window and, for each it let go, its line (`.prompts/prompt-map.md`,
 `entry_line`: its size, the `lore_read` call that reads it whole, and the lead's note where it wrote
@@ -325,7 +332,11 @@ speaker that waited on it; and words that wait for it begin the next. Each stret
 as for every run of an agent. What a stretch is handed is part of its work: laid in its input, before
 what was said to it, so the stretches after it on its line hold it where it was handed. An item the
 session's work on the line holds already with the same text is not handed again; one whose text
-changed is handed as it stands now. Nothing comes before the session's work but its opening.
+changed is handed as it stands now, and the one before it leaves the session's requests, one line in
+its place (`.prompts/window.md`, `replaced`), so the session holds each item once. Each item is a
+thing of the session's window, `given:<name>`, which its agent lets go and brings back as any other
+([The window](#the-window)). The dedup is by item: a definition that wants one view handed again
+only when that view changed lists it as an item of its own. Nothing comes before the session's work but its opening.
 A view a host gives for a stretch is told the moment
 (`AttachMoment.stretch`: the key, whether it is the first, and the turn and time of the stretch its
 work goes on from), so it can give what is new since. The agents a stretch starts count their depth
@@ -571,7 +582,8 @@ each name the text shows that nothing gives is reported, with the list it stands
 
 ## Prompt parts and tool descriptions (`.prompts/<name>.md`, `.tools/<name>.md`)
 
-An optional header (any fields; `description` and `format` are read) and a body that is a template.
+An optional header (any fields; `description` and `format` are read, and in a tool's file
+`arguments`, `doing` and `leaves_out`) and a body that is a template.
 A part whose header says `format: lines` holds one `name: text` line per message; a line you delete is
 a message that is not shown. Every text RPH sends a model besides your definitions comes from one of
 these: the reply contract (`reply-contract.md`, whose header names the reply's tags), the briefing,
@@ -584,6 +596,19 @@ operation, worked calls) may stand in a guide of its own, `.tools/<tool>.guide.m
 handed until it asks: `tool_search {"guide": "<tool>"}` gives it whole (for a tool with none, its
 description with each argument it takes), and `tool_search {"guide": "<family>"}` a family's guide. A
 description whose tool has a guide ends by naming it.
+
+A tool's file may name arguments its readers are not handed: `leaves_out: [who]` in its header, a list
+of the tool's own optional arguments. An agent that reads that file for the tool holds the tool
+without them: they are not in the schema its requests declare, their words with them, nor in what
+`tool_search` shows it of the tool (what a search finds it takes, and the description with each
+argument that `{"guide": "<tool>"}` gives for a tool with no guide; a guide file is given as written),
+and the size of its fixed list (`tools.fixedTokens`, and what a host is shown of each tool's size)
+counts the tool without them. A definition's own file of the tool decides for that definition, as it
+does for the words: the general file can leave `who` out, and a definition's own file that does not
+name it in `leaves_out` and gives its words in `arguments:` hands it to that definition's agents. A
+call that sends a left-out argument anyway runs without it, and its answer ends with the
+`tool-notices.md` line `left_out`. A required argument is never left out, and a name that is no
+argument of the tool leaves nothing out: each is a problem of the file on the Files page.
 
 `.prompts/own-folder.md` (a lines part) words the line of an agent's opening that names its own
 folder: `own_folder`, with the folder as `{{path}}`. It is given, after the guides of the tools'
