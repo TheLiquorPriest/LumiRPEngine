@@ -682,6 +682,54 @@ class KitFollower {
     return false;
   }
 }
+// node_modules/@earendil-works/pi-mcp/dist/protocol/jsonrpc.js
+var JSON_RPC_ERROR_CODES = {
+  parseError: -32700,
+  invalidRequest: -32600,
+  methodNotFound: -32601,
+  invalidParams: -32602,
+  internalError: -32603
+};
+
+class McpError extends Error {
+  code;
+  data;
+  constructor(code, message, data) {
+    super(message);
+    this.name = "McpError";
+    this.code = code;
+    this.data = data;
+  }
+}
+function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isJsonRpcId(value) {
+  return typeof value === "string" || typeof value === "number" && Number.isFinite(value);
+}
+function isJsonRpcRequest(message) {
+  return isObject(message) && message.jsonrpc === "2.0" && isJsonRpcId(message.id) && typeof message.method === "string";
+}
+function isJsonRpcNotification(message) {
+  return isObject(message) && message.jsonrpc === "2.0" && !("id" in message) && typeof message.method === "string";
+}
+function isJsonRpcResponse(message) {
+  if (!isObject(message) || message.jsonrpc !== "2.0" || !isJsonRpcId(message.id))
+    return false;
+  if ("result" in message)
+    return !("error" in message);
+  if (!("error" in message) || !isObject(message.error))
+    return false;
+  return typeof message.error.code === "number" && typeof message.error.message === "string";
+}
+function parseJsonRpcMessage(value) {
+  if (isJsonRpcRequest(value) || isJsonRpcNotification(value) || isJsonRpcResponse(value))
+    return value;
+  throw new McpError(JSON_RPC_ERROR_CODES.invalidRequest, "Invalid JSON-RPC message");
+}
+// node_modules/@earendil-works/pi-mcp/dist/protocol/types.js
+var LATEST_PROTOCOL_VERSION = "2025-11-25";
+var SUPPORTED_PROTOCOL_VERSIONS = [LATEST_PROTOCOL_VERSION, "2025-06-18", "2025-03-26", "2024-11-05"];
 // package.json
 var package_default = {
   name: "lumi-rp-engine",
@@ -696,14 +744,14 @@ var package_default = {
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.2",
-    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-ai": "1.8.0",
     "@lezer/common": "1.5.7",
     "@lezer/highlight": "1.2.5",
     "@lezer/markdown": "1.8.2",
     "bun-types": "^1.4.2",
     "lumiverse-spindle-types": "0.6.81",
     preact: "11.0.1",
-    "rp-harness": "git+https://github.com/TheLiquorPriest/RPHarness.git#c7c1fd02fbf9912c00657ae9dca1960d0f2ecb00",
+    "rp-harness": "github:TheLiquorPriest/RPHarness#c6c667d4f792c5c4916645129c80759e6351cb91",
     typescript: "7.0.2"
   },
   exports: {
@@ -715,8 +763,14 @@ var package_default = {
     rpe: "dist/rpe.js"
   },
   engines: {
-    bun: ">=1.4",
+    bun: ">= 1.4.4",
     node: ">=22"
+  },
+  patchedDependencies: {
+    "@earendil-works/pi-durable@1.8.0": "patches/@earendil-works%2Fpi-durable@1.8.0.patch",
+    "@earendil-works/pi-mcp@1.8.0": "patches/@earendil-works%2Fpi-mcp@1.8.0.patch",
+    "@earendil-works/pi-ai@1.8.0": "patches/@earendil-works%2Fpi-ai@1.8.0.patch",
+    "@earendil-works/pi-codemode@1.8.0": "patches/@earendil-works%2Fpi-codemode@1.8.0.patch"
   },
   private: true,
   scripts: {
@@ -747,7 +801,7 @@ var DEFAULT_PLACE_CAPS = Object.freeze({ turn: 2, chat: 64 });
 // src/cli/version.ts
 var CLI_NAME = "lumirpengine";
 var CLI_VERSION = package_default.version;
-var BUILD = "4aec050e";
+var BUILD = "d33c6f89";
 function runtimeCannotFollow(bun) {
   if (bun === undefined)
     return null;
@@ -761,7 +815,7 @@ function versionLine(bun) {
 var VERSION_LINE = versionLine(process.versions.bun);
 
 // src/cli/mcp.ts
-var PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+var PROTOCOL_VERSIONS = SUPPORTED_PROTOCOL_VERSIONS;
 var WORKFLOW = `Tools for LumiRPEngine (LRE) worlds on the user's Lumiverse: the persistent world simulations their roleplay chats play. Read lre_guide before anything else: the world model, how to work on a world, and the mistakes that are easy to make; look kinds, fields, effects and formulas up with lre_docs. The draft is the user's Build draft: if one is stored before you start, ask them before you touch it. Commit or discard every draft you start; never leave one lying around. These tools follow the LumiRPEngine installed on the user's Lumiverse: when it updates, the tool list changes, and lre_guide says what is new.`;
 function instructions(readOnly) {
   return readOnly ? `${WORKFLOW}
@@ -769,6 +823,12 @@ function instructions(readOnly) {
 This server is read-only: it offers no tool that changes worlds or chats.` : WORKFLOW;
 }
 var fail = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
+function errorIdOf(message) {
+  if (!isRecord(message))
+    return null;
+  const raw = message.id;
+  return typeof raw === "string" || typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+}
 
 class McpServer {
   host;
@@ -779,57 +839,69 @@ class McpServer {
     if (!Array.isArray(message))
       return this.one(message);
     if (message.length === 0)
-      return fail(null, -32600, "Invalid Request: an empty batch");
+      return fail(null, JSON_RPC_ERROR_CODES.invalidRequest, "Invalid Request: an empty batch");
     const replies = (await Promise.all(message.map((m) => this.one(m)))).filter((r) => r !== null);
     return replies.length > 0 ? replies : null;
   }
   async one(message) {
-    if (!isRecord(message))
-      return fail(null, -32600, "Invalid Request: not a JSON-RPC message");
-    const hasId = hasOwn(message, "id");
-    const raw = message.id;
-    const id = typeof raw === "string" || typeof raw === "number" ? raw : null;
-    if (hasId && raw !== null && id === null)
-      return fail(null, -32600, "Invalid Request: id must be a string or a number");
-    if (typeof message.method !== "string")
-      return hasId && (hasOwn(message, "result") || hasOwn(message, "error")) ? null : fail(id, -32600, "Invalid Request: no method");
-    if (message.jsonrpc !== "2.0")
-      return hasId ? fail(id, -32600, 'Invalid Request: jsonrpc must be "2.0"') : null;
-    if (!hasId)
+    let parsed;
+    try {
+      parsed = parseJsonRpcMessage(message);
+    } catch (error) {
+      const code = error instanceof McpError ? error.code : JSON_RPC_ERROR_CODES.invalidRequest;
+      return fail(errorIdOf(message), code, error instanceof Error ? error.message : String(error));
+    }
+    if (!isJsonRpcRequest(parsed))
       return null;
-    if (raw === null)
-      return fail(null, -32600, "Invalid Request: an MCP request's id is a string or a number, never null");
-    const params = isRecord(message.params) ? message.params : {};
+    const { id, method } = parsed;
+    const params = isRecord(parsed.params) ? parsed.params : {};
     const reply = (result) => ({ jsonrpc: "2.0", id, result });
     try {
-      switch (message.method) {
+      switch (method) {
         case "initialize": {
-          const protocolVersion = PROTOCOL_VERSIONS.find((v) => v === params.protocolVersion) ?? PROTOCOL_VERSIONS[0];
-          this.host.initialized?.(isRecord(params.clientInfo) && typeof params.clientInfo.name === "string" ? params.clientInfo.name : null);
-          return reply({ protocolVersion, capabilities: { tools: { listChanged: true } }, serverInfo: { name: CLI_NAME, version: CLI_VERSION }, instructions: instructions(this.host.readOnly) });
+          const init = params;
+          const protocolVersion = PROTOCOL_VERSIONS.find((v) => v === init.protocolVersion) ?? PROTOCOL_VERSIONS[0];
+          this.host.initialized?.(isRecord(init.clientInfo) && typeof init.clientInfo.name === "string" ? init.clientInfo.name : null);
+          const result = {
+            protocolVersion,
+            capabilities: { tools: { listChanged: true } },
+            serverInfo: { name: CLI_NAME, version: CLI_VERSION },
+            instructions: instructions(this.host.readOnly)
+          };
+          return reply(result);
         }
         case "ping":
           return reply({});
         case "tools/list": {
           const kit = this.host.kit();
-          const tools = kit.tools(this.host.readOnly).map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, annotations: t.annotations }));
+          const tools = kit.tools(this.host.readOnly).map((t) => ({
+            name: t.name,
+            description: t.description,
+            inputSchema: t.inputSchema,
+            annotations: t.annotations
+          }));
           this.host.listed?.(kit.build);
-          return reply({ tools });
+          const result = { tools };
+          return reply(result);
         }
         case "tools/call": {
           if (typeof params.name !== "string")
-            return fail(id, -32602, "Invalid params: tools/call needs the tool's name");
+            return fail(id, JSON_RPC_ERROR_CODES.invalidParams, "Invalid params: tools/call needs the tool's name");
           await this.host.ready();
           const kit = this.host.kit();
           if (!kit.has(params.name))
-            return fail(id, -32602, `Unknown tool: ${params.name}`);
-          const result = await kit.call(params.name, params.arguments, this.host.context);
-          return reply({ content: [{ type: "text", text: result.text }], ...result.isError ? { isError: true } : {} });
+            return fail(id, JSON_RPC_ERROR_CODES.invalidParams, `Unknown tool: ${params.name}`);
+          const callResult = await kit.call(params.name, params.arguments, this.host.context);
+          const result = {
+            content: [{ type: "text", text: callResult.text }],
+            ...callResult.isError ? { isError: true } : {}
+          };
+          return reply(result);
         }
       }
-      return fail(id, -32601, `Method not found: ${message.method}`);
+      return fail(id, JSON_RPC_ERROR_CODES.methodNotFound, `Method not found: ${method}`);
     } catch (error) {
-      return fail(id, -32603, `Internal error: ${error instanceof Error ? error.message : String(error)}`);
+      return fail(id, JSON_RPC_ERROR_CODES.internalError, `Internal error: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 }
@@ -849,14 +921,14 @@ function lineServer(server, write) {
     try {
       message = JSON.parse(line);
     } catch {
-      send(fail(null, -32700, "Parse error"));
+      send(fail(null, JSON_RPC_ERROR_CODES.parseError, "Parse error"));
       return;
     }
     const job = server.handle(message).then((reply) => {
       if (reply === null)
         return;
       const sent = send(reply);
-      if (isRecord(message) && message.method === "initialize")
+      if (isJsonRpcRequest(message) && message.method === "initialize")
         initialized = true;
       return sent;
     });
@@ -949,7 +1021,7 @@ class McpSession {
     this.clock = options.clock ?? REAL_CLOCK;
     this.follower = new KitFollower(options.bundled, { pin: options.mcp.pin, cannotLoad: options.cannotLoad ?? null, identifier: ENGINE_EXTENSION, files: options.files, where: () => this.conn?.base ?? "your Lumiverse" });
     const queue = new Queue;
-    this.context = { readFile: (path) => options.io.readFile(path), readOnly: this.readOnly, connection: () => this.connection(), serialize: (key, work) => queue.run(key, work), sandboxBudgetMs: options.mcp.sandboxBudgetMs };
+    this.context = { readFile: (path) => options.io.readFile(path), readOnly: this.readOnly, connection: () => this.connection(), serialize: (key, work) => queue.run(key, work), sandboxBudgetMs: options.mcp.sandboxBudgetMs, answerChars: options.mcp.answerChars };
     this.said = stanceOf(this.checkIn());
   }
   kit() {
@@ -1199,7 +1271,8 @@ var io = {
   ask,
   credentials: new CredentialStore(files, credentialsPath(process.env, process.platform, homedir())),
   http,
-  openSocket
+  openSocket,
+  home: homedir()
 };
 var kitFiles = {
   realpath: (path) => realpath(path),

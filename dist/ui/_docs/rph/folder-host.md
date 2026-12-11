@@ -8,7 +8,7 @@ with no chat application. It is also what RPH's own tests run on.
 ```
 <dir>/files/                          the agents' tree: the global level
 <dir>/files/config.yml                the global config and settings (docs/settings.md)
-<dir>/files/.agents/ .skills/ .workflows/ .rules/ .hooks/ .prompts/ .tools/   your files of each kind (docs/files.md)
+<dir>/files/.agents/ .profiles/ .skills/ .workflows/ .rules/ .hooks/ .prompts/ .tools/   your files of each kind (docs/files.md)
 <dir>/files/defaults/                 the shipped level: RPH's own files, laid there by the first command
 <dir>/files/chats/<character>/        a character level (agents/, rules/, skills/, workflows/)
 <dir>/files/chats/<character>/<chat>/ a chat level, the agents' root (agents/, rules/, skills/, workflows/, hooks/, config.yml,
@@ -24,6 +24,8 @@ with no chat application. It is also what RPH's own tests run on.
 <dir>/host/config.json                the host's own limits and its web search's address
 <dir>/host/permissions.json           each lane's auto, confirm or never, by chat or "*": { "*": { "world": "confirm" } }
 <dir>/host/switches.json              what is switched on: written by `allow` and `deny` alone
+<dir>/host/moved.json                 shipped file and definition moves the host has recorded (`FilesPort.moved`)
+<dir>/host/carried.json               per-agent and profile keys carried out of `config.yml` (`FilesPort.carried`)
 <dir>/host/stores/<store>/            other stores archive_search reads (*.md, *.txt; ABOUT.md says what it is)
 <dir>/host/records/<name>/            what gap_check searches besides chat and lore, by folder
 <dir>/host/user/<hash>/               each user's connections, secrets, store and job records
@@ -33,14 +35,23 @@ with no chat application. It is also what RPH's own tests run on.
 `host/chats/<chat>/` also keeps each turn's given prompt (`turns/<turn>/`), what RPH told the host
 (`events.jsonl`) and its trace (`trace.jsonl`, each run's streamed text in `deltas/`).
 
-Each root session keeps its database in its own folder, `sessions/<session>/rph.sqlite` (a job of no
-chat under the user's jobs folder), and the harness runs its agents on pi durable there: a run is
-stored as it goes and goes on after the host starts again, and the session's lines are kept in it. A
-session an earlier build kept in `sessions/<session>/<session>.jsonl` is read from that file, which is
-never written again. Made with `durable: false`, the host runs every agent in memory and keeps each
-session in its `.jsonl` file, as before, and has no standing sessions.
+Each chat keeps one database in its folder, beside its sessions, `rph.sqlite` (a job or a talk of no
+chat keeps one of its own under the user's jobs folder), and the harness runs its agents on pi durable
+there: a run is stored as it goes and goes on after the host starts again, and every session's lines
+are kept in it. An earlier build kept a database for each root session in that session's folder,
+`sessions/<session>/rph.sqlite`: the host finds each there (`earlierSessions`), and the harness
+carries it into the chat's database at the chat's first open and never writes it. A session an earlier
+build kept in `sessions/<session>/<session>.jsonl` is read from that file, which is never written
+again. Made with `durable: false`, the host runs every agent in memory and keeps each session in its
+`.jsonl` file, as before, and has no standing sessions.
 
-A standing session is a root session too, `sessions/st-<key>/rph.sqlite` ([files.md](files.md),
+When a forget takes sessions of a chat, the host takes out of `events.jsonl` and `trace.jsonl` their
+lines and their jobs', the streamed text of their runs and their own records, and of `turns/<turn>/`
+the records of the turns they played (the given prompt and where it was found, and their agents'
+lines of the turn's writes), keeping what a session that stays wrote there; then it removes from the
+chat's folder exactly the folders and files the forget named.
+
+A standing session is a root session too, `st-<key>`, kept in its chat's database ([files.md](files.md),
 Standing sessions). Its key for a character is found among the chat's `characters` in `chat.json`,
 by id or by name (`names.played`); words that name nobody there are taken as both. The chat's line of
 turns (`chat.line`) is what the host was told: `givePrompt(scope, prompt, parent)` puts the turn
@@ -53,8 +64,25 @@ A tool with a `command` runs it as you with its arguments as JSON on stdin, once
 answer is the result. From the command line only such tools run (a program that embeds the folder
 host gives the others their handlers).
 
-`host/config.json`: `{ "files": { "findHits": 200, "grepBytes": 1048576, "grepLineChars": 1000, "listDepth": 1 }, "search": { "hits": 20, "snippetChars": 80 }, "tools": { "commandTimeoutSeconds": 30, "maxAnswerBytes": 1048576 }, "web": { "address": "https://…" } }`;
-each left out keeps the number shown. The web searcher is asked `GET <address>?q=<words>&limit=<n>` and
+`host/config.json`: `{ "files": { "findHits": 200, "grepBytes": 1048576, "grepLineChars": 1000, "listDepth": 1, "flushFolders": true, "watchMaxFolders": 10000, "watchPollMs": 2000 }, "search": { "hits": 20, "snippetChars": 80 }, "tools": { "commandTimeoutSeconds": 30, "maxAnswerBytes": 1048576 }, "web": { "address": "https://…" } }`;
+each left out keeps the number shown. Three of `files` make the host's disk and are read once, as the
+host is made:
+
+- `flushFolders`: whether a folder is flushed after a file is written whole in it, so that the new
+  file is still there after a power loss (on by default; off writes faster, and a power loss may then
+  give back the old file).
+- `watchMaxFolders`: the most folders a watch on the agents' files may stand over; a watch over more
+  is not set, or stops where its folders grow past it, and its files are read again before each
+  request, as without a watch.
+- `watchPollMs`: how often a watch that can only look at the files again and again looks, in
+  milliseconds (a network disk; such a watch is kept only where `files.watchPolling` is on).
+
+Every file the host reads or writes goes through Pi's environment (`createFolderHost({ env })`, this
+machine's `machineEnv` when it is left out) and `hostDisk` ([hosts.md](hosts.md), A host's files on
+Pi's environment): what it is asked to change in a file is done in the order it was asked, a file is
+written whole with mode 0644 (a secret 0600, its folder 0700, whatever mode that folder had), and a
+read is of the file the view's look found, never of a link swapped in since. Its file port gives a
+watch (`FilesPort.watch`), Pi's watch over the view's paths. The web searcher is asked `GET <address>?q=<words>&limit=<n>` and
 answers a JSON list of `{ "url", "title", "snippet" }`.
 
 ## The command line

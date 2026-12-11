@@ -161,7 +161,9 @@ function readFromPage(v) {
       const headers = headersOf(v.headers);
       if (!str2(v.id) || !str2(v.method) || !str2(v.path) || headers === null || v.body !== undefined && typeof v.body !== "string")
         return null;
-      return { rpe: "request", id: v.id, method: v.method.toUpperCase(), path: v.path, headers, ...typeof v.body === "string" ? { body: v.body } : {} };
+      if (v.binary !== undefined && typeof v.binary !== "boolean")
+        return null;
+      return { rpe: "request", id: v.id, method: v.method.toUpperCase(), path: v.path, headers, ...typeof v.body === "string" ? { body: v.body } : {}, ...v.binary === true ? { binary: true } : {} };
     }
     case "follow":
     case "unfollow":
@@ -242,7 +244,7 @@ function startPipe(deps) {
     }
   }
   async function request(user, page, req) {
-    const answer = (status, body, headers = { "content-type": "application/json" }) => toPage(user, page, { rpe: "response", id: req.id, status, headers, body });
+    const answer = (status, body, headers = { "content-type": "application/json" }, encoding) => toPage(user, page, { rpe: "response", id: req.id, status, headers, body, ...encoding === undefined ? {} : { encoding } });
     const road = await deps.registrations.road(user);
     if (road === null)
       return answer(403, JSON.stringify({ error: refusedWords }));
@@ -265,12 +267,17 @@ function startPipe(deps) {
       if (req.headers[name] !== undefined)
         headers[name] = req.headers[name];
     try {
-      const res = await spindle2.cors(url.toString(), { method: req.method, headers, ...req.body !== undefined ? { body: req.body } : {} });
+      const res = await spindle2.cors(url.toString(), {
+        method: req.method,
+        headers,
+        ...req.body !== undefined ? { body: req.body } : {},
+        ...req.binary === true ? { responseType: "arraybuffer", mediaType: "image" } : {}
+      });
       const back = {};
       for (const [k, v] of Object.entries(res.headers ?? {}))
         if (ANSWER_HEADERS.includes(k.toLowerCase()))
           back[k.toLowerCase()] = v;
-      answer(res.status, res.body ?? "", back);
+      answer(res.status, res.body ?? "", back, res.encoding);
     } catch (error) {
       if (TOO_LARGE.test(words(error)))
         return answer(413, JSON.stringify({ error: `RPE's answer is larger than Lumiverse's proxy carries (${words(error)}).` }));
@@ -1596,8 +1603,8 @@ async function startExtension(spindle2, options = {}) {
     spindle: spindle2,
     registrations,
     missing: lacking,
-    build: options.build ?? "4aec050e" ?? "dev",
-    statedHash: options.statedHash !== undefined ? options.statedHash : "f77e7434ba31735a753f06a914207e7dc7107fa8339caaa99bca417cf19b8853",
+    build: options.build ?? "d33c6f89" ?? "dev",
+    statedHash: options.statedHash !== undefined ? options.statedHash : "e102c13c7bbab18ed41251f53dad04821313d84d8d777affbee24b2e961ecd64",
     log,
     registered: () => notice(),
     refused: (user) => {

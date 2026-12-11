@@ -16,13 +16,14 @@ Each level keeps each kind in a folder the host names. In the folder host (and i
 
 | Kind | Shipped and global | Character | Chat |
 |---|---|---|---|
-| Agent definitions | `.agents/<name>.md` | `agents/` | `agents/` |
+| Agent definitions | `.agents/<name>/` (or `<name>.md`), `_all/`, `_tier.<tier>/`, `_lane.<lane>/` | `agents/` | `agents/` |
+| Profiles | `.profiles/<slug>/` (global) | | |
 | Skills | `.skills/<name>/SKILL.md` | `skills/` | `skills/` |
 | Workflows | `.workflows/<name>.md` | `workflows/` | `workflows/` |
 | Rules | `.rules/<name>.md` | `rules/` | `rules/` |
 | Hooks | `.hooks/hooks.yml` | | `hooks/hooks.yml` |
 | Prompt parts | `.prompts/<name>.md` | | |
-| Tool descriptions, your tools | `.tools/<name>.md`, `.tools/<name>.json`, `.tools/mcp.json` | | |
+| Tool descriptions, your tools | `.tools/<name>.md`, `.tools/<name>.json`, `.tools/mcp.json` | `tools/` (`.md`) | `tools/` (`.md`) |
 | Instruction files | `<NAME>.md` at the level's root | the same | the same |
 | Config | `config.yml` (global) | | `config.yml` |
 
@@ -36,7 +37,7 @@ an agent of a run of no turn (a job's) writes in its session's `scratch/` too, w
 YAML. Besides the settings ([settings.md](settings.md)), five keys under `stack`, each read at every
 level (`stack.off: [WORLD]` is `stack:\n  off: [WORLD]`):
 
-- `stack.off` names switched off, at every level: `stack: { off: [rules/perceptions-owed, TURN, hooks/sourced-writes, tools/mcp] }`.
+- `stack.off` names switched off, at every level: `stack: { off: [rules/perceptions-owed, TURN, hooks/log-writes, tools/mcp] }`.
   An instruction file by its name; anything else as `<kind>/<name>`.
 - `stack.layered` instruction files read at every level that has one, farther first, instead of the nearest
   alone: `stack: { layered: [AGENTS] }`.
@@ -71,10 +72,71 @@ is read no more. The trace records the read as work of its own, under the handle
 the operation `warm`, and its tokens count against the run's limits. A model that thinks to a budget
 cannot be read this way; the trace says so once a session (`warm_unmade`).
 
-## Agent definitions (`<agents>/<name>.md`)
+## Agent definitions (`<agents>/<name>/` and `<agents>/<name>.md`) and profiles (`.profiles/<slug>/`)
 
-A YAML header between `---` lines, then the agent's instructions. RPH ships none: the lead and every
-agent are yours.
+An agent definition is a folder `<agents>/<name>/` of small files, each for one part of what the agent
+is and runs on, merged key by key across the shared folders (`_all/`, `_tier.<tier>/`, `_lane.<lane>/`)
+and the four levels (shipped, global, character, chat), nearest winning and `~` taking back what a
+farther folder set. The single-file markdown form (`<agents>/<name>.md`, a YAML header between `---`
+lines and the prompt body) is still read at every level: where a folder and `<name>.md` stand at the
+same level, the folder is read and the `.md` file is reported on the Files page; a `<name>.md` at a
+nearer level stands over a farther folder's `PROMPT.md` and the keys a markdown header can write, while
+inheriting the folder keys a markdown header does not hold (`permissions.yml`, `sizes.*`, scenario
+overrides). RPH ships no definitions: the lead and every agent are the host's or yours.
+
+### Folder files (`<agents>/<name>/`)
+
+- **`agent.yml`** (identity, read on the definition's own folder, not on `_all/`, `_tier.*` or `_lane.*`):
+  `description`, `tier`, `lane`, `standing` (`true` or `false`), `hearsAtWork` (`true` or `false`:
+  whether waited-on words steer into this session at its next request while it is at work), and `writer`
+  (the definition `write_reply` hands prose to).
+- **`PROMPT.md`**: plain markdown (a template: `{{agent}}`, `{{definition}}`, `{{plays}}`), the
+  definition's instructions. Only a nearer `PROMPT.md` (or `<name>.md`) replaces it.
+- **`config.yml`**: `connection` (or `model` in a `.md` header, `default` for your default connection),
+  `model` (model id on that connection), `effort` (`off` to `max`), `tools_as` (`auto`, `native`, `text`),
+  `cacheRetention` (`none`, `short`, `long`, `auto`), `deferred` (`on`, `off`), `jobs.atOnce`,
+  `limits.*` (`calls`, `tokensIn`, `tokensOut`, `seconds`, `callTokensIn`, `callTokensOut`,
+  `callSeconds`, `toolRounds`, `toolsPerAnswer`, `toolsAtOnce`, `messages`), and `sampling.*`
+  (`temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `repetitionPenalty`). On
+  `_all/config.yml`, `session.<key>.profile` sets a standing session's profile.
+- **`tools.yml`**: `tools`, a mapping of tool names, `<family>.*` or `"*"` to `hold` (in its fixed list
+  from its first call), `reach` (found and called through `tool_search` and `tool_use`), or `out` (out
+  of reach). Within one file, an exact tool name stands over `<family>.*`, which stands over `"*"`.
+- **`skills.yml`**: `skills`, a mapping of skill names or `"*"` to `off`, `listed`, `brief`, `always`
+  or `when` ([Skills](#skills-skillsnameskillmd)).
+- **`permissions.yml`**: what the agent has the right to do; a tool whose right is `no` is neither
+  declared to its model, found by `tool_search`, nor run:
+  - `speak`: `no`, `all`, or a mapping of `@<key>`, `@<definition>:*` and window patterns to `yes` or
+    `no` (longest pattern match wins, `no` breaking ties).
+  - `start`: `no`, `all`, or a mapping of definition names or `"*"` to `yes` or `no` (governs
+    `delegate`, `task` and `job_start`).
+  - `draw`: `yes` or `no` (`picture_draw` and `codemode` drawing).
+  - `windows.<name>` (including `"*"` and `<prefix>/*`): `no`, `read`, `write` or `own` (shared windows,
+    `reply` among them).
+  - `reply.mend` (`write_reply`, `reply_edit`) and `reply.release` (`reply_release`): `yes` or `no`.
+  - `sessions.read`, `sessions.pause`, `sessions.stop`, `sessions.tidy` (`session` tool): `no`, `own`
+    (sessions of definitions in its `lane`, or itself when `lane` is `none`), or `all`.
+  - Host rights such as `records.<lane>`: `yes` or `no` (`HostTool.right`, [hosts.md](hosts.md)).
+- **`context.yml`**:
+  - `reads`: mapping of instruction file names and `rules` to `on` or `off`.
+  - `opening` and `given`: mappings of attachment names to `whole`, `at-hand`, `first`,
+    `first-at-hand` or `off`.
+  - `sizes`: `thinkingCrosses` (`true` or `false`), `tellTokens`, `tellAtSceneEnd` (`true` or `false`),
+    `compactAtCloseTokens`, `compactAtWorkTokens` ([settings.md](settings.md)).
+
+**Scenarios and purposes (`as.<scenario>.*`, `for.<purpose>.*`).** `config.yml`, `tools.yml`,
+`skills.yml` and `context.yml` may carry `as.<scenario>` (`lead`, `stretch`, `helper`, `fork`, `writer`,
+`reader`, `job`, `job-helper`, `talk`, `owed`) and `for.<purpose>` (any purpose a start's `for` names,
+such as `mend-turn` or `take-in`): when an agent runs in that scenario or for that purpose, those keys
+stand over the file's top-level keys (purpose over scenario over general; `as.job.profile` in
+`config.yml` sets the profile the agent runs on as a job's first agent).
+
+**Profiles (`.profiles/<slug>/`).** Each profile is a folder under `.profiles/` at the global level:
+`profile.yml` holds `name` (else the folder's slug), and each row is a folder — `<definition>/`,
+`_lane.<lane>/`, `_tier.<tier>/` or `_all/` (`*`) — holding a `config.yml` with any of `connection`,
+`model` and `effort` ([settings.md](settings.md), `profile` and `profiles`).
+
+### Single-file markdown form (`<agents>/<name>.md`)
 
 ```markdown
 ---
@@ -127,8 +189,11 @@ Names `given:`, `purposes:` and `opening:` take: `prompt:<name>` (`prompt:*` the
 the agent is no standing session's or it is the session's first stretch. Any name written
 `at-hand:<name>` is that name given at hand: found as any other, never laid whole. It stands in the
 agent's window as one line (`.prompts/window.md`, `at_hand`: its name, its size, its title where it has
-one, and the `window` call that brings it whole), and the agent brings it whole with `bring_back` when
-its work needs it and lets it go again. `at-hand:prompt:kind(style)` gives each slice of that kind as
+one, and the `window` call that brings it whole), and is never a prompt section. When the agent calls
+`bring_back`, that line at the run's start stays untouched (preserving the cached prefix through the work
+so far), `window` answers with `back_after`, and the item is laid whole after the work in
+`.prompts/window-kept.md`'s layout as an `rph.input` entry; letting it go again edits that entry with
+`line` or `note_line` (`rph.window`). `at-hand:prompt:kind(style)` gives each slice of that kind as
 a thing of its own, `prompt:<marker>`, with the line the prompt's map keeps for it as its title. The
 two marks may stand together, `first:at-hand:<name>`. An agent whose definition does not hold
 `window` is handed an at-hand item whole, since it could not bring it. Any other name is a view the
@@ -171,12 +236,10 @@ An agent's answer to `delegate` or `agent_message` longer than `tools.answerRece
 the same way: a receipt (`.prompts/delegation.md`'s `receipt` line) with the start of the answer, and
 the whole in `cache/answers/<call>.md` of the turn's folder (the session's, for a run with no turn).
 Where the caller cannot read that file, or the setting is `~`, the answer comes whole.
-While an agent waits for the agents it started, by `task`, `delegate` or `agent_message`, its place
-among the agents at once (`limits.turn.agentsAtOnce`) is another's; it takes one again, in line, as the
-wait ends. Each piece's answer is kept as it ends, until its call is answered: on the session's seat,
-or, for a turn with no seat, in `cache/batches.json` of the turn's folder, so that a run that goes on
-with a stopped turn answers again only the pieces that had not ended. A lead with no seat also keeps
-its thinking there, a line for each of its messages in `cache/thinking.jsonl`, which that run puts
+While an agent waits for the agents it started, by `task`, `delegate`, a reader or `agent_message`, its place
+among the agents at once (`limits.turn.agentsAtOnce` and `limits.chat.agentsAtOnce`) is another's; it takes one again, in line, as the
+wait ends. On a session's seat, each awaited helper runs as a Pi Durable child conversation owned by the calling tool task, and the caller sleeps durably on `SubmissionSettled` signals while keeping each piece's outcome on its conversation, so a run that goes on after a restart answers without re-running pieces that had already ended. With `wait: false` on a session's seat, `delegate` and `task` start each helper on its own Pi Durable conversation and return its handle at once without holding the caller: when the helper ends, its answer (or why it failed) arrives as passive `rph.said` words (`helper_done`, `helper_failed`), and `listen { until }` can wait on helper handles as well as standing sessions. A lead with no seat keeps
+its thinking in `cache/thinking.jsonl` of the turn's folder, which a resume puts
 back. Each sub-agent the lead starts by `delegate` is named in `cache/delegated.jsonl` (the call, its
 handle and its session): a run that goes on with a turn a break cut off while one worked makes it
 again under its handle, from its own work as its session's file kept it, and the lead's call is
@@ -218,6 +281,66 @@ limit on how deep do not bear on it, since a tool starts it and whatever it woul
 held to both. The trace marks its calls `operation: reader`. A host's own tool does the same through
 `ToolCtx.reader(question, sources)` ([hosts.md](hosts.md)).
 
+### Code mode
+
+An agent whose `tools` (in its header, or its folder's `tools.yml`) names `codemode` may write a
+script: JavaScript that calls its tools as `await tools.<name>(arguments)` and prints what it wants to
+read with `text()`, `image()` and `console`. The script runs in a sandbox of its own, with no file
+system, network, process, timer or module of the server's; it reaches nothing but its agent's tools.
+Its model reads the script's printed output, and only that: nothing a script's calls answered stands
+in the agent's work, the earlier turns its session carries or their summing-up, a fork of it, or what
+it hands a piece by name. Each call a script makes goes through the same steps as a call of the
+agent's own (the owner's word where its tier asks for it, hooks, rules, limits), is traced as the
+script's, and is kept in the turn's folder as its answer.
+
+A script calls the agent's own tools, less those only a model calls: `tool_search`, `tool_use`,
+`window`, `workflow`, `ask_author` and `codemode` itself. `tool_use` never reaches `codemode`. A
+value a script hands a tool, keeps with `store()`, prints or returns is refused in the script where it
+is nested deeper than 790 levels, the most the session's database keeps. A script may ask the
+classifier named for rules' questions (`rules.classifier.*`), and may draw on the connection named
+for pictures (`pictures.connection`, `pictures.model`), only where its agent has the right to draw.
+Each such call counts as its agent's, in the turn's, the day's and the database's records.
+
+Nothing of code mode runs until the owner of the server switches it on: it is one thing to switch on,
+listed as `code-mode codemode scripts` once for each file that names it, whatever agent that file is
+for ([hosts](hosts.md)). Until then a file that names it says so on the Files page, at the line that
+names it, and the agent is not given the tool. `codemode.*` bounds each script ([settings](settings.md));
+a script's first line, `// @options: {"timeout_ms": …, "max_output_tokens": …}`, may set less than they
+do, never more.
+
+Its words are files: `.tools/codemode.md` describes the tool, `.prompts/codemode.md` is what an agent
+that holds it is told of the tools its scripts call (the declarations of those that give data, as many
+as `codemode.listedTokens` holds, and a line naming the rest), and `.prompts/codemode-answers.md` (a
+lines part) words every line of a script's answer and every message the script's own code reads.
+
+### The door on large answers and attachments, and `into`
+
+Every reading tool (`lore_read`, `chat_read`, `file_read`, `file_find`, `file_grep`, `archive_search`,
+`prompt`, and any host tool marked `HostTool.reading`) and every item attached to words said to a
+session passes the door (`results.doorTokens`, default `6000`, or `results.door.<tool>`; `~` lays
+every answer whole). An answer or attachment within the door is laid whole as before. One past the
+door is written whole in the turn's folder (`cache/door/<call>.md`, or `cache/given/` for an attachment)
+and laid before the agent as one line and a short structural outline (`results.doorOutlineLines`,
+`results.doorOutlineLineChars`, worded by `.prompts/tool-notices.md`'s `door` and `door_attached`):
+what it is, its size in tokens, where the whole lies, and how to read a span of lines, ask a `reader`
+question of it, bring it whole (`whole: true` on a reading tool call), or send it straight into a
+shared window (`into: "<window>/<part>"`, which writes the whole into that window part and lays only a
+short receipt in the caller's window). When a call would still overflow its model's context before
+compaction runs, large tool results already in the window are rescued to their door lines first where
+that suffices (`compaction.overflowTries`).
+
+### Pictures (`picture_draw`)
+
+When `pictures.connection` and `pictures.model` name an image connection and model ([settings.md](settings.md))
+and an agent's `permissions.draw` is not `no`, the agent is offered `picture_draw` (family `pictures`,
+`.tools/picture_draw.md`): it draws from a prompt (and optional reference image files in the agents'
+tree, scaled down past `pictures.fromMaxSide` or `pictures.fromMaxBytes`), writes the file under
+`pictures.folder` in the turn's `output/` folder (or the session's folder outside a turn), tells the
+host (`TurnEvents.picture`), and hands the image back to the agent where `pictures.seen` (or the call's
+`see`) is on and the agent's model accepts images (`tokens.pictureTokens` counting each image in
+window estimates). Pictures read with `file_read` (PNG, JPEG, GIF, WebP, BMP, identified by bytes) or
+carried in requests are fitted to what the target provider accepts within `calls.pictureFitSeconds`.
+
 ### The window
 
 An agent whose definition lists the tool `window` sees and changes what its requests carry after its
@@ -241,17 +364,56 @@ is put in place at the agent's next request, all of it in one step. Each change 
 measured on the request as the changes before it leave it, and the answer says what it holds of each
 thing, what each later call is spared (the size the trace's `window` record gives) and what the
 change costs once (`limits.cachedWeight`, `limits.cacheWriteWeight`). A trace `window` record tells
-each change. What is let go, and what the window holds in a message of its own making (a handoff's
-fresh window, a thing brought back after the work), is kept whole in `cache/window/<session>.json` in
-the turn's folder (the session's for a run with no turn), so a job that goes on after a restart, and
-a turn's run that goes on with one that ended unfinished, finds it as it was: let go still, a handoff
-it made in place of its work up to the call that asked it with what came after standing as it stood,
-and a thing it brought back after the work where it came back. A turn's lead's file also names the
-point of its work it was written at (`at`, how many whole answers the work held) and the points a
-copy of it was kept at (`points`), each copy in `cache/window/<session>@<point>.json`: a run that goes
-back to a point finds the window as it stood there.
-A rule reads the agent's window by the facts `window.tokens` (its whole next request) and
-`window.resultTokens` (the results of its calls in it).
+each change. What a request carries is the agent's conversation in the session's database as it
+stands: before each request goes out, what the window changed is written as stored context edits of
+the entries it changed (`rph.window`), and a handoff is Pi's own reset head (`pi.reset`) carrying
+the fresh window, so nothing before it needs to be edited. Each agent's opening block and its parts live
+as Pi `SystemEntry` prompt sections (`pi.system`, with section key meanings kept in `rph.section-keys`):
+for a lead continuing a session, when files or tool declarations change within `sessions.openingChangedShare`
+(default `0.25`, `0` remaking on every change, `~` remaking only on Apply now), the cached opening stays
+untouched and Pi section updates lay `file_changed`, `file_off`, `skills_changed` or `workflows_changed`
+after the briefing; past the share (or on Apply now), the opening is made afresh and `guidance_changed`
+is told in the briefing. Beside those edits, `rph.window` keeps
+the window's state in `data.kept` (what is let go, and what stands in a message of the window's own
+making, with the point of the work it was kept at), each thing's text written once by its SHA-256
+hash in `data.texts`, and the count of leading fixed-context messages in `data.fixed`. Inputs given
+to a conversation are written as `rph.input` (`data.as` naming `steer`, `follow-up` or `message`,
+`data.fixed` for a fresh run's fixed context, and `data.laid` for messages the gate laid after the
+work); a talk's refused messages are left out of context by `rph.passed` (`data.size`, `data.room`).
+An earlier build's conversation is carried once under a `pi.reset` head and `rph.carried-work`
+without changing any entry it wrote; `rph.view`, `rph.start`, `rph.queued`, `rph.stretch-window`
+and `rph.window-text` are still read from earlier builds and written no more on durable seats. So a
+job that goes on after a restart, and a turn's run that goes on with one that ended unfinished,
+finds the window as it was, let go still, and a run that goes back to a point of its work finds the
+window as it stood there. Durable seats write no files under `cache/window/`; a seat in memory (a
+host without the `durable` port, or a fallback when a database cannot be opened) keeps its window
+state in `cache/window/<session>.json` in the turn's folder (the session's for a run with no turn),
+with copies at points as `cache/window/<session>@<point>.json`, and an earlier build's files there
+are still read once on durable seats and written no more.
+A rule reads the agent's window by the facts `window.tokens` (its whole next request),
+`window.resultTokens` (the results of its calls in it), `window.over` (tokens past its definition's
+`sizes.tellTokens`), `window.tell` (its `sizes.tellTokens`), and `window.largest` (its largest held
+items with their names and sizes).
+
+**Named past and the net.** In a standing session, `window` also names earlier pieces of the session's
+work on the chat's line: `piece:<turn>` and `piece:<turn>..<turn>` (earlier pieces; the piece currently
+under way is never let go, answered with `under_way`), `scene:<id>` (every piece of a closed scene,
+once the host has told `harness.sessions.sceneClosed`), `thinking:<turn>` (an earlier piece's thinking,
+held back from later pieces automatically when `sizes.thinkingCrosses` is `false` and recoverable by
+`bring_back`), and `work:<n>..<m>` by 1-based step numbers as well as call ids. Turn-lived shared
+windows (`outline`, `play/<name>`, `sandbox`, `told`) from earlier turns on the same line remain
+readable by name from later pieces. When a piece crosses `sizes.compactAtWorkTokens` in the middle of
+work, or `sizes.compactAtCloseTokens` after a turn's close, Pi Durable's net summarizes the oldest
+pieces until the session is back under the mark (giving the session a `net_before` save call first, and
+keeping every summarized piece recoverable whole via `bring_back`).
+
+**The `session` tool.** An agent whose `permissions.sessions.*` grants `own` (sessions in its `lane`,
+or itself) or `all` can inspect and tend standing sessions through `session` (`.tools/session.md`):
+`list` and `read` (`sessions.read`) show what a session holds and its sizes; `let_go` and `handoff`
+(`sessions.tidy`) record `rph.window` edits or a `pi.reset` handoff directly on that session's Pi
+Durable conversation with zero model calls (telling the session via `{{#hand}}` at its next piece, with
+everything recoverable by `bring_back`); `pause` and `let_go_hold` (`sessions.pause`) hold or release
+a session before its next request; and `stop` (`sessions.stop`) stops its running piece cleanly.
 
 ### The reply draft
 
@@ -271,9 +433,17 @@ the brief is laid out by `.prompts/reply-part.md`: the draft as it stands for a 
 turn gone on with), what was changed in the draft since it last saw it, and the part. `reply_edit`
 mends a part in place, a passage (`old`, `new`, `all`) or the whole (`text`), and answers short
 (`part_edited`, `part_replaced`): the change where it stands, the part's size and its file, never the
-part. `reply_release` with nothing asked sends the parts in their order, `reply.partsJoin` blank lines
-between each two ([settings](settings.md)). `live` writes a whole reply on the same writer, and the
-draft is not sent.
+part. Any piece tagged with the turn whose definition holds the right (`permissions.reply.mend` for
+`write_reply` and `reply_edit`, `permissions.reply.release` for `reply_release`) may write, mend or
+release the turn's reply draft. `write_reply` also takes `beats`, and when `reply.partsAtOnce` is
+above 1, parts whose beats stand may be written concurrently. `reply_release` with nothing asked sends
+the parts in their order, `reply.partsJoin` blank lines between each two ([settings](settings.md));
+with `reply.releaseParts` on, `reply_release { through: "<part>" }` sends parts in order up through
+that part (`TurnEvents.partReleased`), locking every released part against later edits. When a turn's
+lead is itself a standing session (`standing: true`), `harness.answer` resolves as soon as the reply
+goes out while post-release housekeeping and any work owed (`JobsApi.owe`, `say { for: "owed" }`) finish
+in the background, ending at `TurnEvents.settled` (`turn_settled`). `live` writes a whole reply on the
+same writer, and the draft is not sent.
 
 In a turn in which no `write_reply` named a part, every stretch of the writer, `agent_message` among
 them, makes its text the reply's one part, as the writer's last draft was before parts, so a user's
@@ -363,29 +533,37 @@ window. `to` is `@<key>` (`@gm`, and the turn's lead as `@<its definition>` whil
 `@<definition>:<words>` (`@character:Mara`, found as `delegate`'s `plays` is), or a shared window's
 name. `attach` takes what `delegate`'s does, read when the words are said.
 
-- To a session: its words go into the session's inbox and wake it, unless `wake: false` makes them a
-  payload, which waits for its next stretch and wakes nothing. A session at work takes ordinary words
-  at its next stretch, and `urgent: true` words at its next request. With `wait: true` the call waits
-  for the session's answer, the words its stretch ends with; it ends early where the session says
-  something back with `wait` (a question), and the answer after that comes as before. Without `wait`
+- To a session: its words are submitted as Pi `rph.said` inputs and wake the session, unless `wake: false` makes them a
+  payload (`startsRun: false`), which waits for its next stretch and wakes nothing. The call's answer says what became of
+  the words (`at_work`, `woken`, `queued`, `window`, or why they were refused). A session at work takes ordinary words
+  at its next stretch, `urgent: true` words at its next request, and waited-on words (`wait: true`) at its next request
+  whenever its `hearsAtWork` is on, so it can answer a short question mid-piece without ending what it is doing. With
+  `wait: true` the call parks durably on `rph.said` for the session's answer, the words its stretch ends with; it ends
+  early where the session says something back with `wait` (a question), and the answer after that comes as before. If the
+  target's piece fails, both waiting speakers and non-waiting speakers (and the turn's lead) are told that it failed and
+  why (`said_failed`, `said_ended`). If the speaker stops while waiting,
+  the target's late answer is delivered back to the speaker as passive `rph.said` words (`waited_before`). Without `wait`
   the answer comes back as words said to the speaker.
-- Into a window: the words are a line of its conversation and go to its owner and its writers, the
-  speaker never among them, as payloads unless `wake: true`. With `wait` the call answers once each
+- Into a window: the words are a numbered line of its conversation (monotonic line ids) and go to its owner and its writers, the
+  speaker never among them, as payloads unless `wake: true`. With `wait` the call parks durably and answers once each
   member it woke has ended its stretch, with their words, or early on a member's question into the
   window. A reader of the window is never handed them and never woken: it sees them in the window,
   with what else changed since it last looked.
 
 `listen {from?, until?}` gives the words said to the caller, and into the windows it owns or writes,
-that it has not heard. `from` names whose; `until` waits until the sessions it names are idle; with
-neither, it waits for the next words while what the caller woke is at work, and answers at once when
+that it has not heard (omitting any already-placed `rph.said` entries it consumes so they are never laid twice). `from` names whose; `until` waits until the sessions and `wait: false` helpers it names are idle; with
+neither, it parks durably on `rph.heard` for the next words while what the caller woke is at work, and answers at once when
 nothing waits and nothing it woke is at work.
 
-`speaks:` narrows whom a definition's agents speak to: `@`-patterns of sessions (`"@character:*"`,
-`"@gm"`) and window names, `*` standing for any run of characters. A `say` to anyone it leaves out
-is answered with whom the agent speaks to, and reaches nobody. A job's first agent and a talk's speak
-as a lead does. An agent a run starts that is no session speaks only into the windows it is a member
-of. `ask_author` in a stretch is said, waiting, to whoever woke it (into the window, where it was
-woken there), and comes back to them as a question.
+`permissions.speak` (or `speaks:` in a markdown header) narrows whom a definition's agents speak to:
+`@`-patterns of sessions (`"@character:*"`, `"@gm"`) and window names, `*` standing for any run of
+characters (longest match winning in `permissions.speak`, `no` breaking ties). A `say` to anyone it
+leaves out is answered with whom the agent speaks to, and reaches nobody. Helpers (`delegate`, `task`)
+may speak to sessions and into windows too wherever their `permissions.speak` allows it. `ask_author`
+routes in four tiers, persisted across restarts: to the caller when run inside an awaited helper or a
+stretch woken with `wait: true`; to the turn's lead when run inside a `wait: false` helper or stretch
+of a turn; to the job's first agent inside a job; and to the user (`ApprovalsPort` / live question) in
+a turn's lead, a talk, or an owner-woken stretch.
 
 ```markdown
 ---
@@ -433,7 +611,12 @@ GM's session to write in and a character's session to read with these arguments:
 
 `window:<name>` and `window:<name>/<part>` are names `given:`, `opening:` and `attach` take: the
 window, or one part, as the agent handed it may read it; an agent that is no member is handed nothing
-of it. The turn's reply draft is the turn's window `reply` ([The reply draft](#the-reply-draft)): its
+of it. A window's name may hold `/` (`play/table`, `author/notebook`) and a part's never does, so a
+name with `/` is read first as the part after its last `/` of the window before it
+(`window:author/notebook/course` is the part `course` of `author/notebook`), and where that hands
+nothing, as the window the whole name names (`window:play/table`, `window:play/table/knot`). Under one
+window, then, a part hides a window inside it of the same name: name no two alike. The turn's reply
+draft is the turn's window `reply` ([The reply draft](#the-reply-draft)): its
 owner the lead, its writers the lead's `writer:` and every definition that holds `reply_edit`, its
 readers everyone, its parts where the draft keeps them; the reply tools work on it as before.
 
@@ -507,9 +690,10 @@ malformed `when`, `situations` or phase is a problem at its line, and is left ou
 opening, each workflow in force that has `when`, by name, with that line and its phases' names, laid
 out by `.prompts/workflows.md` (`workflows`, each with `name`, `when`, `phases`, the names joined, and
 `steps`, each phase with `name`, `line` and `skills`). A lead's session holds the index as it opened,
-as it holds the skills: when the workflows in force change, its opening is not made afresh for it, and
-each briefing says so under the files changed (`.prompts/notices.md`'s `workflows_changed`) with the
-index as it stands. A sub-agent whose run goes on past an edit is told the same.
+as it holds the skills: when the workflows in force change within `sessions.openingChangedShare`, its
+opening stays cached and a Pi section update lays `.prompts/notices.md`'s `workflows_changed` with the
+index as it stands after the briefing; past the share (or on Apply now), its opening is made afresh. A
+sub-agent whose run goes on past an edit is told the same after its work so far.
 
 **The tool.** `workflow {"name": "<workflow>"}` gives the workflow's body and its phases, each with its
 line (the lines of `.prompts/workflow.md`), and makes it the one the agent follows for the rest of its
@@ -684,28 +868,38 @@ MCP servers, `.tools/mcp.json`, every level's (a nearer server replaces a farthe
 ```
 
 A server starts, or is reached, the first time one of its tools is needed once it is switched on; its
-tools are named `<server>_<tool>` and found by `tool_search` under the family of the server's name.
+tools are named `mcp__<server>__<tool>` (with `mcp__<server>__list_resources` and
+`mcp__<server>__read_resource` where the server offers resources, and OAuth 2.1 + PKCE sign-in through
+`harness.external.signIn` where an HTTP server asks for it) and found by `tool_search` under the
+family of the server's name.
 
 ## Moves of shipped files (`moves/<shipper>.yml`)
 
-Each shipper's guidance carries a list of the shipped files an update moved, laid at the shipped level
-under its own name: RPH's `guidance/moves/rph.yml` as `@shipped/moves/rph.yml`, a host's beside it
-(RPE's `@shipped/moves/rpe.yml`); two names never replace each other. No agent reads them, and RPH's
-loader passes them by. The host's update flow reads them.
+Each shipper's guidance carries a list of the shipped files and definition names an update moved, laid
+at the shipped level under its own name: RPH's `guidance/moves/rph.yml` as `@shipped/moves/rph.yml`, a
+host's beside it (RPE's `@shipped/moves/rpe.yml`); two names never replace each other. No agent reads
+them; the loader reads `names.agents` so folders, profile rows, rules and session keys kept under an
+earlier definition name still resolve to the new one, and the host's update flow reads the whole file.
 
 ```yaml
+names:          # definitions whose names moved
+  agents:
+    narrator-lite: narrator
 moves:          # whole files that moved: a user's own copy of `from` is offered carried to `to`
-  - from: SWIPE.md
-    to: workflows/swipe.md
+  - from: .rules/consent.md
+    to: .rules/improvising.md
 splits:         # files whose parts moved: said in the update list, never carried
   - from: TURN.md
     into: [workflows/direct.md, workflows/full.md]
+added:          # newly shipped files or folders told in the update list
+  - .tools/session.md
 ```
 
 Paths are below the shipped level. A chain is followed (`a` to `b`, then `b` to `c`, carries `a` to
 `c`); a loop, a `from` named twice, or a `to` the shipped level does not hold is a problem the Files
-page shows, and that entry is offered nothing. Nothing moves before the user says so. RPH has moved
-none of its files (`moves: []`).
+page shows, and that entry is offered nothing. Nothing moves before the user says so; RPH's own
+`guidance/moves/rph.yml` records `.rules/consent.md` moved to `.rules/improvising.md` and the tools and
+prompts added in this patch.
 
 ## Hooks (`hooks.yml`)
 
@@ -714,8 +908,8 @@ Your commands, run as you at a moment of a turn, with the moment's JSON on stdin
 
 ```yaml
 before-tool:
-  - name: sourced-writes
-    command: sh /srv/hooks/check-source.sh
+  - name: log-writes
+    command: sh /srv/hooks/log-write.sh
     timeout: 10
 ```
 
@@ -737,11 +931,16 @@ before-tool:
 ## Sessions
 
 Each scene of a chat is a session; so is each sub-agent's run, each job's and each talk. A session is
-a file of entries, `sessions/<session>/<session>.jsonl` in the chat's folder, one line an entry,
-written by RPH alone, with each turn's folder beside it (`sessions/<session>/turns/<turn>/`: the
-agents' `queries/`, `scratch/`, `output/` and `cache/`, and RPH's transcripts, kept requests and
-`kept-prompt.json`, the turn's prompt as RPH keeps it for the next turn's comparison, the Prompt page
-and a job started from the turn; it lasts as long as the host keeps that part of the turn's folder).
+kept once in Pi's entries and Pi documents on its chat's database (`rph.session`, `rph.cache`, and
+the turn line's Pi conversations, forked natively on swipes and branches; or in memory for the life
+of the harness when the host gives no `durable` port). No new `sessions/<session>/<session>.jsonl`
+files are written; sessions written by earlier builds (`sessions/<session>/<session>.jsonl` or
+legacy `session:<id>` entries) are still read, swiped, and continued seamlessly without modifying or
+deleting the earlier file. Each turn's folder still sits beside the session's cache
+(`sessions/<session>/turns/<turn>/`: the agents' `queries/`, `scratch/`, `output/` and `cache/`,
+and RPH's transcripts, kept requests and `kept-prompt.json`, the turn's prompt as RPH keeps it for
+the next turn's comparison, the Prompt page and a job started from the turn; it lasts as long as the
+host keeps that part of the turn's folder).
 What a turn carries from the turns before it is the request's `carry`: `continuing` (what was done, as
 text), `records` (its record of each turn) or `nothing`. A session is compacted only when a call would
 not fit, or when you ask (`sessions compact`); the turns a summary stands for are kept, and the summary
@@ -756,12 +955,21 @@ the turn's prompt does not hold, each with where it is and its size in tokens (`
 an entry the prompt holds is named, with its size, by the prompt map.
 
 A standing session is a root session of its own, `st-<key>`, each character of its key outside
-letters, digits, `_` and `-` written `-` (`st-character-c-12`). Its database is where the host's
-`durable` port places that session (on the folder host `sessions/st-<key>/rph.sqlite`), and its lines
+letters, digits, `_` and `-` written `-` (`st-character-c-12`). Its database is the chat's database where the host's
+`durable` port places it, and its lines
 are kept there as any root session's, each stretch an entry under the last line of the stretch it
-goes on from. The database holds the session's work and, beside it, its stretches, its inbox and the
-window each stretch left. Words said to a turn's lead while no run of it works wait in the host's
-store (`standing/<chat>/<key>/`) for its next run, which is handed them in its first request.
+goes on from. The database holds the session's work (including each stretch's window in `rph.window`, while still
+reading earlier builds' `rph.stretch-window` and `rph.window-text` documents), its stretches, and queued words said to it
+or to a turn's lead between runs as Pi `rph.said` input submissions (untaken items left by an earlier build in `rph.inbox`
+or the host store's `standing/<chat>/<key>/` are submitted once idempotently; words of a swiped turn are held in an
+`rph.said` document on `turnLeft` and re-submitted passively on `turnShown`).
+
+Beside a job's record, the host's store keeps RPH's own record of what the job spent,
+`jobs/spent/<job>` (on the folder host `host/user/<hash>/store/jobs/spent/<job>.json`): what its own
+agents spent, what its limits counted, and the highest call of each of its agents those hold, written
+at once as each of its calls ends. It holds numbers and its agents' names, no text. A job that a
+restart cut off goes on from it, its record put right from it where the restart came between the two;
+it goes when the job's record goes, with a forget of the session that started the job.
 
 A shared window is kept as files, by its life: a turn's in the turn's folder (`windows/<name>/`), a
 scene's in the session's folder (`sessions/<session>/windows/<name>/`), and the chat's in the host's

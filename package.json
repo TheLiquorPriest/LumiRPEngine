@@ -1,10 +1,10 @@
 {
   "name": "lumi-rp-engine",
-  "version": "3.2.2+4.00",
+  "version": "3.2.2+4.01",
   "private": true,
   "type": "module",
   "engines": {
-    "bun": ">=1.4",
+    "bun": ">= 1.4.4",
     "node": ">=22"
   },
   "bin": {
