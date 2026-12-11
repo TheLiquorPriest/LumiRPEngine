@@ -186493,7 +186493,7 @@ var init_promises = __esm(() => {
   ORG_REL_TYPES = new Set([
     "member_of",
     "employed_by",
-    "works_at",
+    "acts_for",
     "leads",
     "owns",
     "belongs_to",
@@ -422912,5 +422912,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "d33c6f89", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "96a8ae20", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }
