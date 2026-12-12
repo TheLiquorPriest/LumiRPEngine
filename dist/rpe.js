@@ -8664,11 +8664,28 @@ var init_usage = __esm(() => {
 });
 
 // node_modules/rp-harness/src/harness/settings/index.ts
+import { createHash } from "crypto";
 function unfiled(group) {
   return frozen(Object.fromEntries(Object.entries(group).filter(([, entry]) => entry.file === undefined)));
 }
 function listOf2(groups) {
   return frozen(groups.flatMap((group) => Object.values(group).map(({ at: _at, ms: _ms, noneKept: _kept, advise: _advise, filesOnly: _files, ...listed }) => listed)));
+}
+function configHash(text, given) {
+  return given !== undefined && given !== "" ? given : createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
+function warnOnce(log, key, message, fields) {
+  if (log === undefined)
+    return;
+  let seen = warnedConfigs.get(log);
+  if (seen === undefined) {
+    seen = new Set;
+    warnedConfigs.set(log, seen);
+  }
+  if (seen.has(key))
+    return;
+  seen.add(key);
+  log.warn(message, fields);
 }
 function isMapping3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -8682,21 +8699,26 @@ async function levelConfigs(source, files, scope, log) {
     const read = await files.read(scope, path);
     if (read.status !== "read" || read.text.trim() === "")
       continue;
+    const hash = configHash(read.text, read.hash);
     let parsed;
     try {
       parsed = Bun.YAML.parse(read.text);
     } catch (error) {
-      log.warn("A config file does not parse; the harness's settings in it are passed over.", { path, error: error instanceof Error ? error.message : String(error) });
+      warnOnce(log, `parse
+${path}
+${hash}`, "A config file does not parse; the harness's settings in it are passed over.", { path, error: error instanceof Error ? error.message : String(error) });
       continue;
     }
     if (parsed === null || parsed === undefined)
       continue;
     if (!isMapping3(parsed)) {
-      log.warn("A config file is not a mapping of keys; the harness's settings in it are passed over.", { path });
+      warnOnce(log, `mapping
+${path}
+${hash}`, "A config file is not a mapping of keys; the harness's settings in it are passed over.", { path });
       continue;
     }
     levels.push({ level: layer.level, path, config: parsed, lines: normalized(read.text).split(`
-`) });
+`), hash });
   }
   return levels;
 }
@@ -8884,7 +8906,12 @@ ${level.path}`, "A key among the harness's settings names none of them; it is pa
     if (this.#passed.has(once))
       return;
     this.#passed.add(once);
-    this.#log?.warn(message, fields);
+    const level = fields.file !== null ? this.#levels.findLast((l) => l.path === fields.file) : undefined;
+    const hash = level?.hash ?? (level !== undefined ? configHash(level.lines.join(`
+`)) : this.#levels.map((l) => l.hash ?? "").join(":"));
+    warnOnce(this.#log, `${fields.file ?? ""}
+${once}
+${hash}`, message, fields);
   }
 }
 function own(holder, field, value) {
@@ -8995,7 +9022,7 @@ function jobCountsFor(settings, connection) {
     return counts === undefined ? [] : [{ key, counts }];
   });
 }
-var LISTED, GROUPS, GONE, SETTINGS, mergedConfig = function merged(far, near) {
+var LISTED, GROUPS, GONE, SETTINGS, warnedConfigs, mergedConfig = function merged(far, near) {
   const out = { ...far };
   for (const [key, value] of Object.entries(near)) {
     const before = out[key];
@@ -9035,6 +9062,7 @@ var init_settings = __esm(() => {
   GROUPS = [LIMITS2, unfiled(AGENTS), unfiled(PROFILES), USAGE, JOBS2, MODELS, unfiled(CALLS), REPLY, TOOLS, CODEMODE, MCP, HOOKS, RULES, TRACE, PROMPT, COMPACTION, SESSIONS, RESUME, DURABLE, FILES, TALK];
   GONE = { ...TRACE_GONE };
   SETTINGS = listOf2(LISTED);
+  warnedConfigs = new WeakMap;
   DEFAULT_SETTINGS = settingsFrom(GROUPS, []);
 });
 
@@ -9209,7 +9237,7 @@ async function attach(deps, reader, wanted) {
           return { own: true, text: await deps.slice?.(ref, reader) };
         case "reply": {
           const text = deps.draft?.(ref);
-          if (text === undefined && ref === "reply:part" && deps.moment.reply !== undefined)
+          if (text === undefined && ref === "reply:part")
             return { own: false };
           return { own: true, text };
         }
@@ -9464,6 +9492,41 @@ function stoppedWhy(stopped) {
   const why = [...stopped.limit !== undefined ? [`at its cap of ${stopped.limit.max} files`] : [], ...stopped.time !== undefined ? [`when its ${stopped.time.ms} ms ran out`] : []];
   return why.length === 0 ? "before its end" : why.join(" and ");
 }
+function registerTreeWatches(files, probe) {
+  WATCH_PROBES.set(files, probe);
+}
+function shareTreeWatches(source, target) {
+  const probe = WATCH_PROBES.get(source);
+  if (probe !== undefined)
+    WATCH_PROBES.set(target, probe);
+}
+function treeWatchProbe(files) {
+  return WATCH_PROBES.get(files);
+}
+function treeScopeKey(scope) {
+  return "chat" in scope && scope.chat !== undefined ? JSON.stringify([scope.user, scope.chat]) : JSON.stringify([scope.user]);
+}
+function inflightScopeKey(files, scope) {
+  if (treeWatchProbe(files)?.stamp(scope) !== undefined)
+    return treeScopeKey(scope);
+  return "chat" in scope && scope.chat !== undefined ? JSON.stringify([scope.user, scope.chat, scope.session]) : JSON.stringify([scope.user]);
+}
+function coalesce(owner, key, work) {
+  let map = INFLIGHT.get(owner);
+  if (map === undefined) {
+    map = new Map;
+    INFLIGHT.set(owner, map);
+  }
+  const existing = map.get(key);
+  if (existing !== undefined)
+    return existing;
+  const promise = work().finally(() => {
+    if (map.get(key) === promise)
+      map.delete(key);
+  });
+  map.set(key, promise);
+  return promise;
+}
 
 class Tree {
   files;
@@ -9479,11 +9542,11 @@ class Tree {
     this.scope = scope;
   }
   layers() {
-    this.#layers ??= this.files.layers(this.scope);
+    this.#layers ??= coalesce(treeWatchProbe(this.files) ?? this.files, `layers\x00${inflightScopeKey(this.files, this.scope)}`, () => this.files.layers(this.scope));
     return this.#layers;
   }
   moves() {
-    this.#moves ??= readMoves(this.files, this.scope).then((moves) => {
+    this.#moves ??= coalesce(treeWatchProbe(this.files) ?? this.files, `moves\x00${inflightScopeKey(this.files, this.scope)}`, () => readMoves(this.files, this.scope)).then((moves) => {
       for (const circle of moves.circles)
         this.problems.push({ path: "", message: circleWords(circle) });
       return moves;
@@ -9584,7 +9647,7 @@ class Tree {
   async#find(layer, path, depth) {
     let found;
     try {
-      found = await this.files.find(this.scope, { by: "list", path, depth, limit: Number.POSITIVE_INFINITY });
+      found = await coalesce(treeWatchProbe(this.files) ?? this.files, `find\x00${inflightScopeKey(this.files, this.scope)}\x00${path}\x00${depth}`, () => this.files.find(this.scope, { by: "list", path, depth, limit: Number.POSITIVE_INFINITY }));
     } catch (error) {
       this.problems.push({ path, level: layer.level, message: `The folder could not be listed: ${error instanceof Error ? error.message : String(error)}` });
       return;
@@ -9625,7 +9688,9 @@ class Tree {
   }
   async#read(path) {
     try {
-      const read = await this.files.read(this.scope, path);
+      const probe = treeWatchProbe(this.files);
+      probe?.track?.(this.scope, path);
+      const read = await coalesce(probe ?? this.files, `read\x00${inflightScopeKey(this.files, this.scope)}\x00${path}`, () => this.files.read(this.scope, path));
       if (read.status === "read")
         return read;
       if (read.status === "refused")
@@ -9750,7 +9815,7 @@ class Tree {
     return config;
   }
 }
-var KINDS, MANIFEST_LEVELS, LEVEL_ORDER, WORDED, RESERVED = "examples";
+var KINDS, MANIFEST_LEVELS, LEVEL_ORDER, WORDED, RESERVED = "examples", WATCH_PROBES, INFLIGHT;
 var init_tree = __esm(() => {
   init_api();
   init_folder();
@@ -9760,6 +9825,8 @@ var init_tree = __esm(() => {
   MANIFEST_LEVELS = ["shipped", "global"];
   LEVEL_ORDER = ["shipped", "global", "character", "chat"];
   WORDED = ["prompts", "tools", "rules"];
+  WATCH_PROBES = new WeakMap;
+  INFLIGHT = new WeakMap;
 });
 
 // node_modules/rp-harness/src/files/order.ts
@@ -27486,7 +27553,7 @@ var init_env = __esm(() => {
 });
 
 // node_modules/@earendil-works/pi-durable/dist/env/node-watch.js
-import { createHash } from "crypto";
+import { createHash as createHash2 } from "crypto";
 import { lstatSync, watch as fsWatch } from "fs";
 import { lstat, readdir, readFile, stat, statfs } from "fs/promises";
 import { dirname as dirname3, relative, sep } from "path";
@@ -27704,7 +27771,7 @@ class NodeFileWatcher {
     const record = async (path, stats) => {
       let hash;
       if (this.#mode === "polling" && stats.isFile() && stats.size <= HASH_MAX_BYTES && Date.now() - stats.mtimeMs < HASH_RECENT_MS) {
-        hash = await readFile(path).then((content) => createHash("sha256").update(content).digest("hex"), () => {
+        hash = await readFile(path).then((content) => createHash2("sha256").update(content).digest("hex"), () => {
           return;
         });
       }
@@ -35682,7 +35749,7 @@ var init_runner = __esm(() => {
 });
 
 // node_modules/rp-harness/src/harness/requests.ts
-import { createHash as createHash2 } from "crypto";
+import { createHash as createHash3 } from "crypto";
 function agentFileName(agent) {
   return `${agent.definition}-${agent.id}`.replace(/[^A-Za-z0-9_-]/g, "-");
 }
@@ -35709,7 +35776,7 @@ function refusedForm(messages, refused) {
   return JSON.stringify({ refused, messages });
 }
 function hashOf(messages) {
-  return createHash2("sha256").update(JSON.stringify(messages.map(({ role, text, block }) => ({ role, text, ...block !== undefined ? { block } : {} })))).digest("hex");
+  return createHash3("sha256").update(JSON.stringify(messages.map(({ role, text, block }) => ({ role, text, ...block !== undefined ? { block } : {} })))).digest("hex");
 }
 function briefed(block) {
   return block === "briefing" || block === "session:carry";
@@ -36932,11 +36999,32 @@ var init_said = __esm(() => {
           const sig = await runtime.readSignal(SubmissionSettled, keys[i], phaseContext);
           if (sig?.kind !== "value")
             continue;
-          const upd = await runtime.readSignal(SAID_UPDATE, keys[i], phaseContext);
-          if (upd?.kind === "value" && upd.value.action === "retry") {
-            keys[i] = upd.value.nextKey;
-            if (upd.value.nextConversation !== undefined)
-              conversations[i] = upd.value.nextConversation;
+          const startKey = keys[i];
+          let handled = false;
+          for (let hops = 0;hops < 8; hops += 1) {
+            const upd = await runtime.readSignal(SAID_UPDATE, keys[i], phaseContext);
+            if (upd?.kind === "value" && upd.value.action === "retry") {
+              keys[i] = upd.value.nextKey;
+              if (upd.value.nextConversation !== undefined)
+                conversations[i] = upd.value.nextConversation;
+              continue;
+            }
+            if (upd?.kind === "value" && upd.value.action === "status") {
+              answers[String(i)] = {
+                by: target.key,
+                stretch: upd.value.stretch ?? "",
+                status: upd.value.status,
+                words: upd.value.words,
+                ...upd.value.why !== undefined && upd.value.why !== "" ? { why: upd.value.why } : {},
+                ...upd.value.back === true ? { back: true } : {}
+              };
+              handled = true;
+            }
+            break;
+          }
+          if (handled)
+            continue;
+          if (keys[i] !== startKey) {
             const retrySig = await runtime.readSignal(SubmissionSettled, keys[i], phaseContext);
             if (retrySig?.kind !== "value")
               continue;
@@ -36953,17 +37041,6 @@ var init_said = __esm(() => {
               continue;
             }
             answers[String(i)] = await settledAnswerOf(runtime, target, conversations[i], retrySig.value, phaseContext);
-            continue;
-          }
-          if (upd?.kind === "value" && upd.value.action === "status") {
-            answers[String(i)] = {
-              by: target.key,
-              stretch: upd.value.stretch ?? "",
-              status: upd.value.status,
-              words: upd.value.words,
-              ...upd.value.why !== undefined && upd.value.why !== "" ? { why: upd.value.why } : {},
-              ...upd.value.back === true ? { back: true } : {}
-            };
             continue;
           }
           answers[String(i)] = await settledAnswerOf(runtime, target, conversations[i], sig.value, phaseContext);
@@ -38531,7 +38608,7 @@ var init_fit = __esm(() => {
 });
 
 // node_modules/rp-harness/src/files/stack.ts
-import { createHash as createHash3 } from "crypto";
+import { createHash as createHash4 } from "crypto";
 function holdsNothing(text) {
   const lines = normalized(text).replace(/<!--[\s\S]*?-->/g, "").split(`
 `);
@@ -38551,7 +38628,7 @@ function stands(p) {
   return p.left === undefined && p.text !== undefined;
 }
 function hashOf2(text) {
-  return createHash3("sha256").update(text).digest("hex");
+  return createHash4("sha256").update(text).digest("hex");
 }
 function partOf(p) {
   return p.layered === true ? `${p.level}
@@ -39024,7 +39101,7 @@ var init_helpers = __esm(() => {
 
 // node_modules/rp-harness/src/durable/seat.ts
 import { AsyncLocalStorage } from "async_hooks";
-import { createHash as createHash4 } from "crypto";
+import { createHash as createHash5 } from "crypto";
 function sideKey(session, agent) {
   return `agent:${session}:${agent}`;
 }
@@ -39472,7 +39549,7 @@ class Seat {
     if (start.fresh) {
       const raw = [...start.view ?? []];
       const now = start.view !== undefined ? await (await this.#conversation(conversation, context)).context(context) : undefined;
-      if (now !== undefined && earlier(now)) {
+      if (now !== undefined && (start.carry === true || earlier(now))) {
         view = everyResult(raw);
         begin = { from: "carry-view", work: raw };
       } else {
@@ -39536,7 +39613,16 @@ class Seat {
     return work.filter((message) => message.role !== "assistant" || message.stopReason !== "error" && message.stopReason !== "aborted");
   }
   byReference(entries, items) {
-    const byId = new Map(entries.map((entry) => [entry.id, entry]));
+    const byId = new Map;
+    if (entries instanceof Map) {
+      for (const list of entries.values()) {
+        for (const entry of list)
+          byId.set(entry.id, entry);
+      }
+    } else {
+      for (const entry of entries)
+        byId.set(entry.id, entry);
+    }
     return items.flatMap((item) => {
       if ("m" in item)
         return isEmptyAnswer(item.m) ? [] : [item.m];
@@ -41724,7 +41810,7 @@ class Seat {
     loop.provider = (await this.harness.snapshot(ProviderDoc, loop.conversation, context))?.sessionId;
   }
   #sectionsOf(keys) {
-    const name = `${RPH}.sections.${createHash4("sha256").update(JSON.stringify(keys)).digest("hex").slice(0, 16)}`;
+    const name = `${RPH}.sections.${createHash5("sha256").update(JSON.stringify(keys)).digest("hex").slice(0, 16)}`;
     const extension = defineExtension({
       name,
       sections: keys.map((key) => section(key, (input) => {
@@ -41740,7 +41826,7 @@ class Seat {
   }
   #wrapsOf(tools) {
     const held = tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters, leftOut: tool.leftOut ?? [], added: tool.added ?? [] }));
-    const name = `${RPH}.as.${createHash4("sha256").update(JSON.stringify(held)).digest("hex").slice(0, 16)}`;
+    const name = `${RPH}.as.${createHash5("sha256").update(JSON.stringify(held)).digest("hex").slice(0, 16)}`;
     const extension = defineExtension({
       name,
       wraps: held.flatMap((as) => {
@@ -42366,7 +42452,7 @@ function keptData(held, known) {
     const { text, unreadable: _unreadable, ...rest } = thing;
     if (typeof text !== "string")
       return rest;
-    const hash = createHash4("sha256").update(text, "utf8").digest("hex");
+    const hash = createHash5("sha256").update(text, "utf8").digest("hex");
     if (!known.has(hash)) {
       texts[hash] = text;
       known.add(hash);
@@ -46209,7 +46295,7 @@ var init_seats = __esm(() => {
 });
 
 // node_modules/rp-harness/src/durable/standing.ts
-import { createHash as createHash5 } from "crypto";
+import { createHash as createHash6 } from "crypto";
 import { existsSync as existsSync3 } from "fs";
 function isObject6(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -47214,6 +47300,11 @@ class StandingRecords {
         note: handoff.note,
         ...options.why !== undefined && options.why !== "" ? { why: options.why } : {}
       };
+      const prevLast = allEntries.at(-1)?.id ?? 0;
+      const prevWindowOf = tipStretch !== undefined && isObject6(tipStretch.snap["window"]) && (typeof tipStretch.snap["window"]["of"] === "number" || tipStretch.snap["window"]["of"] === null) ? tipStretch.snap["window"]["of"] : null;
+      const prevBegan = tipStretch !== undefined && typeof tipStretch.snap["began"] === "number" ? tipStretch.snap["began"] : 0;
+      const handoffBegan = Math.max(now, prevBegan);
+      const handoffId = crypto.randomUUID();
       const postTokens = tokensOf(handoffText, options.ratio);
       await seat.harness.commit(async (tx) => {
         await tx.appendEntry(conversation, { kind: ResetEntry.kind, head: "self" });
@@ -47226,17 +47317,34 @@ class StandingRecords {
           kind: WINDOW2,
           ...data !== undefined ? { data } : {}
         });
+        const handoffStretch = {
+          id: handoffId,
+          turn: "",
+          cause: "owner" in actor ? { owner: true } : { run: `hand:${notice.id}` },
+          ...tipStretch !== undefined ? { base: tipStretch.id } : {},
+          replayed: [],
+          took: [],
+          status: "done",
+          began: handoffBegan,
+          ended: handoffBegan,
+          from: prevLast,
+          last: entry.id,
+          conversation,
+          window: { tokens: postTokens, of: prevWindowOf },
+          fired: [],
+          handoff: true
+        };
+        await tx.doc(STRETCH, handoffId, plain2(handoffStretch));
         const idx = await tx.doc(INDEX2, key, null);
         const existingHand = Array.isArray(idx.hand) ? [...idx.hand] : [];
         idx.hand = [...existingHand, notice];
         idx.lastHandAt = now;
-        if (tipStretch !== undefined) {
-          const stretchDoc = await tx.doc(STRETCH, tipStretch.id, {});
-          if (stretchDoc["id"] === tipStretch.id) {
-            stretchDoc["last"] = entry.id;
-            stretchDoc["window"] = isObject6(stretchDoc["window"]) ? { ...stretchDoc["window"], tokens: postTokens } : { tokens: postTokens };
-          }
-        }
+        const existingStretches = Array.isArray(idx.stretches) ? [...idx.stretches] : [];
+        idx.stretches = [...existingStretches, handoffId];
+        const existingConvs = Array.isArray(idx.conversations) ? [...idx.conversations] : [];
+        if (!existingConvs.includes(conversation))
+          existingConvs.push(conversation);
+        idx.conversations = existingConvs;
       }, seat.own);
       return { ok: true, key, kept: keptList.map((k) => k.name) };
     } finally {
@@ -47445,21 +47553,62 @@ class StandingRecord {
         await seat.withdraw(one.submissionId);
       }
       const existing = allQueued.filter((one) => !byItem.has(one.data.id));
-      const toOmit = new Set(entryIds);
-      if (end?.back === true && end.stretch !== "") {
-        const stretchSnap = await seat.harness.snapshot(STRETCH, end.stretch, seat.own);
-        const fromId = typeof stretchSnap?.["from"] === "number" ? stretchSnap["from"] : undefined;
-        if (fromId !== undefined) {
-          const handle = await this.#conversation(seat, conv);
-          const afterFrom = await entriesOf(handle, seat.own, fromId);
-          for (const entry of afterFrom) {
-            if ((entry.model?.length ?? 0) > 0 && entry.kind !== "pi.system")
-              toOmit.add(entry.id);
+      const toOmitByConv = new Map;
+      const addOmit = (targetConv, eid) => {
+        let bucket = toOmitByConv.get(targetConv);
+        if (bucket === undefined) {
+          bucket = new Set;
+          toOmitByConv.set(targetConv, bucket);
+        }
+        bucket.add(eid);
+      };
+      if (entryIds.length > 0) {
+        const convHandle = await this.#conversation(seat, conv);
+        const convEntryIds = new Set((await entriesOf(convHandle, seat.own)).map((e) => e.id));
+        const missing = [];
+        for (const eid of entryIds) {
+          if (convEntryIds.has(eid))
+            addOmit(conv, eid);
+          else
+            missing.push(eid);
+        }
+        if (missing.length > 0) {
+          const idxSnap = await seat.harness.snapshot(INDEX2, this.key, seat.own);
+          const otherConvs = (Array.isArray(idxSnap?.["conversations"]) ? idxSnap["conversations"] : []).filter((cid) => typeof cid === "number" && cid !== conv).reverse();
+          const remaining = new Set(missing.map((e) => e));
+          for (const cid of otherConvs) {
+            if (remaining.size === 0)
+              break;
+            const handle = await seat.harness.conversation(cid, seat.own);
+            if (handle === undefined)
+              continue;
+            const list = await entriesOf(handle, seat.own);
+            for (const entry of list) {
+              if (!remaining.has(entry.id))
+                continue;
+              addOmit(cid, entry.id);
+              remaining.delete(entry.id);
+            }
           }
         }
       }
-      if (toOmit.size > 0)
-        await seat.omitEntries(conv, [...toOmit], seat.own);
+      if (end?.back === true && end.stretch !== "") {
+        const stretchSnap = await seat.harness.snapshot(STRETCH, end.stretch, seat.own);
+        const fromId = typeof stretchSnap?.["from"] === "number" ? stretchSnap["from"] : undefined;
+        const stretchConv = typeof stretchSnap?.["conversation"] === "number" ? stretchSnap["conversation"] : conv;
+        if (fromId !== undefined) {
+          const handle = await this.#conversation(seat, stretchConv);
+          const afterFrom = await entriesOf(handle, seat.own, fromId);
+          for (const entry of afterFrom) {
+            if ((entry.model?.length ?? 0) > 0 && entry.kind !== "pi.system")
+              addOmit(stretchConv, entry.id);
+          }
+        }
+      }
+      for (const [targetConv, ids] of toOmitByConv) {
+        if (ids.size > 0)
+          await seat.omitEntries(targetConv, [...ids], seat.own);
+      }
       for (const { data, wake } of items) {
         const notify = retryNotifies.get(data.id);
         await seat.admitSaid(conv, data, { passive: !wake, requestId: `retry:${crypto.randomUUID()}`, ...notify !== undefined ? { notify } : {}, standalone: true });
@@ -47479,9 +47628,13 @@ class StandingRecord {
     const state = stateOf2(held.seat);
     let id = crypto.randomUUID();
     let recorded = false;
+    let activeConv;
+    let migratedSubIds = [];
+    let migratedPlaced = [];
     try {
       const seat = held.seat;
       const conversation = await this.#ensureConversation(seat);
+      activeConv = conversation;
       const all = await this.#stretches(seat);
       const existingWorking = start.resume === true ? all.findLast((one) => (one.status === "working" || one.status === "cut") && !state.live.has(one.id)) : undefined;
       if (existingWorking !== undefined) {
@@ -47632,15 +47785,54 @@ class StandingRecord {
         };
       }
       const { base, replayed } = lineRule(ended, places, byId);
+      const indexConvs = Array.isArray(indexSnap?.["conversations"]) ? indexSnap["conversations"].filter((cid) => typeof cid === "number") : [];
       const neededConvs = new Set([conversation]);
-      if (base?.conversation !== undefined)
-        neededConvs.add(base.conversation);
+      let needsAllConvs = false;
+      const collectConv = (s) => {
+        if (s === undefined)
+          return;
+        if (s.conversation !== undefined)
+          neededConvs.add(s.conversation);
+        else
+          needsAllConvs = true;
+      };
+      if (base !== undefined) {
+        const covered = coverOf(base, byId);
+        if (covered !== undefined) {
+          for (const cid of covered)
+            collectConv(byId.get(cid));
+        } else {
+          collectConv(base);
+        }
+      }
       for (const one of replayed)
-        if (one.conversation !== undefined)
-          neededConvs.add(one.conversation);
+        collectConv(one);
+      if (needsAllConvs) {
+        for (const cid of indexConvs)
+          neededConvs.add(cid);
+      }
       for (const cid of neededConvs)
         await loadEntries(cid);
-      const entriesOfStretch = (s) => entriesByConv.get(s.conversation ?? conversation) ?? entries;
+      const convOfStretch = (s) => {
+        if (s.conversation !== undefined)
+          return s.conversation;
+        if (s.last !== undefined) {
+          if (entries.some((e) => e.id === s.last))
+            return conversation;
+          for (const cid of indexConvs) {
+            const list = entriesByConv.get(cid);
+            if (list !== undefined && list.some((e) => e.id === s.last))
+              return cid;
+          }
+          for (const cid of indexConvs) {
+            const list = entriesByConv.get(cid);
+            if (list !== undefined && list.some((e) => e.id > s.from && e.id <= s.last))
+              return cid;
+          }
+        }
+        return indexConvs[0] ?? conversation;
+      };
+      const entriesOfStretch = (s) => entriesByConv.get(convOfStretch(s)) ?? entries;
       const takenAtWork = new Map;
       for (const one of ended) {
         if (!places.has(one.turn))
@@ -47658,7 +47850,7 @@ class StandingRecord {
             takenAtWork.set(data.id, inboxItemOf(data));
         }
       }
-      const baseConv = base?.conversation ?? conversation;
+      const baseConv = base !== undefined ? convOfStretch(base) : conversation;
       const queuedNow = await seat.queuedSaid(conversation, seat.own);
       for (const one of queuedNow) {
         if (!takenAtWork.has(one.data.id))
@@ -47683,6 +47875,10 @@ class StandingRecord {
           break;
         }
       }
+      if (isEarlierBuild) {
+        for (const cid of indexConvs)
+          await loadEntries(cid);
+      }
       const laidAt = new Map;
       for (let at = base;at?.last !== undefined; at = at.base !== undefined ? byId.get(at.base) : undefined) {
         const { from, last } = at;
@@ -47695,8 +47891,9 @@ class StandingRecord {
           continue;
         const end = range.at(-1);
         if (end !== undefined) {
-          const h = await this.#conversation(seat, at.conversation ?? conversation);
-          laidAt.set(at.id, workItems2(await h.context(seat.own, { at: end.id }), await seat.callsUnderWay(at.conversation ?? conversation, seat.own), start.inbox));
+          const atConv = convOfStretch(at);
+          const h = await this.#conversation(seat, atConv);
+          laidAt.set(at.id, workItems2(await h.context(seat.own, { at: end.id }), await seat.callsUnderWay(atConv, seat.own), start.inbox));
         }
         break;
       }
@@ -47713,14 +47910,16 @@ class StandingRecord {
       const latestModelAtBase = baseModel.at(-1)?.id ?? 0;
       const baseIsTip = base !== undefined && base.last !== undefined && baseConv === conversation && replayed.length === 0 && (latestOnCurrentBeforeLive === base.last || latestOnBase === base.last || latestModelBeforeLive > 0 && latestModelBeforeLive === latestModelAtBase);
       const freshSessionEmpty = base === undefined && replayed.length === 0 && beforeLiveModel.length === 0;
-      const needsFork = !isEarlierBuild && !baseIsTip && !freshSessionEmpty;
+      const needsFork = !baseIsTip && !freshSessionEmpty;
       let targetConv = conversation;
       let migratedLive = false;
       const replayedDrafts = [];
-      for (const one of replayed) {
-        const ownItems = work.own(one);
-        if (ownItems.length > 0) {
-          replayedDrafts.push({ stretch: one.id, turn: one.turn, ...one.scene !== undefined ? { scene: one.scene } : {}, messages: seat.byReference(entriesOfStretch(one), ownItems) });
+      if (!isEarlierBuild) {
+        for (const one of replayed) {
+          const ownItems = work.own(one);
+          if (ownItems.length > 0) {
+            replayedDrafts.push({ stretch: one.id, turn: one.turn, ...one.scene !== undefined ? { scene: one.scene } : {}, messages: seat.byReference(entriesByConv, ownItems) });
+          }
         }
       }
       let migratedFromBase = [];
@@ -47745,6 +47944,7 @@ class StandingRecord {
           idx.conversations = convs;
           return created.id;
         }, seat.own);
+        activeConv = targetConv;
         stateOf2(seat).keys.set(targetConv, this.key);
         const retryNotifies = new Map;
         const placedToMove = [];
@@ -47791,7 +47991,9 @@ class StandingRecord {
         }
         for (const one of placedToMove) {
           if (one.notify !== undefined) {
-            await seat.admitSaid(targetConv, one.data, { passive: true, requestId: `fork:${crypto.randomUUID()}`, notify: one.notify, standalone: true });
+            const admitted = await seat.admitSaid(targetConv, one.data, { passive: true, requestId: `fork:${crypto.randomUUID()}`, notify: one.notify, standalone: true });
+            migratedSubIds.push(admitted.id);
+            migratedPlaced.push({ data: one.data });
           }
         }
         for (const one of queuedToMove) {
@@ -47841,8 +48043,8 @@ class StandingRecord {
       if (isEarlierBuild) {
         const items = [...base !== undefined ? work.of(base) : [], ...replayed.flatMap((one) => work.own(one))];
         holding = new Set(items.flatMap((item) => ("e" in item) ? [item.e] : []));
-        const view = seat.byReference(entries, items);
-        loop = await seat.loop(targetConv, start.resume === true ? { fresh: false } : { fresh: true, view }, seat.own, start.about, start.inbox);
+        const view = seat.byReference(entriesByConv, items);
+        loop = await seat.loop(targetConv, start.resume === true ? { fresh: false } : { fresh: true, view, carry: true }, seat.own, start.about, start.inbox);
       } else if (!migratedLive && liveNow !== undefined) {
         const targetHandle = await this.#conversation(seat, targetConv);
         const cutoff = fromEntry > 0 && fromEntry >= (base?.last ?? 0) ? fromEntry : base?.last ?? 0;
@@ -47882,12 +48084,21 @@ class StandingRecord {
       this.#conversations.set(id, targetConv);
       const replayedIds = new Set(replayed.map((one) => one.id));
       const pendingHand = this.#index(await seat.harness.snapshot(INDEX2, this.key, seat.own)).hand;
+      const sinceBase = (() => {
+        const seen = new Set;
+        for (let at = base;at !== undefined && !seen.has(at.id); at = at.base !== undefined ? byId.get(at.base) : undefined) {
+          seen.add(at.id);
+          if (at.turn !== "" && places.has(at.turn))
+            return at;
+        }
+        return base !== undefined && base.turn !== "" ? base : undefined;
+      })();
       return {
         record: stretchRecord(record),
         loop,
         loops: seat.teamLoops(this.session),
         ...window2 !== undefined ? { window: window2 } : {},
-        ...base !== undefined ? { since: base.turn, sinceAt: base.began } : {},
+        ...sinceBase !== undefined ? { since: sinceBase.turn, sinceAt: sinceBase.began } : base !== undefined ? { sinceAt: base.began } : {},
         first: base === undefined && replayed.length === 0,
         held: heldOf2(base, replayed, byId, (one) => {
           if (replayedIds.has(one.id))
@@ -47902,8 +48113,58 @@ class StandingRecord {
         ...migratedFromBase.length > 0 ? { migratedItems: migratedFromBase } : {}
       };
     } catch (error) {
-      if (recorded)
-        await this.#ended(held.seat, id, "failed", undefined).catch((failure) => this.#log.warn("A standing session's stretch that could not begin could not be ended; its seat's next open ends it.", { session: this.session, stretch: id, error: failure instanceof Error ? failure.message : String(failure) }));
+      const why = error instanceof Error ? error.message : String(error);
+      if (migratedSubIds.length > 0 && activeConv !== undefined) {
+        await held.seat.settleSaidSubmissions(migratedSubIds, "failed", { words: "", ...recorded ? { stretch: id } : {}, why, back: true }).catch(() => {
+          return;
+        });
+        for (const subId of migratedSubIds)
+          await held.seat.withdraw(subId).catch(() => {
+            return;
+          });
+        for (const one of migratedPlaced) {
+          await held.seat.admitSaid(activeConv, one.data, { passive: true, requestId: `back:${crypto.randomUUID()}`, standalone: true }).catch(() => {
+            return;
+          });
+        }
+      }
+      if (recorded) {
+        await this.#ended(held.seat, id, "failed", { usage: emptyUsage(), words: "", error: why }).catch((failure) => this.#log.warn("A standing session's stretch that could not begin could not be ended; its seat's next open ends it.", { session: this.session, stretch: id, error: failure instanceof Error ? failure.message : String(failure) }));
+      } else if (activeConv !== undefined) {
+        const live = await held.seat.liveGeneration(activeConv, held.seat.own).catch(() => {
+          return;
+        });
+        if (live !== undefined) {
+          const placed = await held.seat.placedSaidOf(activeConv, live.inputs, held.seat.own).catch(() => []);
+          await held.seat.settleSaidSubmissions(live.inputs, "failed", { words: "", why, back: true }).catch(() => {
+            return;
+          });
+          await held.seat.harness.abortTask(live.taskId, held.seat.own).catch(() => {
+            return;
+          });
+          await held.seat.harness.waitForTask(live.taskId, held.seat.own).catch(() => {
+            return;
+          });
+          if (placed.length > 0) {
+            const existing = await held.seat.queuedSaid(activeConv, held.seat.own).catch(() => []);
+            for (const one of existing)
+              await held.seat.withdraw(one.submissionId).catch(() => {
+                return;
+              });
+            await held.seat.omitEntries(activeConv, placed.map((one) => one.entryId), held.seat.own).catch(() => {
+              return;
+            });
+            for (const one of placed)
+              await held.seat.admitSaid(activeConv, one.data, { passive: true, requestId: `back:${crypto.randomUUID()}`, standalone: true }).catch(() => {
+                return;
+              });
+            for (const one of existing)
+              await held.seat.admitSaid(activeConv, one.data, { passive: !one.data.wake, requestId: `requeue:${crypto.randomUUID()}`, standalone: true }).catch(() => {
+                return;
+              });
+          }
+        }
+      }
       state.live.delete(id);
       held.release();
       throw error;
@@ -48112,6 +48373,14 @@ class StandingRecord {
     }, seat.own);
     if ((!laid || end?.givenBack === true) && end?.keepLive !== true && live !== undefined) {
       const placed = await seat.placedSaidOf(conversation, live.inputs, seat.own);
+      if (status === "failed" || status === "limit" || status === "stopped") {
+        await seat.settleSaidSubmissions(live.inputs, status, {
+          words: end?.words ?? "",
+          stretch,
+          ...end?.error !== undefined && end.error !== "" ? { why: end.error } : {},
+          back: true
+        });
+      }
       await seat.harness.abortTask(live.taskId, seat.own);
       await seat.harness.waitForTask(live.taskId, seat.own);
       if (placed.length > 0) {
@@ -48269,7 +48538,7 @@ function whyNotItem(id, value) {
   return;
 }
 function stretchRecord(stored) {
-  const { from: _from, last: _last, conversation: _conversation, opening: _opening, handed: _handed, fired: _fired, givenBack: _givenBack, ...record } = stored;
+  const { from: _from, last: _last, conversation: _conversation, opening: _opening, handed: _handed, fired: _fired, givenBack: _givenBack, handoff: _handoff, ...record } = stored;
   return record;
 }
 async function buildPastPieces(input) {
@@ -48280,6 +48549,8 @@ async function buildPastPieces(input) {
     if (stretch === undefined || seen.has(stretch.id))
       return;
     seen.add(stretch.id);
+    if (stretch.handoff === true)
+      return;
     if (stretch.base !== undefined)
       walk(byId.get(stretch.base));
     for (const rid of stretch.replayed)
@@ -48323,6 +48594,8 @@ async function buildPastPieces(input) {
   });
   const segments = [];
   for (const stretch of ended) {
+    if (stretch.handoff === true)
+      continue;
     const relaidEntry = relaidByStretch.get(stretch.id);
     let ownEntryIds;
     let original = [];
@@ -48478,17 +48751,53 @@ function wordsOf(message) {
     return message.content;
   return message.content.map((part) => part.type === "text" ? part.text : "").join("");
 }
+function effectivePlace(stretch, places, byId) {
+  if (stretch.turn !== "")
+    return places.get(stretch.turn);
+  if (!places.has(""))
+    return;
+  const seen = new Set([stretch.id]);
+  let at = stretch.base !== undefined ? byId.get(stretch.base) : undefined;
+  while (at !== undefined && !seen.has(at.id)) {
+    seen.add(at.id);
+    if (at.turn !== "") {
+      const p = places.get(at.turn);
+      if (p !== undefined)
+        return p;
+    }
+    at = at.base !== undefined ? byId.get(at.base) : undefined;
+  }
+  return places.get("");
+}
 function lineRule(ended, places, byId) {
-  const on = ended.filter((stretch) => stretch.givenBack !== true).map((stretch, at) => ({ stretch, at, place: places.get(stretch.turn) })).filter((one) => one.place !== undefined).sort((a, b) => a.place - b.place || a.stretch.began - b.stretch.began || a.at - b.at).map(({ stretch }) => stretch);
+  const on = ended.filter((stretch) => stretch.givenBack !== true).map((stretch, at) => ({ stretch, at, place: effectivePlace(stretch, places, byId) })).filter((one) => one.place !== undefined).sort((a, b) => a.place - b.place || a.stretch.began - b.stretch.began || a.at - b.at).map(({ stretch }) => stretch);
   const onLine = new Set(on.map((stretch) => stretch.id));
   for (let at = on.length - 1;at >= 0; at -= 1) {
     const candidate = on[at];
+    const required = requiredCoverOf(candidate, byId);
     const cover = coverOf(candidate, byId);
-    if (cover === undefined || ![...cover].every((id) => onLine.has(id)))
+    if (required === undefined || cover === undefined || ![...required].every((id) => onLine.has(id)))
       continue;
     return { base: candidate, replayed: on.filter((stretch) => !cover.has(stretch.id)) };
   }
   return { replayed: on };
+}
+function requiredCoverOf(stretch, byId) {
+  const required = new Set;
+  let at = stretch;
+  while (at !== undefined) {
+    if (required.has(at.id))
+      return;
+    required.add(at.id);
+    if (at.handoff === true)
+      return required;
+    for (const id of at.replayed)
+      required.add(id);
+    if (at.base === undefined)
+      return required;
+    at = byId.get(at.base);
+  }
+  return;
 }
 function coverOf(stretch, byId) {
   const cover = new Set;
@@ -48665,7 +48974,7 @@ class Work {
   }
 }
 function hashOf3(text) {
-  return createHash5("sha256").update(text, "utf8").digest("hex");
+  return createHash6("sha256").update(text, "utf8").digest("hex");
 }
 function messageBodyText(message) {
   if (typeof message.content === "string")
@@ -50189,7 +50498,7 @@ var init_file = __esm(() => {
 });
 
 // node_modules/rp-harness/src/durable/session-record.ts
-import { createHash as createHash6 } from "crypto";
+import { createHash as createHash7 } from "crypto";
 import { statSync as statSync5 } from "fs";
 function rootKey(chat, session) {
   return `${ROOTS2}/${chatSegment(chat)}/${keySegment(session)}`;
@@ -50996,7 +51305,7 @@ class PiSessionStore {
         if (checked.tail !== undefined && checked.tail !== "" && seat !== undefined) {
           const nextText = doc.legacy.text + checked.tail;
           const nextBytes = Buffer.byteLength(nextText, "utf8");
-          const nextHash = createHash6("sha256").update(nextText, "utf8").digest("hex");
+          const nextHash = createHash7("sha256").update(nextText, "utf8").digest("hex");
           const nextLegacy = { path: doc.legacy.path, bytes: nextBytes, hash: nextHash, text: nextText };
           doc.legacy = nextLegacy;
           await seat.harness.commit(async (tx) => {
@@ -51122,7 +51431,7 @@ class PiSessionStore {
           legacyInit = {
             path: existingDoc.legacy.path,
             bytes: Buffer.byteLength(nextText, "utf8"),
-            hash: createHash6("sha256").update(nextText, "utf8").digest("hex"),
+            hash: createHash7("sha256").update(nextText, "utf8").digest("hex"),
             text: nextText
           };
           const parsed = parseSession(nextText);
@@ -51142,7 +51451,7 @@ class PiSessionStore {
           const read = await this.#readLegacyFileSafe(scope, path);
           if (read.text !== undefined && read.text !== "") {
             const bytes = Buffer.byteLength(read.text, "utf8");
-            const hash = createHash6("sha256").update(read.text, "utf8").digest("hex");
+            const hash = createHash7("sha256").update(read.text, "utf8").digest("hex");
             legacyInit = { path, bytes, hash, text: read.text };
             const parsed = parseSession(read.text);
             legacyParsed = { ...parsed.header !== undefined ? { header: parsed.header } : {}, entries: parsed.entries };
@@ -52098,7 +52407,7 @@ class PiSessionStore {
     if (read.status !== "read")
       return { carriedBytes: carried.bytes };
     const bytes = Buffer.from(read.text, "utf8");
-    const hashOf = (upTo) => createHash6("sha256").update(bytes.subarray(0, upTo)).digest("hex");
+    const hashOf = (upTo) => createHash7("sha256").update(bytes.subarray(0, upTo)).digest("hex");
     if (bytes.length >= carried.bytes && hashOf(carried.bytes) === carried.hash) {
       const end = bytes.lastIndexOf(10);
       if (end + 1 <= carried.bytes)
@@ -52197,7 +52506,7 @@ var init_session_record = __esm(() => {
 });
 
 // node_modules/rp-harness/src/sessions/cache.ts
-import { createHash as createHash7 } from "crypto";
+import { createHash as createHash8 } from "crypto";
 function loreKey(id) {
   return `lore/${id}`;
 }
@@ -52210,7 +52519,7 @@ function standing(log, to) {
 }
 function nameOf3(key, text) {
   const base = key.replaceAll("/", "-");
-  const hash = createHash7("sha256").update(text).digest("hex").slice(0, 16);
+  const hash = createHash8("sha256").update(text).digest("hex").slice(0, 16);
   const dot = base.lastIndexOf(".");
   return dot > 0 ? `${base.slice(0, dot)}-${hash}${base.slice(dot)}` : `${base}-${hash}.md`;
 }
@@ -66498,271 +66807,6 @@ var init_chain = __esm(() => {
   };
 });
 
-// src/packs/space/core/grid-play.ts
-function cellKey(x, y) {
-  return `${x},${y}`;
-}
-function record2(state, key) {
-  const v = sliceOf(state, "space")[key];
-  return isRecord5(v) ? v : {};
-}
-function doorsAt(state, scope) {
-  const all = record2(state, "doors");
-  const mine = hasOwn(all, scope) ? all[scope] : undefined;
-  return isRecord5(mine) ? mine : {};
-}
-function shapeOf(state, entity) {
-  const all = record2(state, "shapes");
-  const s = hasOwn(all, entity) ? all[entity] : undefined;
-  return isRecord5(s) && Array.isArray(s.size) ? s : null;
-}
-function squareEditsOf(state, map) {
-  const all = record2(state, "squares");
-  const e = hasOwn(all, map) ? all[map] : undefined;
-  return isRecord5(e) ? e : null;
-}
-function editedMap(map, edits) {
-  const rows = (map.layout ?? []).map((row) => [...row]);
-  const width = Math.max(0, ...rows.map((r) => r.length));
-  for (const [key, symbol] of Object.entries(edits.cells)) {
-    const [x = -1, y = -1] = key.split(",").map(Number);
-    const row = rows[y];
-    if (!row || !Number.isInteger(x) || x < 0 || x >= width)
-      continue;
-    while (row.length <= x)
-      row.push(" ");
-    row[x] = symbol;
-  }
-  const legend = { ...map.legend ?? {} };
-  for (const [symbol, cell] of Object.entries(edits.legend)) {
-    if (cell === null)
-      delete legend[symbol];
-    else
-      legend[symbol] = cell;
-  }
-  const out = { ...map, layout: rows.map((r) => r.join("")) };
-  if (Object.keys(legend).length > 0)
-    out.legend = legend;
-  else
-    delete out.legend;
-  return out;
-}
-function squaredMaps(state) {
-  return Object.keys(record2(state, "squares"));
-}
-function leftOver(doc, edits) {
-  const rows = (doc.layout ?? []).map((row) => [...row]);
-  const same = (a, b) => a === undefined || b === undefined ? a === b : hashJson(a) === hashJson(b);
-  const cells = {};
-  for (const [key, symbol] of Object.entries(edits.cells)) {
-    const [x = -1, y = -1] = key.split(",").map(Number);
-    const meant = hasOwn(edits.legend, symbol) ? edits.legend[symbol] : undefined;
-    const meansAsDrawn = meant === undefined || (meant === null ? doc.legend?.[symbol] === undefined : same(meant, doc.legend?.[symbol]));
-    if (rows[y]?.[x] === symbol && meansAsDrawn)
-      continue;
-    cells[key] = symbol;
-  }
-  const legend = {};
-  for (const [symbol, cell] of Object.entries(edits.legend)) {
-    const held = doc.legend?.[symbol];
-    if (!(cell === null ? held === undefined : held !== undefined && same(held, cell)))
-      legend[symbol] = cell;
-  }
-  const kept = Object.keys(cells).length + Object.keys(legend).length;
-  if (kept === 0)
-    return null;
-  return kept === Object.keys(edits.cells).length + Object.keys(edits.legend).length ? edits : { cells, legend };
-}
-function carrySpace(state, to) {
-  const squares = record2(state, "squares");
-  const doors = record2(state, "doors");
-  const shapes = record2(state, "shapes");
-  const where = record2(state, "where");
-  if (Object.keys(squares).length === 0 && Object.keys(doors).length === 0 && Object.keys(shapes).length === 0 && Object.keys(where).length === 0)
-    return [];
-  const played = draftedWorld(to, chatDraftOf(state));
-  const notes = [];
-  const kept = {};
-  let moved = false;
-  for (const [id, raw] of Object.entries(squares)) {
-    const doc = own3(to.maps, id);
-    if (doc !== undefined && isRecord5(raw)) {
-      const left = leftOver(doc, raw);
-      if (left !== raw)
-        moved = true;
-      if (left !== null)
-        kept[id] = left;
-      continue;
-    }
-    kept[id] = raw;
-    if (own3(played.maps, id) === undefined && own3(played.grids, id) === undefined)
-      notes.push(`the squares drawn on the map ${id} are kept: this revision has no such map, and they show again if a later one brings it back`);
-  }
-  if (moved) {
-    const slice = mutableSlice(state, "space");
-    if (Object.keys(kept).length > 0)
-      slice.squares = kept;
-    else
-      delete slice.squares;
-  }
-  const drawn = (place) => own3(played.grids, place) !== undefined || Object.values(played.maps).some((m) => m.scope === place && m.layout !== undefined);
-  for (const place of Object.keys(doors)) {
-    if (!drawn(place))
-      notes.push(`the doors set at ${own3(played.places, place)?.name ?? place} are kept: this revision draws no map there, and they show again if a later one does`);
-  }
-  const left = (id) => {
-    const e = own3(state.entities, id);
-    return e === undefined || e.fields[GONE_FIELD] === true;
-  };
-  for (const id of Object.keys(shapes)) {
-    if (left(id))
-      notes.push(`the footprint set for ${id} is kept: that thing is gone from this chat's world, and it shows again if it comes back`);
-  }
-  for (const id of Object.keys(where)) {
-    if (left(id))
-      notes.push(`where ${id} was said to be is kept: that one is gone from this chat's world, and it shows again if it comes back`);
-  }
-  return notes;
-}
-function mapStepOf(map) {
-  const step = "step" in map && isRecord5(map.step) ? map.step : null;
-  if (step === null)
-    return null;
-  if (step.per === "minute")
-    return { per: "minute" };
-  const { seconds, squares } = step;
-  return step.per === "round" && typeof seconds === "number" && seconds > 0 && typeof squares === "number" && Number.isInteger(squares) && squares >= 1 ? { per: "round", seconds, squares } : null;
-}
-function seesThrough(cell) {
-  return typeof cell === "object" && "terrain" in cell && cell.blocked === true && "seeThrough" in cell && cell.seeThrough === true;
-}
-function whereOf(state, entity) {
-  const all = record2(state, "where");
-  const w = hasOwn(all, entity) ? all[entity] : undefined;
-  if (!isRecord5(w))
-    return null;
-  const zone = typeof w.zone === "string" ? w.zone : undefined;
-  const words = typeof w.words === "string" ? w.words : undefined;
-  return zone !== undefined || words !== undefined ? { ...zone !== undefined ? { zone } : {}, ...words !== undefined ? { words } : {} } : null;
-}
-var DOOR_EVENT = "space.door", SHAPE_EVENT = "space.shape", SQUARES_EVENT = "space.squares", WHERE_EVENT = "space.where", DOOR_STATES, MAP_SIDE_MAX, MAP_ID_PATTERN, MAP_ID_MAX, reject5 = (code, reason) => ({ code, reason }), fromZero = (n) => typeof n === "number" && Number.isInteger(n) && n >= 0, oneSymbol = (s) => typeof s === "string" && [...s].length === 1, doorEventDef, shapeEventDef, squaresEventDef, whereEventDef;
-var init_grid_play = __esm(() => {
-  init_json4();
-  init_maps();
-  init_lre_map_v1_schema();
-  init_pack_kit();
-  init_scope();
-  init_world_draft();
-  DOOR_STATES = ["open", "closed", "locked"];
-  MAP_SIDE_MAX = Math.min(lre_map_v1_schema_default.properties.layout.maxItems, lre_map_v1_schema_default.properties.layout.items.maxLength);
-  MAP_ID_PATTERN = new RegExp(lre_map_v1_schema_default.$defs.id.pattern);
-  MAP_ID_MAX = Number(/\{0,(\d+)\}\$$/.exec(lre_map_v1_schema_default.$defs.id.pattern)?.[1]) + 1;
-  doorEventDef = {
-    type: DOOR_EVENT,
-    validate(e, ctx) {
-      const scope = strOf(e.data.scope);
-      if (!safeKey(scope) || !own3(ctx.world.places, scope) && !own3(ctx.state.entities, scope))
-        return reject5("missing_place", `no place ${labelOf(ctx, scope)}`);
-      if (!fromZero(e.data.x) || !fromZero(e.data.y))
-        return reject5("bad_cell", "a door's cell is x and y, whole numbers from 0");
-      return DOOR_STATES.includes(e.data.state) ? null : reject5("bad_state", "a door is open, closed or locked");
-    },
-    apply(e, state) {
-      const scope = strOf(e.data.scope);
-      const slice = mutableSlice(state, "space");
-      const all = { ...objOf(slice.doors) };
-      all[scope] = { ...objOf(all[scope]), [cellKey(Number(e.data.x), Number(e.data.y))]: strOf(e.data.state) };
-      slice.doors = all;
-    },
-    describe: () => ""
-  };
-  shapeEventDef = {
-    type: SHAPE_EVENT,
-    validate(e, ctx) {
-      const entity = strOf(e.data.entity);
-      if (!safeKey(entity) || !own3(ctx.state.entities, entity))
-        return reject5("missing_entity", `no entity ${labelOf(ctx, entity)}`);
-      const size = e.data.size;
-      if (!Array.isArray(size) || size.length !== 2 || !size.every((n) => fromZero(n) && n >= 1 && n <= MAP_SIDE_MAX))
-        return reject5("bad_size", `a footprint is [columns, rows], each from 1 to ${MAP_SIDE_MAX}`);
-      return typeof e.data.way === "boolean" && typeof e.data.view === "boolean" ? null : reject5("bad_blocks", "way and view are true or false");
-    },
-    apply(e, state) {
-      const entity = strOf(e.data.entity);
-      const slice = mutableSlice(state, "space");
-      const all = { ...objOf(slice.shapes) };
-      const [w = 1, h = 1] = Array.isArray(e.data.size) ? e.data.size.map(Number) : [];
-      if (w === 1 && h === 1 && e.data.way !== true && e.data.view !== true)
-        delete all[entity];
-      else
-        all[entity] = { size: [w, h], way: e.data.way === true, view: e.data.view === true };
-      slice.shapes = all;
-    },
-    describe: () => ""
-  };
-  squaresEventDef = {
-    type: SQUARES_EVENT,
-    validate(e, ctx) {
-      const map = strOf(e.data.map);
-      const doc = safeKey(map) ? own3(ctx.world.maps, map) : undefined;
-      const authored = doc === undefined && safeKey(map) ? own3(ctx.world.grids, map) : undefined;
-      if (!doc?.layout && authored?.map !== undefined)
-        return reject5("missing_map", `no grid map ${map}`);
-      if (!doc?.layout && authored === undefined)
-        return reject5("missing_map", `no grid map ${map}`);
-      const squares = e.data.squares ?? [];
-      if (!Array.isArray(squares) || !squares.every((s) => isRecord5(s) && fromZero(s.x) && fromZero(s.y) && oneSymbol(s.symbol)))
-        return reject5("bad_squares", "each square is x and y from 0 and one symbol");
-      const legend = e.data.legend ?? {};
-      if (!isRecord5(legend) || !Object.keys(legend).every(oneSymbol))
-        return reject5("bad_legend", "a legend's symbols are one character each");
-      const given = Object.fromEntries(Object.entries(legend).filter(([, cell]) => cell !== null));
-      if (Object.keys(given).length > 0 && readMap({ id: map, scope: doc?.scope ?? map, layout: ["."], legend: given }).problems.length > 0)
-        return reject5("bad_legend", "that is not what a legend's symbol can stand for");
-      return squares.length > 0 || Object.keys(legend).length > 0 ? null : reject5("no_change", "no square and no symbol is changed");
-    },
-    apply(e, state) {
-      const map = strOf(e.data.map);
-      const slice = mutableSlice(state, "space");
-      const all = { ...objOf(slice.squares) };
-      const was = objOf(all[map]);
-      const cells = { ...objOf(was.cells) };
-      for (const s of Array.isArray(e.data.squares) ? e.data.squares : [])
-        if (isRecord5(s))
-          cells[cellKey(Number(s.x), Number(s.y))] = strOf(s.symbol);
-      all[map] = { cells, legend: { ...objOf(was.legend), ...structuredClone(objOf(e.data.legend)) } };
-      slice.squares = all;
-    },
-    describe: () => ""
-  };
-  whereEventDef = {
-    type: WHERE_EVENT,
-    validate(e, ctx) {
-      const entity = strOf(e.data.entity);
-      if (!safeKey(entity) || !own3(ctx.state.entities, entity))
-        return reject5("missing_entity", `no entity ${labelOf(ctx, entity)}`);
-      const text = (v) => v === undefined || v === null || typeof v === "string" && v.trim() !== "";
-      return text(e.data.zone) && text(e.data.words) ? null : reject5("bad_where", "a zone or words are text");
-    },
-    apply(e, state) {
-      const entity = strOf(e.data.entity);
-      const slice = mutableSlice(state, "space");
-      const all = { ...objOf(slice.where) };
-      const zone = typeof e.data.zone === "string" ? e.data.zone.trim() : "";
-      const words = typeof e.data.words === "string" ? e.data.words.trim() : "";
-      if (zone === "" && words === "")
-        delete all[entity];
-      else
-        all[entity] = { ...zone !== "" ? { zone } : {}, ...words !== "" ? { words } : {} };
-      if (Object.keys(all).length > 0)
-        slice.where = all;
-      else
-        delete slice.where;
-    },
-    describe: () => ""
-  };
-});
-
 // src/engine/upgrade.ts
 function definitionsLag(state) {
   const v = state.packs[PACK5]?.[LAG];
@@ -67182,15 +67226,16 @@ function migrate(state, body, env) {
   const to = revisionDoc(env, body.to);
   if (chatDraftOf(state) !== NO_DRAFT)
     carryDraft(state, to);
+  const carrySpace = () => optionalService(env.types.context(to, state), "space.carry")?.(state, to) ?? [];
   if (body.merge)
-    return [...applyUpgrade(state, planUpgrade(state, env, body.to), body.merge, env), ...carrySpace(state, to)];
+    return [...applyUpgrade(state, planUpgrade(state, env, body.to), body.merge, env), ...carrySpace()];
   const lag = definitionsLag(state);
   if (lag === null && body.to !== state.revision)
     setLag(state, state.revision);
   else if (lag === body.to)
     setLag(state, null);
   state.revision = body.to;
-  return carrySpace(state, to);
+  return carrySpace();
 }
 var OPENING = "opening", PACK5 = "engine", LAG = "definitions", PLACEMENT_FIELDS, relationKey = (r) => `${r.type}\x00${r.to}`;
 var init_upgrade = __esm(() => {
@@ -67210,13 +67255,12 @@ var init_upgrade = __esm(() => {
   init_touched();
   init_visibility();
   init_world_draft();
-  init_grid_play();
   init_world_state();
   PLACEMENT_FIELDS = ["place", "x", "y"];
 });
 
 // src/engine/events.ts
-function reject6(code, reason) {
+function reject5(code, reason) {
   return { code, reason };
 }
 function hasEntity(state, id) {
@@ -67235,9 +67279,9 @@ function coreEventTypes(lookup) {
     type: "materialize",
     validate: (e, ctx) => {
       if (!hasEntity(ctx.state, e.entity))
-        return reject6("missing_entity", say("why_no_entity_who", { who: e.entity }));
+        return reject5("missing_entity", say("why_no_entity_who", { who: e.entity }));
       if (hasOwn(ctx.state.materialized, `${e.entity}:${e.domain}`))
-        return reject6("materialized", say("why_domain_detail_for_entity_is_already_recorded", { domain: e.domain, entity: nameOf5(ctx, e.entity) }));
+        return reject5("materialized", say("why_domain_detail_for_entity_is_already_recorded", { domain: e.domain, entity: nameOf5(ctx, e.entity) }));
       if (e.events.length <= 1)
         return e.events[0] ? validateEvent(lookup(), e.events[0], ctx) : null;
       const scratch = structuredClone(ctx.state);
@@ -67263,7 +67307,7 @@ function coreEventTypes(lookup) {
 function validateEvent(types, event, ctx) {
   const def = types.get(event.type);
   if (!def)
-    return reject6("unknown_event", say("why_unknown_event_type_type", { type: event.type }));
+    return reject5("unknown_event", say("why_unknown_event_type_type", { type: event.type }));
   return def.validate(event, ctx);
 }
 function adviseEvent(types, event, ctx) {
@@ -67621,10 +67665,10 @@ var init_events = __esm(() => {
     type: "set",
     validate: (e, ctx) => {
       if (!hasEntity(ctx.state, e.entity))
-        return reject6("missing_entity", say("why_no_entity_who", { who: e.entity }));
+        return reject5("missing_entity", say("why_no_entity_who", { who: e.entity }));
       if (!safeKey(e.field))
-        return reject6("bad_field", say("why_not_a_field_name"));
-      return e.atMost && (typeof e.value !== "number" || !Number.isFinite(e.value)) ? reject6("bad_value", say("why_a_cap_is_a_finite_number")) : null;
+        return reject5("bad_field", say("why_not_a_field_name"));
+      return e.atMost && (typeof e.value !== "number" || !Number.isFinite(e.value)) ? reject5("bad_value", say("why_a_cap_is_a_finite_number")) : null;
     },
     apply: (e, state) => {
       const entity = hasEntity(state, e.entity) ? state.entities[e.entity] : undefined;
@@ -67646,10 +67690,10 @@ var init_events = __esm(() => {
     type: "add",
     validate: (e, ctx) => {
       if (!hasEntity(ctx.state, e.entity))
-        return reject6("missing_entity", say("why_no_entity_who", { who: e.entity }));
+        return reject5("missing_entity", say("why_no_entity_who", { who: e.entity }));
       if (!safeKey(e.field))
-        return reject6("bad_field", say("why_not_a_field_name"));
-      return Number.isFinite(e.delta) ? null : reject6("bad_delta", say("why_delta_must_be_finite"));
+        return reject5("bad_field", say("why_not_a_field_name"));
+      return Number.isFinite(e.delta) ? null : reject5("bad_delta", say("why_delta_must_be_finite"));
     },
     apply: (e, state) => {
       const entity = hasEntity(state, e.entity) ? state.entities[e.entity] : undefined;
@@ -67671,16 +67715,16 @@ var init_events = __esm(() => {
     type: "post",
     validate: (e, ctx) => {
       if (e.lines.length < 2)
-        return reject6("unbalanced", say("why_a_posting_needs_two_lines"));
+        return reject5("unbalanced", say("why_a_posting_needs_two_lines"));
       let sum = 0;
       for (const line of e.lines) {
         if (!Number.isSafeInteger(line.amount))
-          return reject6("bad_amount", say("why_amounts_are_integer_cents"));
+          return reject5("bad_amount", say("why_amounts_are_integer_cents"));
         if (!isAccount(ctx.state, line.account))
-          return reject6("missing_account", say("why_no_account_account", { account: line.account }));
+          return reject5("missing_account", say("why_no_account_account", { account: line.account }));
         sum += line.amount;
       }
-      return sum === 0 ? null : reject6("unbalanced", say("why_posting_sums_to_sum", { sum }));
+      return sum === 0 ? null : reject5("unbalanced", say("why_posting_sums_to_sum", { sum }));
     },
     apply: (e, state) => {
       for (const line of e.lines)
@@ -67692,7 +67736,7 @@ var init_events = __esm(() => {
   };
   linkDef = {
     type: "link",
-    validate: (e, ctx) => hasEntity(ctx.state, e.from) && (hasEntity(ctx.state, e.to) || e.rel === "knows" && safeKey(e.to) && hasOwn(ctx.world.places, e.to)) ? null : reject6("missing_entity", say("why_link_from_to", { from: e.from, to: e.to })),
+    validate: (e, ctx) => hasEntity(ctx.state, e.from) && (hasEntity(ctx.state, e.to) || e.rel === "knows" && safeKey(e.to) && hasOwn(ctx.world.places, e.to)) ? null : reject5("missing_entity", say("why_link_from_to", { from: e.from, to: e.to })),
     apply: (e, state) => {
       const entity = hasEntity(state, e.from) ? state.entities[e.from] : undefined;
       if (!entity)
@@ -67707,7 +67751,7 @@ var init_events = __esm(() => {
     type: "unlink",
     validate: (e, ctx) => {
       const entity = hasEntity(ctx.state, e.from) ? ctx.state.entities[e.from] : undefined;
-      return entity && entity.relations.some((r) => r.type === e.rel && r.to === e.to) ? null : reject6("missing_relation", say("why_no_rel_from_from_to_to", { rel: e.rel, from: e.from, to: e.to }));
+      return entity && entity.relations.some((r) => r.type === e.rel && r.to === e.to) ? null : reject5("missing_relation", say("why_no_rel_from_from_to_to", { rel: e.rel, from: e.from, to: e.to }));
     },
     apply: (e, state) => {
       const entity = hasEntity(state, e.from) ? state.entities[e.from] : undefined;
@@ -67719,7 +67763,7 @@ var init_events = __esm(() => {
   };
   spawnDef = {
     type: "spawn",
-    validate: (e, ctx) => !safeKey(e.entity.id) ? reject6("bad_id", say("why_not_an_entity_id")) : hasEntity(ctx.state, e.entity.id) ? reject6("exists", say("why_entity_id_exists", { id: e.entity.id })) : null,
+    validate: (e, ctx) => !safeKey(e.entity.id) ? reject5("bad_id", say("why_not_an_entity_id")) : hasEntity(ctx.state, e.entity.id) ? reject5("exists", say("why_entity_id_exists", { id: e.entity.id })) : null,
     apply: (e, state) => {
       const d = e.entity;
       if (!safeKey(d.id))
@@ -67744,16 +67788,16 @@ var init_events = __esm(() => {
     validate: (e, ctx) => {
       const track = safeKey(e.track) && hasOwn(ctx.world.tracks, e.track) ? ctx.world.tracks[e.track] : undefined;
       if (!track)
-        return reject6("missing_track", say("why_no_track_track", { track: e.track }));
+        return reject5("missing_track", say("why_no_track_track", { track: e.track }));
       if (!safeKey(e.to) || !hasOwn(track.stages, e.to))
-        return reject6("missing_stage", say("why_no_stage_to_in_track", { to: e.to, track: e.track }));
+        return reject5("missing_stage", say("why_no_stage_to_in_track", { to: e.to, track: e.track }));
       if (e.from === undefined)
         return null;
       const at = (hasOwn(ctx.state.tracks, e.track) ? ctx.state.tracks[e.track]?.stage : undefined) ?? track.start;
       if (at === e.from)
         return null;
       const label = (stage) => (hasOwn(track.stages, stage) ? track.stages[stage]?.label : undefined) ?? stage;
-      return reject6("stage_moved", say("why_track_is_at_at_now_no_longer", { track: track.label, at: label(at), from: label(e.from) }));
+      return reject5("stage_moved", say("why_track_is_at_at_now_no_longer", { track: track.label, at: label(at), from: label(e.from) }));
     },
     apply: (e, state) => {
       if (safeKey(e.track))
@@ -67767,7 +67811,7 @@ var init_events = __esm(() => {
   };
   clockDef = {
     type: "clock",
-    validate: (e) => Number.isFinite(e.minutes) && e.minutes >= 0 ? null : reject6("bad_minutes", say("why_minutes_must_be_0")),
+    validate: (e) => Number.isFinite(e.minutes) && e.minutes >= 0 ? null : reject5("bad_minutes", say("why_minutes_must_be_0")),
     apply: (e, state) => {
       state.clock = clockPlus(state.clock, e.minutes);
     },
@@ -67778,7 +67822,7 @@ var init_events = __esm(() => {
   };
   timelapseDef = {
     type: "timelapse",
-    validate: (e) => e.to >= e.from ? null : reject6("bad_interval", say("why_timelapse_ends_before_it_starts")),
+    validate: (e) => e.to >= e.from ? null : reject5("bad_interval", say("why_timelapse_ends_before_it_starts")),
     apply: () => {
       return;
     },
@@ -67809,7 +67853,7 @@ function spoken(def) {
 var init_action_lines = () => {};
 
 // src/engine/places-in-play.ts
-function reject7(code, reason) {
+function reject6(code, reason) {
   return { code, reason };
 }
 function madePlacesOf(state) {
@@ -68011,9 +68055,9 @@ function placeOp(ctx, op, opts) {
 function makePlace(ctx, op, opts) {
   const name = cleanName(op.name);
   if (name === null)
-    return reject7("bad_name", say("why_a_new_place_needs_a_name"));
+    return reject6("bad_name", say("why_a_new_place_needs_a_name"));
   if (!hasOwn(ctx.world.places, op.parent))
-    return { ...reject7("missing_place", say("why_no_place_place", { place: labelOf(ctx, op.parent) })), said: op.parent, choices: Object.keys(ctx.world.places) };
+    return { ...reject6("missing_place", say("why_no_place_place", { place: labelOf(ctx, op.parent) })), said: op.parent, choices: Object.keys(ctx.world.places) };
   const aliases = cleanAliases(name, op.aliases ?? []);
   const advising = opts.advise === true;
   const advice = [];
@@ -68021,7 +68065,7 @@ function makePlace(ctx, op, opts) {
   for (const said of [name, ...aliases]) {
     for (const found of findPlaces(ctx, said, { parent: op.parent })) {
       if (!advising)
-        return { ...reject7("exists", say("why_name_is_there_already", { name: found.name })), exists: found.id };
+        return { ...reject6("exists", say("why_name_is_there_already", { name: found.name })), exists: found.id };
       same.set(found.id, `${found.name} [${found.id}]`);
     }
   }
@@ -68032,7 +68076,7 @@ function makePlace(ctx, op, opts) {
     const made = placesMade(ctx.state);
     if (made >= cap) {
       if (!advising)
-        return reject7("place_cap", cap === 0 ? say("why_this_world_makes_no_places_in_play") : say("why_this_chat_has_made_cap_places_already", { cap }));
+        return reject6("place_cap", cap === 0 ? say("why_this_world_makes_no_places_in_play") : say("why_this_chat_has_made_cap_places_already", { cap }));
       advice.push({ code: "place_past_cap", values: { name, cap, made } });
     }
   }
@@ -68045,18 +68089,18 @@ function makePlace(ctx, op, opts) {
 function labelPlace(ctx, op) {
   const def = own3(ctx.world.places, op.place);
   if (!def)
-    return reject7("missing_place", say("why_no_place_place", { place: labelOf(ctx, op.place) }));
+    return reject6("missing_place", say("why_no_place_place", { place: labelOf(ctx, op.place) }));
   if (madeOf3(def) === null)
-    return reject7("not_made", say("why_name_is_the_worlds_own_place_build", { name: def.name }));
+    return reject6("not_made", say("why_name_is_the_worlds_own_place_build", { name: def.name }));
   const made = def;
   const name = op.name === undefined ? made.name : cleanName(op.name);
   if (name === null)
-    return reject7("bad_name", say("why_a_place_needs_a_name"));
+    return reject6("bad_name", say("why_a_place_needs_a_name"));
   const aliases = op.aliases === undefined ? placeAliases(made) : cleanAliases(name, op.aliases);
   for (const said of [name, ...aliases]) {
     const found = findPlaces(ctx, said, { parent: made.parent }).find((h) => h.id !== op.place && h.matched !== "head");
     if (found)
-      return { ...reject7("exists", say("why_name_is_there_already", { name: found.name })), exists: found.id };
+      return { ...reject6("exists", say("why_name_is_there_already", { name: found.name })), exists: found.id };
   }
   const description = op.description === undefined ? made.fields.description : op.description.trim();
   const fields = { ...made.fields };
@@ -68068,20 +68112,20 @@ function labelPlace(ctx, op) {
     fields.aliases = aliases;
   const next = { ...made, name, fields };
   if (JSON.stringify(next) === JSON.stringify(made))
-    return reject7("no_change", say("why_name_is_so_already", { name: made.name }));
+    return reject6("no_change", say("why_name_is_so_already", { name: made.name }));
   return { events: [placeEvent(op.place, next)] };
 }
 function removePlace(ctx, place) {
   const def = own3(ctx.world.places, place);
   if (!def)
-    return reject7("gone", say("why_no_place_place", { place: labelOf(ctx, place) }));
+    return reject6("gone", say("why_no_place_place", { place: labelOf(ctx, place) }));
   if (madeOf3(def) === null)
-    return reject7("not_made", say("why_name_is_the_worlds_own_place_build_2", { name: def.name }));
+    return reject6("not_made", say("why_name_is_the_worlds_own_place_build_2", { name: def.name }));
   if (Object.values(ctx.world.places).some((p) => p.parent === place))
-    return reject7("occupied", say("why_the_places_in_name_go_first", { name: def.name }));
+    return reject6("occupied", say("why_the_places_in_name_go_first", { name: def.name }));
   const there = Object.keys(ctx.state.entities).some((id) => placeWithin(ctx.world, placeOfEntity(ctx.state, id), place));
   if (there)
-    return reject7("occupied", say("why_someone_or_something_is_still_at_name", { name: def.name }));
+    return reject6("occupied", say("why_someone_or_something_is_still_at_name", { name: def.name }));
   return { events: [{ type: PLACE_EVENT, data: { place, gone: true } }] };
 }
 function placeEvent(place, def) {
@@ -68111,18 +68155,18 @@ function parentSaid(ctx, said) {
 function settlePlaceFact(ctx, p) {
   const said = typeof p.place === "string" ? p.place.trim() : "";
   if (said === "")
-    return { kind: "refused", rejection: reject7("bad_name", say("why_it_names_no_place")) };
+    return { kind: "refused", rejection: reject6("bad_name", say("why_it_names_no_place")) };
   if (hasOwn(ctx.world.places, said))
     return { kind: "found", place: said };
   const parent = parentSaid(ctx, typeof p.parent === "string" ? p.parent : "");
   if (parent === null)
-    return { kind: "refused", rejection: reject7("missing_place", say("why_it_names_no_place_it_is_in")) };
+    return { kind: "refused", rejection: reject6("missing_place", say("why_it_names_no_place_it_is_in")) };
   const found = findPlaces(ctx, said, { parent })[0];
   if (found)
     return { kind: "found", place: found.id };
   const name = cleanName(said);
   if (name === null)
-    return { kind: "refused", rejection: reject7("bad_name", say("why_a_new_place_needs_a_name")) };
+    return { kind: "refused", rejection: reject6("bad_name", say("why_a_new_place_needs_a_name")) };
   const as = PLACE_KINDS.includes(p.as) ? p.as : placeKindFor(ctx.world, parent, name);
   const aliases = Array.isArray(p.aliases) ? p.aliases.filter((a) => typeof a === "string") : [];
   const description = typeof p.description === "string" ? p.description : "";
@@ -69885,7 +69929,7 @@ function join7(out, more) {
   if (more.filled !== undefined)
     (out.filled ??= []).push(...more.filled);
 }
-function reject8(code, reason) {
+function reject7(code, reason) {
   return { code, reason };
 }
 function isRejection(v) {
@@ -69915,22 +69959,22 @@ function followsXp(reg, world, kind, field) {
   if (!prog)
     return null;
   const label = (id) => fieldDef(reg, world, kind, id)?.label ?? id.replace(/_/g, " ");
-  return reject8("follows_xp", say("why_levelfield_follows_xpfield_change_xpfield_instead", { levelField: label(prog.levelField), xpField: label(prog.xpField) }));
+  return reject7("follows_xp", say("why_levelfield_follows_xpfield_change_xpfield_instead", { levelField: label(prog.levelField), xpField: label(prog.xpField) }));
 }
 function change(reg, w, entity, field, delta) {
   const e = own3(w.state.entities, entity);
   if (!e)
-    return reject8("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
+    return reject7("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
   const def = fieldDef(reg, w.world, e.kind, field);
   if (def?.derived !== undefined)
-    return reject8("derived", say("why_field_is_derived", { field }));
+    return reject7("derived", say("why_field_is_derived", { field }));
   const follows = followsXp(reg, w.world, e.kind, field);
   if (follows)
     return follows;
   const stored = own3(e.fields, field);
   const cur = stored ?? def?.default ?? (def?.pool ? poolMax(reg, w.ctx, entity, def.pool) ?? 0 : 0);
   if (typeof cur !== "number")
-    return reject8("not_numeric", say("why_name_s_g_is_not_a_number", { name: e.name, g: field.replace(/_/g, " ") }));
+    return reject7("not_numeric", say("why_name_s_g_is_not_a_number", { name: e.name, g: field.replace(/_/g, " ") }));
   const b = fieldBounds(reg, w.ctx, entity, def);
   const next = clampNumber(cur + delta, b.min, b.max);
   if (next === cur)
@@ -69946,13 +69990,13 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
       const field = text3(args.field);
       const e = own3(state.entities, entity);
       if (!e)
-        return reject8("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
+        return reject7("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
       if (field === "")
-        return reject8("bad_args", say("why_set_needs_a_field"));
+        return reject7("bad_args", say("why_set_needs_a_field"));
       const def = fieldDef(reg, world, e.kind, field);
       let value = args.value ?? null;
       if (def?.derived !== undefined)
-        return reject8("derived", say("why_field_is_derived", { field }));
+        return reject7("derived", say("why_field_is_derived", { field }));
       const follows = followsXp(reg, world, e.kind, field);
       if (follows)
         return follows;
@@ -69961,12 +70005,12 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
         value = clampNumber(value, b.min, b.max);
       }
       if (def?.type === "enum" && def.values && typeof value === "string" && !def.values.includes(value))
-        return reject8("bad_value", say("why_field_must_be_one_of_values", { field, values: def.values.join(", ") }));
+        return reject7("bad_value", say("why_field_must_be_one_of_values", { field, values: def.values.join(", ") }));
       return [{ type: "set", entity, field, value }];
     }
     case "add": {
       if (typeof args.delta !== "number" || !Number.isFinite(args.delta))
-        return reject8("bad_args", say("why_add_needs_a_numeric_delta"));
+        return reject7("bad_args", say("why_add_needs_a_numeric_delta"));
       return change(reg, w, text3(args.entity), text3(args.field), args.delta);
     }
     case "recover": {
@@ -69974,15 +70018,15 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
       const field = text3(args.field);
       const e = own3(state.entities, entity);
       if (!e)
-        return reject8("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
+        return reject7("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
       const pool = fieldDef(reg, world, e.kind, field)?.pool;
       if (!pool)
-        return reject8("not_pool", say("why_name_s_g_isnt_a_pool", { name: e.name, g: field.replace(/_/g, " ") }));
+        return reject7("not_pool", say("why_name_s_g_isnt_a_pool", { name: e.name, g: field.replace(/_/g, " ") }));
       if (args.amount !== undefined && (typeof args.amount !== "number" || !Number.isFinite(args.amount)))
-        return reject8("bad_args", say("why_recover_needs_a_numeric_amount"));
+        return reject7("bad_args", say("why_recover_needs_a_numeric_amount"));
       const top = poolMax(reg, w.ctx, entity, pool);
       if (top === null)
-        return reject8("no_max", say("why_name_s_g_has_no_max_to", { name: e.name, g: field.replace(/_/g, " ") }));
+        return reject7("no_max", say("why_name_s_g_has_no_max_to", { name: e.name, g: field.replace(/_/g, " ") }));
       const read = scopeEnv({ reg, ctx: w.ctx, bindings: { self: entity } });
       const now = Number(read.lookup(["self", field])) || 0;
       const amount = typeof args.amount === "number" ? args.amount : args.full !== true && pool.recover !== undefined ? Number(evalExpr(pool.recover, read, 0)) || 0 : top - now;
@@ -69993,14 +70037,14 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
       const id = text3(args.progression);
       const prog = own3(world.ruleset?.progression ?? {}, id);
       if (!prog)
-        return reject8("unknown_progression", say("why_no_progression_id", { id }));
+        return reject7("unknown_progression", say("why_no_progression_id", { id }));
       const e = own3(state.entities, entity);
       if (!e)
-        return reject8("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
+        return reject7("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
       if (!progressionApplies(reg, world, prog, e.kind))
-        return reject8("not_applicable", say("why_name_has_no_prog", { name: e.name, prog: prog.label }));
+        return reject7("not_applicable", say("why_name_has_no_prog", { name: e.name, prog: prog.label }));
       if (typeof args.amount !== "number" || !Number.isFinite(args.amount))
-        return reject8("bad_args", say("why_award_needs_a_numeric_amount"));
+        return reject7("bad_args", say("why_award_needs_a_numeric_amount"));
       return change(reg, w, entity, prog.xpField, args.amount);
     }
     case "move": {
@@ -70008,9 +70052,9 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
       const to = text3(args.to);
       const e = own3(state.entities, entity);
       if (!e)
-        return reject8("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
+        return reject7("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
       if (!own3(world.places, to))
-        return reject8("missing_place", say("why_no_place_place", { place: labelOf(w, to) }));
+        return reject7("missing_place", say("why_no_place_place", { place: labelOf(w, to) }));
       const here = placeOfEntity(state, entity);
       const stayed = entity === world.pov ? movedElsewhere(w.events, here) : undefined;
       const moved = relocate(w.ctx, entity, to, { party: true, ...stayed ? { stayed } : {}, ...typeof args.activity === "string" ? { activity: args.activity } : {}, ...args.told === true ? { told: true } : {} });
@@ -70030,7 +70074,7 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
     case "link": {
       const rel = text3(args.rel);
       if (rel === "")
-        return reject8("bad_args", say("why_link_needs_rel"));
+        return reject7("bad_args", say("why_link_needs_rel"));
       return linkEvents(reg, world, state, { rel, from: text3(args.from), to: text3(args.to), ...isRecord5(args.fields) ? { fields: args.fields } : {}, ...typeof args.until === "number" ? { until: Math.round(args.until) } : {} });
     }
     case "unlink":
@@ -70038,11 +70082,11 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
     case "spawn": {
       const kind = text3(args.kind);
       if (kind === "" || !(own3(world.kinds, kind) ?? reg.kinds.get(kind)))
-        return reject8("missing_kind", say("why_no_kind_kind", { kind }));
+        return reject7("missing_kind", say("why_no_kind_kind", { kind }));
       const id = text3(args.id) || `${kind}:${hashParts(rng.seed, "spawn", kind, text3(args.name)).slice(0, 10)}`;
       const said = text3(args.tier);
       if (asGiven && said !== "" && !tierOf(world, said))
-        return { ...reject8("bad_tier", say("why_no_tier_tier", { tier: said })), said, choices: tiersInOrder(world).map(([tier]) => tier) };
+        return { ...reject7("bad_tier", say("why_no_tier_tier", { tier: said })), said, choices: tiersInOrder(world).map(([tier]) => tier) };
       const tier = tierOf(world, said) ? said : spawnTierOf(world);
       const filledTier = asGiven && said === "";
       const fields = isRecord5(args.fields) ? { ...args.fields } : {};
@@ -70059,7 +70103,7 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
         const classes = classOf(args.class);
         const problem = classes ? classProblems(world, classes, entity.name)[0] : { code: "bad_args", message: say("why_a_spawns_class_is_facet_values") };
         if (problem)
-          return reject8(problem.code, problem.message);
+          return reject7(problem.code, problem.message);
         if (classes && Object.keys(classes).length > 0)
           entity.class = classes;
       }
@@ -70080,14 +70124,14 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
       return [{ type: "stage", track: text3(args.track), to: text3(args.to) }];
     case "post": {
       if (!Array.isArray(args.lines))
-        return reject8("bad_args", say("why_post_needs_lines"));
+        return reject7("bad_args", say("why_post_needs_lines"));
       const lines = objects(args.lines).map((l) => ({ account: text3(l.account), amount: typeof l.amount === "number" ? Math.round(l.amount) : NaN }));
       return [{ type: "post", lines, memo: text3(args.memo) }];
     }
     case "signal": {
       const cls = text3(args.class);
       if (!INTERRUPT_CLASSES.includes(cls))
-        return reject8("bad_args", say("why_unknown_interrupt_class_cls", { cls }));
+        return reject7("bad_args", say("why_unknown_interrupt_class_cls", { cls }));
       const data = { class: cls, text: text3(args.text) };
       if (typeof args.entity === "string")
         data.entity = args.entity;
@@ -70109,14 +70153,14 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
 }
 function resolveEffect(reg, w, spec, scope) {
   if (spec.type === "check")
-    return reject8("bad_effect", say("why_a_check_applies_its_outcomes_run_it"));
+    return reject7("bad_effect", say("why_a_check_applies_its_outcomes_run_it"));
   const args = scope.literal ? { ...spec.args } : evalArgs(spec.args ?? {}, scopeEnv({ reg, ctx: w.ctx, bindings: scope.bindings, vars: scope.vars, rng: scope.rng.fork("args") }), { self: w.world.pov, ...scope.bindings });
   const core = coreEffect(reg, w, spec.type, args, scope.rng, scope.asGiven === true);
   if (core)
     return core;
   const def = reg.effects.get(spec.type);
   if (!def)
-    return reject8("unknown_effect", say("why_unknown_effect_type", { type: spec.type }));
+    return reject7("unknown_effect", say("why_unknown_effect_type", { type: spec.type }));
   return def.resolve(args, { ...w.ctx, rng: scope.rng, params: scope.params ?? {}, effect: { type: spec.type, args }, ...scope.ruled === true ? { ruled: true } : {} });
 }
 function effectList(v) {
@@ -70125,7 +70169,7 @@ function effectList(v) {
 function applyCheck(reg, w, spec, scope) {
   const depth = scope.depth ?? 0;
   if (depth >= NESTING_CAP)
-    return reject8("too_deep", say("why_effects_nested_past_nesting_cap_levels", { nestingCap: NESTING_CAP }));
+    return reject7("too_deep", say("why_effects_nested_past_nesting_cap_levels", { nestingCap: NESTING_CAP }));
   const a = spec.args ?? {};
   const bindings = { self: w.world.pov, ...scope.bindings };
   const env = scopeEnv({ reg, ctx: w.ctx, bindings: scope.bindings, vars: scope.vars });
@@ -70133,11 +70177,11 @@ function applyCheck(reg, w, spec, scope) {
   const target = a.target === undefined ? null : text3(evalArg(a.target, env, bindings));
   const def = checkOf2(w.world, typeof a.check === "string" ? evalArg(a.check, env, bindings) : a.check);
   if (!def)
-    return reject8("unknown_check", say("why_no_check_check_given", { check: a.check, string: typeof a.check === "string" }));
+    return reject7("unknown_check", say("why_no_check_check_given", { check: a.check, string: typeof a.check === "string" }));
   if (!own3(w.state.entities, actor))
-    return reject8("missing_entity", say("why_no_entity_who", { who: labelOf(w, actor) }));
+    return reject7("missing_entity", say("why_no_entity_who", { who: labelOf(w, actor) }));
   if (target !== null && !own3(w.state.entities, target))
-    return reject8("missing_entity", say("why_no_entity_who", { who: labelOf(w, target) }));
+    return reject7("missing_entity", say("why_no_entity_who", { who: labelOf(w, target) }));
   const rolling = { ...scope.bindings, self: actor, actor, ...target !== null ? { target } : {} };
   const ready = readyCheck(reg, w.ctx, def, rolling, scope.vars);
   if ("code" in ready)
@@ -72800,6 +72844,271 @@ var init_map_config = __esm(() => {
     lightUnset: "lit",
     display: "world"
   });
+});
+
+// src/packs/space/core/grid-play.ts
+function cellKey(x, y) {
+  return `${x},${y}`;
+}
+function record2(state, key) {
+  const v = sliceOf(state, "space")[key];
+  return isRecord5(v) ? v : {};
+}
+function doorsAt(state, scope) {
+  const all = record2(state, "doors");
+  const mine = hasOwn(all, scope) ? all[scope] : undefined;
+  return isRecord5(mine) ? mine : {};
+}
+function shapeOf(state, entity) {
+  const all = record2(state, "shapes");
+  const s = hasOwn(all, entity) ? all[entity] : undefined;
+  return isRecord5(s) && Array.isArray(s.size) ? s : null;
+}
+function squareEditsOf(state, map) {
+  const all = record2(state, "squares");
+  const e = hasOwn(all, map) ? all[map] : undefined;
+  return isRecord5(e) ? e : null;
+}
+function editedMap(map, edits) {
+  const rows = (map.layout ?? []).map((row) => [...row]);
+  const width = Math.max(0, ...rows.map((r) => r.length));
+  for (const [key, symbol] of Object.entries(edits.cells)) {
+    const [x = -1, y = -1] = key.split(",").map(Number);
+    const row = rows[y];
+    if (!row || !Number.isInteger(x) || x < 0 || x >= width)
+      continue;
+    while (row.length <= x)
+      row.push(" ");
+    row[x] = symbol;
+  }
+  const legend = { ...map.legend ?? {} };
+  for (const [symbol, cell] of Object.entries(edits.legend)) {
+    if (cell === null)
+      delete legend[symbol];
+    else
+      legend[symbol] = cell;
+  }
+  const out = { ...map, layout: rows.map((r) => r.join("")) };
+  if (Object.keys(legend).length > 0)
+    out.legend = legend;
+  else
+    delete out.legend;
+  return out;
+}
+function squaredMaps(state) {
+  return Object.keys(record2(state, "squares"));
+}
+function leftOver(doc, edits) {
+  const rows = (doc.layout ?? []).map((row) => [...row]);
+  const same = (a, b) => a === undefined || b === undefined ? a === b : hashJson(a) === hashJson(b);
+  const cells = {};
+  for (const [key, symbol] of Object.entries(edits.cells)) {
+    const [x = -1, y = -1] = key.split(",").map(Number);
+    const meant = hasOwn(edits.legend, symbol) ? edits.legend[symbol] : undefined;
+    const meansAsDrawn = meant === undefined || (meant === null ? doc.legend?.[symbol] === undefined : same(meant, doc.legend?.[symbol]));
+    if (rows[y]?.[x] === symbol && meansAsDrawn)
+      continue;
+    cells[key] = symbol;
+  }
+  const legend = {};
+  for (const [symbol, cell] of Object.entries(edits.legend)) {
+    const held = doc.legend?.[symbol];
+    if (!(cell === null ? held === undefined : held !== undefined && same(held, cell)))
+      legend[symbol] = cell;
+  }
+  const kept = Object.keys(cells).length + Object.keys(legend).length;
+  if (kept === 0)
+    return null;
+  return kept === Object.keys(edits.cells).length + Object.keys(edits.legend).length ? edits : { cells, legend };
+}
+function carrySpace(state, to) {
+  const squares = record2(state, "squares");
+  const doors = record2(state, "doors");
+  const shapes = record2(state, "shapes");
+  const where = record2(state, "where");
+  if (Object.keys(squares).length === 0 && Object.keys(doors).length === 0 && Object.keys(shapes).length === 0 && Object.keys(where).length === 0)
+    return [];
+  const played = draftedWorld(to, chatDraftOf(state));
+  const notes = [];
+  const kept = {};
+  let moved = false;
+  for (const [id, raw] of Object.entries(squares)) {
+    const doc = own3(to.maps, id);
+    if (doc !== undefined && isRecord5(raw)) {
+      const left = leftOver(doc, raw);
+      if (left !== raw)
+        moved = true;
+      if (left !== null)
+        kept[id] = left;
+      continue;
+    }
+    kept[id] = raw;
+    if (own3(played.maps, id) === undefined && own3(played.grids, id) === undefined)
+      notes.push(`the squares drawn on the map ${id} are kept: this revision has no such map, and they show again if a later one brings it back`);
+  }
+  if (moved) {
+    const slice = mutableSlice(state, "space");
+    if (Object.keys(kept).length > 0)
+      slice.squares = kept;
+    else
+      delete slice.squares;
+  }
+  const drawn = (place) => own3(played.grids, place) !== undefined || Object.values(played.maps).some((m) => m.scope === place && m.layout !== undefined);
+  for (const place of Object.keys(doors)) {
+    if (!drawn(place))
+      notes.push(`the doors set at ${own3(played.places, place)?.name ?? place} are kept: this revision draws no map there, and they show again if a later one does`);
+  }
+  const left = (id) => {
+    const e = own3(state.entities, id);
+    return e === undefined || e.fields[GONE_FIELD] === true;
+  };
+  for (const id of Object.keys(shapes)) {
+    if (left(id))
+      notes.push(`the footprint set for ${id} is kept: that thing is gone from this chat's world, and it shows again if it comes back`);
+  }
+  for (const id of Object.keys(where)) {
+    if (left(id))
+      notes.push(`where ${id} was said to be is kept: that one is gone from this chat's world, and it shows again if it comes back`);
+  }
+  return notes;
+}
+function mapStepOf(map) {
+  const step = "step" in map && isRecord5(map.step) ? map.step : null;
+  if (step === null)
+    return null;
+  if (step.per === "minute")
+    return { per: "minute" };
+  const { seconds, squares } = step;
+  return step.per === "round" && typeof seconds === "number" && seconds > 0 && typeof squares === "number" && Number.isInteger(squares) && squares >= 1 ? { per: "round", seconds, squares } : null;
+}
+function seesThrough(cell) {
+  return typeof cell === "object" && "terrain" in cell && cell.blocked === true && "seeThrough" in cell && cell.seeThrough === true;
+}
+function whereOf(state, entity) {
+  const all = record2(state, "where");
+  const w = hasOwn(all, entity) ? all[entity] : undefined;
+  if (!isRecord5(w))
+    return null;
+  const zone = typeof w.zone === "string" ? w.zone : undefined;
+  const words = typeof w.words === "string" ? w.words : undefined;
+  return zone !== undefined || words !== undefined ? { ...zone !== undefined ? { zone } : {}, ...words !== undefined ? { words } : {} } : null;
+}
+var DOOR_EVENT = "space.door", SHAPE_EVENT = "space.shape", SQUARES_EVENT = "space.squares", WHERE_EVENT = "space.where", DOOR_STATES, MAP_SIDE_MAX, MAP_ID_PATTERN, MAP_ID_MAX, reject8 = (code, reason) => ({ code, reason }), fromZero = (n) => typeof n === "number" && Number.isInteger(n) && n >= 0, oneSymbol = (s) => typeof s === "string" && [...s].length === 1, doorEventDef, shapeEventDef, squaresEventDef, whereEventDef;
+var init_grid_play = __esm(() => {
+  init_json4();
+  init_maps();
+  init_lre_map_v1_schema();
+  init_pack_kit();
+  init_scope();
+  init_world_draft();
+  DOOR_STATES = ["open", "closed", "locked"];
+  MAP_SIDE_MAX = Math.min(lre_map_v1_schema_default.properties.layout.maxItems, lre_map_v1_schema_default.properties.layout.items.maxLength);
+  MAP_ID_PATTERN = new RegExp(lre_map_v1_schema_default.$defs.id.pattern);
+  MAP_ID_MAX = Number(/\{0,(\d+)\}\$$/.exec(lre_map_v1_schema_default.$defs.id.pattern)?.[1]) + 1;
+  doorEventDef = {
+    type: DOOR_EVENT,
+    validate(e, ctx) {
+      const scope = strOf(e.data.scope);
+      if (!safeKey(scope) || !own3(ctx.world.places, scope) && !own3(ctx.state.entities, scope))
+        return reject8("missing_place", `no place ${labelOf(ctx, scope)}`);
+      if (!fromZero(e.data.x) || !fromZero(e.data.y))
+        return reject8("bad_cell", "a door's cell is x and y, whole numbers from 0");
+      return DOOR_STATES.includes(e.data.state) ? null : reject8("bad_state", "a door is open, closed or locked");
+    },
+    apply(e, state) {
+      const scope = strOf(e.data.scope);
+      const slice = mutableSlice(state, "space");
+      const all = { ...objOf(slice.doors) };
+      all[scope] = { ...objOf(all[scope]), [cellKey(Number(e.data.x), Number(e.data.y))]: strOf(e.data.state) };
+      slice.doors = all;
+    },
+    describe: () => ""
+  };
+  shapeEventDef = {
+    type: SHAPE_EVENT,
+    validate(e, ctx) {
+      const entity = strOf(e.data.entity);
+      if (!safeKey(entity) || !own3(ctx.state.entities, entity))
+        return reject8("missing_entity", `no entity ${labelOf(ctx, entity)}`);
+      const size = e.data.size;
+      if (!Array.isArray(size) || size.length !== 2 || !size.every((n) => fromZero(n) && n >= 1 && n <= MAP_SIDE_MAX))
+        return reject8("bad_size", `a footprint is [columns, rows], each from 1 to ${MAP_SIDE_MAX}`);
+      return typeof e.data.way === "boolean" && typeof e.data.view === "boolean" ? null : reject8("bad_blocks", "way and view are true or false");
+    },
+    apply(e, state) {
+      const entity = strOf(e.data.entity);
+      const slice = mutableSlice(state, "space");
+      const all = { ...objOf(slice.shapes) };
+      const [w = 1, h = 1] = Array.isArray(e.data.size) ? e.data.size.map(Number) : [];
+      if (w === 1 && h === 1 && e.data.way !== true && e.data.view !== true)
+        delete all[entity];
+      else
+        all[entity] = { size: [w, h], way: e.data.way === true, view: e.data.view === true };
+      slice.shapes = all;
+    },
+    describe: () => ""
+  };
+  squaresEventDef = {
+    type: SQUARES_EVENT,
+    validate(e, ctx) {
+      const map = strOf(e.data.map);
+      const doc = safeKey(map) ? own3(ctx.world.maps, map) : undefined;
+      const authored = doc === undefined && safeKey(map) ? own3(ctx.world.grids, map) : undefined;
+      if (!doc?.layout && authored?.map !== undefined)
+        return reject8("missing_map", `no grid map ${map}`);
+      if (!doc?.layout && authored === undefined)
+        return reject8("missing_map", `no grid map ${map}`);
+      const squares = e.data.squares ?? [];
+      if (!Array.isArray(squares) || !squares.every((s) => isRecord5(s) && fromZero(s.x) && fromZero(s.y) && oneSymbol(s.symbol)))
+        return reject8("bad_squares", "each square is x and y from 0 and one symbol");
+      const legend = e.data.legend ?? {};
+      if (!isRecord5(legend) || !Object.keys(legend).every(oneSymbol))
+        return reject8("bad_legend", "a legend's symbols are one character each");
+      const given = Object.fromEntries(Object.entries(legend).filter(([, cell]) => cell !== null));
+      if (Object.keys(given).length > 0 && readMap({ id: map, scope: doc?.scope ?? map, layout: ["."], legend: given }).problems.length > 0)
+        return reject8("bad_legend", "that is not what a legend's symbol can stand for");
+      return squares.length > 0 || Object.keys(legend).length > 0 ? null : reject8("no_change", "no square and no symbol is changed");
+    },
+    apply(e, state) {
+      const map = strOf(e.data.map);
+      const slice = mutableSlice(state, "space");
+      const all = { ...objOf(slice.squares) };
+      const was = objOf(all[map]);
+      const cells = { ...objOf(was.cells) };
+      for (const s of Array.isArray(e.data.squares) ? e.data.squares : [])
+        if (isRecord5(s))
+          cells[cellKey(Number(s.x), Number(s.y))] = strOf(s.symbol);
+      all[map] = { cells, legend: { ...objOf(was.legend), ...structuredClone(objOf(e.data.legend)) } };
+      slice.squares = all;
+    },
+    describe: () => ""
+  };
+  whereEventDef = {
+    type: WHERE_EVENT,
+    validate(e, ctx) {
+      const entity = strOf(e.data.entity);
+      if (!safeKey(entity) || !own3(ctx.state.entities, entity))
+        return reject8("missing_entity", `no entity ${labelOf(ctx, entity)}`);
+      const text = (v) => v === undefined || v === null || typeof v === "string" && v.trim() !== "";
+      return text(e.data.zone) && text(e.data.words) ? null : reject8("bad_where", "a zone or words are text");
+    },
+    apply(e, state) {
+      const entity = strOf(e.data.entity);
+      const slice = mutableSlice(state, "space");
+      const all = { ...objOf(slice.where) };
+      const zone = typeof e.data.zone === "string" ? e.data.zone.trim() : "";
+      const words = typeof e.data.words === "string" ? e.data.words.trim() : "";
+      if (zone === "" && words === "")
+        delete all[entity];
+      else
+        all[entity] = { ...zone !== "" ? { zone } : {}, ...words !== "" ? { words } : {} };
+      if (Object.keys(all).length > 0)
+        slice.where = all;
+      else
+        delete slice.where;
+    },
+    describe: () => ""
+  };
 });
 
 // src/packs/space/core/light.ts
@@ -75787,6 +76096,7 @@ var init_core2 = __esm(() => {
       r.service("space.arrival", arrivalEvents);
       r.service("space.lay", layEvents);
       r.service("space.sight", sightFor);
+      r.service("space.carry", carrySpace);
       r.query("space.route", routeAt);
       r.query("space.vehicle_trips", vehicleTrips);
       r.query("space.reachable", reachable);
@@ -109878,6 +110188,11 @@ var init_core11 = __esm(() => {
         const enc = encounterOf(ctx.state);
         return enc ? `${enc.id}:${enc.round}` : null;
       });
+      r.query("combat.fighters", (ctx) => (encounterOf(ctx.state)?.order ?? []).map((f) => f.id));
+      r.query("combat.hp_seen", (ctx, id) => {
+        const combat = rulesOf(ctx.world);
+        return combat ? hpSeen(ctx, combat, id) : null;
+      });
       r.relation({ id: "hostile", label: "Hostile to", from: "*", to: "*", cardinality: "many_many", symmetric: true, fields: {}, pack: PACK6 });
       r.formula("can_fight", (ctx, e) => {
         const rules = rulesOf(ctx.world);
@@ -119590,8 +119905,8 @@ function sheetsView(ctx) {
     return null;
   const reg = ctx.registry;
   const here = placeOfEntity(ctx.state, pov);
-  const fighting = new Set((encounterOf(ctx.state)?.order ?? []).map((f) => f.id));
-  const combat = rulesOf(ctx.world);
+  const fighting = new Set(optionalQuery(ctx, "combat.fighters")?.(ctx) ?? []);
+  const hpSeen = optionalQuery(ctx, "combat.hp_seen");
   const people = [];
   for (const [id, e] of Object.entries(ctx.state.entities)) {
     if (id === pov || isGone(ctx.state, id) || !rules.kinds.some((k) => kindIs(reg, ctx.world, e.kind, k)))
@@ -119603,7 +119918,7 @@ function sheetsView(ctx) {
     const sheet = sheetOf(ctx, id, name);
     if (!sheet)
       continue;
-    const seen = combat ? hpSeen(ctx, combat, id) : null;
+    const seen = hpSeen?.(ctx, id) ?? null;
     people.push({ ...sheet, id, ...seen !== null && "wound" in seen ? { hp: { wound: seen.wound, ...sheet.hp.state !== undefined ? { state: sheet.hp.state } : {} } } : {} });
   }
   return { you, people };
@@ -119614,8 +119929,6 @@ var init_sheet = __esm(() => {
   init_ruleset();
   init_scope();
   init_visibility();
-  init_flow();
-  init_model3();
   init_functions();
   init_model4();
   init_modifiers();
@@ -159371,9 +159684,9 @@ var init_path = __esm(() => {
 });
 
 // src/store/worlds.ts
-import { createHash as createHash8 } from "crypto";
+import { createHash as createHash9 } from "crypto";
 function sha256Of(bytes) {
-  return createHash8("sha256").update(bytes).digest("hex");
+  return createHash9("sha256").update(bytes).digest("hex");
 }
 function bytesOf(data) {
   return typeof data === "string" ? encoder3.encode(data) : data;
@@ -161975,6 +162288,9 @@ class Store2 {
   forThreads;
   thread;
   guarding = false;
+  static AWAY_KEY_REPEATS = 3;
+  cacheEpochCount = 0;
+  pathStampSeq = 0;
   goingAway = new Map;
   lastAway = Promise.resolve();
   constructor(options) {
@@ -162071,7 +162387,11 @@ class Store2 {
       }
     }
   }
+  get cacheEpoch() {
+    return this.cacheEpochCount;
+  }
   dropCaches() {
+    this.cacheEpochCount++;
     this.folds.clear();
     this.byChat.clear();
     this.held.clear();
@@ -162113,7 +162433,8 @@ class Store2 {
     const away = this.away;
     if (away === null)
       return read();
-    for (const asked = new AwayAsked;; ) {
+    const seen = new Map;
+    for (;; ) {
       let job = null;
       this.guarding = true;
       try {
@@ -162121,7 +162442,10 @@ class Store2 {
       } catch (error) {
         if (!(error instanceof FoldAway))
           throw error;
-        if (asked.again(error.job))
+        const key = "node" in error.job ? error.job.node : error.job.end;
+        const tries = (seen.get(key) ?? 0) + 1;
+        seen.set(key, tries);
+        if (tries <= Store2.AWAY_KEY_REPEATS)
           job = error.job;
       } finally {
         this.guarding = false;
@@ -162142,17 +162466,37 @@ class Store2 {
     return this.foldAway(this.away, error.job);
   }
   async offThread(read) {
-    for (const asked = new AwayAsked;; ) {
+    if (this.away === null)
+      return read();
+    const seen = new Map;
+    for (;; ) {
       try {
         return barred(read);
       } catch (error) {
         if (!(error instanceof FoldAway))
           throw error;
-        const away = asked.again(error.job) ? this.awayFor(error) : null;
+        const key = "node" in error.job ? error.job.node : error.job.end;
+        const tries = (seen.get(key) ?? 0) + 1;
+        seen.set(key, tries);
+        const away = tries <= Store2.AWAY_KEY_REPEATS ? this.awayFor(error) : null;
         if (away === null || !await away.then(() => true, () => false))
           return inPlace2(read);
       }
     }
+  }
+  async prewarmStates(user, turns) {
+    if (turns.length === 0)
+      return;
+    const u = this.user(user);
+    const done = new Set;
+    await this.afar(() => {
+      for (const turn of turns) {
+        if (done.has(turn))
+          continue;
+        u.stateAt(turn);
+        done.add(turn);
+      }
+    });
   }
   refusesLong() {
     return this.away !== null && (this.guarding || barOn());
@@ -162173,18 +162517,33 @@ class Store2 {
     return run;
   }
   async foldAwayNow(away, job) {
-    const before = new Map(this.db.query("SELECT chat, mark FROM fold_mark WHERE user = ?").all(job.user).map((r) => [r.chat, r.mark]));
+    const isStoredNodeJob = "node" in job;
+    const storedBefore = new Set(isStoredNodeJob ? this.db.query(`WITH RECURSIVE up(key, prev) AS (
+                 SELECT key, prev FROM path_node WHERE user = ?1 AND key = ?2
+                 UNION ALL SELECT n.key, n.prev FROM path_node n JOIN up ON n.user = ?1 AND n.key = up.prev)
+               SELECT key FROM up`).all(job.user, job.node).map((r) => r.key) : this.db.query("SELECT key FROM path_node WHERE user = ?1 AND key IN (SELECT value FROM json_each(?2))").all(job.user, JSON.stringify(job.nodes.map(([key]) => key))).map((r) => r.key));
     const done = await away.run({ path: away.path, ...this.forThreads }, job);
     await freezeInStretches(done.folds.map((f) => f.folded));
     const prefix = `${job.user}\x00`;
-    const nodes = [...done.folds.map((f) => f.key.slice(prefix.length)), ...done.held.map(([node]) => node)];
-    const stored = new Set(this.db.query("SELECT key FROM path_node WHERE user = ?1 AND key IN (SELECT value FROM json_each(?2))").all(job.user, JSON.stringify(nodes)).map((r) => r.key));
     const here = (chat, node, mark) => {
       const read = mark.startsWith(NODE_MARK) ? mark.slice(NODE_MARK.length) : mark;
       const now = this.markOf(job.user, chat);
-      if (read !== (before.get(chat) ?? "") || read !== now)
+      if (read === now) {
+        return mark.startsWith(NODE_MARK) || storedBefore.has(node) ? this.nodeMark(job.user, chat, node, now) : mark;
+      }
+      if (!isStoredNodeJob || !storedBefore.has(node))
         return null;
-      return mark.startsWith(NODE_MARK) || stored.has(node) ? this.nodeMark(job.user, chat, node, now) : mark;
+      const since = this.sinceOf(`${job.user}\x00${chat}`, now);
+      if (since === undefined || since === null)
+        return null;
+      const readSeq = since.markSeq.get(read);
+      if (readSeq === undefined)
+        return null;
+      const touched = since.named.get(node);
+      const nodeSeq = touched === undefined ? 0 : since.markSeq.get(touched) ?? Number.POSITIVE_INFINITY;
+      if (nodeSeq > readSeq)
+        return null;
+      return this.nodeMark(job.user, chat, node, now);
     };
     for (const f of done.folds) {
       const mark = f.chat === null || f.mark === null ? f.mark : here(f.chat, f.key.slice(prefix.length), f.mark);
@@ -162227,16 +162586,34 @@ class Store2 {
       put.run(user, chat, mark);
       const was = this.sinceOf(group, before);
       if (nodes === undefined || was === null || (was?.named.size ?? 0) + nodes.size > NODES_NAMED_MOST) {
-        this.marksSince.set(group, { newest: mark, base: mark, named: new Map, steps: [{ mark, whole: was === null || was === undefined ? undefined : { ...was, steps: [] } }] });
+        this.marksSince.set(group, {
+          newest: mark,
+          base: mark,
+          named: new Map,
+          seq: 0,
+          markSeq: new Map([[mark, 0]]),
+          steps: [{ mark, whole: was === null || was === undefined ? undefined : { ...was, steps: [] } }]
+        });
         continue;
       }
-      const since = was ?? { newest: before, base: before, named: new Map, steps: [] };
+      const since = was ?? { newest: before, base: before, named: new Map, seq: 0, markSeq: new Map([[before, 0]]), steps: [] };
       since.steps.push({ mark, was: since.newest, named: [...nodes].map((node) => [node, since.named.get(node)]) });
       if (since.steps.length > MARK_STEPS)
         since.steps.shift();
       since.newest = mark;
+      since.seq++;
+      since.markSeq.set(mark, since.seq);
       for (const node of nodes)
         since.named.set(node, mark);
+      if (since.markSeq.size > NODES_NAMED_MOST) {
+        const keep = new Set([since.base, since.newest, ...since.named.values()]);
+        for (const old of since.markSeq.keys()) {
+          if (since.markSeq.size <= NODES_NAMED_MOST / 2)
+            break;
+          if (!keep.has(old))
+            since.markSeq.delete(old);
+        }
+      }
       this.marksSince.set(group, since);
     }
   }
@@ -162257,6 +162634,7 @@ class Store2 {
         continue;
       }
       since.newest = step.was;
+      since.markSeq.delete(step.mark);
       for (const [node, had] of step.named.reverse()) {
         if (had === undefined)
           since.named.delete(node);
@@ -162449,7 +162827,7 @@ class Store2 {
     if (hit !== undefined && hit.text === text)
       return hit;
     const entries = pathOf(text);
-    const read = { text, entries, byMessage: new Map(entries.map((e) => [e.message, e])) };
+    const read = { text, stamp: ++this.pathStampSeq, entries, byMessage: new Map(entries.map((e) => [e.message, e])) };
     this.compared.delete(key);
     this.compared.set(key, read);
     for (const oldest of this.compared.keys()) {
@@ -162935,6 +163313,9 @@ class UserStore {
   }
   path(chat) {
     return pathOf(this.chatRead(chat).path);
+  }
+  pathStamp(chat) {
+    return this.store.comparedPath(this.id, chat, this.chatRead(chat).path).stamp;
   }
   line(chat) {
     const path = this.path(chat);
@@ -163894,37 +164275,58 @@ class UserStore {
     return { turns, messages };
   }
   foldNode(node) {
-    const own = this.db.query("SELECT t.chat, m.mark FROM path_node n JOIN turn t ON t.user = n.user AND t.id = n.turn LEFT JOIN fold_mark m ON m.user = t.user AND m.chat = t.chat WHERE n.user = ?1 AND n.key = ?2").get(this.id, node);
+    const own = this.db.query(`SELECT t.chat, m.mark, n.prev, n.turn, n.depth, t.created,
+           EXISTS(SELECT 1 FROM snapshot s WHERE s.user = n.user AND s.node = n.key AND s.kind = 'base') AS baseSnap,
+           EXISTS(SELECT 1 FROM snapshot s WHERE s.user = n.user AND s.node = n.key AND s.kind = 'cache' AND s.fingerprint = ?3) AS cacheSnap
+         FROM path_node n JOIN turn t ON t.user = n.user AND t.id = n.turn
+         LEFT JOIN fold_mark m ON m.user = t.user AND m.chat = t.chat WHERE n.user = ?1 AND n.key = ?2`).get(this.id, node, this.store.fingerprint);
     if (!own)
       throw new StoreInputError(`no path node ${node}`);
     const mark = this.store.nodeMark(this.id, own.chat, node, own.mark ?? "");
     const hit = this.store.cached(this.cacheKey(node), mark, own.mark ?? "");
     if (hit)
       return { folded: hit.folded, upto: hit.upto };
-    const chain = this.db.query(`WITH RECURSIVE up(key, prev, turn, depth, snap) AS (
-           SELECT n.key, n.prev, n.turn, n.depth, EXISTS(SELECT 1 FROM snapshot s WHERE s.user = n.user AND s.node = n.key AND (s.kind = 'base' OR s.fingerprint = ?2))
-           FROM path_node n WHERE n.user = ?1 AND n.key = ?3
-           UNION ALL
-           SELECT n.key, n.prev, n.turn, n.depth, EXISTS(SELECT 1 FROM snapshot s WHERE s.user = n.user AND s.node = n.key AND (s.kind = 'base' OR s.fingerprint = ?2))
-           FROM path_node n JOIN up ON n.user = ?1 AND n.key = up.prev WHERE up.snap = 0)
-         SELECT up.key, up.prev, up.turn, up.depth, up.snap, t.chat, t.created, m.mark FROM up JOIN turn t ON t.user = ?1 AND t.id = up.turn
-         LEFT JOIN fold_mark m ON m.user = ?1 AND m.chat = t.chat ORDER BY up.depth`).all(this.id, this.store.fingerprint, node);
-    if (chain.length === 0)
-      throw new StoreInputError(`no path node ${node}`);
-    const at = new Map(chain.map((c) => [c.key, { chat: c.chat, mark: this.store.nodeMark(this.id, c.chat, c.key, c.mark ?? ""), now: c.mark ?? "" }]));
+    let chain;
     let from = -1;
     let start = null;
     let base = null;
-    for (let i = chain.length - 2;i >= 0; i--) {
-      const c = chain[i];
-      const of = c === undefined ? undefined : at.get(c.key);
-      const held = c === undefined || of === undefined ? null : this.store.cached(this.cacheKey(c.key), of.mark, of.now);
-      if (!held)
-        continue;
-      from = i;
-      start = { state: draft(held.folded.state), upto: held.upto, notApplied: [...held.folded.notApplied], rebased: [...held.folded.rebased] };
-      base = held.folded.state;
-      break;
+    const prevHeld = own.baseSnap === 0 && own.prev !== null ? this.heldAt(own.prev) : null;
+    const prevRow = prevHeld === null || own.prev === null ? null : this.db.query(`SELECT n.key, n.prev, n.turn, n.depth, 0 AS snap, t.chat, t.created, m.mark
+               FROM path_node n JOIN turn t ON t.user = n.user AND t.id = n.turn
+               LEFT JOIN fold_mark m ON m.user = t.user AND m.chat = t.chat WHERE n.user = ?1 AND n.key = ?2`).get(this.id, own.prev);
+    if (prevHeld !== null && prevRow !== null) {
+      chain = [
+        prevRow,
+        { key: node, prev: own.prev, turn: own.turn, depth: own.depth, snap: own.cacheSnap, chat: own.chat, created: own.created, mark: own.mark }
+      ];
+      from = 0;
+      start = { state: draft(prevHeld.folded.state), upto: prevHeld.upto, notApplied: [...prevHeld.folded.notApplied], rebased: [...prevHeld.folded.rebased] };
+      base = prevHeld.folded.state;
+    } else {
+      chain = this.db.query(`WITH RECURSIVE up(key, prev, turn, depth, snap) AS (
+             SELECT n.key, n.prev, n.turn, n.depth, EXISTS(SELECT 1 FROM snapshot s WHERE s.user = n.user AND s.node = n.key AND (s.kind = 'base' OR s.fingerprint = ?2))
+             FROM path_node n WHERE n.user = ?1 AND n.key = ?3
+             UNION ALL
+             SELECT n.key, n.prev, n.turn, n.depth, EXISTS(SELECT 1 FROM snapshot s WHERE s.user = n.user AND s.node = n.key AND (s.kind = 'base' OR s.fingerprint = ?2))
+             FROM path_node n JOIN up ON n.user = ?1 AND n.key = up.prev WHERE up.snap = 0)
+           SELECT up.key, up.prev, up.turn, up.depth, up.snap, t.chat, t.created, m.mark FROM up JOIN turn t ON t.user = ?1 AND t.id = up.turn
+           LEFT JOIN fold_mark m ON m.user = ?1 AND m.chat = t.chat ORDER BY up.depth`).all(this.id, this.store.fingerprint, node);
+    }
+    if (chain.length === 0)
+      throw new StoreInputError(`no path node ${node}`);
+    const at = new Map(chain.map((c) => [c.key, { chat: c.chat, mark: this.store.nodeMark(this.id, c.chat, c.key, c.mark ?? ""), now: c.mark ?? "" }]));
+    if (!start) {
+      for (let i = chain.length - 2;i >= 0; i--) {
+        const c = chain[i];
+        const of = c === undefined ? undefined : at.get(c.key);
+        const held = c === undefined || of === undefined ? null : this.store.cached(this.cacheKey(c.key), of.mark, of.now);
+        if (!held)
+          continue;
+        from = i;
+        start = { state: draft(held.folded.state), upto: held.upto, notApplied: [...held.folded.notApplied], rebased: [...held.folded.rebased] };
+        base = held.folded.state;
+        break;
+      }
     }
     const job = () => this.awayJob(node);
     if (!start && this.store.guarding)
@@ -163969,7 +164371,7 @@ class UserStore {
     const snaps = [];
     const began = performance.now();
     const result = foldSteps(this.store.envOf(this.id), start, steps, (step, state, upto, notApplied, rebased) => {
-      if (step.n % every !== 0 || turns.get(step.turn)?.status === "open" || stored !== null && step.node === first.key)
+      if (step.n % every !== 0 || turns.get(step.turn)?.status === "open" || stored !== null && step.node === first.key || own.cacheSnap === 1 && step.node === node)
         return;
       const doc = { state, notApplied: [...start?.notApplied ?? [], ...notApplied], rebased: [...start?.rebased ?? [], ...rebased] };
       const of = at.get(step.node) ?? { chat: own.chat, mark };
@@ -164918,6 +165320,8 @@ async function receiptOf(reply, lines, keeper, call) {
 var KEPT_RESULTS = "cache/results/", RECEIPT_KEPT = "receipt_kept", RECEIPT_LEFT = "receipt_left";
 
 // src/iface/kit.ts
+import { createHash as createHash10 } from "crypto";
+
 class Reply {
   lines;
   parts = [];
@@ -164935,7 +165339,8 @@ class Reply {
   }
   data(value, opts) {
     const compact = JSON.stringify(value);
-    const text = opts?.pretty === true && compact.length > 200 ? JSON.stringify(value, null, 2) : compact;
+    const shouldPretty = opts?.pretty ?? compact.length > 200;
+    const text = shouldPretty && compact.length > 200 ? JSON.stringify(value, null, 2) : compact;
     this.parts.push({ type: "text", text });
     this.kinds.push("data");
     this.values.push(value);
@@ -165061,6 +165466,13 @@ function lastUse(lines, keeper, scope, part) {
     }
   };
 }
+function readerSourceName(tool, rest) {
+  const full = `${tool} ${JSON.stringify(rest)}`;
+  if (full.length <= MAX_READER_SOURCE_NAME)
+    return full;
+  const digest = createHash10("sha256").update(full).digest("hex").slice(0, 12);
+  return `${full.slice(0, MAX_READER_SOURCE_NAME - 1 - digest.length)}-${digest}`;
+}
 function answerText(result) {
   return [...result.content.flatMap((part) => part.type === "text" ? [part.text] : []), ...result.reports ?? []].join(`
 `);
@@ -165125,8 +165537,15 @@ function hostTool(spec, text, area) {
             return whole;
           if (ctx.reader === undefined)
             return new Reply(lines).line("question_none", { tool: spec.name }).fail().result();
-          const answered = await ctx.reader(asks, [{ name: `${spec.name} ${JSON.stringify(rest)}`, text: answerText(whole) }]);
-          return answered.error === true || answered.data !== undefined ? answered : { ...answered, data: { answer: answerText(answered) } };
+          const sourceName = readerSourceName(spec.name, rest);
+          try {
+            const answered = await ctx.reader(asks, [{ name: sourceName, text: answerText(whole) }]);
+            return answered.error === true || answered.data !== undefined ? answered : { ...answered, data: { answer: answerText(answered) } };
+          } catch (error) {
+            if (ctx.signal.aborted)
+              throw error;
+            return faultAnswer(lines, spec.name, error, area.failed, ctx.scope.turn ?? "");
+          }
         }
         if (spec.tier !== "write" || area.receipts === undefined)
           return reply.result();
@@ -165154,7 +165573,7 @@ async function areaTools(specs, files, area) {
 function oneOf4(values) {
   return { type: "string", enum: [...values] };
 }
-var IFACE_DEFAULTS, IFACE_SETTING_DEFS, IFACE_SETTINGS, SEARCH_KINDS, ANSWERS_PART = "engine-answers", QUESTION2, TEXT3, NUMBER4, WHOLE, YES_NO2, TEXTS, OBJECT, TRIAL_WRITE_ARG;
+var IFACE_DEFAULTS, IFACE_SETTING_DEFS, IFACE_SETTINGS, SEARCH_KINDS, ANSWERS_PART = "engine-answers", QUESTION2, MAX_READER_SOURCE_NAME = 80, TEXT3, NUMBER4, WHOLE, YES_NO2, TEXTS, OBJECT, TRIAL_WRITE_ARG;
 var init_kit = __esm(() => {
   init_texts();
   IFACE_DEFAULTS = Object.freeze({
@@ -168716,6 +169135,9 @@ function castClock(store, user, chat, turn) {
   const here = placeOfEntity(state, world.pov);
   return { now: state.clock, text: (at) => shown ? formatClock(cal, at, placeOffset(world, at, here)) : null, day: (at) => shown ? formatDay(cal, at, placeOffset(world, at, here)) : null };
 }
+function castClockOffThread(store, user, chat, turn) {
+  return store.offThread(() => castClock(store, user, chat, turn));
+}
 function datedAt(clock, at) {
   const text = at === null || clock === null ? null : clock.text(at);
   return text === null ? {} : { date: text };
@@ -169572,21 +169994,47 @@ function playedAt(store, scope, plays, definition) {
     const found = groupAt(store, scope.user, chat, scope.turn ?? null, words);
     return found === null ? undefined : { id: found.key, name: found.name };
   };
-  const character = (words) => {
-    const u = store.user(scope.user);
-    const found = findCharacter(store.db, scope.user, chatLine(u, chat), words);
+  const resolvedCharacter = (words) => {
+    const here = castHere(store, scope.user, chat, scope.turn ?? null);
+    const chats = here?.chats ?? chatLine(store.user(scope.user), chat);
+    const found = findCharacter(store.db, scope.user, chats, words);
     if (found === null)
       return;
     const isUser = isUserCharacter(store, scope.user, chat, found, scope.turn ?? null);
-    return { id: found.id, name: found.name, ...isUser ? { user: true } : {} };
+    const casting = here === null ? null : castingInForce(here.record, found);
+    const session = sessionOf(found, casting);
+    const grp = session?.definition === ENSEMBLE_DEFINITION && here !== null && casting?.group != null ? groupsOn(here.record, here.characters).get(groupKey2(casting.group)) : undefined;
+    return { id: found.id, name: found.name, ...isUser ? { user: true } : {}, casting, session, ...grp !== undefined ? { group: grp } : {} };
   };
-  if (definition === ENSEMBLE_DEFINITION)
-    return group(plays);
-  if (definition !== undefined)
-    return character(plays);
+  if (definition === ENSEMBLE_DEFINITION) {
+    const byGroup = group(plays);
+    if (byGroup !== undefined)
+      return byGroup;
+    const byMember = resolvedCharacter(plays);
+    return byMember?.session?.definition === ENSEMBLE_DEFINITION && byMember.group !== undefined ? { id: byMember.group.key, name: byMember.group.name } : undefined;
+  }
+  if (definition !== undefined) {
+    const found = resolvedCharacter(plays);
+    if (found === undefined)
+      return;
+    if (found.casting !== null && (found.session === null || found.session.definition !== "character"))
+      return;
+    return { id: found.id, name: found.name, ...found.user === true ? { user: true } : {} };
+  }
   if (plays.trim().toLowerCase().startsWith(ENSEMBLE_PREFIX))
     return group(plays);
-  return character(plays) ?? group(plays);
+  const found = resolvedCharacter(plays);
+  if (found !== undefined) {
+    if (found.casting !== null) {
+      if (found.session === null)
+        return group(plays);
+      if (found.session.definition === ENSEMBLE_DEFINITION && found.group !== undefined) {
+        return { id: found.group.key, name: found.group.name };
+      }
+    }
+    return { id: found.id, name: found.name, ...found.user === true ? { user: true } : {} };
+  }
+  return group(plays);
 }
 function sessionOf(character, casting) {
   if (casting?.as !== "principal" && casting?.as !== "supporting")
@@ -169842,7 +170290,15 @@ function renderNear(reply, lines, result, opts) {
   return nearData(result);
 }
 function nearTokens(text) {
-  return text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((t) => t.length >= 2);
+  const seen = new Set;
+  const out = [];
+  for (const token of text.toLowerCase().replace(/['\u2019]s\b/g, "").split(/[^\p{L}\p{N}]+/u)) {
+    if (token.length < 2 || NEAR_STOPWORDS.has(token) || seen.has(token))
+      continue;
+    seen.add(token);
+    out.push(token);
+  }
+  return out;
 }
 function foldText(text) {
   return text.trim().toLowerCase().replace(/\s+/g, " ");
@@ -170009,6 +170465,10 @@ function localNearSearch(state, env, ask, opts = {}) {
   const storyItems = isRecord5(storyArea) && isRecord5(storyArea.items) ? storyArea.items : {};
   const placeRef = ask.placeId !== undefined ? `place:${ask.placeId}` : null;
   const foldedPlace = ask.placeName !== undefined ? foldText(ask.placeName) : null;
+  const visibleStory = [];
+  const docFreq = new Map;
+  const queryTokenSet = new Set(wordTokens);
+  let storySeq = 0;
   for (const [id, raw] of Object.entries(storyItems)) {
     if (!isRecord5(raw) || raw.dropped === true || !isRecord5(raw.fields))
       continue;
@@ -170034,11 +170494,30 @@ function localNearSearch(state, env, ask, opts = {}) {
       }
     }
     const joined = texts.join(" ");
-    const itemTokens = nearTokens(joined);
+    const tokenSet = new Set(nearTokens(joined));
+    for (const qt of queryTokenSet) {
+      if (tokenSet.has(qt))
+        docFreq.set(qt, (docFreq.get(qt) ?? 0) + 1);
+    }
+    visibleStory.push({ id, part, fields, joined, tokenSet, seq: storySeq++ });
+  }
+  const totalStory = visibleStory.length;
+  const minWordOverlap = wordTokens.length < 2 ? Number.POSITIVE_INFINITY : Math.min(wordTokens.length, wordTokens.length >= 4 ? 3 : 2);
+  const scoredStoryBears = [];
+  for (const { id, part, fields, joined, tokenSet, seq } of visibleStory) {
     const title = typeof fields.title === "string" ? fields.title : typeof fields.who === "string" ? fields.who : typeof fields.text === "string" ? clipLine(fields.text, 80) : id;
     const namesHit = typeof fields.title === "string" && namesNear(ask.name, fields.title, nearDistance) || typeof fields.who === "string" && namesNear(ask.name, fields.who, nearDistance) || Array.isArray(fields.who) && fields.who.some((w) => typeof w === "string" && namesNear(ask.name, w, nearDistance)) || typeof fields.by === "string" && namesNear(ask.name, fields.by, nearDistance);
-    const textHit = nameTokens.length > 0 && nameTokens.every((t) => itemTokens.includes(t));
-    const wordsHit = wordTokens.length >= 2 && wordTokens.filter((t) => itemTokens.includes(t)).length >= Math.min(2, wordTokens.length);
+    const textHit = nameTokens.length > 0 && nameTokens.every((t) => tokenSet.has(t));
+    const matchedWords = wordTokens.filter((t) => tokenSet.has(t));
+    let raritySum = 0;
+    let hasSpecificToken = totalStory < 10;
+    for (const t of matchedWords) {
+      const df = docFreq.get(t) ?? 1;
+      raritySum += Math.log((totalStory + 1) / (df + 1)) + 1;
+      if (df <= Math.ceil(totalStory * 0.5))
+        hasSpecificToken = true;
+    }
+    const wordsHit = matchedWords.length >= minWordOverlap && hasSpecificToken;
     const placeHit = placeRef !== null && fields.place_ref === placeRef || foldedPlace !== null && foldedPlace !== "" && typeof fields.place === "string" && foldText(fields.place) === foldedPlace || foldedPlace !== null && foldedPlace.length >= 3 && joined.toLowerCase().includes(foldedPlace);
     if (part === ask.kind && (namesHit || textHit)) {
       addStand({
@@ -170050,20 +170529,32 @@ function localNearSearch(state, env, ask, opts = {}) {
       });
     } else if (namesHit || textHit || placeHit || NEAR_STORY_OPS.has(ask.kind) && wordsHit) {
       const snippet = clipLine(typeof fields.text === "string" ? fields.text : typeof fields.summary === "string" ? fields.summary : joined, 120);
-      addBear({
-        kind: "story",
-        part,
-        id,
-        line: `${snippet} (story_query ${JSON.stringify({ id })})`,
-        open: `story_query ${JSON.stringify({ id })}`
+      const coverage = wordTokens.length > 0 ? matchedWords.length / wordTokens.length : 0;
+      const partBoost = part === "beat" ? 0 : 4;
+      const score = (namesHit ? 100 : 0) + (textHit ? 60 : 0) + (placeHit ? 25 : 0) + raritySum * 5 + coverage * 10 + partBoost;
+      scoredStoryBears.push({
+        score,
+        seq,
+        bear: {
+          kind: "story",
+          part,
+          id,
+          line: `${snippet} (story_query ${JSON.stringify({ id })})`,
+          open: `story_query ${JSON.stringify({ id })}`
+        }
       });
     }
+  }
+  scoredStoryBears.sort((a, b) => b.score - a.score || b.seq - a.seq);
+  const storyCap = Math.min(limit, MAX_STORY_NEAR_BEARS);
+  for (const entry of scoredStoryBears.slice(0, storyCap)) {
+    addBear(entry.bear);
   }
   const shownBears = bears.slice(0, limit);
   const more = Math.max(0, bears.length - shownBears.length);
   return { name: ask.name, stands, bears: shownBears, more, read: ask.readTool ?? "world_search" };
 }
-var NEAR_WORLD_OPS, NEAR_STORY_OPS, NEAR_CAST_OPS, DEFAULT_NEAR_BEAR_LIMIT = 12, LIVED_PARTS;
+var NEAR_WORLD_OPS, NEAR_STORY_OPS, NEAR_CAST_OPS, DEFAULT_NEAR_BEAR_LIMIT = 12, MAX_STORY_NEAR_BEARS = 10, NEAR_STOPWORDS, LIVED_PARTS;
 var init_near = __esm(() => {
   init_place_names();
   init_player_events();
@@ -170075,6 +170566,219 @@ var init_near = __esm(() => {
   NEAR_WORLD_OPS = new Set(["spawn", "place", "stage", "promise", "fact", "quest"]);
   NEAR_STORY_OPS = new Set(["canon", "thread", "future", "arc"]);
   NEAR_CAST_OPS = new Set(["cast", "base", "history", "knowledge"]);
+  NEAR_STOPWORDS = new Set([
+    "the",
+    "and",
+    "for",
+    "that",
+    "with",
+    "from",
+    "this",
+    "have",
+    "has",
+    "had",
+    "was",
+    "were",
+    "are",
+    "been",
+    "being",
+    "will",
+    "would",
+    "could",
+    "should",
+    "into",
+    "onto",
+    "upon",
+    "over",
+    "under",
+    "about",
+    "after",
+    "before",
+    "between",
+    "through",
+    "during",
+    "without",
+    "within",
+    "along",
+    "around",
+    "behind",
+    "beside",
+    "near",
+    "here",
+    "there",
+    "where",
+    "when",
+    "what",
+    "which",
+    "while",
+    "who",
+    "whom",
+    "whose",
+    "why",
+    "how",
+    "not",
+    "but",
+    "nor",
+    "yet",
+    "then",
+    "than",
+    "also",
+    "just",
+    "only",
+    "very",
+    "more",
+    "most",
+    "some",
+    "any",
+    "each",
+    "every",
+    "both",
+    "all",
+    "other",
+    "such",
+    "same",
+    "too",
+    "now",
+    "out",
+    "off",
+    "down",
+    "back",
+    "away",
+    "again",
+    "still",
+    "even",
+    "well",
+    "much",
+    "many",
+    "one",
+    "two",
+    "first",
+    "last",
+    "his",
+    "her",
+    "hers",
+    "him",
+    "she",
+    "they",
+    "them",
+    "their",
+    "theirs",
+    "its",
+    "our",
+    "ours",
+    "your",
+    "yours",
+    "you",
+    "we",
+    "us",
+    "me",
+    "my",
+    "mine",
+    "myself",
+    "himself",
+    "herself",
+    "itself",
+    "themselves",
+    "does",
+    "did",
+    "doing",
+    "done",
+    "can",
+    "may",
+    "might",
+    "must",
+    "shall",
+    "get",
+    "got",
+    "getting",
+    "make",
+    "made",
+    "making",
+    "say",
+    "said",
+    "says",
+    "see",
+    "saw",
+    "seen",
+    "come",
+    "came",
+    "go",
+    "went",
+    "gone",
+    "going",
+    "take",
+    "took",
+    "taken",
+    "give",
+    "gave",
+    "given",
+    "know",
+    "knew",
+    "known",
+    "think",
+    "thought",
+    "look",
+    "looked",
+    "looking",
+    "want",
+    "wanted",
+    "use",
+    "used",
+    "find",
+    "found",
+    "tell",
+    "told",
+    "ask",
+    "asked",
+    "seem",
+    "seemed",
+    "feel",
+    "felt",
+    "leave",
+    "left",
+    "keep",
+    "kept",
+    "let",
+    "put",
+    "set",
+    "turn",
+    "turned",
+    "move",
+    "moved",
+    "stand",
+    "stood",
+    "sit",
+    "sat",
+    "in",
+    "on",
+    "at",
+    "to",
+    "of",
+    "by",
+    "as",
+    "is",
+    "be",
+    "it",
+    "or",
+    "an",
+    "if",
+    "no",
+    "so",
+    "up",
+    "do",
+    "he",
+    "am",
+    "re",
+    "ve",
+    "ll",
+    "don",
+    "doesn",
+    "didn",
+    "won",
+    "wouldn",
+    "couldn",
+    "shouldn"
+  ]);
   LIVED_PARTS = new Set(["beat", "scene", "chapter"]);
 });
 
@@ -172353,9 +173057,10 @@ async function dream(args, call) {
   const writes = [];
   const faded = [];
   const kept = [];
+  const targetedFade = fade.size > 0 && keep.size === 0 && connections.length === 0;
   for (const m of memories) {
     const change = {};
-    const stretch = m.item.fields.settled === undefined;
+    const stretch = !targetedFade && m.item.fields.settled === undefined;
     if (stretch)
       change.settled = self2.now ?? true;
     if ((fade.has(m.item.id) || stretch && m.strength < call.settings.weakBelow) && call.settings.dreamFade < 1) {
@@ -172374,8 +173079,9 @@ async function dream(args, call) {
   for (const c of connections)
     writes.push({ character: self2.character.id, part: "memory", item: null, value: { ...c.fields, kind: "connection" }, ...stampOn(c.it.prov) });
   const mark = { character: self2.character.id, part: "dream", item: dreamItemId(self2.character.id), value: { moved: dreamWrites, connections: connections.length }, stamp: CHARACTER_STAMP };
+  const batch = targetedFade ? writes : [...writes, mark];
   const dreamOverwrites = findCastOverwrites(call.deps.store, self2.writer.user, call.scope.chat, self2.writer.turn, writes.map((w, i) => ({ n: i + 1, op: "dream", name: self2.character.name, character: w.character, part: w.part, item: w.item, value: w.value })));
-  const rows = (await call.deps.writes.run(() => writeCast(call.deps.store, self2.writer, [...writes, mark]), call.tool)).slice(0, writes.length);
+  const rows = batch.length === 0 ? [] : (await call.deps.writes.run(() => writeCast(call.deps.store, self2.writer, batch), call.tool)).slice(0, writes.length);
   await reportCastOverwrites(call, reply, dreamOverwrites);
   for (const x of items)
     leftOut(reply, x, readsOf(x.op ?? "").reads);
@@ -174511,7 +175217,7 @@ function castList(call, reading, reply) {
   const members = castOn(reading.record, charactersOf(call.deps.store.db, call.scope.user, reading.chats));
   if (members.length === 0)
     return reply.line("no_cast", {});
-  return reply.data({ cast: members.map((m) => ({ ...whoView(m.character), casting: m.as, ...m.pinned ? { pinned: true } : {}, ...m.line !== null ? { line: m.line } : {} })) });
+  return reply.data({ cast: members.map((m) => ({ ...whoView(m.character), casting: m.as, ...m.pinned ? { pinned: true } : {}, ...m.line !== null ? { line: m.line } : {} })) }, { pretty: true });
 }
 function writtenIn(record, turn, struck) {
   const out = new Map;
@@ -174582,10 +175288,16 @@ async function query(args, call) {
         items: hits.map((h) => ({ kind: h.kind, ...h.id !== undefined ? { id: h.id } : {}, line: h.line, from: h.from }))
       });
     }
-    return reply.data({ matter: knownAbout, people: peopleData });
+    return reply.data({ matter: knownAbout, people: peopleData }, { pretty: true });
   }
-  if (Array.isArray(args.who))
-    return unreadable("who", args.who);
+  let multiWho = null;
+  if (Array.isArray(args.who)) {
+    if (args.who.some((x) => typeof x !== "string"))
+      return unreadable("who", args.who);
+    const cleaned = args.who.map((x) => x.trim()).filter((x) => x !== "");
+    if (cleaned.length > 0)
+      multiWho = cleaned;
+  }
   const history = args.history === true;
   const words = typeof args.words === "string" ? args.words.toLowerCase().split(/\s+/).filter((w) => w !== "") : [];
   const ask = await askOf(call, words, typeof args.secret === "string" ? args.secret : undefined);
@@ -174621,19 +175333,19 @@ async function query(args, call) {
   const towardThem = (item) => toward === null || item.fields.toward === toward.ref || nameKey2(String(item.fields.with ?? "")) === nameKey2(toward.name);
   const skip = typeof args.skip === "number" ? args.skip : 0;
   const more = [];
-  const readRows = (character, into, across) => {
+  const readRows = (character, into, across, omitEmpty = across !== null) => {
     let held = false;
     for (const name of parts) {
       const rowPart = ROWS[name];
       if (rowPart === undefined)
         continue;
       if (rowPart === "knowledge" && wrote === null) {
-        if (across === null)
+        if (!omitEmpty)
           into[name] = [];
         continue;
       }
       const matches = (wrote === null ? reading.record.of(character.id, rowPart, history) : (wrote.get(character.id) ?? []).filter((item) => item.part === rowPart)).filter((item) => (rowPart !== "relationship" || towardThem(item)) && says2(item, words) && (rowPart !== "knowledge" || ask.fact === null || item.fields.secret === ask.fact));
-      if (across !== null && matches.length === 0)
+      if (omitEmpty && matches.length === 0)
         continue;
       held ||= matches.length > 0;
       const shown = matches.slice(skip, skip + call.settings.queryItems);
@@ -174649,13 +175361,82 @@ async function query(args, call) {
   };
   const castingOf = (character) => wrote === null ? reading.record.items.get(castingItemId(character.id)) : wrote.get(character.id)?.find((item) => item.part === "casting");
   const answered = (data) => {
-    reply.data(data);
+    reply.data(data, { pretty: true });
     if (brief.length > 0)
       reply.line("gists", { items: brief.length, ...brief.length === 1 ? { one: true } : {}, ...brief.some((g) => g.first !== undefined) ? { first: true } : {}, ...tokens !== undefined ? { shown: tokens(JSON.stringify(brief)), whole: sizeOf4(full, tokens) ?? 0 } : {} });
     for (const m of more)
       reply.line("more", m);
     return reply;
   };
+  const queryOne = async (character, across) => {
+    const casting = castingInForce(reading.record, character);
+    const castingNow = casting === null ? null : { as: casting.as, ...casting.pinned ? { pinned: true } : {}, ...casting.line !== null ? { line: casting.line } : {} };
+    const data = { character: { ...whoView(character), casting: castingNow } };
+    if (casting === null)
+      reply.line("not_cast", { who: character.name });
+    if (parts.includes("sources") || parts.includes("base")) {
+      const base = baseOf2(db, user, character.id, call.scope.chat);
+      const states = await sourcesNow(call.deps.sources, { user, chat: call.scope.chat }, bindingsOf(db, user, character.id), base.values());
+      if (parts.includes("sources"))
+        data.sources = states.map(sourceView2);
+      if (parts.includes("base")) {
+        const older = states.filter((s) => s.newer);
+        const growth = growthOver(reading, character.id);
+        const versions = baseView(base, history ? baseHistory(db, user, character.id, call.scope.chat) : null);
+        const shown = gists ? Object.fromEntries(Object.entries(versions).map(([name, v]) => [name, Array.isArray(v) ? v.map((one) => gist(GISTS.base, one)) : gist(GISTS.base, v)])) : versions;
+        data.base = { ...shown, ...growth.length > 0 ? { growth: gists ? growth.map((g) => gist(GISTS.growth, g)) : growth } : {}, ...older.length > 0 ? { older_than: older.map(sourceView2) } : {} };
+      }
+    }
+    if (parts.includes("casting") && (history || turn !== null)) {
+      const item = castingOf(character);
+      if (item !== undefined)
+        data.casting = itemView(reading, item, true);
+    }
+    readRows(character, data, across, false);
+    if (part === undefined && turn === null) {
+      const { tokens: count, start } = call.deps;
+      const size = count === undefined ? null : { tokens: count, mindTokens: start?.mindTokens === undefined ? CAST_START_DEFAULTS.mindTokens : start.mindTokens, clock: reading.clock };
+      const { at } = reading.record;
+      const began = at.turn === null ? Number.POSITIVE_INFINITY : reading.user.turn(at.turn)?.created ?? Number.POSITIVE_INFINITY;
+      const jobs = call.deps.jobs === undefined ? [] : await call.deps.jobs({ user, chat: call.scope.chat }, 0);
+      const [w] = recordWaits(reading.record, [character], reading.user.playedOf(at.turns), jobsAt2(jobs, at, began, playedByIn(db, user, reading.chats)), size);
+      if (w !== undefined)
+        data.waits = { perceptions: w.untaken.length, files: w.files, mind: w.mind };
+    }
+    if (parts.includes("knowledge") && wrote === null) {
+      const ctx = minds(call);
+      const known = await secretsShown(call, ctx, knownOf(reading, ctx, character, ask, { struck: history, secrets: true, row: (item) => itemView(reading, item, history) }));
+      const shown = known.slice(skip, skip + call.settings.queryItems);
+      data.knowledge = gists ? shown.map((k) => gist(GISTS.knowledge, k)) : shown;
+      const rest = known.slice(skip + shown.length);
+      const left = rest.length > 0 ? sizeOf4(rest, tokens) : undefined;
+      if (rest.length > 0)
+        more.push({ count: rest.length, part: "knowledge", ...across !== null ? { who: across } : {}, skip: skip + shown.length, ...left !== undefined ? { tokens: left } : {} });
+    }
+    return data;
+  };
+  if (multiWho !== null) {
+    const allChars = charactersOf(db, user, reading.chats);
+    const targets = [];
+    const seen = new Set;
+    const near = nearOf(call);
+    for (const said of multiWho) {
+      const found = findCharacter(db, user, reading.chats, said);
+      if (found === null) {
+        return reply.line("no_character", { who: said, near: textOf4(nearestOf(said, allChars.map((c) => c.name), near).slice(0, near.nearMatches)) }).fail();
+      }
+      if (!seen.has(found.id)) {
+        seen.add(found.id);
+        targets.push(found);
+      }
+    }
+    const characters = {};
+    for (const c of targets) {
+      const key = characters[c.name] === undefined ? c.name : `${c.name} (${c.id})`;
+      characters[key] = await queryOne(c, c.name);
+    }
+    return answered({ characters });
+  }
   if (typeof args.who !== "string" || args.who.trim() === "") {
     if (turn !== null) {
       const characters = {};
@@ -174664,7 +175445,7 @@ async function query(args, call) {
         const casting = parts.includes("casting") ? castingOf(c) : undefined;
         if (casting !== undefined)
           mine.casting = itemView(reading, casting, true);
-        if (readRows(c, mine, c.name) || casting !== undefined)
+        if (readRows(c, mine, c.name, true) || casting !== undefined)
           characters[characters[c.name] === undefined ? c.name : `${c.name} (${c.id})`] = mine;
       }
       return answered({ characters });
@@ -174674,58 +175455,14 @@ async function query(args, call) {
     const knowers = await whoKnows(call, reading, charactersOf(db, user, reading.chats), ask);
     if (knowers.length === 0)
       return reply.line("no_knowers", {});
-    return reply.data({ knowers });
+    return reply.data({ knowers }, { pretty: true });
   }
   const character = findCharacter(db, user, reading.chats, args.who);
   if (character === null) {
     const near = nearOf(call);
     return reply.line("no_character", { who: args.who.trim(), near: textOf4(nearestOf(args.who, charactersOf(db, user, reading.chats).map((c) => c.name), near).slice(0, near.nearMatches)) }).fail();
   }
-  const casting = castingInForce(reading.record, character);
-  const castingNow = casting === null ? null : { as: casting.as, ...casting.pinned ? { pinned: true } : {}, ...casting.line !== null ? { line: casting.line } : {} };
-  const data = { character: { ...whoView(character), casting: castingNow } };
-  if (casting === null)
-    reply.line("not_cast", { who: character.name });
-  if (parts.includes("sources") || parts.includes("base")) {
-    const base = baseOf2(db, user, character.id, call.scope.chat);
-    const states = await sourcesNow(call.deps.sources, { user, chat: call.scope.chat }, bindingsOf(db, user, character.id), base.values());
-    if (parts.includes("sources"))
-      data.sources = states.map(sourceView2);
-    if (parts.includes("base")) {
-      const older = states.filter((s) => s.newer);
-      const growth = growthOver(reading, character.id);
-      const versions = baseView(base, history ? baseHistory(db, user, character.id, call.scope.chat) : null);
-      const shown = gists ? Object.fromEntries(Object.entries(versions).map(([name, v]) => [name, Array.isArray(v) ? v.map((one) => gist(GISTS.base, one)) : gist(GISTS.base, v)])) : versions;
-      data.base = { ...shown, ...growth.length > 0 ? { growth: gists ? growth.map((g) => gist(GISTS.growth, g)) : growth } : {}, ...older.length > 0 ? { older_than: older.map(sourceView2) } : {} };
-    }
-  }
-  if (parts.includes("casting") && (history || turn !== null)) {
-    const item = castingOf(character);
-    if (item !== undefined)
-      data.casting = itemView(reading, item, true);
-  }
-  readRows(character, data, null);
-  if (part === undefined && turn === null) {
-    const { tokens: count, start } = call.deps;
-    const size = count === undefined ? null : { tokens: count, mindTokens: start?.mindTokens === undefined ? CAST_START_DEFAULTS.mindTokens : start.mindTokens, clock: reading.clock };
-    const { at } = reading.record;
-    const began = at.turn === null ? Number.POSITIVE_INFINITY : reading.user.turn(at.turn)?.created ?? Number.POSITIVE_INFINITY;
-    const jobs = call.deps.jobs === undefined ? [] : await call.deps.jobs({ user, chat: call.scope.chat }, 0);
-    const [w] = recordWaits(reading.record, [character], reading.user.playedOf(at.turns), jobsAt2(jobs, at, began, playedByIn(db, user, reading.chats)), size);
-    if (w !== undefined)
-      data.waits = { perceptions: w.untaken.length, files: w.files, mind: w.mind };
-  }
-  if (parts.includes("knowledge") && wrote === null) {
-    const ctx = minds(call);
-    const known = await secretsShown(call, ctx, knownOf(reading, ctx, character, ask, { struck: history, secrets: true, row: (item) => itemView(reading, item, history) }));
-    const shown = known.slice(skip, skip + call.settings.queryItems);
-    data.knowledge = gists ? shown.map((k) => gist(GISTS.knowledge, k)) : shown;
-    const rest = known.slice(skip + shown.length);
-    const left = rest.length > 0 ? sizeOf4(rest, tokens) : undefined;
-    if (rest.length > 0)
-      more.push({ count: rest.length, part: "knowledge", skip: skip + shown.length, ...left !== undefined ? { tokens: left } : {} });
-  }
-  return answered(data);
+  return answered(await queryOne(character, null));
 }
 var QUERY_PARTS, ROWS, ROW_GISTS, HOWS, QUERY_PROPERTIES, MATTER_STOPS, CAST_QUERY;
 var init_query = __esm(() => {
@@ -175798,7 +176535,7 @@ function castFacts(deps) {
         };
       }
       const at = castAt(user, scope.chat, scope.turn ?? null);
-      const record = CastRecord.read(deps.store, scope.user, at);
+      const record = await deps.store.offThread(() => CastRecord.read(deps.store, scope.user, at));
       const played = user.playedOf([...at.turns, ...scope.turn === undefined ? [] : [scope.turn]]);
       const turn = scope.turn !== undefined && played.has(scope.turn) ? scope.turn : null;
       const earlier = at.turns.filter((t) => t !== scope.turn && played.has(t));
@@ -175878,8 +176615,10 @@ function castFacts(deps) {
         values["cast.growth.proposed"] = growthProposed(record, characters);
       if (wanted.growthWaits)
         values["cast.growth.waiting"] = growthWaiting(record, characters, at, played, scope.turn ?? null, groupOf);
-      if (wanted.lacking)
-        values["cast.base.lacking"] = baseLacking(deps.store, scope, turn, onStageNow, groupOf, await deps.playerMind(scope));
+      if (wanted.lacking) {
+        const pm = await deps.playerMind(scope);
+        values["cast.base.lacking"] = await deps.store.offThread(() => baseLacking(deps.store, scope, turn, onStageNow, groupOf, pm));
+      }
       if (wanted.history)
         values["scene.history.owed"] = historyOwed(record, turn === null || deps.closedIn === undefined ? [] : await deps.closedIn({ user: scope.user, chat: scope.chat }, turn), characterNamed, groupOf);
       if (wanted.carried) {
@@ -175904,7 +176643,7 @@ async function waitingValues(input) {
   const { at, played, waiting, groupOf, waits, scope } = input;
   const out = {};
   const count = await input.deps.tokens?.(scope) ?? null;
-  const reading = { record: input.record, clock: castClock(input.deps.store, scope.user, scope.chat, scope.turn ?? null) };
+  const reading = { record: input.record, clock: await castClockOffThread(input.deps.store, scope.user, scope.chat, scope.turn ?? null) };
   const size = count === null ? null : (item) => perceptionTokens(reading, item, count);
   const rowOf = (w, untaken, more = {}) => ({ name: w.character.name, group: groupOf(w.character), held: { ...heldOf3(at, played, w.character.name, groupOf(w.character), untaken, size), session: input.addressOf(w.character), ...more } });
   const playedBy = waiting.filter((w) => input.addressOf(w.character) !== null && !input.parked(w.character));
@@ -175951,8 +176690,10 @@ async function dreamDue(input) {
   const { deps, scope, at, played, waiting, groupOf } = input;
   const u = deps.store.user(scope.user);
   const hours = (await deps.settings(scope)).dreamAfterHours;
-  const now = castClock(deps.store, scope.user, scope.chat, scope.turn ?? null)?.now ?? null;
-  const ctx = worldAt(deps.store, scope.user, scope.turn ?? null, null, scope.chat);
+  const { now, ctx } = await deps.store.offThread(() => ({
+    now: castClock(deps.store, scope.user, scope.chat, scope.turn ?? null)?.now ?? null,
+    ctx: worldAt(deps.store, scope.user, scope.turn ?? null, null, scope.chat)
+  }));
   const rows = [];
   const asked = waiting.flatMap((w) => {
     const from = w.dreamt ?? firstPerceived(input.record, w.character, played);
@@ -176016,10 +176757,51 @@ async function sceneOpenedCarried(input) {
   if (agent === undefined || agent.plays === undefined || turn === null || present.length === 0) {
     return { count: 0, names: [] };
   }
-  const scenes = await deps.scenes({ user: scope.user, chat: scope.chat }, [...earlier, turn], turn);
-  const current = scenes.of.get(turn) ?? null;
-  if (current === null || scenes.closed.has(current.id))
+  const names = await deps.store.offThread(() => {
+    const reading = {
+      store: deps.store,
+      user: scope.user,
+      chat: scope.chat,
+      chats,
+      turn,
+      job: agent.job ?? null,
+      record,
+      clock: castClock(deps.store, scope.user, scope.chat, turn)
+    };
+    const out = [];
+    const seen = new Set;
+    const add = (who) => {
+      const k = nameKey2(who);
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(who);
+      }
+    };
+    if (playsGroup(agent)) {
+      const presentKeys = new Set(present.map(nameKey2));
+      const members = groupsOn(record, characters).get(groupKey2(agent.plays))?.members ?? [];
+      for (const m of members) {
+        if (!presentKeys.has(nameKey2(m.character.name)))
+          continue;
+        for (const carried of carriedToward(reading, m.character, present))
+          add(carried.who);
+      }
+    } else {
+      const self2 = findCharacter(deps.store.db, scope.user, chats, agent.plays);
+      if (self2 === null)
+        return [];
+      for (const carried of carriedToward(reading, self2, present))
+        add(carried.who);
+    }
+    return out;
+  });
+  if (names.length === 0)
     return { count: 0, names: [] };
+  const atTurn = await deps.scenes({ user: scope.user, chat: scope.chat }, [turn], turn);
+  const current = atTurn.of.get(turn) ?? null;
+  if (current === null || atTurn.closed.has(current.id))
+    return { count: 0, names: [] };
+  const scenes = earlier.length === 0 ? atTurn : await deps.scenes({ user: scope.user, chat: scope.chat }, [...earlier, turn], turn);
   const sceneTurns = [...earlier.filter((t) => scenes.of.get(t)?.id === current.id), turn];
   if (deps.priorPieceInScene !== undefined) {
     if (await deps.priorPieceInScene({ user: scope.user, chat: scope.chat, turns: sceneTurns, agent })) {
@@ -176028,42 +176810,7 @@ async function sceneOpenedCarried(input) {
   } else if (sceneTurns.length > 1) {
     return { count: 0, names: [] };
   }
-  const reading = {
-    store: deps.store,
-    user: scope.user,
-    chat: scope.chat,
-    chats,
-    turn,
-    job: agent.job ?? null,
-    record,
-    clock: castClock(deps.store, scope.user, scope.chat, turn)
-  };
-  const names = [];
-  const seen = new Set;
-  const add = (who) => {
-    const k = nameKey2(who);
-    if (!seen.has(k)) {
-      seen.add(k);
-      names.push(who);
-    }
-  };
-  if (playsGroup(agent)) {
-    const presentKeys = new Set(present.map(nameKey2));
-    const members = groupsOn(record, characters).get(groupKey2(agent.plays))?.members ?? [];
-    for (const m of members) {
-      if (!presentKeys.has(nameKey2(m.character.name)))
-        continue;
-      for (const carried of carriedToward(reading, m.character, present))
-        add(carried.who);
-    }
-  } else {
-    const self2 = findCharacter(deps.store.db, scope.user, chats, agent.plays);
-    if (self2 === null)
-      return { count: 0, names: [] };
-    for (const carried of carriedToward(reading, self2, present))
-      add(carried.who);
-  }
-  return names.length > 0 ? { count: 1, names } : { count: 0, names: [] };
+  return { count: 1, names };
 }
 var UNPERCEIVED_GROUPS, MISSING_FIELDS, HELD_FIELDS, ASLEEP = "sleep", CAST_FACT_DEFS, WAITING_FACTS;
 var init_facts2 = __esm(() => {
@@ -176699,9 +177446,9 @@ var init_answers = __esm(() => {
 });
 
 // src/app/auth.ts
-import { createHash as createHash9, randomBytes as randomBytes3 } from "crypto";
+import { createHash as createHash11, randomBytes as randomBytes3 } from "crypto";
 function secretHash(secret) {
-  return createHash9("sha256").update(secret).digest("hex");
+  return createHash11("sha256").update(secret).digest("hex");
 }
 function newKeyText(kind) {
   return `${KEY_PREFIXES[kind]}${randomBytes3(32).toString("hex")}`;
@@ -178178,7 +178925,7 @@ async function prepareDataFolder(paths) {
       throw error;
   }
 }
-var CONFIG_FILE = "config.json", SECRETS_FILE = "secrets.json", DATABASE_FILE = "rpe.db", INDEX_FILE = "index.db", FILES_FOLDER = "files", BACKUPS_FOLDER = "backups", GLOBAL_CONFIG_FILE = "RPE-global.yml", SHIPPED_FOLDER = "defaults", CONFIG_LOCK_FOLDER = "config-lock", LOOPBACK = "127.0.0.1", CONFIG_DEFAULTS, CONFIG_ENV, ConfigError, D, GLOBAL3, whole4 = (least) => ({ type: "whole", least }), GIB, SERVER_SETTING_DEFS, SERVER_SETTINGS, OLD_KEYS, FACT_KEYS, wholeIn = (min, max) => (value, where) => {
+var CONFIG_FILE = "config.json", SECRETS_FILE = "secrets.json", DATABASE_FILE = "rpe.db", INDEX_FILE = "index.db", FILES_FOLDER = "files", BACKUPS_FOLDER = "backups", GLOBAL_CONFIG_FILE = "RPE-global.yml", SHIPPED_FOLDER = "defaults", CONFIG_LOCK_FOLDER = "config-lock", CHECK_ENV = "RPE_CHECK", LOOPBACK = "127.0.0.1", CONFIG_DEFAULTS, CONFIG_ENV, ConfigError, D, GLOBAL3, whole4 = (least) => ({ type: "whole", least }), GIB, SERVER_SETTING_DEFS, SERVER_SETTINGS, OLD_KEYS, FACT_KEYS, wholeIn = (min, max) => (value, where) => {
   if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max)
     throw new ConfigError(`${where} must be a whole number from ${min} to ${max}.`);
   return value;
@@ -178319,7 +179066,7 @@ var init_config = __esm(() => {
 });
 
 // src/app/switches.ts
-import { createHash as createHash10 } from "crypto";
+import { createHash as createHash12 } from "crypto";
 function guardSwitches(db) {
   db.run("PRAGMA recursive_triggers = ON");
   db.run("CREATE TEMP TABLE IF NOT EXISTS switch_command (held INTEGER)");
@@ -178338,7 +179085,7 @@ function asCommand(db, change) {
   }
 }
 function switchDigest(kind, what) {
-  return createHash10("sha256").update(`${kind}
+  return createHash12("sha256").update(`${kind}
 ${what}`).digest("hex");
 }
 function namedKey(kind, name) {
@@ -181355,7 +182102,7 @@ var init_service_log = __esm(() => {
 });
 
 // src/app/update.ts
-import { createHash as createHash11 } from "crypto";
+import { createHash as createHash13 } from "crypto";
 import { mkdtemp as mkdtemp2, readdir as readdir4, readFile as readFile6, realpath as realpath3, rm as rm4, stat as stat3, statfs as statfs2 } from "fs/promises";
 import { basename as basename5, dirname as dirname7, join as join12, sep as sep3 } from "path";
 function updateSettings(read) {
@@ -181382,7 +182129,7 @@ async function versionOf(bun, file, waitMs) {
       return { build: said[1] };
     if (proc.signalCode !== null)
       return { failed: `it did not say its build within ${waitMs / 1000} s` };
-    const lines = (err.trim() || out.trim()).split(`
+    const lines = Bun.stripANSI(err.trim() || out.trim()).split(`
 `).map((line) => line.trim());
     const why = lines.find((line) => /^\w*error:/i.test(line)) ?? lines.at(-1) ?? "";
     return { failed: placedIn(code === 0 ? `it said "${out.trim()}" for its build` : `it exited with ${code}${why === "" ? "" : `: ${why}`}`, folders) };
@@ -181424,7 +182171,7 @@ async function startCheck(bun, file, data, waitMs) {
       return null;
     if (proc.signalCode !== null)
       return `it did not finish checking that it starts on this RPE's data within ${waitMs / 1000} s`;
-    const lines = (err.trim() || out.trim()).split(`
+    const lines = Bun.stripANSI(err.trim() || out.trim()).split(`
 `).map((line) => line.trim()).filter((line) => line !== "");
     const why = lines.find((line) => /^\w*error:/i.test(line)) ?? lines[0] ?? "";
     return `it does not start on this RPE's data (its check exited with ${code}${why === "" ? "" : `: ${why}`})`;
@@ -181437,7 +182184,7 @@ async function startCheck(bun, file, data, waitMs) {
 }
 async function hashOf5(file) {
   try {
-    return createHash11("sha256").update(await readFile6(file)).digest("hex");
+    return createHash13("sha256").update(await readFile6(file)).digest("hex");
   } catch {
     return null;
   }
@@ -182098,7 +182845,7 @@ var init_app = __esm(() => {
 });
 
 // src/app/archive.ts
-import { createHash as createHash12 } from "crypto";
+import { createHash as createHash14 } from "crypto";
 import { lstat as lstat3, open as open4, readdir as readdir5, rm as rm5 } from "fs/promises";
 import { join as join13 } from "path";
 async function walk3(root) {
@@ -182176,7 +182923,7 @@ class TarWriter {
   path;
   out;
   piece;
-  hash = createHash12("sha256");
+  hash = createHash14("sha256");
   bytes = 0;
   ended = false;
   constructor(path, out, piece) {
@@ -182220,7 +182967,7 @@ class TarWriter {
     try {
       const before = await file.stat();
       await this.head(name, before.size, before.mtimeMs / 1000, before.mode);
-      const hash = createHash12("sha256");
+      const hash = createHash14("sha256");
       let done = 0;
       while (done < before.size) {
         const { bytesRead } = await file.read(this.piece, 0, Math.min(this.piece.length, before.size - done), done);
@@ -187744,9 +188491,9 @@ async function query2(args, call) {
       return reply.line("unknown_id", { id: JSON.stringify(args.id), ...typeof part === "string" ? { part } : {}, ...nearIds2(call.lines, call.settings, record, args.id, typeof part === "string" ? part : null) }).fail();
     const whole = itemView2(record, item, clock, spans, history);
     if (!gists)
-      return reply.data({ [item.part]: [whole] });
+      return reply.data({ [item.part]: [whole] }, { pretty: true });
     const gist = gistView(whole, tokens);
-    reply.data({ [item.part]: [gist] });
+    reply.data({ [item.part]: [gist] }, { pretty: true });
     gistLine([gist], [whole]);
     return reply;
   }
@@ -187798,7 +188545,7 @@ async function query2(args, call) {
   const now = args.due === true && clock !== null ? clock.text(clock.now) : null;
   if (now !== null)
     data.now = now;
-  reply.data(data);
+  reply.data(data, { pretty: true });
   if (gists)
     gistLine(given, wholes);
   const rest = matches.slice(shown.length);
@@ -192406,7 +193153,6 @@ async function checkCommand(paths, config, into, within, io, options) {
   }
   return 0;
 }
-var CHECK_ENV = "RPE_CHECK";
 var init_check3 = __esm(() => {
   init_json4();
   init_config();
@@ -192418,7 +193164,7 @@ var init_check3 = __esm(() => {
 });
 
 // src/app/build-statement.ts
-import { createHash as createHash13 } from "crypto";
+import { createHash as createHash15 } from "crypto";
 import { readdir as readdir7, readFile as readFile7 } from "fs/promises";
 import { join as join17, relative as relative2 } from "path";
 function statedNames(statement) {
@@ -192483,7 +193229,7 @@ async function verifyBuild(dir, stated) {
   }
   return { statement, hash };
 }
-var STATEMENT_FILE = "rpe.files.json", COVERED, sha256 = (data) => createHash13("sha256").update(data).digest("hex"), statedHash = (text) => sha256(text), NAME3;
+var STATEMENT_FILE = "rpe.files.json", COVERED, sha256 = (data) => createHash15("sha256").update(data).digest("hex"), statedHash = (text) => sha256(text), NAME3;
 var init_build_statement = __esm(() => {
   init_json4();
   COVERED = ["rpe.js", "guidance", "guidance-harness", "ui", "workers"];
@@ -194910,7 +195656,7 @@ var init_contract = __esm(() => {
 });
 
 // src/migrate/files.ts
-import { createHash as createHash14 } from "crypto";
+import { createHash as createHash16 } from "crypto";
 import { lstat as lstat4, readFile as readFile10 } from "fs/promises";
 import { join as join21 } from "path";
 function missing3(error) {
@@ -194918,7 +195664,7 @@ function missing3(error) {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 function sha2562(data) {
-  return createHash14("sha256").update(data).digest("hex");
+  return createHash16("sha256").update(data).digest("hex");
 }
 async function readBytes(path) {
   try {
@@ -197645,9 +198391,9 @@ var init_shipped_texts = __esm(() => {
 });
 
 // src/migrate/today/prompt-texts.ts
-import { createHash as createHash15 } from "crypto";
+import { createHash as createHash17 } from "crypto";
 function textFingerprint(text) {
-  return createHash15("sha256").update(text).digest("hex");
+  return createHash17("sha256").update(text).digest("hex");
 }
 function shippedText(id) {
   return BY_ID.get(id);
@@ -216699,7 +217445,7 @@ var init_fixed = __esm(() => {
       const sum = expression !== undefined && total !== null ? { expression, total } : null;
       if (sum !== null && args.dice === undefined && args.check === undefined)
         return reply.data({ sum });
-      const reading = readingOr2(call, reply);
+      const reading = await readingOrOffThread(call, reply);
       if (reading === null)
         return reply;
       const who = foundOr(reading, reply, "who", args.who, "entity");
@@ -220540,7 +221286,7 @@ var init_ops_promise = __esm(() => {
     async run(args, call) {
       const reply = call.reply();
       const trial = typeof args.trial === "string" && args.trial.trim() !== "" ? args.trial.trim() : undefined;
-      const reading = readingOr2(trial !== undefined ? { ...call, trial } : call, reply);
+      const reading = await readingOrOffThread(trial !== undefined ? { ...call, trial } : call, reply);
       if (reading === null)
         return reply;
       const view = reading.view();
@@ -229134,14 +229880,36 @@ function loadGuidance(files, scope) {
     }
     return names;
   })();
+  const layerIndex = (layer, kind) => once(`index:${layer.level}:${kind}`, async () => {
+    if (files.find === undefined)
+      return null;
+    const folder = layer.folders[kind]?.replace(/\/+$/, "");
+    if (folder === undefined)
+      return new Set;
+    const found = await files.find(scope, { by: "list", path: `${layer.mount}${folder}`, depth: 2, limit: Number.POSITIVE_INFINITY });
+    if (found.status !== "found" || found.stopped?.limit !== undefined)
+      return null;
+    const set = new Set;
+    for (const hit of found.hits) {
+      if (hit.type === "file")
+        set.add(hit.path.toLowerCase());
+    }
+    return set;
+  });
   const nearest = (kind, name) => once(`${kind}/${name}`, async () => {
     if ((await switchedOff()).has(`${kind}/${name}`))
       return;
+    const depth = name.split("/").length + (kind === "skills" ? 1 : 0);
     for (const layer of [...await levels()].reverse()) {
       const folder = layer.folders[kind]?.replace(/\/+$/, "");
       if (folder === undefined)
         continue;
       const path = `${layer.mount}${folder}/${name}${kind === "skills" ? "/SKILL.md" : ".md"}`;
+      if (depth <= 2) {
+        const indexed = await layerIndex(layer, kind);
+        if (indexed !== null && !indexed.has(path.toLowerCase()))
+          continue;
+      }
       const read = await files.read(scope, path);
       if (read.status === "read")
         return { text: read.text, path, level: layer.level };
@@ -229759,6 +230527,7 @@ var init_plan = __esm(() => {
 });
 
 // src/tree/layout.ts
+import { createHash as createHash18 } from "crypto";
 function isStandingSession(id) {
   return id !== undefined && id.startsWith(STANDING_PREFIX) && id.length > STANDING_PREFIX.length;
 }
@@ -229774,7 +230543,11 @@ function windowsFolderOf(rest) {
   return null;
 }
 function keptAnswerFile(callId) {
-  return `${callId.replace(/[^A-Za-z0-9._-]/g, "_")}.md`;
+  const clean = callId.replace(/[^A-Za-z0-9._-]/g, "_");
+  if (clean.length <= MAX_KEPT_STEM)
+    return `${clean}.md`;
+  const digest = createHash18("sha256").update(callId).digest("hex").slice(0, 16);
+  return `${clean.slice(0, MAX_KEPT_STEM - 1 - digest.length)}-${digest}.md`;
 }
 function id8(id) {
   const kept = id.replace(/[^A-Za-z0-9]/g, "").toLowerCase().slice(0, 8);
@@ -229807,7 +230580,7 @@ function areaOf4(rest) {
     return "windows";
   return isStandingSession(rest[1]) ? "standing" : "sessions";
 }
-var MOUNTS, CHATS_FOLDER = "chats", GLOBAL_CONFIG, CHAT_CONFIG = "RPE.yml", CHARACTER_CONFIG = "RPE.yml", FILE_KEYS, NO_CHAT2 = "~no-chat", NOTES_FOLDER = "persistent-workspace", NOTE_FOLDERS, WORKSPACE_FOLDER = "workspace", SHARED_WORKSPACE = "shared", AGENTS_WORKSPACE = "agents", WORKSPACE_FOLDERS, CAST_WORKSPACE = "cast", ENSEMBLES_WORKSPACE = "ensembles", SESSIONS_FOLDER = "sessions", WINDOWS_FOLDER = "windows", STANDING_PREFIX = "st-", JOBS_FOLDER = "jobs", IMPORTED_FOLDER = "imported", TURNS_FOLDER = "turns", TURN_WRITABLE, SESSION_WRITABLE, TURN_TRANSCRIPTS = "transcripts", TURN_TRACE = "trace.jsonl", KEPT_ANSWER_FOLDERS, CHARACTER_DEFINITION = "character", GENERATED_FILES, GLOBAL_FOLDERS, SHIPPED_FOLDERS, CHARACTER_FOLDERS, CHAT_FOLDERS, NAME_CHARS = 40;
+var MOUNTS, CHATS_FOLDER = "chats", GLOBAL_CONFIG, CHAT_CONFIG = "RPE.yml", CHARACTER_CONFIG = "RPE.yml", FILE_KEYS, NO_CHAT2 = "~no-chat", NOTES_FOLDER = "persistent-workspace", NOTE_FOLDERS, WORKSPACE_FOLDER = "workspace", SHARED_WORKSPACE = "shared", AGENTS_WORKSPACE = "agents", WORKSPACE_FOLDERS, CAST_WORKSPACE = "cast", ENSEMBLES_WORKSPACE = "ensembles", SESSIONS_FOLDER = "sessions", WINDOWS_FOLDER = "windows", STANDING_PREFIX = "st-", JOBS_FOLDER = "jobs", IMPORTED_FOLDER = "imported", TURNS_FOLDER = "turns", TURN_WRITABLE, SESSION_WRITABLE, TURN_TRANSCRIPTS = "transcripts", TURN_TRACE = "trace.jsonl", KEPT_ANSWER_FOLDERS, MAX_KEPT_STEM = 80, CHARACTER_DEFINITION = "character", GENERATED_FILES, GLOBAL_FOLDERS, SHIPPED_FOLDERS, CHARACTER_FOLDERS, CHAT_FOLDERS, NAME_CHARS = 40;
 var init_layout2 = __esm(() => {
   init_config();
   MOUNTS = { shipped: "@shipped/", global: "@global/", character: "@character/" };
@@ -229826,7 +230599,7 @@ var init_layout2 = __esm(() => {
 });
 
 // src/tree/ranged.ts
-import { createHash as createHash16 } from "crypto";
+import { createHash as createHash19 } from "crypto";
 function defaultDisk() {
   return fallbackDisk ??= hostDisk(machineEnv(), { flushFolders: false });
 }
@@ -229876,7 +230649,7 @@ async function readLines(disk, from, count, host = defaultDisk()) {
   if (info === undefined)
     throw new FileError("not_found", `No such file: ${disk}`, disk);
   const bytes = info.size;
-  const hash = createHash16("sha256");
+  const hash = createHash19("sha256");
   const read = await scan2(disk, from, count, { hash, host });
   const lines = read.lines ?? 0;
   return { text: read.text, from, to: Math.min(from + count - 1, lines), lines, bytes, hash: hash.digest("hex") };
@@ -229889,7 +230662,7 @@ async function hashOf7(disk, host = defaultDisk()) {
     throw opened.error;
   }
   const reader = opened.value;
-  const hash = createHash16("sha256");
+  const hash = createHash19("sha256");
   try {
     for (let offset = 0;; ) {
       const read = await reader.read(offset, CHUNK_BYTES, BG_CONTEXT);
@@ -229982,8 +230755,14 @@ function placesOf5(scope, turnFolder, agent) {
   if (castOwn !== undefined) {
     if (castOwn === null)
       return { ...places, writable: [], reads: [] };
-    const answers = (agent.calls ?? []).flatMap((call) => KEPT_ANSWER_FOLDERS.map((folder) => `${turn ?? session}${folder}${keptAnswerFile(call)}`));
-    return { ...places, writable: [castOwn], own: castOwn, reads: [castOwn, ...answers] };
+    const base = turn ?? session;
+    const answers = (agent.calls ?? []).flatMap((call) => [
+      ...KEPT_ANSWER_FOLDERS.map((folder) => `${base}${folder}${keptAnswerFile(call)}`),
+      `${base}cache/results/${keptAnswerFile(`${call}.rescued`)}`
+    ]);
+    const ownTag = agent.id !== undefined ? `${agent.definition}-${agent.id}`.replace(/[^A-Za-z0-9_-]/g, "-") : undefined;
+    const ownFiles = ownTag !== undefined ? [`${base}cache/given/${ownTag}.`, `${base}queries/${ownTag}.`] : [];
+    return { ...places, writable: [castOwn], own: castOwn, reads: [castOwn, ...ownFiles, ...answers] };
   }
   const own = `${WORKSPACE_FOLDER}/${AGENTS_WORKSPACE}/${agent.definition.replace(/[^A-Za-z0-9_-]/g, "-")}/`;
   const unreached = [...new Set([`${WINDOWS_FOLDER}/`, `${session}${WINDOWS_FOLDER}/`, ...turn === undefined ? [] : [`${turn}${WINDOWS_FOLDER}/`], ...agent.windows ?? []])];
@@ -230210,18 +230989,24 @@ async function locate2(loc, path, d = defaultDisk()) {
   const disk = join35(loc.files, ...base, ...rest);
   let is = "folder";
   let fileInfo;
-  const top = rest.length > 0 ? await topRule(loc, level, d) : null;
+  let missingAt;
+  let top;
   const parts = [...base, ...rest];
   for (let i = 1;i <= parts.length; i++) {
-    const found = await infoOf(d, join35(loc.files, ...parts.slice(0, i)));
+    const stepDisk = join35(loc.files, ...parts.slice(0, i));
+    const found = await infoOf(d, stepDisk);
     if (found === undefined) {
       is = "none";
+      missingAt = stepDisk;
       break;
     }
     if (found.kind === "symlink")
       return { ok: false, path: normalized, reason: "link" };
-    if (i === base.length + 1 && top !== null && !await top(found))
-      return { ok: false, path: normalized, reason: "outside" };
+    if (i === base.length + 1 && found.kind === "directory") {
+      top ??= await topRule(loc, level, d);
+      if (top !== null && !await top(found))
+        return { ok: false, path: normalized, reason: "outside" };
+    }
     if (found.kind !== "directory") {
       is = i === parts.length && found.kind === "file" ? "file" : "none";
       if (is === "file")
@@ -230229,7 +231014,7 @@ async function locate2(loc, path, d = defaultDisk()) {
       break;
     }
   }
-  return { ok: true, at: { path: normalized, level, rest, disk, kind, is, ...fileInfo !== undefined ? { size: fileInfo.size, modified: fileInfo.mtimeMs, info: fileInfo } : {} } };
+  return { ok: true, at: { path: normalized, level, rest, disk, kind, is, ...fileInfo !== undefined ? { size: fileInfo.size, modified: fileInfo.mtimeMs, info: fileInfo } : {}, ...missingAt !== undefined ? { missingAt } : {} } };
 }
 function lookAgain(d, loc, level, rest) {
   const base = levelBase(loc, level);
@@ -231467,7 +232252,7 @@ var init_settings12 = __esm(() => {
 });
 
 // src/tree/running.ts
-import { createHash as createHash17 } from "crypto";
+import { createHash as createHash20 } from "crypto";
 function linesOf5(state) {
   return state.breaks + (state.complete ? 0 : 1);
 }
@@ -231497,7 +232282,7 @@ class RunningFiles {
       this.#kept.delete(this.#kept.keys().next().value);
   }
   async seed(disk) {
-    const hash = createHash17("sha256");
+    const hash = createHash20("sha256");
     const read = await scan2(disk, 1, 0, { hash, host: this.host });
     const info = await this.host.info(disk);
     if (info === undefined)
@@ -231508,7 +232293,7 @@ class RunningFiles {
     return state;
   }
   async appended(disk, before, text) {
-    const state = before ?? { hash: createHash17("sha256"), bytes: 0, breaks: 0, complete: true, mtimeMs: 0 };
+    const state = before ?? { hash: createHash20("sha256"), bytes: 0, breaks: 0, complete: true, mtimeMs: 0 };
     const was = before === null ? null : state.hash.copy().digest("hex");
     const data = Buffer.from(text, "utf8");
     state.hash.update(data);
@@ -231545,8 +232330,8 @@ var init_running2 = __esm(() => {
 });
 
 // src/tree/files.ts
-import { createHash as createHash18 } from "crypto";
-import { join as join40, relative as relative4, sep as sep6 } from "path";
+import { createHash as createHash21 } from "crypto";
+import { dirname as dirname19, join as join40, relative as relative4, sep as sep6 } from "path";
 function encodeBytes(bytes) {
   if (bytes === null)
     return { text: null, b64: 0 };
@@ -231565,7 +232350,7 @@ function runOf4(scope) {
   return "session" in scope && typeof scope.session === "string" ? { user: scope.user, session: scope.session } : undefined;
 }
 function sha2563(data) {
-  return createHash18("sha256").update(data).digest("hex");
+  return createHash21("sha256").update(data).digest("hex");
 }
 function cut2(text, range) {
   const starts = text.length === 0 ? [] : [0];
@@ -231742,9 +232527,179 @@ async function readTreeSettings(d, loc) {
   }
   return readConfig(texts, null, TREE_SETTINGS).numbers(TREE_SETTING_DEFS);
 }
+function ensembleKeyOf(raw) {
+  const trimmed = raw.trim();
+  const stripped = trimmed.toLowerCase().startsWith(ENSEMBLE_PREFIX) ? trimmed.slice(ENSEMBLE_PREFIX.length).trim() : trimmed;
+  const key = groupKey2(stripped);
+  return /[\p{L}\p{N}]/u.test(key) ? key : null;
+}
+function isEnsembleParent(agent) {
+  if (agent.key?.startsWith(ENSEMBLE_PREFIX) === true)
+    return true;
+  if (agent.parent === undefined)
+    return false;
+  return agent.parent === ENSEMBLE_DEFINITION || agent.parent.startsWith(ENSEMBLE_PREFIX) || agent.parent.startsWith(`${ENSEMBLE_DEFINITION}-`);
+}
+function statStamp(info) {
+  if (info === undefined)
+    return null;
+  return `${info.kind}:${info.dev ?? ""}:${info.ino ?? ""}:${info.size}:${info.mtimeMs}`;
+}
+function isAtOrBelow(target, ancestor) {
+  return target === ancestor || target.startsWith(`${ancestor}${sep6}`);
+}
 function treeFiles(deps) {
   const d = deps.disk ?? hostDisk(deps.env ?? machineEnv({ cwd: deps.files }), { flushFolders: deps.flushFolders ?? false });
   const running = new RunningFiles(deps.hashStatesKept ?? TREE_DEFAULTS.hashStates, d);
+  const readCache = new Map;
+  const listCache = new Map;
+  const settingsCache = new Map;
+  let movedCache = null;
+  let cacheGen = 0;
+  const activeShippedWatches = new Set;
+  const isExcludedByWatch = (segments, exclude) => {
+    if (exclude === undefined)
+      return false;
+    for (const seg of segments) {
+      if (exclude.hidden === true && seg.startsWith("."))
+        return true;
+      if (exclude.names !== undefined && exclude.names.includes(seg))
+        return true;
+    }
+    return false;
+  };
+  const isShippedPathCovered = (diskPath, isDir) => {
+    for (const group of activeShippedWatches) {
+      for (const target of group) {
+        if (isDir) {
+          if (!target.recursive)
+            continue;
+          if (target.exclude !== undefined && (target.exclude.hidden === true || target.exclude.names !== undefined && target.exclude.names.length > 0))
+            continue;
+          if (isAtOrBelow(diskPath, target.disk))
+            return true;
+        } else {
+          if (diskPath === target.disk)
+            return true;
+          if (!diskPath.startsWith(`${target.disk}${sep6}`))
+            continue;
+          const below = relative4(target.disk, diskPath).split(sep6);
+          if (isExcludedByWatch(below, target.exclude))
+            continue;
+          if (target.recursive || below.length === 1)
+            return true;
+        }
+      }
+    }
+    return false;
+  };
+  const movesFolder = join40(deps.files, SHIPPED_FOLDER, MOVES_FOLDER);
+  const invalidateCaches = () => {
+    cacheGen += 1;
+    readCache.clear();
+    listCache.clear();
+    settingsCache.clear();
+    movedCache = null;
+  };
+  const invalidateDiskPath = (diskPath) => {
+    const parent = dirname19(diskPath);
+    for (const [k, entry] of readCache) {
+      if (entry.kind === "read") {
+        if (isAtOrBelow(entry.disk, diskPath) || isAtOrBelow(diskPath, entry.disk))
+          readCache.delete(k);
+      } else if (entry.missingAt !== null) {
+        if (isAtOrBelow(diskPath, entry.missingAt) || isAtOrBelow(entry.missingAt, diskPath))
+          readCache.delete(k);
+      }
+    }
+    for (const [k, entry] of listCache) {
+      if (entry.dirs.some((dir) => isAtOrBelow(diskPath, dir.disk) || isAtOrBelow(dir.disk, diskPath) || dir.disk === parent) || entry.files.some((f) => isAtOrBelow(f.disk, diskPath) || isAtOrBelow(diskPath, f.disk))) {
+        listCache.delete(k);
+      }
+    }
+    if (diskPath.endsWith(`${sep6}${GLOBAL_CONFIG}`) || diskPath.endsWith(`${sep6}${CHAT_CONFIG}`) || diskPath.endsWith(`${sep6}${CHARACTER_CONFIG}`)) {
+      settingsCache.clear();
+    }
+    if (isAtOrBelow(diskPath, movesFolder) || isAtOrBelow(movesFolder, diskPath)) {
+      movedCache = null;
+    }
+  };
+  const rememberRead = (gen, key, entry) => {
+    if (cacheGen !== gen)
+      return;
+    if (readCache.size >= MAX_READ_CACHE) {
+      const oldest = readCache.keys().next().value;
+      if (oldest !== undefined)
+        readCache.delete(oldest);
+    }
+    readCache.set(key, entry);
+  };
+  const rememberList = (gen, key, entry) => {
+    if (cacheGen !== gen)
+      return;
+    if (listCache.size >= MAX_LIST_CACHE) {
+      const oldest = listCache.keys().next().value;
+      if (oldest !== undefined)
+        listCache.delete(oldest);
+    }
+    listCache.set(key, entry);
+  };
+  const locKeyOf = (loc) => `${loc.character ?? ""}\x00${loc.chat ?? ""}\x00${loc.jobs === true ? "1" : "0"}`;
+  async function cachedMovedTable() {
+    if (movedCache !== null && isShippedPathCovered(movesFolder, true))
+      return movedCache.moved;
+    const gen = cacheGen;
+    const folder = join40(deps.files, SHIPPED_FOLDER, MOVES_FOLDER);
+    const folderInfo = await d.info(folder).catch(() => {
+      return;
+    });
+    const folderStamp = statStamp(folderInfo);
+    const snapshot = movedCache;
+    if (snapshot !== null && snapshot.folderStamp === folderStamp) {
+      if (snapshot.fileStamps.length === 0)
+        return snapshot.moved;
+      const now = await Promise.all(snapshot.fileStamps.map(async (f) => statStamp(await d.info(f.path).catch(() => {
+        return;
+      }))));
+      if (now.every((s, i) => s === snapshot.fileStamps[i]?.stamp))
+        return snapshot.moved;
+    }
+    const moved = await readMovedTable(d, deps.files);
+    const entries = folderInfo?.kind === "directory" ? await d.list(folder) ?? [] : [];
+    const fileStamps = await Promise.all(entries.filter((e) => e.kind === "file" && e.name.endsWith(".yml")).map(async (e) => {
+      const p = join40(folder, e.name);
+      return { path: p, stamp: statStamp(await d.info(p).catch(() => {
+        return;
+      })) };
+    }));
+    if (cacheGen === gen)
+      movedCache = { folderStamp, fileStamps, moved };
+    return moved;
+  }
+  async function cachedTreeSettings(loc) {
+    const gen = cacheGen;
+    const paths = [
+      join40(loc.files, SHIPPED_FOLDER, GLOBAL_CONFIG),
+      join40(loc.files, GLOBAL_CONFIG),
+      loc.character !== null && loc.jobs !== true ? join40(loc.files, CHATS_FOLDER, loc.character, CHARACTER_CONFIG) : null,
+      loc.jobs === true ? join40(loc.files, JOBS_FOLDER, CHAT_CONFIG) : loc.character !== null && loc.chat !== null ? join40(loc.files, CHATS_FOLDER, loc.character, loc.chat, CHAT_CONFIG) : null
+    ];
+    const infos = await Promise.all(paths.map((p) => p === null ? Promise.resolve(undefined) : d.info(p).catch(() => {
+      return;
+    })));
+    if (infos.some((info) => info?.kind === "symlink"))
+      return await readTreeSettings(d, loc);
+    const stamps = infos.map(statStamp);
+    const key = locKeyOf(loc);
+    const cached = settingsCache.get(key);
+    if (cached !== undefined && cached.stamps.length === stamps.length && cached.stamps.every((s, i) => s === stamps[i])) {
+      return cached.settings;
+    }
+    const settings = await readTreeSettings(d, loc);
+    if (cacheGen === gen)
+      settingsCache.set(key, { stamps, settings });
+    return settings;
+  }
   const windowsKept = new Map;
   const chatDiskOf = (loc) => loc.character === null || loc.chat === null || loc.jobs === true ? null : join40(deps.files, CHATS_FOLDER, loc.character, loc.chat);
   async function windowsOf(loc) {
@@ -231796,7 +232751,7 @@ function treeFiles(deps) {
     return { loc: placed, lookup: await lookupIn(scope, placed, path) };
   }
   async function places(scope, agent) {
-    const { idChars } = await readTreeSettings(d, location(scope));
+    const { idChars } = await cachedTreeSettings(location(scope));
     for (const [what, id] of [["session", scope.session], ["turn", scope.turn]]) {
       if (id !== undefined && id.length > idChars)
         throw new Error(`A ${what} id names a folder, so it is at most ${idChars} characters (the setting files.maxIdChars), and this one is ${id.length}.`);
@@ -231806,7 +232761,7 @@ function treeFiles(deps) {
       return placesOf5(scope, turnFolder);
     const loc = location(scope);
     const windows = await windowsOf(loc);
-    const moves = movesOf(await readMovedTable(d, deps.files));
+    const moves = movesOf(await cachedMovedTable());
     const defName = moves.definition(agent.definition);
     const ownDefinition = async () => {
       const disk = chatDiskOf(loc);
@@ -231821,15 +232776,32 @@ function treeFiles(deps) {
       }
       return defName;
     };
+    const calls = deps.characterCalls?.of(scope, agent);
     if (defName === ENSEMBLE_DEFINITION) {
-      const key = agent.plays === undefined ? "" : groupKey2(agent.plays);
-      return placesOf5(scope, turnFolder, { definition: defName, windows, ensemble: /[\p{L}\p{N}]/u.test(key) ? key : null, calls: deps.characterCalls?.of(scope, agent) });
+      const resolved = agent.plays === undefined ? null : deps.castGroup !== undefined ? await deps.castGroup(scope, agent.plays) : ensembleKeyOf(agent.plays);
+      const key = resolved === null ? null : ensembleKeyOf(resolved);
+      return placesOf5(scope, turnFolder, { id: agent.id, definition: defName, windows, ensemble: key, calls });
     }
     if (agent.plays === undefined) {
-      return placesOf5(scope, turnFolder, { definition: await ownDefinition(), windows, ...defName === CHARACTER_DEFINITION ? { character: null } : {} });
+      return placesOf5(scope, turnFolder, { id: agent.id, definition: await ownDefinition(), windows, ...defName === CHARACTER_DEFINITION ? { character: null } : {} });
+    }
+    const explicitEnsemble = agent.plays.trim().toLowerCase().startsWith(ENSEMBLE_PREFIX) || isEnsembleParent(agent);
+    if (explicitEnsemble && defName !== CHARACTER_DEFINITION) {
+      const resolved = deps.castGroup !== undefined ? await deps.castGroup(scope, agent.plays) : ensembleKeyOf(agent.plays);
+      const key = resolved === null ? null : ensembleKeyOf(resolved);
+      return placesOf5(scope, turnFolder, { id: agent.id, definition: defName, windows, ensemble: key, calls });
     }
     const character = deps.castCharacter === undefined ? null : await deps.castCharacter(scope, agent.plays);
-    return placesOf5(scope, turnFolder, { definition: defName, windows, character: character === null ? null : id8(character), calls: deps.characterCalls?.of(scope, agent) });
+    if (character !== null) {
+      return placesOf5(scope, turnFolder, { id: agent.id, definition: defName, windows, character: id8(character), calls });
+    }
+    if (defName !== CHARACTER_DEFINITION) {
+      const resolved = deps.castGroup !== undefined ? await deps.castGroup(scope, agent.plays) : ensembleKeyOf(agent.plays);
+      const key = resolved === null ? null : ensembleKeyOf(resolved);
+      if (key !== null)
+        return placesOf5(scope, turnFolder, { id: agent.id, definition: defName, windows, ensemble: key, calls });
+    }
+    return placesOf5(scope, turnFolder, { id: agent.id, definition: defName, windows, character: null, calls });
   }
   async function refusal(scope, path, reason, writer) {
     const run = runOf4(scope);
@@ -231843,13 +232815,35 @@ function treeFiles(deps) {
     return lookup.ok ? lookup.at.disk : null;
   }
   async function find(scope, query) {
+    const gen = cacheGen;
     const loc = location(scope);
+    const limit = query.limit ?? (await cachedTreeSettings(loc)).findLimit;
+    const listCacheKey = query.by === "list" ? `${namesChat(scope) ? "c" : "u"}\x00${locKeyOf(loc)}\x00${query.path ?? ""}\x00${query.depth ?? 1}\x00${limit}` : undefined;
+    if (listCacheKey !== undefined) {
+      const cached = listCache.get(listCacheKey);
+      if (cached !== undefined) {
+        if (cached.level === "shipped" && cached.dirs.length > 0 && cached.dirs.every((dir) => isShippedPathCovered(dir.disk, true)))
+          return cached.result;
+        const dirStamps = await Promise.all(cached.dirs.map(async (dir) => statStamp(await d.info(dir.disk).catch(() => {
+          return;
+        }))));
+        const dirsOk = dirStamps.every((s, i) => s === cached.dirs[i]?.stamp);
+        if (dirsOk) {
+          if (cached.files.length === 0)
+            return cached.result;
+          const fileStamps = await Promise.all(cached.files.map(async (f) => statStamp(await d.info(f.disk).catch(() => {
+            return;
+          }))));
+          if (fileStamps.every((s, i) => s === cached.files[i]?.stamp))
+            return cached.result;
+        }
+        listCache.delete(listCacheKey);
+      }
+    }
     const lookup = await lookupIn(scope, loc, query.path ?? "");
     if (!lookup.ok)
       return await refusal(scope, lookup.path, lookup.reason, undefined);
     const at = lookup.at;
-    const settings = await readTreeSettings(d, loc);
-    const limit = query.limit ?? settings.findLimit;
     const hits = [];
     if (limit <= 0)
       return { status: "found", hits };
@@ -231861,25 +232855,53 @@ function treeFiles(deps) {
     };
     const root = at.level === "chat" && at.rest.length === 0;
     if (at.is === "none" || at.disk === null) {
-      if (!root || query.by !== "list")
-        return found(hits);
+      if (!root || query.by !== "list") {
+        const empty = found(hits);
+        if (listCacheKey !== undefined) {
+          const missDisk = at.disk === null ? null : at.missingAt ?? at.disk;
+          rememberList(gen, listCacheKey, { level: at.level, dirs: missDisk === null ? [] : [{ disk: missDisk, stamp: null }], files: [], result: empty });
+        }
+        return empty;
+      }
     }
     if (query.by === "list") {
+      const walkedDirs = [];
+      const walkedFiles = [];
+      const trackFiles = at.level !== "shipped";
       if (at.is === "file" && at.disk !== null) {
-        const size = at.size ?? (await d.info(at.disk))?.size;
-        return found(size === undefined ? [] : [fileHit(at.level, at.rest, size)]);
+        const info = at.info ?? await d.info(at.disk);
+        const size = at.size ?? info?.size;
+        const res = found(size === undefined ? [] : [fileHit(at.level, at.rest, size)]);
+        if (listCacheKey !== undefined) {
+          rememberList(gen, listCacheKey, { level: at.level, dirs: [{ disk: at.disk, stamp: statStamp(info) }], files: [], result: res });
+        }
+        return res;
       }
       if (at.is === "folder" && at.disk !== null) {
-        for await (const e of walk5(loc, at.level, at.rest, at.disk, query.depth ?? 1, d)) {
+        const depth = query.depth ?? 1;
+        walkedDirs.push({ disk: at.disk, stamp: statStamp(at.info ?? await d.info(at.disk).catch(() => {
+          return;
+        })) });
+        for await (const e of walk5(loc, at.level, at.rest, at.disk, depth, d)) {
           if (hits.length >= room)
             break;
           if (e.folder) {
+            if (depth > 1)
+              walkedDirs.push({ disk: e.disk, stamp: statStamp(await d.info(e.disk).catch(() => {
+                return;
+              })) });
             hits.push({ path: viewPath(at.level, e.rest), type: "folder", level: at.level, kind: kindOf4(at.level, e.rest) });
             continue;
           }
-          const size = e.bytes ?? (await d.info(e.disk))?.size;
-          if (size !== undefined)
+          const info = e.bytes === undefined || trackFiles && walkedFiles.length < 16 ? await d.info(e.disk).catch(() => {
+            return;
+          }) : undefined;
+          const size = e.bytes ?? info?.size;
+          if (size !== undefined) {
             hits.push(fileHit(at.level, e.rest, size));
+            if (trackFiles && walkedFiles.length <= 16)
+              walkedFiles.push({ disk: e.disk, stamp: statStamp(info) });
+          }
         }
       }
       if (root) {
@@ -231887,8 +232909,13 @@ function treeFiles(deps) {
           hits.push({ path: MOUNTS[level], type: "folder", level, kind: "yours" });
         hits.sort((a, b) => byPath({ name: a.path, folder: a.type === "folder" }, { name: b.path, folder: b.type === "folder" }));
       }
-      return found(hits);
+      const res = found(hits);
+      if (listCacheKey !== undefined && !root && (!trackFiles || walkedFiles.length <= 16)) {
+        rememberList(gen, listCacheKey, { level: at.level, dirs: walkedDirs, files: trackFiles ? walkedFiles : [], result: res });
+      }
+      return res;
     }
+    const settings = await cachedTreeSettings(loc);
     if (at.disk === null)
       return found(hits);
     const within = { ...at, disk: at.disk };
@@ -231912,6 +232939,21 @@ function treeFiles(deps) {
     let large = 0;
     const cutLines = new Set;
     let late = false;
+    const runGrep = async (text, most) => {
+      const left = stopAt - performance.now();
+      if (left <= 0)
+        return "late";
+      const ask = { text, source: pattern.source, flags: pattern.flags, lineChars: grepLineChars, most };
+      try {
+        return deps.workers === undefined ? grepLines({ ...ask, until: stopAt }) : await deps.workers.run("grepLines", ask, [], { timeoutMs: Math.ceil(left) });
+      } catch (error) {
+        if (error instanceof TaskTimedOut)
+          return "late";
+        throw error;
+      }
+    };
+    const overlap = grepLineChars >= 4 ? Math.min(Math.floor(grepLineChars / 4), 128) : 0;
+    const chunkStep = Math.max(1, grepLineChars - overlap);
     files:
       for await (const f of filesAt(loc, within, d)) {
         if (hits.length >= room)
@@ -231942,32 +232984,97 @@ function treeFiles(deps) {
         }
         if (data.includes(0))
           continue;
-        const left = stopAt - performance.now();
-        if (left <= 0) {
+        if (stopAt - performance.now() <= 0) {
           late = true;
           break;
         }
         const bytes = data.byteLength;
-        const ask = { text: textOf8(data), source: pattern.source, flags: pattern.flags, lineChars: grepLineChars, most: room - hits.length };
-        let tested;
-        try {
-          tested = deps.workers === undefined ? grepLines({ ...ask, until: stopAt }) : await deps.workers.run("grepLines", ask, [], { timeoutMs: Math.ceil(left) });
-        } catch (error) {
-          if (!(error instanceof TaskTimedOut))
-            throw error;
-          late = true;
-          break;
+        const fullText = textOf8(data);
+        const rawLines = fullText.split(`
+`);
+        if (rawLines.at(-1) === "")
+          rawLines.pop();
+        const hasLong = rawLines.some((line) => line.length > grepLineChars);
+        if (!hasLong) {
+          const tested = await runGrep(fullText, room - hits.length);
+          if (tested === "late") {
+            late = true;
+            break;
+          }
+          for (const m of tested.hits) {
+            const hit = { path: viewPath(at.level, f.rest), type: "file", level: at.level, kind: kindOf4(at.level, f.rest), bytes, line: m.line, text: m.text };
+            hits.push(hit);
+            if (m.cut)
+              cutLines.add(hit);
+          }
+          if (tested.late) {
+            late = true;
+            break;
+          }
+          continue;
         }
-        for (const m of tested.hits) {
-          const hit = { path: viewPath(at.level, f.rest), type: "file", level: at.level, kind: kindOf4(at.level, f.rest), bytes, line: m.line, text: m.text };
-          hits.push(hit);
-          if (m.cut)
+        let batch = [];
+        let batchStart = 1;
+        const flushBatch = async () => {
+          if (batch.length === 0)
+            return true;
+          const tested = await runGrep(batch.join(`
+`), room - hits.length);
+          const startLine = batchStart;
+          batch = [];
+          if (tested === "late") {
+            late = true;
+            return false;
+          }
+          for (const m of tested.hits) {
+            const hit = { path: viewPath(at.level, f.rest), type: "file", level: at.level, kind: kindOf4(at.level, f.rest), bytes, line: startLine + m.line - 1, text: m.text };
+            hits.push(hit);
+            if (m.cut)
+              cutLines.add(hit);
+          }
+          if (tested.late) {
+            late = true;
+            return false;
+          }
+          return hits.length < room;
+        };
+        for (let i = 0;i < rawLines.length; i++) {
+          if (hits.length >= room)
+            break;
+          const whole = rawLines[i];
+          if (whole.length <= grepLineChars) {
+            if (batch.length === 0)
+              batchStart = i + 1;
+            batch.push(whole);
+            continue;
+          }
+          if (!await flushBatch())
+            break files;
+          const chunks = [];
+          for (let off = 0;off < whole.length; off += chunkStep) {
+            chunks.push(whole.slice(off, off + grepLineChars));
+            if (off + grepLineChars >= whole.length)
+              break;
+          }
+          const tested = await runGrep(chunks.join(`
+`), 1);
+          if (tested === "late") {
+            late = true;
+            break files;
+          }
+          const matched = tested.hits[0];
+          if (matched !== undefined) {
+            const hit = { path: viewPath(at.level, f.rest), type: "file", level: at.level, kind: kindOf4(at.level, f.rest), bytes, line: i + 1, text: matched.text };
+            hits.push(hit);
             cutLines.add(hit);
+          }
+          if (tested.late) {
+            late = true;
+            break files;
+          }
         }
-        if (tested.late) {
-          late = true;
-          break;
-        }
+        if (hits.length < room && !await flushBatch())
+          break files;
       }
     const cutCount = hits.slice(0, limit).filter((hit) => cutLines.has(hit)).length;
     return found(hits, {
@@ -232033,7 +233140,16 @@ function treeFiles(deps) {
       return viewPath(target.level, [...target.rest, ...below]);
     };
     let told = Promise.resolve();
-    return d.watch(mapped.map((m) => ({ path: m.disk, recursive: m.recursive, ...m.exclude !== undefined ? { exclude: m.exclude } : {} })), (change) => {
+    const shippedTargets = mapped.filter((m) => m.level === "shipped").map((m) => ({ disk: m.disk, recursive: m.recursive, ...m.exclude !== undefined ? { exclude: m.exclude } : {} }));
+    const watcher = await d.watch(mapped.map((m) => ({ path: m.disk, recursive: m.recursive, ...m.exclude !== undefined ? { exclude: m.exclude } : {} })), (change) => {
+      if (change.kind === "paths") {
+        for (const p of change.paths)
+          invalidateDiskPath(p);
+      } else {
+        if (change.kind === "failed")
+          activeShippedWatches.delete(shippedTargets);
+        invalidateCaches();
+      }
       told = told.then(async () => {
         if (change.kind !== "paths")
           return onChange(change);
@@ -232042,6 +233158,21 @@ function treeFiles(deps) {
           onChange({ kind: "paths", paths });
       }).catch(() => onChange({ kind: "overflow" }));
     });
+    if (shippedTargets.length === 0 || watcher.mode !== "native")
+      return watcher;
+    activeShippedWatches.add(shippedTargets);
+    let released = false;
+    const origStop = watcher.stop.bind(watcher);
+    return {
+      mode: watcher.mode,
+      async stop(ctx) {
+        if (!released) {
+          released = true;
+          activeShippedWatches.delete(shippedTargets);
+        }
+        return await origStop(ctx);
+      }
+    };
   }
   return {
     disk: d,
@@ -232052,7 +233183,7 @@ function treeFiles(deps) {
     places,
     async moved(scope) {
       check(scope);
-      return await readMovedTable(d, deps.files);
+      return await cachedMovedTable();
     },
     ...deps.carried === undefined ? {} : {
       async carried(scope) {
@@ -232061,12 +233192,43 @@ function treeFiles(deps) {
       }
     },
     async read(scope, path, range) {
-      const lookup = await lookupIn(scope, location(scope), path);
+      const gen = cacheGen;
+      const loc = location(scope);
+      const cacheKey = range === undefined ? `${namesChat(scope) ? "c" : "u"}\x00${locKeyOf(loc)}\x00${path}` : undefined;
+      if (cacheKey !== undefined) {
+        const cached = readCache.get(cacheKey);
+        if (cached !== undefined) {
+          if (cached.kind === "missing") {
+            if (cached.missingAt === null)
+              return cached.result;
+            const now = await d.info(cached.missingAt).catch(() => {
+              return;
+            });
+            if (now === undefined)
+              return cached.result;
+          } else {
+            if (cached.result.level === "shipped" && isShippedPathCovered(cached.disk, false))
+              return cached.result;
+            const now = await d.info(cached.disk).catch(() => {
+              return;
+            });
+            if (now !== undefined && now.kind === "file" && sameFile(cached.info, now) && cached.info.size === now.size && cached.info.mtimeMs === now.mtimeMs) {
+              return cached.result;
+            }
+          }
+          readCache.delete(cacheKey);
+        }
+      }
+      const lookup = await lookupIn(scope, loc, path);
       if (!lookup.ok)
         return await refusal(scope, lookup.path, lookup.reason, undefined);
       const at = lookup.at;
-      if (at.is === "none" || at.disk === null)
-        return { status: "missing", path: at.path };
+      if (at.is === "none" || at.disk === null) {
+        const result = { status: "missing", path: at.path };
+        if (cacheKey !== undefined)
+          rememberRead(gen, cacheKey, { kind: "missing", missingAt: at.disk === null ? null : at.missingAt ?? at.disk, result });
+        return result;
+      }
       if (at.is === "folder")
         return { status: "missing", path: at.path, folder: true };
       if (range === undefined) {
@@ -232076,7 +233238,10 @@ function treeFiles(deps) {
         if (data === "other")
           return await refusal(scope, at.path, "link", undefined);
         const part = cut2(textOf8(data), range);
-        return { status: "read", path: at.path, level: at.level, kind: at.kind, text: part.text, start: part.start, end: part.end, lines: part.lines, bytes: data.byteLength, hash: sha2563(data), modified: at.modified ?? 0 };
+        const result = { status: "read", path: at.path, level: at.level, kind: at.kind, text: part.text, start: part.start, end: part.end, lines: part.lines, bytes: data.byteLength, hash: sha2563(data), modified: at.modified ?? 0 };
+        if (cacheKey !== undefined && at.info !== undefined)
+          rememberRead(gen, cacheKey, { kind: "read", disk: at.disk, info: at.info, result });
+        return result;
       }
       const start = range.start ?? 1;
       if (!Number.isInteger(start) || start < 1)
@@ -232141,6 +233306,8 @@ function treeFiles(deps) {
           const inOwnCache = writerPlaces?.own !== undefined && again.at.path.startsWith(`${writerPlaces.own}${OWN_CACHE}`);
           const recorded = by !== "harness" && by !== "owner" && run !== undefined && namesChat(run) && run.turn !== undefined && !inOwnCache;
           const { result, oldBytes, afterBytes } = await apply4(d, { ...again.at, disk: again.at.disk }, op, running, recorded);
+          if (result.status === "written")
+            invalidateDiskPath(again.at.disk);
           if (result.status === "written" && again.at.level === "chat" && run !== undefined && namesChat(run)) {
             await deps.chats.grew(run.user, run.chat, areaOf4(again.at.rest), result.bytes - before);
             await wroteAt(loc, again.at.rest);
@@ -232185,6 +233352,7 @@ function treeFiles(deps) {
           const { result } = await apply4(d, { ...again.at, disk: again.at.disk }, { op: "write", text: change(old) }, running, false);
           if (result.status !== "written")
             throw new Error(`${again.at.path} could not be changed (${result.reason}).`);
+          invalidateDiskPath(again.at.disk);
           await deps.chats.grew(scope.user, scope.chat, areaOf4(again.at.rest), result.bytes - before);
           await wroteAt(loc, again.at.rest);
           return result;
@@ -232193,7 +233361,7 @@ function treeFiles(deps) {
     }
   };
 }
-var OWN_CACHE = "cache/", STRICT_UTF8, SHARED5;
+var OWN_CACHE = "cache/", STRICT_UTF8, SHARED5, MAX_READ_CACHE = 2048, MAX_LIST_CACHE = 512;
 var init_files3 = __esm(() => {
   init_helpers2();
   init_app2();
@@ -233226,9 +234394,9 @@ var init_carry6 = __esm(() => {
 });
 
 // src/tree/versions.ts
-import { createHash as createHash19 } from "crypto";
+import { createHash as createHash22 } from "crypto";
 function heldOf5(data) {
-  return { text: Buffer.from(data).toString("utf8"), hash: createHash19("sha256").update(data).digest("hex"), bytes: data.byteLength };
+  return { text: Buffer.from(data).toString("utf8"), hash: createHash22("sha256").update(data).digest("hex"), bytes: data.byteLength };
 }
 
 class FileVersions {
@@ -235136,7 +236304,7 @@ var init_rows3 = __esm(() => {
 });
 
 // src/tree/prune.ts
-import { createHash as createHash20 } from "crypto";
+import { createHash as createHash23 } from "crypto";
 import { lstat as lstat8, readdir as readdir21, rm as rm18, rmdir as rmdir5, stat as stat13 } from "fs/promises";
 import { dirname as dirname22, join as join51 } from "path";
 function chatFolder(deps, user, chat) {
@@ -235532,7 +236700,7 @@ async function planPrune(deps, user, ask) {
     chats = [chat];
   }
   const items = backup === null ? planned.map(({ kind, path, files, bytes }) => ({ kind, path, files, bytes })) : [{ kind: "backup", path: backup.name, files: 1, bytes: backup.bytes }];
-  const plan = createHash20("sha256").update(JSON.stringify(items)).digest("hex").slice(0, 24);
+  const plan = createHash23("sha256").update(JSON.stringify(items)).digest("hex").slice(0, 24);
   return {
     items,
     files: items.reduce((n, i) => n + i.files, 0),
@@ -240230,12 +241398,54 @@ function stageOf2(store, state, scene) {
   const place = scene?.place ?? doc.places[at]?.name ?? null;
   return { who, named: asRecorded.named, place, things, how: scene !== null ? "scene" : who.length > 0 ? "owner" : "none", time };
 }
+function stageMemo(store) {
+  const existing = stageMemos.get(store);
+  if (existing !== undefined && existing.epoch === store.cacheEpoch)
+    return existing;
+  const fresh = { epoch: store.cacheEpoch, scenes: new Map, stages: new Map };
+  stageMemos.set(store, fresh);
+  return fresh;
+}
+function getBounded(map, key) {
+  if (!map.has(key))
+    return;
+  const value = map.get(key);
+  map.delete(key);
+  map.set(key, value);
+  return value;
+}
+function putBounded(map, key, value) {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > STAGE_CACHE_LIMIT) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined)
+      map.delete(oldest);
+  }
+}
+function cloneStage(stage) {
+  return { ...stage, who: [...stage.who], named: [...stage.named], things: [...stage.things] };
+}
+function cloneSceneRef(ref) {
+  return ref === null ? null : { ...ref };
+}
 function stageAt(store, user, chat, turn) {
   const u = store.user(user);
   if (u.chat(chat) === null)
     return null;
-  const state = (turn === null ? u.headState(chat) : u.stateAt(turn)).state;
-  return stageOf2(store, state, sceneOf3(new StoryRecord(storyAt(u, chat, turn), storySliceOf(state))));
+  if (turn !== null) {
+    const memo = stageMemo(store);
+    const key = `${u.foldKey(turn)}\x00${chat}\x00${u.pathStamp(chat)}`;
+    const hit = getBounded(memo.stages, key);
+    if (hit !== undefined)
+      return cloneStage(hit);
+    const state = u.stateAt(turn).state;
+    const stage = stageOf2(store, state, sceneOf3(new StoryRecord(storyAt(u, chat, turn), storySliceOf(state))));
+    putBounded(memo.stages, key, cloneStage(stage));
+    return stage;
+  }
+  const state = u.headState(chat).state;
+  return stageOf2(store, state, sceneOf3(new StoryRecord(storyAt(u, chat, null), storySliceOf(state))));
 }
 function namedStretches(store, user, chat, turn, kept = null) {
   if (store.user(user).chat(chat) === null)
@@ -240256,6 +241466,8 @@ function stagesAt(store, user, chat, turns, out = new Map) {
   const u = store.user(user);
   if (u.chat(chat) === null)
     return out;
+  const memo = stageMemo(store);
+  const stamp = u.pathStamp(chat);
   const left = new Set(turns.filter((t) => !out.has(t)));
   for (const deepest of [...turns].reverse()) {
     if (!left.has(deepest))
@@ -240264,8 +241476,16 @@ function stagesAt(store, user, chat, turns, out = new Map) {
     for (const turn of at.turns) {
       if (!left.delete(turn))
         continue;
+      const key = `${u.foldKey(turn)}\x00${chat}\x00${stamp}`;
+      const hit = getBounded(memo.stages, key);
+      if (hit !== undefined) {
+        out.set(turn, cloneStage(hit));
+        continue;
+      }
       const state = u.stateAt(turn).state;
-      out.set(turn, stageOf2(store, state, sceneOf3(new StoryRecord(at, storySliceOf(state)))));
+      const stage = stageOf2(store, state, sceneOf3(new StoryRecord(at, storySliceOf(state))));
+      putBounded(memo.stages, key, cloneStage(stage));
+      out.set(turn, stage);
     }
     left.delete(deepest);
   }
@@ -240279,6 +241499,8 @@ function scenesOf(store, user, chat, turns, out = new Map) {
   const u = store.user(user);
   if (u.chat(chat) === null)
     return out;
+  const memo = stageMemo(store);
+  const stamp = u.pathStamp(chat);
   const left = new Set(turns.filter((t) => !out.has(t)));
   for (const deepest of [...turns].reverse()) {
     if (!left.has(deepest))
@@ -240287,8 +241509,15 @@ function scenesOf(store, user, chat, turns, out = new Map) {
     for (const turn of at.turns) {
       if (!left.delete(turn))
         continue;
+      const key = `${u.foldKey(turn)}\x00${chat}\x00${stamp}`;
+      if (memo.scenes.has(key)) {
+        out.set(turn, cloneSceneRef(getBounded(memo.scenes, key) ?? null));
+        continue;
+      }
       const scene = new StoryRecord(at, storySliceOf(u.stateAt(turn).state)).current("scene");
-      out.set(turn, scene === null || scene.closedBy !== null && scene.closedBy !== turn ? null : sceneRef(scene));
+      const ref = scene === null || scene.closedBy !== null && scene.closedBy !== turn ? null : sceneRef(scene);
+      putBounded(memo.scenes, key, cloneSceneRef(ref));
+      out.set(turn, ref);
     }
     left.delete(deepest);
   }
@@ -240364,7 +241593,7 @@ function namedIn2(store, user, chat, turn, texts) {
       out.add(p.name);
   return [...out];
 }
-var keyOf11 = (name) => name.trim().toLowerCase().replace(/\s+/g, " "), SCENE_WINDOW = "scene-window", wordsOf13 = (text) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
+var keyOf11 = (name) => name.trim().toLowerCase().replace(/\s+/g, " "), STAGE_CACHE_LIMIT = 4096, stageMemos, SCENE_WINDOW = "scene-window", wordsOf13 = (text) => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 var init_stage2 = __esm(() => {
   init_scope();
   init_places_in_play();
@@ -240375,11 +241604,38 @@ var init_stage2 = __esm(() => {
   init_kit3();
   init_fold4();
   init_record4();
+  stageMemos = new WeakMap;
 });
 
 // src/turn/texts.ts
 function guidanceTexts(files, scope, log) {
-  const guidance = loadGuidance(files, scope);
+  const readCache = new Map;
+  const findCache = new Map;
+  const memoFiles = {
+    layers: (s) => files.layers(s),
+    read: (s, path) => {
+      let pending = readCache.get(path);
+      if (pending === undefined) {
+        pending = files.read(s, path);
+        readCache.set(path, pending);
+      }
+      return pending;
+    },
+    ...typeof files.find === "function" ? {
+      find: (s, query) => {
+        if (query.by !== "list")
+          return files.find(s, query);
+        const key = `${query.path ?? ""}\x00${query.depth ?? ""}\x00${query.limit ?? ""}`;
+        let pending = findCache.get(key);
+        if (pending === undefined) {
+          pending = files.find(s, query);
+          findCache.set(key, pending);
+        }
+        return pending;
+      }
+    } : {}
+  };
+  const guidance = loadGuidance(memoFiles, scope);
   const logged = new Set;
   const problems = (kind, path, text) => {
     if (kind === "tools") {
@@ -240395,7 +241651,7 @@ function guidanceTexts(files, scope, log) {
     return Lines.parse(text, path).problems;
   };
   const fileText = async (kind, path) => {
-    const read = await files.read(scope, path);
+    const read = await memoFiles.read(scope, path);
     if (read.status !== "read")
       return;
     if (!logged.has(path)) {
@@ -243073,7 +244329,7 @@ async function writeTurnFolder(d, ask) {
       throw new Error(`The turn's file ${name} could not be written (${result.status}).`);
     return result.path;
   };
-  const loreMap = ask.request.briefing.find((b) => b.name === "lore-map")?.text;
+  const loreMap = ask.request.briefing.find((b) => b.name === "lore-map")?.text ?? ask.loreMapText;
   const failed = new Set;
   let cast = [];
   try {
@@ -243131,9 +244387,9 @@ var init_folder2 = __esm(() => {
 });
 
 // src/turn/lore-kept.ts
-import { createHash as createHash21 } from "crypto";
+import { createHash as createHash24 } from "crypto";
 function loreHash(text) {
-  return createHash21("sha256").update(text).digest("hex").slice(0, 16);
+  return createHash24("sha256").update(text).digest("hex").slice(0, 16);
 }
 function sceneRead(value) {
   if (!isRecord5(value) || typeof value.session !== "string" || !Array.isArray(value.entries))
@@ -244771,6 +246027,12 @@ async function prepareCarriedWindow(files, scope, agent, carriedText, now) {
     return null;
   return name;
 }
+function boundEndedReport(report) {
+  const flat = report.replace(/\s+/g, " ").trim();
+  if (flat.length <= MAX_ENDED_REPORT_CHARS)
+    return { text: flat, truncated: false };
+  return { text: `${flat.slice(0, MAX_ENDED_REPORT_CHARS - 1).trimEnd()}\u2026`, truncated: true };
+}
 function closingLine(words) {
   const lines = words.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
   const picked = lines.at(-1) ?? "";
@@ -244948,13 +246210,19 @@ async function renderTurnStart(deps, scope, agent, moment, guidanceInput) {
     what: o.person !== null ? `${o.item} (${o.person})` : o.item,
     ...o.behind > 0 ? { behind: o.behind, ...o.behind === 1 ? { one: true } : {} } : {}
   }));
-  const endedLines = (snap?.ended ?? []).map((e) => ({
-    what: e.what,
-    ...e.by !== undefined ? { by: e.by } : {},
-    state: e.state,
-    ...e.report !== undefined && e.report !== "" ? { report: e.report } : {},
-    ...e.read !== undefined && e.read !== "" ? { read: e.read } : {}
-  }));
+  const endedLines = (snap?.ended ?? []).map((e) => {
+    const rawReport = e.report !== undefined && e.report.trim() !== "" ? e.report : undefined;
+    const bounded = rawReport !== undefined ? boundEndedReport(rawReport) : undefined;
+    const baseRead = e.read !== undefined && e.read !== "" ? e.read : e.by !== undefined && e.by !== "" ? `\`job_read\` with ${e.by}` : undefined;
+    const read = baseRead !== undefined && bounded?.truncated === true && rawReport !== undefined ? `${baseRead}, ~${count(rawReport)} tokens` : baseRead;
+    return {
+      what: e.what,
+      ...e.by !== undefined ? { by: e.by } : {},
+      state: e.state,
+      ...bounded !== undefined && bounded.text !== "" ? { report: bounded.text } : {},
+      ...read !== undefined && read !== "" ? { read } : {}
+    };
+  });
   const otherSinceLines = sinceItems.filter((item) => item.kind !== "job" && item.text.trim() !== "").map((item) => item.text.trim());
   const handedWorkflows = new Set(stackParts.filter((p) => p.kind === "workflow" && p.where === "briefing" && p.left === undefined && p.text !== undefined).map((p) => p.part.includes("/") ? p.part.slice(p.part.indexOf("/") + 1) : p.part));
   const situationLines = [];
@@ -245000,12 +246268,43 @@ async function renderTurnStart(deps, scope, agent, moment, guidanceInput) {
     [understudyMode]: true,
     ...isFirstUnderstudy ? { first: true } : {}
   };
+  const u = deps.store.user(scope.user);
+  const chatRow = u.chat(scope.chat);
+  const lineAllowedNames = [];
+  if (settings.cast.line && chatRow !== null) {
+    try {
+      const stage = stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
+      if (stage !== null && stage.who.length > 0) {
+        const chats = chatLine(u, scope.chat);
+        const castRec = CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null));
+        const seenLine = new Set;
+        for (const who of stage.who) {
+          const character = findCharacter(deps.store.db, scope.user, chats, who);
+          if (character === null || seenLine.has(character.id))
+            continue;
+          const casting = castingInForce(castRec, character);
+          if (casting === null || casting.as === "extra" || casting.parked)
+            continue;
+          const session = sessionOf(character, casting);
+          if (session === null)
+            continue;
+          const sheet = sheetSettings(deps.store.db, scope.user, chats, character.id);
+          if (!sheet.line)
+            continue;
+          seenLine.add(character.id);
+          lineAllowedNames.push(character.name);
+        }
+      }
+    } catch {}
+  }
   const settingsObj = {
     ...settings.replyPartsAtOnce > 1 ? { parts_at_once: settings.replyPartsAtOnce } : {},
     ...settings.replyReleaseParts ? { release_parts: true } : {},
     ...settings.permissions.engine === "never" ? { engine_off: true } : {},
     ...settings.permissions.engine === "confirm" ? { engine_confirm: true } : {},
-    ...settings.permissions.story === "never" ? { story_off: true } : {}
+    ...settings.permissions.story === "never" ? { story_off: true } : {},
+    ...!settings.cast.line ? { line_off: true } : {},
+    ...settings.cast.line && lineAllowedNames.length > 0 ? { line_allowed: lineAllowedNames.join(", ") } : {}
   };
   const settingsField = Object.keys(settingsObj).length > 0 ? settingsObj : undefined;
   const wholeFileLines = defs.filter((d) => !d.off && isWholeFileDefinition(d)).map((d) => {
@@ -245070,7 +246369,7 @@ async function renderTurnStart(deps, scope, agent, moment, guidanceInput) {
     const sources = Array.isArray(castBaseOlderVal.fields?.sources) ? castBaseOlderVal.fields.sources : [];
     castObj.base = { older: { ".": castBaseOlderVal.count, sources } };
   }
-  if (castGrowthVal !== undefined && castGrowthVal.count > 0) {
+  if (castGrowthVal !== undefined && castGrowthVal.count > 0 && snap?.workflowAsked !== "ruling") {
     const names = (castGrowthVal.names ?? []).join(", ");
     castObj.growth = { proposed: { ".": castGrowthVal.count, names } };
   }
@@ -245105,12 +246404,12 @@ async function renderTurnStart(deps, scope, agent, moment, guidanceInput) {
     });
   }
   const promptTokens = snap?.promptTokens ?? 0;
-  const u = deps.store.user(scope.user);
-  const chatRow = u.chat(scope.chat);
   const hasWorld = chatRow !== null && chatRow.revision !== null;
   const worldTokens = hasWorld ? estimateWorldTokens(deps.store, scope.user, scope.chat, scope.turn ?? null, settings.charsPerToken) : undefined;
   const storyTokens = estimateStoryTokens(deps.store, scope.user, scope.chat, scope.turn ?? null, settings.charsPerToken);
   const chatBeforeMessages = snap?.chatBeforeMessages ?? 0;
+  const chatTotalMessages = snap?.chatMessages ?? (chatRow !== null ? u.path(scope.chat).length : 0);
+  const chatMessages = chatBeforeMessages > 0 ? chatBeforeMessages : chatTotalMessages;
   let castPeople = 0;
   if (chatRow !== null) {
     try {
@@ -245137,7 +246436,7 @@ async function renderTurnStart(deps, scope, agent, moment, guidanceInput) {
     ...promptTokens > 0 ? { prompt: { tokens: promptTokens } } : {},
     ...hasWorld ? { world: { ".": true, ...worldTokens !== undefined ? { tokens: worldTokens } : {} } } : {},
     ...storyTokens !== undefined ? { story: { tokens: storyTokens } } : {},
-    ...chatBeforeMessages > 0 ? { chat: { messages: chatBeforeMessages } } : {},
+    ...chatMessages > 0 ? { chat: { messages: chatMessages } } : {},
     ...castPeople > 0 ? { cast: { people: castPeople, ...castPeople === 1 ? { one: true } : {} } } : {},
     ...owedLines.length > 0 ? { owed: true } : {},
     ...carriedField !== undefined ? { carried: carriedField } : {}
@@ -245193,15 +246492,17 @@ async function renderTurnStart(deps, scope, agent, moment, guidanceInput) {
     snap.delivered = true;
   return rendered;
 }
-var TURN_START_VIEW = "turn:start", TURN_START_PART = "start", REPLY_CHANGED_SINCE;
+var TURN_START_VIEW = "turn:start", TURN_START_PART = "start", MAX_ENDED_REPORT_CHARS = 360, REPLY_CHANGED_SINCE;
 var init_turn_start = __esm(() => {
   init_config_read();
   init_guidance();
   init_cast();
+  init_ensemble();
   init_record2();
   init_record4();
   init_lore_kept();
   init_settings13();
+  init_stage2();
   REPLY_CHANGED_SINCE = new Set(["edit", "saved-differs", "unplayed", "swipe", "restacked", "cut-short"]);
 });
 
@@ -245392,6 +246693,40 @@ var init_waits2 = __esm(() => {
 });
 
 // src/turn/turns.ts
+function isPresetInjectionUserMessage(text) {
+  const trimmed = text.trimStart();
+  return /^<(?:critical_guidance|post_history|system_instructions|author_note|jailbreak)\b/i.test(trimmed);
+}
+function lastHistoryMessageIndex(messages, layout, role, before) {
+  const end = before !== undefined ? Math.min(before, messages.length) : messages.length;
+  const hasHistoryMarks = layout !== undefined && layout.messages.some((m) => m.parts.some((p) => p.kind === "history" && p.summarized !== true));
+  if (hasHistoryMarks && layout !== undefined) {
+    for (let i = end - 1;i >= 0; i--) {
+      if (messages[i]?.role !== role)
+        continue;
+      const marked = layout.messages[i]?.parts.some((p) => p.kind === "history" && p.summarized !== true) === true;
+      if (marked)
+        return i;
+    }
+    return -1;
+  }
+  let fallback = -1;
+  for (let i = end - 1;i >= 0; i--) {
+    const m = messages[i];
+    if (m?.role !== role)
+      continue;
+    const text = promptMessageText(m).trim();
+    if (text === "")
+      continue;
+    if (role === "user" && isPresetInjectionUserMessage(text)) {
+      if (fallback === -1)
+        fallback = i;
+      continue;
+    }
+    return i;
+  }
+  return fallback;
+}
 function tokenCount2(charsPerToken) {
   return (text) => Math.ceil(text.length / charsPerToken);
 }
@@ -245723,11 +247058,16 @@ class TurnLane {
       const stopped = await waited(this.#previous(user, chat, settings, lines2(progress), out, signal, resuming?.turn ?? null), this.#d.runs.ofChat(user, chat).length > 0);
       if (stopped === null || signal.aborted)
         return;
+      lap("previous");
       const nextGate = resuming !== null || this.#d.nextMessage === undefined ? { choice: "none" } : await this.#d.nextMessage.gate(user, chat, { mode: settings.onNextMessage, lead: settings.lead }, lines2(notices), out, signal);
       if (nextGate === null || signal.aborted)
         return;
+      if (nextGate.choice !== "none") {
+        const now = this.#d.clock.now();
+        waits.push({ from: mark, to: now });
+        mark = now;
+      }
       const last = this.#d.runs.ofChatKept(user, chat, 1)[0] ?? null;
-      lap("previous");
       const start = resuming === null ? generationStart(store, chat, seenOf3(steps), { kind: tag.kind, target: tag.target }) : null;
       const goesOn = start?.goesOn ?? null;
       const target = tag.kind === "impersonate" ? null : tag.target.message;
@@ -245823,7 +247163,8 @@ ${begun.id}`, stopped.length);
           this.#lateLore.delete(chatKey);
         if (resuming === null) {
           this.#d.prompts.keep(db, { user, turn: begun.id, chat, layout: tagged.layout, prompt: tagged.prompt.map(({ role, content }) => ({ role, content })), lore: [...tagged.lore, ...late?.generation === tag.generation ? late.lore : []], cut: tagged.cut, summarized: summarizedOf(tag, steps), speaker: tag.speaker.id, persona: tag.persona, at: received });
-          const lastUser = messages.findLast((m) => m.role === "user");
+          const lastUserIdx = lastHistoryMessageIndex(messages, tagged.layout, "user");
+          const lastUser = lastUserIdx >= 0 ? messages[lastUserIdx] : undefined;
           this.#d.ledger?.beginTurn(db, {
             user,
             turn: begun.id,
@@ -245864,14 +247205,29 @@ ${begun.id}`, stopped.length);
         const writes = tag.target.message !== null && (tag.kind === "new" || tag.kind === "swipe" || tag.kind === "regenerate");
         const kind = resuming === null ? tag.kind : begun.kind === REVISE_TURN ? "swipe" : begun.kind;
         const at = { kind, speaker: tag.speaker.name, message: target, writing: writes ? tag.target.message : null, keep: tagged.cut.keep?.id ?? null, limits, notGiven: left, cut: tagged.cut, held: { texts: tagged.lore.map((l) => l.text), parent: begun.parent } };
-        const [{ blocks: briefing, loreMap, loreMapRaw, activated, scene, storyTime, storyTimeText, notGiven }, { items: sinceBase, endedWork, told }, situated] = await Promise.all([
+        const [{ blocks: briefing, loreMap, loreMapText, loreMapRaw, activated, scene, storyTime, storyTimeText, notGiven }, { items: sinceBase, endedWork, told, answeredText }, situated] = await Promise.all([
           this.#briefing(reads, guidance, scope, at, steps, settings, leadKind),
           this.#since(reads, user, named ?? begun, found),
           this.#situated(reads, scope)
         ]);
         const since = nextGate.choice !== "none" && nextGate.notice !== undefined && nextGate.notice.trim() !== "" ? [...sinceBase, { kind: "request", text: nextGate.notice.trim() }] : sinceBase;
         run.notGiven = notGiven;
-        const asking = tag.kind === "continue" || resuming !== null ? [] : this.#d.requests.forTurn(user, chat, replaced === null ? null : earlierAttempts);
+        const rawAsking = tag.kind === "continue" || resuming !== null ? [] : this.#d.requests.forTurn(user, chat, replaced === null ? null : earlierAttempts);
+        const staleDepthIds = new Set;
+        const isStaleDepth = (r) => r.kind === "depth" && r.turn === null && !r.played && last !== null && r.at < last.received;
+        const asking = rawAsking.filter((r) => {
+          if (isStaleDepth(r)) {
+            staleDepthIds.add(r.id);
+            return false;
+          }
+          return true;
+        });
+        if (replaced !== null) {
+          for (const w of this.#d.requests.waiting(user, chat)) {
+            if (isStaleDepth(w))
+              staleDepthIds.add(w.id);
+          }
+        }
         const said = (line) => line === undefined || line.trim() === "" ? [] : [line];
         let pressed = false;
         const pressParts = [];
@@ -245938,7 +247294,7 @@ ${begun.id}`, stopped.length);
         };
         const timed = storyTime !== null;
         const kept = typed !== undefined && typed.found !== "none";
-        const depthAsked = asking.find((r) => r.kind === "depth");
+        const depthAsked = asking.findLast((r) => r.kind === "depth");
         const workflowAsked = depthAsked === undefined ? null : depthAsked.asked.choice;
         if (this.#d.starts !== undefined && (leadKind.standing || !leadKind.wholeFile)) {
           const carried = await this.#carriedForFirstStanding(scope, settings.lead);
@@ -245955,6 +247311,9 @@ ${begun.id}`, stopped.length);
             asked: startAsked,
             prefill,
             messages,
+            layout: tagged.layout,
+            playerMessage: answeredText,
+            chatMessages: steps.length,
             since,
             ended: endedWork,
             situations,
@@ -245966,10 +247325,13 @@ ${begun.id}`, stopped.length);
             ...carried !== undefined ? { carriedText: carried.text, carriedWindow: carried.window } : {}
           }, user));
         }
-        if (told.length > 0 || asking.length > 0 || timed || kept || scene !== null) {
+        if (told.length > 0 || asking.length > 0 || staleDepthIds.size > 0 || timed || kept || scene !== null) {
           await this.#d.writes.run((db) => {
             if (told.length > 0)
               this.#d.since.told(db, user, (named ?? begun).id, told);
+            if (staleDepthIds.size > 0) {
+              db.run("DELETE FROM request WHERE user = ? AND id IN (SELECT value FROM json_each(?))", [user, JSON.stringify([...staleDepthIds])]);
+            }
             this.#d.requests.tell(db, user, asking.map((r) => r.id), begun.id);
             if (workflowAsked !== null)
               this.#d.ledger?.updateMessage(db, user, begun.id, { workflow: workflowAsked });
@@ -245980,7 +247342,7 @@ ${begun.id}`, stopped.length);
             if (scene !== null)
               this.#d.prompts.keepScene(db, user, begun.id, scene);
           }, "keeping what a turn was told and its story time");
-          if (asking.length > 0)
+          if (asking.length > 0 || staleDepthIds.size > 0)
             this.#d.requests.changed(user, chat);
         }
         const cast = this.#castFolder(scope, guidance, settings);
@@ -245993,7 +247355,7 @@ ${begun.id}`, stopped.length);
           const e = here.get(id);
           return { id, title, source, ...how !== undefined ? { how } : {}, ...text !== undefined ? { text } : {}, ...e !== undefined && e.hash !== null ? { tokens: Math.ceil(e.chars / settings.charsPerToken) } : {}, ...e !== undefined && e.file !== null && cache !== null ? { file: `${cache.folder}${e.file}` } : {} };
         });
-        ask = { scope, guidance, tagged, messages, request, loreMap, lore, ...cache !== null && cache.path !== null ? { sceneList: cache.path } : {}, attempts: replaced === null ? [] : this.#attempts(user, chat, replaced, begun.id), cast, received };
+        ask = { scope, guidance, tagged, messages, request, loreMap, ...loreMapText !== undefined ? { loreMapText } : {}, lore, ...cache !== null && cache.path !== null ? { sceneList: cache.path } : {}, attempts: replaced === null ? [] : this.#attempts(user, chat, replaced, begun.id), cast, received };
         lap("kept");
       } catch (error) {
         run.status = "failed";
@@ -246372,6 +247734,8 @@ ${turn}`) ?? 0;
             regenerateWords: null,
             asked: [],
             messages: [],
+            playerMessage: null,
+            chatMessages: steps.length,
             since: settleSince,
             ended: endedWork,
             situations,
@@ -246580,6 +247944,7 @@ ${laidLived}` } : {} });
             regenerateWords: null,
             asked: [],
             messages,
+            chatMessages: steps.length,
             since: reviseSince,
             ended: [],
             situations: [REVISE_SITUATION],
@@ -247138,26 +248503,14 @@ ${laidLived}` } : {} });
     return window2 === null ? undefined : { text, window: window2 };
   }
   #buildStartSnapshot(input, user) {
-    let lastUserIdx = -1;
-    for (let i = input.messages.length - 1;i >= 0; i--) {
-      if (input.messages[i]?.role === "user") {
-        lastUserIdx = i;
-        break;
-      }
-    }
-    const playerMsg = lastUserIdx >= 0 ? promptMessageText(input.messages[lastUserIdx]).trim() : null;
+    const lastUserIdx = lastHistoryMessageIndex(input.messages, input.layout, "user");
+    const promptPlayerMsg = lastUserIdx >= 0 ? promptMessageText(input.messages[lastUserIdx]).trim() : null;
+    const playerMsg = input.playerMessage !== undefined ? input.playerMessage !== null && input.playerMessage.trim() !== "" ? input.playerMessage.trim() : null : promptPlayerMsg;
     const limit = lastUserIdx >= 0 ? lastUserIdx : input.messages.length;
-    let promptLastReply = null;
-    for (let i = limit - 1;i >= 0; i--) {
-      const m = input.messages[i];
-      if (m?.role === "assistant") {
-        const text = promptMessageText(m).trim();
-        if (text !== "") {
-          promptLastReply = text;
-          break;
-        }
-      }
-    }
+    const lastAssistantIdx = lastHistoryMessageIndex(input.messages, input.layout, "assistant", limit);
+    let promptLastReply = lastAssistantIdx >= 0 ? promptMessageText(input.messages[lastAssistantIdx]).trim() : null;
+    if (promptLastReply === "")
+      promptLastReply = null;
     let lastReply = promptLastReply;
     if (lastReply === null && input.parent !== null) {
       const parentRun = this.#d.runs.ofTurn(user, input.parent).findLast((r) => r.kind !== "settle" && r.released !== null);
@@ -247186,6 +248539,7 @@ ${laidLived}` } : {} });
       situations: input.situations,
       promptTokens: Math.ceil(promptChars2(input.messages) / input.charsPerToken),
       chatBeforeMessages: leftOutMessages(input.leftOut),
+      ...input.chatMessages !== undefined ? { chatMessages: input.chatMessages } : {},
       loreMap: input.loreMap,
       scene: input.scene,
       heldLoreTexts: input.heldLoreTexts,
@@ -247196,7 +248550,7 @@ ${laidLived}` } : {} });
   async#briefing(reads, guidance, scope, at, steps, settings, leadKind = { wholeFile: true, standing: false, wantsBriefing: true }) {
     const blocks = [];
     const failed = [];
-    const [factsPart, mapPart] = leadKind.wantsBriefing ? await Promise.all([guidance.part(PARTS4.turnFacts), guidance.part(PARTS4.loreMap)]) : [undefined, undefined];
+    const [factsPart, mapPart] = leadKind.wantsBriefing ? await Promise.all([guidance.part(PARTS4.turnFacts), guidance.part(PARTS4.loreMap)]) : [undefined, await guidance.part(PARTS4.loreMap)];
     const time = await this.#storyTime(scope.user, scope.chat, scope.turn);
     if (leadKind.wantsBriefing && factsPart?.format === "template") {
       const facts = factsPart.render({ kind: at.kind, ...at.kind === "settle" ? { settle: true } : {}, ...at.speaker !== null ? { speaker: at.speaker } : {}, ...at.message !== null ? { message: at.message } : {}, ...time !== null ? { story_time: time.text } : {} }).text;
@@ -247218,9 +248572,11 @@ ${laidLived}` } : {} });
     });
     const { map, scene } = at.held === null ? { map: read, scene: null } : await this.#sceneLore(scope, at.held, read, settings, leadKind.wholeFile);
     if (!leadKind.wantsBriefing) {
+      const laidMap = mapPart?.format === "template" ? mapPart.render({ ...loreMapFields(map, await loreLines(guidance)) }).text.trimEnd() : "";
       return {
         blocks: [],
         loreMap: [...new Set([...map.inPrompt, ...map.world, ...map.bound ?? []].map((line) => line.id))],
+        ...laidMap !== "" ? { loreMapText: laidMap } : {},
         loreMapRaw: map,
         activated: map.activated,
         scene,
@@ -247486,7 +248842,9 @@ ${parent}`);
     const edited = of("edited");
     const edits = of("player_edited");
     const inserted = of("player_inserted");
-    const newest = steps.findLast((s) => s.role === "user");
+    const cutIdx = found.replaced === null ? -1 : steps.findIndex((s) => s.id === found.replaced);
+    const beforeTarget = cutIdx >= 0 ? steps.slice(0, cutIdx) : steps;
+    const newest = beforeTarget.findLast((s) => s.role === "user");
     const unkept = newest !== undefined && !hidden.has(newest.id) ? [newest.id] : [];
     const ids = [...new Set([...edited.map((e) => e.message), ...edits.map((e) => e.message), ...inserted.map((e) => e.message), ...unkept])].filter((id) => !hidden.has(id));
     const now = new Map((ids.length === 0 ? [] : await reads.messagesById(chat, ids)).map((m) => [m.id, m]));
@@ -247522,11 +248880,13 @@ ${parent}`);
     for (const i of inserted)
       add("edit", notices?.line("player_inserted", { message: place.get(i.message) ?? i.message, ...textNow(i.message) }));
     const answered = newest === undefined ? undefined : now.get(newest.id);
+    let answeredText = null;
     if (answered !== undefined) {
-      const answeredText = shownText(answered);
+      answeredText = shownText(answered);
+      const keptAnsweredText = answeredText;
       await this.#d.writes.run((db) => {
-        this.#d.prompts.answered(db, user, turn.id, { message: answered.id, hash: answered.shown.hash, text: answeredText });
-        this.#d.ledger?.updateMessage(db, user, turn.id, { id: answered.id, text: answeredText });
+        this.#d.prompts.answered(db, user, turn.id, { message: answered.id, hash: answered.shown.hash, text: keptAnsweredText });
+        this.#d.ledger?.updateMessage(db, user, turn.id, { id: answered.id, text: keptAnsweredText });
       }, "keeping the message the turn answered");
     }
     for (const u of of("unplayed")) {
@@ -247574,7 +248934,7 @@ ${parent}`);
     }
     for (const q of this.#d.approvals.waitingIn(user, chat))
       add("awaiting", notices?.line("approval_waiting", { tool: q.tool, lane: q.lane, ...q.turn !== null ? { turn: q.turn } : {} }), q.turn === null ? {} : { turn: q.turn });
-    return { items, endedWork, told: again ? kept.map((k) => k.id) : [] };
+    return { items, endedWork, told: again ? kept.map((k) => k.id) : [], answeredText };
   }
   #keptFor(user, turn, again, attempts) {
     const { since } = this.#d;
@@ -248496,15 +249856,6 @@ function normalizePersonKey(raw, definition) {
     return `character:${clean}`;
   return null;
 }
-function isPersonSpeakingAsSelf(by) {
-  if (by === null)
-    return false;
-  if (by.definition !== "character" && by.definition !== "ensemble")
-    return false;
-  if (by.plays !== undefined && by.plays.trim() !== "")
-    return true;
-  return by.key !== undefined && (by.key.startsWith("character:") || by.key.startsWith("ensemble:"));
-}
 function mergeCallsUsage(rows) {
   if (rows.length === 0)
     return { usage: { ...NO_USAGE3 }, cutShort: 0 };
@@ -249328,6 +250679,9 @@ class TurnLedgerStore {
     }
     this.#queue((db) => {
       db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'owed_begun', ?, ?, NULL)", [user, turn, lane, String(at)]);
+      if (lane === "clerk") {
+        db.run("INSERT OR IGNORE INTO turn_ledger_owed (user, turn, chat, item, lane, person, created) SELECT user, turn, chat, 'engine', 'clerk', NULL, ? FROM turn_ledger WHERE user = ? AND turn = ?", [at, user, turn]);
+      }
     }, "recording owed piece begun on ledger");
   }
   async closeOwed(user, turn, item, closer) {
@@ -249666,8 +251020,8 @@ class TurnLedgerStore {
                job = COALESCE(turn_ledger_piece.job, excluded.job),
                owed = CASE WHEN excluded.owed = 1 THEN 1 ELSE turn_ledger_piece.owed END,
                woken_by = COALESCE(turn_ledger_piece.woken_by, excluded.woken_by),
-               state = 'working',
-               ended = NULL,
+               state = CASE WHEN excluded.operation = 'save' AND turn_ledger_piece.state = 'done' THEN turn_ledger_piece.state ELSE 'working' END,
+               ended = CASE WHEN excluded.operation = 'save' AND turn_ledger_piece.state = 'done' THEN turn_ledger_piece.ended ELSE NULL END,
                listed_turns = COALESCE(turn_ledger_piece.listed_turns, excluded.listed_turns)`, [user, turn, id, record.run, agent.id, event.definition, key, agent.plays ?? null, event.operation ?? null, purpose, agent.job ?? null, owed ? 1 : 0, wokenBy, record.at, listedFromBrief === null ? null : JSON.stringify(listedFromBrief)]);
         }, "recording started piece on ledger");
         return;
@@ -249829,7 +251183,7 @@ class TurnLedgerStore {
           if (beats.length > 0)
             this.notePartBeats(user, turn, part, beats);
         } else if (event.tool === "perceive" && isRecord5(event.args)) {
-          const people = this.#perceivePeople(event.args);
+          const people = this.#perceivePeople(user, scope.chat, turn, event.args);
           const targetTurn = typeof event.args.turn === "string" ? event.args.turn : null;
           if (people.length > 0)
             live.perceiveCalls.set(event.callId, { people, targetTurn });
@@ -249943,9 +251297,10 @@ class TurnLedgerStore {
         const endAt = record.at;
         const finalText = live?.lastText ?? null;
         const wasOwed = live?.owed === true;
+        const isSave = live?.operation === "save";
         this.#agents.delete(this.#agentKey(record.run, agent.id));
         this.#queue((db) => {
-          db.run("UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = ?, error = COALESCE(?, error) WHERE user = ? AND run = ? AND agent = ?", [state, endAt, err, user, record.run, agent.id]);
+          db.run("UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = ?, error = COALESCE(?, error) WHERE user = ? AND run = ? AND agent = ? AND NOT (? = 1 AND state = 'done')", [state, endAt, err, user, record.run, agent.id, isSave ? 1 : 0]);
           if (event.status === "done" && (agent.key === "co-writer" || agent.definition === "co-writer")) {
             const latest = db.query("SELECT MAX(seq) AS seq FROM turn_ledger_speech WHERE user = ? AND turn = ?").get(user, turn);
             db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'raised_weighed', 'co-writer', ?, ?)", [user, turn, String(latest?.seq ?? 0), String(endAt)]);
@@ -250237,11 +251592,9 @@ class TurnLedgerStore {
       const u = this.d.store.user(user);
       const changes = u.turn(turn) === null ? [] : u.changes(turn);
       const stagedAnything = changes.some((c) => c.lane === "engine" && c.applied);
+      const touchedPromise = changes.some((c) => c.op === "place.promise" && c.applied);
       const promises = (this.d.readPromises ?? ((uu, cc, tt) => promisesOfTurn(this.d.store, uu, cc, tt)))(user, chat, turn);
       const promisedAnything = promises.length > 0;
-      const writers = existingParts.length > 0 ? existingParts.map((p) => parseJson2(p.by_ref, null)) : [release.by];
-      const writtenByOtherThanPerson = writers.some((by) => !isPersonSpeakingAsSelf(by));
-      const owesEngine = stagedAnything || promisedAnything || writtenByOtherThanPerson;
       let clockMoved = false;
       if (u.turn(turn) !== null) {
         try {
@@ -250251,6 +251604,13 @@ class TurnLedgerStore {
         }
       }
       const owesOffstage = clockMoved && offscreenOn;
+      const laneOf = (raw) => raw.replace(/^@/, "");
+      const hasEngineActivity = pieces.some((p) => p.definition === "gm" || p.definition === "co-gm" || p.key === "gm" || p.key === "clerk") || speeches.some((s) => {
+        const to = laneOf(s.to);
+        const from = laneOf(s.from);
+        return to === "gm" || to === "clerk" || from === "gm" || from === "clerk";
+      }) || (this.d.db.query("SELECT count(*) AS n FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind IN ('spot:table', 'spot:beat', 'hour')").get(user, turn)?.n ?? 0) > 0 || (this.d.db.query("SELECT count(*) AS n FROM trial WHERE user = ? AND turn = ?").get(user, turn)?.n ?? 0) > 0;
+      const owesEngine = stagedAnything || touchedPromise || promisedAnything || clockMoved || hasEngineActivity;
       const pureRuling = workflow === "ruling" && changes.length === 0 && !stagedAnything && !promisedAnything && !clockMoved && landedPeople.size === 0 && livedPeople.size === 0;
       const owed = [];
       if (!pureRuling) {
@@ -250312,20 +251672,54 @@ class TurnLedgerStore {
     }
     return [...out];
   }
-  #perceivePeople(args) {
+  #perceivePeople(user, chat, turn, args) {
     const people = new Set;
+    const u = chat !== undefined ? this.d.store.user(user) : null;
+    const hasChat = u !== null && chat !== undefined && u.chat(chat) !== null;
+    const chats = hasChat && chat !== undefined ? chatLine(u, chat) : [];
+    const chars = hasChat ? charactersOf(this.d.store.db, user, chats) : [];
+    const atTurn = hasChat && turn !== undefined && u.turn(turn)?.chat === chat ? turn : null;
     const add = (raw) => {
+      if (Array.isArray(raw)) {
+        for (const entry of raw)
+          add(entry);
+        return;
+      }
       if (typeof raw !== "string")
         return;
       const clean = raw.trim().replace(/^@/, "");
       if (clean === "")
         return;
-      if (clean.startsWith("character:") || clean.startsWith("ensemble:"))
+      if (clean.startsWith("ensemble:")) {
         people.add(clean);
-      else
-        people.add(`character:${clean}`);
+        if (hasChat && chat !== undefined) {
+          const group = groupAt(this.d.store, user, chat, atTurn, clean.slice("ensemble:".length));
+          if (group !== null)
+            people.add(`ensemble:${group.key}`);
+        }
+        return;
+      }
+      const bare = clean.startsWith("character:") ? clean.slice("character:".length) : clean;
+      if (hasChat) {
+        const byPerson = chars.find((c) => c.person === bare || c.id === bare);
+        const found = byPerson ?? findCharacter(this.d.store.db, user, chats, bare);
+        if (found !== null) {
+          people.add(`character:${found.id}`);
+          return;
+        }
+        if (!clean.startsWith("character:") && chat !== undefined) {
+          const group = groupAt(this.d.store, user, chat, atTurn, bare);
+          if (group !== null) {
+            people.add(`ensemble:${group.key}`);
+            return;
+          }
+        }
+      }
+      people.add(clean.startsWith("character:") ? clean : `character:${bare}`);
     };
     add(args.who);
+    add(args.person);
+    add(args.people);
     for (const key of ["perceptions", "landed", "items"]) {
       const list = args[key];
       if (Array.isArray(list)) {
@@ -251226,7 +252620,12 @@ async function renderTurnStaged(deps, scope, turnId, guidanceInput, ledgerInput)
     startEntities = startState.world.entities;
     endEntities = endState.world.entities;
   } catch {}
-  for (const c of staged) {
+  const isClockOp = (op) => op === "clock" || op === "time" || op === "timelapse" || op === "pass_time";
+  const lastClockIdx = staged.findLastIndex((c) => isClockOp(c.op));
+  let curClock = startClock;
+  const currentPlace = new Map;
+  for (let i = 0;i < staged.length; i += 1) {
+    const c = staged[i];
     const val = isRecord5(c.value) ? c.value : null;
     const by = c.by ?? undefined;
     if (c.source === "improvised") {
@@ -251234,9 +252633,31 @@ async function renderTurnStaged(deps, scope, turnId, guidanceInput, ledgerInput)
       const name = (val !== null && typeof val.name === "string" ? val.name : undefined) ?? nameOf(id);
       improvised.push({ name, id, ...by !== undefined ? { by } : {} });
     }
-    if (c.op === "clock" || c.op === "time" || c.op === "timelapse" || c.op === "pass_time") {
-      const fromText = formatStoryTime(deps.store, scope.user, scope.chat, startClock) ?? "before";
-      const toText = formatStoryTime(deps.store, scope.user, scope.chat, endClock) ?? (val !== null && typeof val.time === "string" ? val.time : "after");
+    if (isClockOp(c.op)) {
+      const prevClock = curClock;
+      let nextClock = null;
+      if (val !== null) {
+        if (typeof val.minutes === "number" && Number.isFinite(val.minutes) && prevClock !== null)
+          nextClock = prevClock + val.minutes;
+        else if (typeof val.hours === "number" && Number.isFinite(val.hours) && prevClock !== null)
+          nextClock = prevClock + Math.round(val.hours * 60);
+        else if (typeof val.days === "number" && Number.isFinite(val.days) && prevClock !== null)
+          nextClock = prevClock + Math.round(val.days * 1440);
+        else if (typeof val.delta === "number" && Number.isFinite(val.delta) && prevClock !== null)
+          nextClock = prevClock + val.delta;
+        else if (typeof val.clock === "number" && Number.isFinite(val.clock))
+          nextClock = val.clock;
+        else if (typeof val.to === "number" && Number.isFinite(val.to))
+          nextClock = val.to;
+        else if (typeof val.at === "number" && Number.isFinite(val.at))
+          nextClock = val.at;
+      }
+      if (nextClock === null && i === lastClockIdx)
+        nextClock = endClock;
+      const fromText = formatStoryTime(deps.store, scope.user, scope.chat, prevClock) ?? "before";
+      const toText = formatStoryTime(deps.store, scope.user, scope.chat, nextClock) ?? (val !== null && typeof val.time === "string" ? val.time : "after");
+      if (nextClock !== null)
+        curClock = nextClock;
       clockMoves.push({ from: fromText, to: toText, ...by !== undefined ? { by } : {} });
       continue;
     }
@@ -251247,9 +252668,10 @@ async function renderTurnStaged(deps, scope, turnId, guidanceInput, ledgerInput)
       continue;
     }
     if (c.op === "move" && val !== null && typeof val.entity === "string" && typeof val.to === "string") {
-      const prevPlace = startEntities[val.entity]?.place;
+      const prevPlace = currentPlace.get(val.entity) ?? startEntities[val.entity]?.place;
       const from = typeof prevPlace === "string" ? nameOf(prevPlace) : "unknown";
       const to = nameOf(val.to);
+      currentPlace.set(val.entity, val.to);
       movedPeople.add(val.entity);
       moves.push({ who: nameOf(val.entity), from, to });
       continue;
@@ -251664,17 +253086,18 @@ async function renderReplyPart(deps, scope, agent, requestedPart, moment, guidan
   const layout = await guidance.part("part-given");
   if (layout?.format !== "template")
     return null;
-  const partName = requestedPart ?? moment.reply?.part ?? "reply";
+  const initialPartName = requestedPart ?? moment.reply?.part;
   const turnId = scope.turn;
   if (turnId === undefined)
-    return layout.render({ part: partName }).text.trim();
+    return layout.render({ part: initialPartName ?? "reply" }).text.trim();
   await deps.ledger.settled();
   const settings = await turnSettings(deps.files, scope, deps.log);
   const outlineName = settings.outlineWindow;
   const hoursName = settings.hoursWindow;
   const toldName = settings.toldWindow;
   const windows = deps.windows();
-  const [outlineView, hoursView, toldView, ledger] = await Promise.all([
+  const isReplyWriter = moment.reply !== undefined;
+  const [outlineView, hoursView, toldView, replyView, ledger] = await Promise.all([
     windows.read(scope, outlineName).catch(() => {
       return;
     }),
@@ -251684,18 +253107,43 @@ async function renderReplyPart(deps, scope, agent, requestedPart, moment, guidan
     windows.read(scope, toldName).catch(() => {
       return;
     }),
+    !isReplyWriter && requestedPart === undefined ? windows.read(scope, "reply").catch(() => {
+      return;
+    }) : Promise.resolve(undefined),
     deps.ledger.read(scope.user, scope.chat, turnId).catch(() => null)
   ]);
   const outlineParts = outlineView === undefined ? [] : [...outlineView.parts].sort((a, b) => a.order - b.order || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  let partName = initialPartName ?? "reply";
+  let reviewedPartNames = null;
+  if (!isReplyWriter && requestedPart === undefined) {
+    const ledgerParts = ledger?.parts ?? [];
+    const draftParts = replyView !== undefined && replyView.parts.length > 0 ? [...replyView.parts].sort((a, b) => a.order - b.order || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).map((p) => p.name) : [];
+    const unreleasedLedgerParts = ledgerParts.filter((p) => p.releasedAt === null).map((p) => p.part);
+    const activeParts = unreleasedLedgerParts.length > 0 ? unreleasedLedgerParts : draftParts.length > 0 ? draftParts : ledgerParts.length > 0 ? [ledgerParts.at(-1).part] : [];
+    if (activeParts.length > 0) {
+      reviewedPartNames = activeParts;
+      partName = activeParts.length === 1 ? activeParts[0] : activeParts.join(", ");
+    }
+  }
   const explicitFromMoment = moment.reply?.beats?.map((b) => b.trim()).filter((b) => b !== "");
-  const explicitFromLedger = deps.ledger.beatsForPart(scope.user, turnId, partName);
+  const explicitFromLedger = reviewedPartNames !== null ? (() => {
+    const union = new Set;
+    for (const name of reviewedPartNames) {
+      for (const b of deps.ledger.beatsForPart(scope.user, turnId, name) ?? [])
+        union.add(b);
+    }
+    return union.size > 0 ? [...union] : null;
+  })() : deps.ledger.beatsForPart(scope.user, turnId, partName);
   const explicitBeats = explicitFromMoment !== undefined && explicitFromMoment.length > 0 ? explicitFromMoment : explicitFromLedger !== null && explicitFromLedger.length > 0 ? explicitFromLedger : null;
   const givenBefore = deps.ledger.beatsGivenBefore(scope.user, turnId, partName);
   const selectedParts = explicitBeats !== null ? (() => {
     const wanted = new Set(explicitBeats);
     return outlineParts.filter((p) => wanted.has(p.name));
-  })() : outlineParts.filter((p) => p.name !== "end" && !givenBefore.has(p.name));
-  if (moment.preview !== true && selectedParts.length > 0) {
+  })() : isReplyWriter ? outlineParts.filter((p) => p.name !== "end" && !givenBefore.has(p.name)) : (() => {
+    const remaining = outlineParts.filter((p) => p.name !== "end" && !givenBefore.has(p.name));
+    return remaining.length > 0 ? remaining : outlineParts.filter((p) => p.name !== "end");
+  })();
+  if (isReplyWriter && moment.preview !== true && selectedParts.length > 0) {
     deps.ledger.notePartBeats(scope.user, turnId, partName, selectedParts.map((p) => p.name));
   }
   const playWindowNames = new Set;
@@ -252396,8 +253844,6 @@ async function compiledSpot(deps, scope, guidance, rawTargets, options = {}) {
   const statePart = await guidance.part(PARTS4.worldState);
   if (statePart === undefined)
     return null;
-  if (turn === null && store.chat(scope.chat) === null)
-    return null;
   const layout = await deps.files.read(scope, statePart.source.path);
   if (layout.status !== "read")
     return null;
@@ -252982,7 +254428,56 @@ async function membersView(deps, scope, agent, names, moment, apart) {
   });
   return layout.render({ group: group.name, ...shown.length > 0 ? { members: { items: shown } } : {}, ...others.length > 0 ? { others: { items: others } } : {} }).text.trim();
 }
+async function briefingLoreMapView(deps, scope, guidance) {
+  const mapPart = await guidance.part(PARTS4.loreMap);
+  const linesPart = await loreLines(guidance);
+  const cached = scope.turn !== undefined ? deps.loreMapSnapshot?.(scope.user, scope.turn) ?? null : null;
+  const settings = await turnSettings(deps.files, scope, deps.log);
+  const tokens = tokenCount2(settings.charsPerToken);
+  const map = cached ?? (scope.turn !== undefined ? await deps.loreIndex.loreMap({
+    user: scope.user,
+    chat: scope.chat,
+    turn: scope.turn,
+    messages: [],
+    texts: async () => new Map,
+    tokens
+  }) : null);
+  if (map !== null && mapPart?.format === "template") {
+    const rendered = mapPart.render({ ...loreMapFields(map, linesPart) }).text.trim();
+    if (rendered !== "")
+      return rendered;
+  }
+  const indexFile = await deps.files.read(scope, "LORE-INDEX.md").catch(() => {
+    return;
+  });
+  if (indexFile?.status === "read" && indexFile.text.trim() !== "")
+    return indexFile.text.trim();
+  const entries = await deps.loreIndex.entries({ user: scope.user, chat: scope.chat, ...scope.turn !== undefined ? { turn: scope.turn } : {} }).catch(() => []);
+  if (entries.length > 0 && mapPart?.format === "template") {
+    const catalogMap = {
+      inPrompt: [],
+      changed: [],
+      world: entries.map((e) => ({
+        id: e.id,
+        title: e.title,
+        ...e.kind !== null ? { kind: e.kind } : {},
+        ...e.line !== null ? { line: e.line } : {},
+        ...e.indexed ? {} : e.stale ? { stale: true } : { keys: e.keys },
+        tokens: tokens(e.text)
+      })),
+      bound: [],
+      leftOut: 0,
+      notIndexed: entries.filter((e) => !e.indexed).length
+    };
+    const rendered = mapPart.render({ ...loreMapFields(catalogMap, linesPart) }).text.trim();
+    if (rendered !== "")
+      return rendered;
+  }
+  return "";
+}
 async function loreView(deps, scope, agent, ref, holder, guidance) {
+  if (ref === BRIEFING_LORE_MAP)
+    return await briefingLoreMapView(deps, scope, guidance());
   if (ref === LORE_BATCH)
     return await loreBatchBlock(deps.loreIndex, scope, guidance(), holder);
   if (ref === LORE_PLAN)
@@ -253177,7 +254672,7 @@ function turnEvents(deps) {
     }
   };
 }
-var VIEWS2, NONE4 = "none", SECTION_NONE, WORLD_SCENE, WORLD_SPOT, WORLD_PROMISES, WORLD_PROMISE_ONE, WORLD_BUILD_FURTHER, STEP_WORLD_SETTING, STEP_REALITIES_SETTING, CAST_PREPARE_VIEW = "cast:prepare", CAST_KNOWN_VIEW, CAST_NAMED, SELF = "self", MEMBERS3 = "members", CAST_MEMBERS = "cast-members", WHOLE_START, PERCEIVED_SINCE = "perceived-since", PERCEPTIONS_APART, TOLD_TABLES;
+var VIEWS2, NONE4 = "none", SECTION_NONE, WORLD_SCENE, WORLD_SPOT, WORLD_PROMISES, WORLD_PROMISE_ONE, WORLD_BUILD_FURTHER, STEP_WORLD_SETTING, STEP_REALITIES_SETTING, CAST_PREPARE_VIEW = "cast:prepare", CAST_KNOWN_VIEW, CAST_NAMED, SELF = "self", MEMBERS3 = "members", CAST_MEMBERS = "cast-members", WHOLE_START, PERCEIVED_SINCE = "perceived-since", PERCEPTIONS_APART, BRIEFING_LORE_MAP = "briefing:lore-map", TOLD_TABLES;
 var init_events4 = __esm(() => {
   init_guidance();
   init_config_read();
@@ -253314,7 +254809,7 @@ class BuildFurtherService {
   listPromises(user, chat) {
     const u = this.d.store.user(user);
     if (u.chat(chat) === null)
-      throw new RouteError(404, `Chat ${chat} is not on RPE.`);
+      return [];
     const folded = u.headState(chat);
     const doc = this.d.store.env.worlds(folded.state.world.revision);
     if (doc === undefined)
@@ -253381,7 +254876,7 @@ class BuildFurtherService {
     });
   }
   async deliverPromises(user, chat, ask) {
-    const outstanding = this.listPromises(user, chat);
+    const outstanding = await this.d.store.offThread(() => this.listPromises(user, chat));
     const scope = { user, chat, session: NO_SESSION };
     const settings = await turnSettings(this.d.files, scope, this.d.log);
     if (settings.permissions.engine === "never") {
@@ -253489,7 +254984,10 @@ class BuildFurtherService {
       try {
         if (u.turn(turnId) !== null)
           view = u.viewAt(turnId);
-      } catch {}
+      } catch (error) {
+        if (error instanceof FoldAway)
+          throw error;
+      }
       const places = new Set;
       const scene = scenePlaceOf(view);
       if (scene !== null)
@@ -253514,97 +255012,127 @@ class BuildFurtherService {
     }
     return null;
   }
-  #playedPlaces(user, chat, onlyTurn) {
+  async#playedPlaces(user, chat, onlyTurn) {
     const u = this.d.store.user(user);
     if (u.chat(chat) === null)
       return [];
-    const view = u.view(chat);
-    const folded = u.headState(chat);
-    const doc = this.d.store.env.worlds(folded.state.world.revision);
-    if (doc === undefined)
-      return [];
-    const ctx = this.d.store.env.registry.context(doc, folded.state.world);
-    const found = new Set;
-    const addRef = (raw, atView = view) => {
-      if (raw === null || raw === undefined || raw === "")
-        return;
-      const res = atView.resolve(raw) ?? view.resolve(raw) ?? (raw.startsWith("place:") ? raw : null);
-      for (let at = res;at !== null; at = view.parentOf(at)) {
-        if (at.startsWith("place:")) {
-          found.add(at);
+    const turns = onlyTurn !== undefined ? [onlyTurn] : u.path(chat).flatMap((e) => e.turn === null ? [] : [e.turn]);
+    const visited = new Set;
+    const turnPlaces = new Set;
+    const spotValues = [];
+    await this.d.store.offThread(() => {
+      for (const turnId of turns) {
+        if (visited.has(turnId))
+          continue;
+        try {
+          const tView = u.viewAt(turnId);
+          const addFrom = (raw) => {
+            if (raw === null || raw === undefined || raw === "")
+              return;
+            const res = tView.resolve(raw) ?? (raw.startsWith("place:") ? raw : null);
+            for (let at = res;at !== null; at = tView.parentOf(at)) {
+              if (at.startsWith("place:")) {
+                turnPlaces.add(at);
+                return;
+              }
+            }
+            spotValues.push(raw);
+          };
+          addFrom(scenePlaceOf(tView));
+          addFrom(ownerPlaceOf(tView));
+        } catch (error) {
+          if (error instanceof FoldAway)
+            throw error;
+        }
+        try {
+          const spots = this.d.db.query("SELECT value FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'spot'").all(user, turnId);
+          for (const s of spots)
+            spotValues.push(s.value);
+        } catch {}
+        visited.add(turnId);
+      }
+    });
+    return await this.d.store.offThread(() => {
+      const view = u.view(chat);
+      const folded = u.headState(chat);
+      const doc = this.d.store.env.worlds(folded.state.world.revision);
+      if (doc === undefined)
+        return [];
+      const ctx = this.d.store.env.registry.context(doc, folded.state.world);
+      const found = new Set(turnPlaces);
+      const addRef = (raw) => {
+        if (raw === null || raw === undefined || raw === "")
           return;
+        const res = view.resolve(raw) ?? (raw.startsWith("place:") ? raw : null);
+        for (let at = res;at !== null; at = view.parentOf(at)) {
+          if (at.startsWith("place:")) {
+            found.add(at);
+            return;
+          }
+        }
+      };
+      for (const s of spotValues)
+        addRef(s);
+      if (onlyTurn === undefined) {
+        addRef(scenePlaceOf(view));
+        addRef(ownerPlaceOf(view));
+        for (const [id, def] of Object.entries(ctx.world.places)) {
+          if (madeOf3(def) !== null)
+            found.add(`place:${id}`);
         }
       }
-    };
-    const turns = onlyTurn !== undefined ? [onlyTurn] : u.path(chat).flatMap((e) => e.turn === null ? [] : [e.turn]);
-    for (const turnId of turns) {
-      try {
-        const tView = u.viewAt(turnId);
-        addRef(scenePlaceOf(tView), tView);
-        addRef(ownerPlaceOf(tView), tView);
-      } catch {}
-      try {
-        const spots = this.d.db.query("SELECT value FROM turn_ledger_meta WHERE user = ? AND turn = ? AND kind = 'spot'").all(user, turnId);
-        for (const s of spots)
-          addRef(s.value);
-      } catch {}
-    }
-    if (onlyTurn === undefined) {
-      addRef(scenePlaceOf(view));
-      addRef(ownerPlaceOf(view));
-      for (const [id, def] of Object.entries(ctx.world.places)) {
-        if (madeOf3(def) !== null)
-          found.add(`place:${id}`);
-      }
-    }
-    return [...found].filter((ref) => {
-      const id = ref.slice("place:".length);
-      if (own3(ctx.world.places, id) === undefined)
-        return false;
-      if (livePromiseOf(folded.state, ctx, ref) !== null)
-        return false;
-      return true;
+      return [...found].filter((ref) => {
+        const id = ref.slice("place:".length);
+        if (own3(ctx.world.places, id) === undefined)
+          return false;
+        if (livePromiseOf(folded.state, ctx, ref) !== null)
+          return false;
+        return true;
+      });
     });
   }
   async candidates(user, chat) {
     const u = this.d.store.user(user);
-    if (u.chat(chat) === null)
-      throw new RouteError(404, `Chat ${chat} is not on RPE.`);
     const scope = { user, chat, session: NO_SESSION };
     const settings = await turnSettings(this.d.files, scope, this.d.log);
-    const view = u.view(chat);
+    if (u.chat(chat) === null)
+      return { mode: settings.worldState.buildFurther, places: [] };
     const rows = new Map;
     try {
       for (const r of this.d.db.query("SELECT * FROM world_build_further WHERE user = ? AND chat = ?").all(user, chat)) {
         rows.set(r.place_ref, r);
       }
     } catch {}
-    const placeRefs = new Set(this.#playedPlaces(user, chat));
+    const placeRefs = new Set(await this.#playedPlaces(user, chat));
     for (const r of rows.values()) {
       if (r.status === "held" || r.status === "running")
         placeRefs.add(r.place_ref);
     }
-    const places = [];
-    for (const ref of placeRefs) {
-      const row = rows.get(ref);
-      if (row !== undefined && (row.status === "built" || row.status === "left"))
-        continue;
-      const id = ref.slice("place:".length);
-      const name = view.nameOf(ref) ?? row?.place_name ?? id;
-      const parent = view.parentOf(ref);
-      const parentName = parent !== null && parent !== "world" ? view.nameOf(parent) : null;
-      const status = row?.status === "held" ? "held" : row?.status === "running" ? "running" : "ready";
-      places.push({
-        ref,
-        id,
-        name,
-        parent: parent === "world" ? null : parent,
-        parentName,
-        status,
-        heldForTurn: status === "held" ? row?.held_for_turn ?? null : null,
-        job: status === "running" ? row?.job ?? null : null
-      });
-    }
+    const places = await this.d.store.offThread(() => {
+      const view = u.view(chat);
+      const out = [];
+      for (const ref of placeRefs) {
+        const row = rows.get(ref);
+        if (row !== undefined && (row.status === "built" || row.status === "left"))
+          continue;
+        const id = ref.slice("place:".length);
+        const name = view.nameOf(ref) ?? row?.place_name ?? id;
+        const parent = view.parentOf(ref);
+        const parentName = parent !== null && parent !== "world" ? view.nameOf(parent) : null;
+        const status = row?.status === "held" ? "held" : row?.status === "running" ? "running" : "ready";
+        out.push({
+          ref,
+          id,
+          name,
+          parent: parent === "world" ? null : parent,
+          parentName,
+          status,
+          heldForTurn: status === "held" ? row?.held_for_turn ?? null : null,
+          job: status === "running" ? row?.job ?? null : null
+        });
+      }
+      return out;
+    });
     return { mode: settings.worldState.buildFurther, places };
   }
   #resolvePlace(user, chat, raw) {
@@ -253685,14 +255213,14 @@ class BuildFurtherService {
     return started;
   }
   async startBuildFurther(user, chat, ask) {
-    const place = this.#resolvePlace(user, chat, ask.place);
+    const place = await this.d.store.offThread(() => this.#resolvePlace(user, chat, ask.place));
     const scope = { user, chat, session: NO_SESSION };
     const settings = await turnSettings(this.d.files, scope, this.d.log);
     if (settings.permissions.engine === "never") {
       throw new RouteError(409, "The engine's side is switched off by your own setting: nothing is staged, promised or delivered.");
     }
     const pressed = ask.pressed !== false;
-    const blockingTurn = this.activeTurnAtPlace(user, chat, place.ref, ask.ignoreTurn);
+    const blockingTurn = await this.d.store.offThread(() => this.activeTurnAtPlace(user, chat, place.ref, ask.ignoreTurn));
     if (blockingTurn !== null) {
       const now = this.d.now();
       await this.d.writes.run((db) => {
@@ -253723,7 +255251,7 @@ class BuildFurtherService {
       return [];
     const started = [];
     for (const row of heldRows) {
-      const stillBlocked = this.activeTurnAtPlace(user, chat, row.place_ref, releasedTurn);
+      const stillBlocked = await this.d.store.offThread(() => this.activeTurnAtPlace(user, chat, row.place_ref, releasedTurn));
       if (stillBlocked !== null) {
         if (stillBlocked !== row.held_for_turn) {
           await this.d.writes.run((db) => {
@@ -253752,7 +255280,7 @@ class BuildFurtherService {
     return started;
   }
   async leavePlace(user, chat, place) {
-    const resolved = this.#resolvePlace(user, chat, place);
+    const resolved = await this.d.store.offThread(() => this.#resolvePlace(user, chat, place));
     const now = this.d.now();
     await this.d.writes.run((db) => {
       db.run(`INSERT INTO world_build_further (user, chat, place_ref, place_id, place_name, status, job, held_for_turn, pressed, why, updated)
@@ -253777,7 +255305,7 @@ class BuildFurtherService {
     const mode = settings.worldState.buildFurther;
     if (mode === "asked")
       return [];
-    const played = this.#playedPlaces(user, chat, turn);
+    const played = await this.#playedPlaces(user, chat, turn);
     if (played.length === 0)
       return [];
     const existing = new Map;
@@ -253798,14 +255326,17 @@ class BuildFurtherService {
       if (courseText.trim() === "")
         return [];
     }
-    const view = u.view(chat);
+    const namesByRef = mode === "weighed" ? await this.d.store.offThread(() => {
+      const view = u.view(chat);
+      return new Map(played.map((ref) => [ref, view.nameOf(ref)]));
+    }) : null;
     const results = [];
     for (const ref of played) {
       if (existing.has(ref))
         continue;
       if (mode === "weighed") {
         const id = ref.slice("place:".length).toLowerCase();
-        const name = (view.nameOf(ref) ?? id).toLowerCase();
+        const name = (namesByRef?.get(ref) ?? id).toLowerCase();
         if (!courseText.includes(name) && !courseText.includes(id))
           continue;
       }
@@ -253827,16 +255358,28 @@ class BuildFurtherService {
     const u = this.d.store.user(scope.user);
     if (u.chat(scope.chat) === null)
       return null;
-    const folded = u.headState(scope.chat);
-    const doc = this.d.store.env.worlds(folded.state.world.revision);
-    if (doc === undefined)
+    const loaded = await this.d.store.offThread(() => {
+      const folded = u.headState(scope.chat);
+      const doc = this.d.store.env.worlds(folded.state.world.revision);
+      if (doc === undefined)
+        return null;
+      const ctx = this.d.store.env.registry.context(doc, folded.state.world);
+      const all = livePromises(folded.state, ctx);
+      const needle = rawRef.trim().toLowerCase();
+      const mark = all.find((m) => m.ref.toLowerCase() === needle || m.id.toLowerCase() === needle || m.name.toLowerCase() === needle);
+      if (mark === undefined)
+        return null;
+      return {
+        folded,
+        ctx,
+        mark,
+        stands: standsInOrOn(folded.state, ctx, mark.ref),
+        parentRef: u.view(scope.chat).parentOf(mark.ref)
+      };
+    });
+    if (loaded === null)
       return null;
-    const ctx = this.d.store.env.registry.context(doc, folded.state.world);
-    const all = livePromises(folded.state, ctx);
-    const needle = rawRef.trim().toLowerCase();
-    const mark = all.find((m) => m.ref.toLowerCase() === needle || m.id.toLowerCase() === needle || m.name.toLowerCase() === needle);
-    if (mark === undefined)
-      return null;
+    const { folded, mark, stands, parentRef } = loaded;
     const lines = [];
     lines.push(`# Promise: ${mark.name} [${mark.id}] (${mark.what})`);
     lines.push(`Ref: ${mark.ref}`);
@@ -253844,7 +255387,6 @@ class BuildFurtherService {
       lines.push(`For: ${mark.for}`);
     lines.push(`Settled: ${mark.settled.length > 0 ? mark.settled.join("; ") : "nothing yet"}`);
     lines.push(`Owed: ${mark.owed.join(", ")}`);
-    const stands = standsInOrOn(folded.state, ctx, mark.ref);
     if (stands.length > 0)
       lines.push(`In or on it now: ${stands.join(", ")}`);
     lines.push(`Deliver call: world_apply with ${deliverCallFor(mark)}`);
@@ -253865,7 +255407,6 @@ class BuildFurtherService {
       lines.push("", "## Standing facts", ...facts.slice(0, 15).map((f) => `- ${f.key}: ${String(f.value)}`));
     }
     if (this.d.nearLook !== undefined) {
-      const parentRef = u.view(scope.chat).parentOf(mark.ref);
       const placeId = mark.ref.startsWith("place:") ? mark.id : parentRef?.startsWith("place:") ? parentRef.slice("place:".length) : undefined;
       const near = await this.d.nearLook({
         scope,
@@ -253901,19 +255442,25 @@ class BuildFurtherService {
     const u = this.d.store.user(scope.user);
     if (u.chat(scope.chat) === null)
       return null;
-    const view = u.view(scope.chat);
-    const resolved = view.resolve(rawRef.trim()) ?? (rawRef.trim().startsWith("place:") ? rawRef.trim() : null);
-    if (resolved === null || !resolved.startsWith("place:"))
+    const loaded = await this.d.store.offThread(() => {
+      const view = u.view(scope.chat);
+      const resolved = view.resolve(rawRef.trim()) ?? (rawRef.trim().startsWith("place:") ? rawRef.trim() : null);
+      if (resolved === null || !resolved.startsWith("place:"))
+        return null;
+      const placeId = resolved.slice("place:".length);
+      const folded = u.headState(scope.chat);
+      const doc = this.d.store.env.worlds(folded.state.world.revision);
+      if (doc === undefined)
+        return null;
+      const ctx = this.d.store.env.registry.context(doc, folded.state.world);
+      const placeDef = own3(ctx.world.places, placeId);
+      if (placeDef === undefined)
+        return null;
+      return { resolved, placeId, folded, ctx, placeDef };
+    });
+    if (loaded === null)
       return null;
-    const placeId = resolved.slice("place:".length);
-    const folded = u.headState(scope.chat);
-    const doc = this.d.store.env.worlds(folded.state.world.revision);
-    if (doc === undefined)
-      return null;
-    const ctx = this.d.store.env.registry.context(doc, folded.state.world);
-    const placeDef = own3(ctx.world.places, placeId);
-    if (placeDef === undefined)
-      return null;
+    const { resolved, placeId, folded, ctx, placeDef } = loaded;
     const lines = [];
     lines.push(`# Place to build further: ${placeDef.name} [${placeId}]`);
     if (placeDef.parent !== undefined) {
@@ -253977,6 +255524,7 @@ var init_build_further = __esm(() => {
   init_scope();
   init_places3();
   init_store3();
+  init_away();
   init_settings13();
   init_turns2();
   init_world_overview();
@@ -258023,7 +259571,36 @@ ${entry}`, async () => {
     return () => new TreeGuidance(this.#files, scope, this.#options).#triggered();
   }
 }
-var GENERAL, RULES3 = "rules", MCP2 = "mcp", BEFORE_DEFINITION, AFTER_DEFINITION, BRIEFING = "briefing", loadGuidance2 = (files, scope, options) => new TreeGuidance(files, scope, options);
+var GENERAL, RULES3 = "rules", MCP2 = "mcp", BEFORE_DEFINITION, AFTER_DEFINITION, BRIEFING = "briefing", GUIDANCE_CACHE, MAX_CACHED_SCOPES = 64, loadGuidance2 = (files, scope, options) => {
+  const probe = treeWatchProbe(files);
+  const stamp = probe?.stamp(scope);
+  if (probe !== undefined && stamp !== undefined) {
+    let byScope = GUIDANCE_CACHE.get(probe);
+    if (byScope === undefined) {
+      byScope = new Map;
+      GUIDANCE_CACHE.set(probe, byScope);
+    }
+    const key = treeScopeKey(scope);
+    let entry = byScope.get(key);
+    if (entry === undefined || entry.stamp !== stamp) {
+      entry = { stamp, tree: new Tree(files, scope) };
+      byScope.delete(key);
+      byScope.set(key, entry);
+      while (byScope.size > MAX_CACHED_SCOPES) {
+        const oldest = byScope.keys().next().value;
+        if (oldest === undefined)
+          break;
+        byScope.delete(oldest);
+      }
+    }
+    if (options?.rendered === undefined) {
+      entry.shared ??= { tree: entry.tree, problems: [], memo: new Map };
+      return new TreeGuidance(files, scope, options, entry.shared);
+    }
+    return new TreeGuidance(files, scope, options, { tree: entry.tree, problems: [], memo: new Map });
+  }
+  return new TreeGuidance(files, scope, options);
+};
 var init_guidance2 = __esm(() => {
   init_definitions();
   init_engine();
@@ -258043,12 +259620,13 @@ var init_guidance2 = __esm(() => {
   GENERAL = {};
   BEFORE_DEFINITION = ["ALL-AGENTS", RULES3, "AGENTS", "WORLD", "SIMULATION", "WRITING"];
   AFTER_DEFINITION = ["TURN", "PRESET"];
+  GUIDANCE_CACHE = new WeakMap;
 });
 
 // node_modules/rp-harness/src/prompt/text.ts
-import { createHash as createHash22 } from "crypto";
+import { createHash as createHash25 } from "crypto";
 function textHash3(text) {
-  return createHash22("sha256").update(text, "utf8").digest("hex").slice(0, 32);
+  return createHash25("sha256").update(text, "utf8").digest("hex").slice(0, 32);
 }
 function messageText2(message) {
   return typeof message.content === "string" ? message.content : message.content.map((part) => part.type === "text" ? part.text : "").join("");
@@ -258931,6 +260509,26 @@ var init_pull = __esm(() => {
 
 // node_modules/rp-harness/src/tools/files.ts
 import { posix as posix2 } from "path";
+function confineReader(agent, allowedPaths) {
+  const unique = [...new Set(allowedPaths.map(viewPath2).filter((p) => p !== ""))];
+  READER_ALLOWED.set(agent, unique);
+}
+function fileReadSource(ctx) {
+  return FILE_READ_SOURCES.get(ctx);
+}
+function readerAllowedPaths(ctx) {
+  const direct = ctx.allowedPaths;
+  if (direct !== undefined)
+    return [...new Set(direct.map(viewPath2).filter((p) => p !== ""))];
+  return READER_ALLOWED.get(ctx.agent);
+}
+function readerRefusal(words, path, allowed) {
+  const clean = viewPath2(path);
+  const custom = words("reader_outside", { path: clean, allowed: [...allowed], ...allowed.length > 0 ? { paths: allowed.join(", ") } : {} });
+  if (custom !== undefined)
+    return answer3(custom, true);
+  return refusal8(words, { status: "refused", path: clean, reason: "outside", writable: [...allowed] });
+}
 function refusal8(words, refused) {
   return answer3(words(`refused_${refused.reason}`, { path: refused.path, writable: refused.writable }), true);
 }
@@ -258999,6 +260597,12 @@ function fileRead(deps) {
       const ranged = !(question === undefined && how === "gist") && (start !== undefined || end !== undefined);
       const from = ranged ? start ?? 1 : 1;
       const limit = ranged && end !== undefined ? Math.max(0, end - from + 1) : undefined;
+      const allowed = readerAllowedPaths(ctx);
+      if (allowed !== undefined) {
+        const clean = viewPath2(path);
+        if (clean === "" || !allowed.includes(clean))
+          return readerRefusal(deps.words, path, allowed);
+      }
       const reach = await reachOf2(deps.files, ctx);
       if (reach !== undefined && !reach.reaches(path))
         return refusal8(deps.words, reach.refused(path));
@@ -259037,8 +260641,14 @@ function fileRead(deps) {
       const lines = shownLines(got, from, limit, opened);
       if (lines === "")
         return answer3(opened.lines === 0 ? deps.words("empty", { path: opened.path }) : deps.words("past_end", { path: opened.path, lines: opened.lines }));
-      if (question !== undefined)
-        return readerAnswer(ctx, deps.words, "file_read", question, [{ name: opened.path, text: lines }]);
+      if (question !== undefined) {
+        FILE_READ_SOURCES.set(ctx, opened.path);
+        try {
+          return await readerAnswer(ctx, deps.words, "file_read", question, [{ name: opened.path, text: lines }]);
+        } finally {
+          FILE_READ_SOURCES.delete(ctx);
+        }
+      }
       let shown = lines;
       let note;
       const chars = charsOf(opened.data);
@@ -259141,11 +260751,55 @@ function fileFind(deps) {
       const glob = text15(given, "glob");
       const query = by === "list" ? { by: "list", ...where, ...depth !== undefined ? { depth } : {} } : by === "glob" ? { by: "glob", pattern: pattern ?? "", ...where } : { by: "grep", pattern: pattern ?? "", ...where, ...given["literal"] === true ? { literal: true } : {}, ...given["ignore_case"] === true ? { ignoreCase: true } : {}, ...glob !== undefined ? { glob } : {} };
       let found;
+      const allowed = readerAllowedPaths(ctx);
+      const allowedSet = allowed !== undefined ? new Set(allowed) : undefined;
+      if (allowed !== undefined && allowedSet !== undefined) {
+        if (path !== undefined && path.trim() !== "") {
+          const clean = viewPath2(path);
+          if (clean === "" || !allowedSet.has(clean))
+            return readerRefusal(deps.words, path, allowed);
+        }
+      }
       const reach = await reachOf2(deps.files, ctx);
       if (reach !== undefined && path !== undefined && !reach.reaches(path) && !reach.reaches(`${viewPath2(path)}/`))
         return refusal8(deps.words, reach.refused(path));
       try {
-        found = await deps.files.find(ctx.scope, query);
+        if (allowed !== undefined && (path === undefined || path.trim() === "")) {
+          const mergedHits = [];
+          let stopped;
+          const mergeStopped = (next) => {
+            if (next === undefined)
+              return;
+            stopped ??= {};
+            if (next.limit !== undefined && stopped.limit === undefined)
+              stopped = { ...stopped, limit: next.limit };
+            if (next.large !== undefined)
+              stopped = { ...stopped, large: { files: (stopped.large?.files ?? 0) + next.large.files, bytes: next.large.bytes } };
+            if (next.cut !== undefined)
+              stopped = { ...stopped, cut: { lines: (stopped.cut?.lines ?? 0) + next.cut.lines, chars: next.cut.chars } };
+            if (next.time !== undefined && stopped.time === undefined)
+              stopped = { ...stopped, time: next.time };
+          };
+          for (const allowedPath of allowed) {
+            if (reach !== undefined && !reach.reaches(allowedPath))
+              continue;
+            const remaining = limit === undefined ? undefined : limit - mergedHits.length;
+            if (remaining !== undefined && remaining <= 0) {
+              mergeStopped({ limit: { max: limit } });
+              break;
+            }
+            const one = await deps.files.find(ctx.scope, { ...query, path: allowedPath, ...remaining !== undefined ? { limit: remaining } : {} });
+            if (one.status === "refused")
+              continue;
+            for (const hit of one.hits)
+              if (allowedSet.has(viewPath2(hit.path)))
+                mergedHits.push(hit);
+            mergeStopped(one.stopped);
+          }
+          found = { status: "found", hits: mergedHits, ...stopped !== undefined ? { stopped } : {} };
+        } else {
+          found = await deps.files.find(ctx.scope, query);
+        }
       } catch (error) {
         if (error instanceof SyntaxError)
           return answer3(deps.words("bad_pattern", { pattern: pattern ?? "" }), true);
@@ -259153,6 +260807,9 @@ function fileFind(deps) {
       }
       if (found.status === "refused")
         return refusal8(deps.words, found);
+      if (allowedSet !== undefined) {
+        found = { ...found, hits: found.hits.filter((hit) => allowedSet.has(viewPath2(hit.path))) };
+      }
       if (reach !== undefined) {
         const atOf = (hit) => hit.type === "folder" ? `${hit.path.replace(/\/$/, "")}/` : hit.path;
         const bare = ({ bytes: _bytes, line: _line, text: _text, ...hit }) => hit;
@@ -259234,6 +260891,12 @@ function fileWrite(deps) {
         }
       } else
         change = { op: "delete" };
+      const allowed = readerAllowedPaths(ctx);
+      if (allowed !== undefined) {
+        const clean = viewPath2(path);
+        if (clean === "" || !allowed.includes(clean))
+          return readerRefusal(deps.words, path, allowed);
+      }
       const reach = await reachOf2(deps.files, ctx);
       if (reach !== undefined && !reach.reaches(path))
         return refusal8(deps.words, reach.refused(path));
@@ -259387,7 +261050,7 @@ async function nowReads(deps, scope, done, changed) {
   return [...said9(deps.words("now_text", fields)), now.text.endsWith(`
 `) ? now.text.slice(0, -1) : now.text];
 }
-var AS_IT_IS, ENDINGS, HEAD2 = 16, FIND_DATA, DONE, UNAPPLIED;
+var AS_IT_IS, READER_ALLOWED, FILE_READ_SOURCES, ENDINGS, HEAD2 = 16, FIND_DATA, DONE, UNAPPLIED;
 var init_files5 = __esm(() => {
   init_context();
   init_tools2();
@@ -259396,6 +261059,8 @@ var init_files5 = __esm(() => {
   init_kit4();
   init_pull();
   AS_IT_IS = { prepare: async (bytes, mimeType) => ({ data: Buffer.from(bytes).toString("base64"), mimeType }) };
+  READER_ALLOWED = new WeakMap;
+  FILE_READ_SOURCES = new WeakMap;
   ENDINGS = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
   FIND_DATA = DATA2.object({
     hits: DATA2.list(DATA2.object({ path: DATA2.string, type: { type: "string", enum: ["file", "folder"] }, bytes: DATA2.count, tokens: DATA2.count, line: DATA2.count, text: DATA2.string }, ["path", "type"])),
@@ -259408,6 +261073,1322 @@ var init_files5 = __esm(() => {
   }, ["hits"]);
   DONE = { write: "wrote", bytes: "wrote", append: "appended", edit: "edited", delete: "deleted" };
   UNAPPLIED = { missing: "no_file", folder: "not_file", "no-match": "no_match", several: "several" };
+});
+
+// node_modules/rp-harness/src/reply/draft.ts
+function isPartName(name) {
+  return PART_NAME.test(name);
+}
+function mend(text, edit) {
+  if ("text" in edit)
+    return { ok: true, text: edit.text, times: 1 };
+  const times = count2(text, edit.old);
+  if (edit.old === "" || times === 0)
+    return { ok: false, why: "unmatched" };
+  if (times > 1 && !edit.all)
+    return { ok: false, why: "ambiguous", times };
+  const at = text.indexOf(edit.old);
+  return { ok: true, text: edit.all ? text.split(edit.old).join(edit.new) : `${text.slice(0, at)}${edit.new}${text.slice(at + edit.old.length)}`, times, at };
+}
+function lineAt(text, at) {
+  const start = text.lastIndexOf(`
+`, at - 1) + 1;
+  const end = text.indexOf(`
+`, at);
+  return text.slice(start, end < 0 ? text.length : end).trim();
+}
+function count2(text, sought) {
+  let times = 0;
+  for (let at = text.indexOf(sought);at >= 0; at = text.indexOf(sought, at + sought.length))
+    times += 1;
+  return times;
+}
+
+class ReplyDraft {
+  #d;
+  #parts = [];
+  #writes = new Map;
+  #out = false;
+  constructor(deps, read = []) {
+    this.#d = deps;
+    for (const part of [...read].sort((a, b) => a.order - b.order)) {
+      this.#parts.push({
+        name: part.name,
+        order: part.order,
+        text: part.text,
+        since: [],
+        edits: part.edits ?? 0,
+        ...part.held !== undefined ? { held: part.held } : {},
+        ...part.beats !== undefined ? { beats: [...part.beats] } : {},
+        ...part.releasedAt !== undefined ? { releasedAt: part.releasedAt } : {}
+      });
+    }
+  }
+  isReleased(name) {
+    return this.part(name)?.releasedAt !== undefined;
+  }
+  markReleased(names, at) {
+    let changed = false;
+    for (const name of names) {
+      const part = this.part(name);
+      if (part === undefined || part.releasedAt !== undefined)
+        continue;
+      part.releasedAt = at;
+      changed = true;
+    }
+    if (changed)
+      this.#keepState();
+  }
+  out() {
+    this.#out = true;
+  }
+  get released() {
+    return this.#out;
+  }
+  hold(name, thing) {
+    const part = this.part(name);
+    if (part === undefined)
+      return;
+    part.held = { thing, edits: part.edits };
+    this.#keepState();
+  }
+  made(owner, writers) {
+    this.#d.window?.made(owner, writers);
+  }
+  parts() {
+    return this.#parts;
+  }
+  part(name) {
+    return this.#parts.find((part) => part.name === name);
+  }
+  file(part) {
+    return this.#d.turn === undefined ? undefined : `${this.#d.turn}${DRAFT_FOLDER}${String(part.order).padStart(2, "0")}-${part.name}.md`;
+  }
+  write(name, text, by, reason, beats) {
+    const had = this.part(name);
+    const part = had ?? { name, order: (this.#parts.at(-1)?.order ?? 0) + 1, text, since: [], edits: 0 };
+    part.text = text;
+    part.by = by;
+    part.since = [];
+    if (beats !== undefined)
+      part.beats = [...beats];
+    else
+      delete part.beats;
+    if (had === undefined)
+      this.#parts.push(part);
+    this.#keep(part);
+    this.#d.window?.changed(part, { text }, by, had === undefined, reason);
+    return { part, again: had !== undefined };
+  }
+  edit(name, edit, by, reason) {
+    const part = this.part(name);
+    if (part === undefined)
+      return { ok: false, why: "no_part" };
+    if (part.releasedAt !== undefined)
+      return { ok: false, why: "part_out" };
+    const mended = mend(part.text, edit);
+    if (!mended.ok)
+      return mended;
+    part.text = mended.text;
+    part.since.push(edit);
+    part.edits += 1;
+    this.#keep(part);
+    this.#d.window?.changed(part, edit, by, false, reason);
+    return { ok: true, part, times: mended.times, ...mended.at !== undefined ? { at: lineAt(part.text, mended.at) } : {} };
+  }
+  seen() {
+    const changed = this.#parts.filter((part) => part.since.length > 0).map((part) => ({ part: part.name, edits: [...part.since] }));
+    for (const part of this.#parts)
+      part.since = [];
+    return changed;
+  }
+  joined(between) {
+    return this.joinParts(this.#parts, between);
+  }
+  joinParts(parts, between) {
+    return parts.map((part) => part.text.replace(/^\s*\n/, "").trimEnd()).filter((text) => text.trim() !== "").join(between);
+  }
+  #keep(part) {
+    const path = this.file(part);
+    if (path === undefined)
+      return;
+    this.#write(path, part.text);
+    this.#keepState();
+  }
+  #keepState() {
+    if (this.#d.turn === undefined)
+      return;
+    const parts = {};
+    for (const part of this.#parts) {
+      parts[part.name] = {
+        edits: part.edits,
+        ...part.held !== undefined ? { held: part.held } : {},
+        ...part.beats !== undefined ? { beats: [...part.beats] } : {},
+        ...part.releasedAt !== undefined ? { releasedAt: part.releasedAt } : {}
+      };
+    }
+    this.#write(`${this.#d.turn}${DRAFT_STATE}`, JSON.stringify({ parts }));
+  }
+  #write(path, text) {
+    const { files, scope, log } = this.#d;
+    const failed = "A part of the reply's draft could not be written to the turn's folder; the turn holds it while it runs.";
+    const write = (this.#writes.get(path) ?? Promise.resolve()).then(() => files.write(scope, path, { op: "write", text }, "harness").then((written) => {
+      if (written.status !== "written")
+        log.warn(failed, { path, status: written.status });
+    }, (error) => log.warn(failed, { path, error: error instanceof Error ? error.message : String(error) })));
+    this.#writes.set(path, write);
+    this.#d.track(write);
+  }
+}
+function keptStates(text) {
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return {};
+  }
+  if (typeof value !== "object" || value === null || !("parts" in value))
+    return {};
+  const { parts } = value;
+  return typeof parts === "object" && parts !== null && !Array.isArray(parts) ? { ...parts } : {};
+}
+async function readReleased(files, scope, turn) {
+  const read = await files.read(scope, `${turn}${RELEASED_FILE}`).catch(() => {
+    return;
+  });
+  return read?.status === "read";
+}
+async function readDraft(files, scope, turn) {
+  const folder = `${turn}${DRAFT_FOLDER}`;
+  const found = await files.find(scope, { by: "glob", pattern: "*.md", path: folder }).catch(() => {
+    return;
+  });
+  if (found?.status !== "found")
+    return [];
+  const state = await files.read(scope, `${turn}${DRAFT_STATE}`).catch(() => {
+    return;
+  });
+  const states = state?.status === "read" ? keptStates(state.text) : {};
+  const parts = [];
+  for (const hit of found.hits) {
+    const named = PART_FILE.exec(hit.path.slice(hit.path.lastIndexOf("/") + 1));
+    if (named?.[1] === undefined || named[2] === undefined)
+      continue;
+    const read = await files.read(scope, hit.path).catch(() => {
+      return;
+    });
+    if (read?.status !== "read")
+      continue;
+    const kept = Object.hasOwn(states, named[2]) ? states[named[2]] : undefined;
+    parts.push({
+      order: Number(named[1]),
+      name: named[2],
+      text: read.text,
+      ...typeof kept?.edits === "number" ? { edits: kept.edits } : {},
+      ...typeof kept?.held?.thing === "string" && typeof kept.held.edits === "number" ? { held: { thing: kept.held.thing, edits: kept.held.edits } } : {},
+      ...Array.isArray(kept?.beats) && kept.beats.every((b) => typeof b === "string") ? { beats: [...kept.beats] } : {},
+      ...typeof kept?.releasedAt === "number" ? { releasedAt: kept.releasedAt } : {}
+    });
+  }
+  return parts.sort((a, b) => a.order - b.order);
+}
+var WHOLE_PART = "reply", DRAFT_FOLDER = "output/draft/", RELEASED_FILE = "output/reply.md", DRAFT_STATE = "cache/draft.json", PART_NAME, PART_FILE;
+var init_draft = __esm(() => {
+  PART_NAME = /^[A-Za-z0-9_-]+$/;
+  PART_FILE = /^(\d+)-([A-Za-z0-9_-]+)\.md$/;
+});
+
+// node_modules/rp-harness/src/windows/kept.ts
+function isWindowName(name) {
+  return NAME4.test(name);
+}
+function isCarryableTurnWindow(name) {
+  return name === "outline" || name === "sandbox" || name === "told" || name === "play" || name.startsWith("play/") || name === "campfire" || name.startsWith("campfire/");
+}
+function whoOf(agent) {
+  return agent.key ?? agent.id;
+}
+function memberOf(agent) {
+  return agent.key !== undefined ? `@${agent.key}` : agent.definition;
+}
+function nextLineId(said) {
+  let max = 0;
+  for (const entry of said) {
+    if (entry.id === undefined)
+      continue;
+    const match = /^l(\d+)$/.exec(entry.id);
+    if (match !== null)
+      max = Math.max(max, Number(match[1]));
+  }
+  return `l${Math.max(max, said.length) + 1}`;
+}
+function linesOf9(text) {
+  if (text === undefined)
+    return [];
+  const out = [];
+  for (const row of text.split(`
+`)) {
+    if (row.trim() === "")
+      continue;
+    try {
+      const value = JSON.parse(row);
+      if (typeof value === "object" && value !== null && typeof value.n === "number")
+        out.push(value);
+    } catch {}
+  }
+  return out;
+}
+async function load(files, scope, folder) {
+  const read = async (file) => {
+    const got = await files.read(scope, `${folder}${file}`).catch(() => {
+      return;
+    });
+    return got?.status === "read" ? got.text : undefined;
+  };
+  const [records, versions, said] = await Promise.all([read(RECORD2), read(VERSIONS), read(SAID2)]);
+  return { records: linesOf9(records), versions: linesOf9(versions), said: linesOf9(said) };
+}
+function newest2(raw) {
+  let n = 0;
+  for (const line of [...raw.records, ...raw.versions, ...raw.said])
+    n = Math.max(n, line.n);
+  return n;
+}
+async function standing5(raw, line) {
+  const turns = [...new Set([...raw.records, ...raw.versions, ...raw.said].flatMap((entry) => entry.turn !== undefined ? [entry.turn] : []))];
+  if (turns.length === 0)
+    return raw;
+  const places = await line(turns);
+  const off = new Set(turns.filter((_, at) => places[at] === null || places[at] === undefined));
+  if (off.size === 0)
+    return raw;
+  const stands = (entry) => entry.turn === undefined || !off.has(entry.turn);
+  return { records: raw.records.filter(stands), versions: raw.versions.filter(stands), said: raw.said.filter(stands) };
+}
+function membersOf4(made, records, now) {
+  const members = { owner: made?.owner ?? "", writers: [...made?.writers ?? []], readers: [...made?.readers ?? []] };
+  const same = (one, other) => one === other || now(one) === now(other);
+  for (const record of records) {
+    if (record.op !== "members")
+      continue;
+    for (const who of record.remove ?? []) {
+      members.writers = members.writers.filter((other) => !same(other, who));
+      members.readers = members.readers.filter((other) => !same(other, who));
+    }
+    for (const added of record.add ?? []) {
+      if (same(added.who, members.owner))
+        continue;
+      members.writers = members.writers.filter((other) => !same(other, added.who));
+      members.readers = members.readers.filter((other) => !same(other, added.who));
+      (added.as === "reader" ? members.readers : members.writers).push(added.who);
+    }
+  }
+  if (now === AS_WRITTEN)
+    return members;
+  const named = (all) => [...new Set(all.map(now))];
+  return { owner: now(members.owner), writers: named(members.writers), readers: named(members.readers) };
+}
+function viewOf3(name, raw, inside, reply, now = AS_WRITTEN) {
+  const made = raw.records.find((record) => record.op === "made");
+  if (made === undefined && reply === undefined)
+    return;
+  const members = made === undefined ? { owner: "", writers: [], readers: ["*"] } : membersOf4(made, raw.records, now);
+  let lock = null;
+  const partLocks = new Map;
+  const orders = new Map;
+  for (const record of raw.records) {
+    if (record.op === "locked") {
+      if (record.part === undefined)
+        lock ??= { by: record.by, at: record.at };
+      else if (!partLocks.has(record.part))
+        partLocks.set(record.part, { by: record.by, at: record.at });
+    } else if (record.op === "part" && !orders.has(record.part))
+      orders.set(record.part, record.order);
+  }
+  const parts = new Map;
+  for (const version of [...raw.versions].sort((a, b) => a.n - b.n)) {
+    let part = parts.get(version.part);
+    if (part === undefined) {
+      part = { name: version.part, order: orders.get(version.part) ?? Math.max(0, ...[...orders.values()]) + parts.size + 1, versions: [] };
+      parts.set(version.part, part);
+    }
+    const before = part.versions.at(-1)?.text ?? "";
+    let text = before;
+    if (version.text !== undefined)
+      text = version.text;
+    else if (version.edit !== undefined) {
+      const mended = mend(before, version.edit);
+      if (mended.ok)
+        text = mended.text;
+    }
+    part.versions.push({ version: version.version, by: version.by ?? "", at: version.at, turn: version.turn ?? "", text, ...version.reason !== undefined ? { reason: version.reason } : {} });
+  }
+  for (const kept of reply?.parts ?? []) {
+    if (!parts.has(kept.name))
+      parts.set(kept.name, { name: kept.name, order: kept.order, versions: [{ version: 1, by: "", at: 0, turn: reply?.turn ?? "", text: kept.text }] });
+  }
+  return {
+    name,
+    life: made?.life ?? "turn",
+    ...made?.weighty === true ? { weighty: true } : {},
+    members,
+    lock,
+    parts: [...parts.values()].sort((a, b) => a.order - b.order).map((part) => {
+      const locked = partLocks.get(part.name);
+      return lock === null && locked !== undefined ? { ...part, lock: locked } : part;
+    }),
+    conversation: raw.said.map((line) => ({ ...line.id !== undefined ? { id: line.id } : {}, from: line.from, text: line.text, at: line.at, turn: line.turn ?? "" })),
+    inside
+  };
+}
+function roleIn(members, agent, now = AS_WRITTEN) {
+  const forms = new Set(["*", agent.definition, ...agent.key !== undefined ? [`@${agent.key}`] : []].flatMap((form) => [form, now(form)]));
+  const is = (who) => forms.has(who) || forms.has(now(who));
+  if (is(members.owner))
+    return "owner";
+  if (members.writers.some(is))
+    return "writer";
+  if (members.readers.some(is))
+    return "reader";
+  return;
+}
+function hearers(members, speaker, now = AS_WRITTEN) {
+  const keys = [members.owner, ...members.writers].flatMap((who) => who.startsWith("@") ? [now(who).slice(1)] : []);
+  const self2 = speaker === undefined ? undefined : now(`@${speaker}`).slice(1);
+  return [...new Set(keys)].filter((key) => key !== speaker && key !== self2);
+}
+function partText(view, part) {
+  return view.parts.find((candidate) => candidate.name === part)?.versions.at(-1)?.text;
+}
+function changesSince2(name, raw, seen) {
+  const out = [];
+  for (const version of raw.versions) {
+    if (version.n <= seen)
+      continue;
+    out.push({
+      n: version.n,
+      change: { window: name, part: version.part, from: seen, to: version.n, by: version.by ?? "", ...version.edit !== undefined ? { edits: [version.edit] } : { text: version.text ?? "" }, ...version.reason !== undefined ? { reason: version.reason } : {} }
+    });
+  }
+  for (const line of raw.said) {
+    if (line.n > seen)
+      out.push({ n: line.n, change: { window: name, from: seen, to: line.n, by: line.from, said: [{ ...line.id !== undefined ? { id: line.id } : {}, from: line.from, text: line.text, at: line.at, turn: line.turn ?? "" }] } });
+  }
+  for (const record of raw.records) {
+    if (record.n <= seen || record.op !== "members")
+      continue;
+    out.push({ n: record.n, change: { window: name, from: seen, to: record.n, by: record.by, members: { ...record.add !== undefined ? { add: record.add } : {}, ...record.remove !== undefined ? { remove: record.remove } : {} } } });
+  }
+  return out.sort((a, b) => a.n - b.n).map((item) => item.change);
+}
+function placeIn3(text, sought, from, taken) {
+  for (const start of [from, 0]) {
+    for (let at = text.indexOf(sought, start);at >= 0; at = text.indexOf(sought, at + 1)) {
+      if (!taken.some(([s, e]) => at < e && at + sought.length > s))
+        return at;
+    }
+  }
+  return -1;
+}
+function windowFields(view, role, part) {
+  const parts = view.parts.filter((candidate) => part === undefined || candidate.name === part);
+  const { lock } = view;
+  return {
+    window: {
+      name: view.name,
+      life: view.life,
+      [view.life]: true,
+      owner: view.members.owner,
+      writers: view.members.writers,
+      readers: view.members.readers,
+      ...role !== undefined ? { role, [role]: true } : {},
+      ...lock !== null ? { locked: true, locked_by: lock.by } : {},
+      ...part !== undefined ? { one_part: part } : {},
+      parts: parts.map((one) => {
+        const newest = one.versions.at(-1);
+        return { name: one.name, order: one.order, text: newest?.text ?? "", version: newest?.version ?? 0, by: newest?.by ?? "", ...one.lock !== undefined ? { locked: true, locked_by: one.lock.by } : {} };
+      }),
+      ...part === undefined && view.conversation.length > 0 ? { said: view.conversation.map((line) => ({ ...line.id !== undefined ? { id: line.id } : {}, from: line.from, text: line.text })), said_count: view.conversation.length } : {},
+      ...part === undefined && view.inside.length > 0 ? { inside: view.inside } : {}
+    }
+  };
+}
+function laidOut2(view, role, kept, part) {
+  let text = kept?.(windowFields(view, role, part)) ?? "";
+  const taken = [];
+  const at = new Map;
+  const lacking = [];
+  let from = 0;
+  for (const one of view.parts.filter((candidate) => part === undefined || candidate.name === part)) {
+    const whole = (one.versions.at(-1)?.text ?? "").trim();
+    if (whole === "")
+      continue;
+    const found = placeIn3(text, whole, from, taken);
+    if (found < 0) {
+      lacking.push({ part: one.name, text: whole });
+      continue;
+    }
+    at.set(one.name, [found, found + whole.length]);
+    taken.push([found, found + whole.length]);
+    from = found + whole.length;
+  }
+  let said;
+  if (part === undefined && view.conversation.length > 0) {
+    const first = view.conversation[0].text.trim();
+    const last = view.conversation.at(-1).text.trim();
+    const start = first === "" ? -1 : placeIn3(text, first, from, taken);
+    const end = start < 0 || last === "" ? -1 : text.indexOf(last, start);
+    if (start >= 0 && end >= 0)
+      said = [start, end + last.length];
+    else
+      lacking.push({ text: view.conversation.map((line) => line.text.trim()).filter((line) => line !== "").join(`
+`) });
+  }
+  for (const piece of lacking) {
+    if (piece.text === "")
+      continue;
+    text = `${text.trimEnd()}${text.trim() === "" ? "" : `
+
+`}${piece.text}`;
+    const range = [text.length - piece.text.length, text.length];
+    if (piece.part !== undefined)
+      at.set(piece.part, range);
+    else
+      said = range;
+  }
+  return { text, parts: at, ...said !== undefined ? { said } : {} };
+}
+function editOf(change) {
+  return "text" in change ? { text: change.text } : { edit: { old: change.old, new: change.new, all: change.all } };
+}
+async function insideOf(files, scope, folder, name, line) {
+  const found = await files.find(scope, { by: "glob", pattern: `*/${RECORD2}`, path: folder, limit: Number.POSITIVE_INFINITY }).catch(() => {
+    return;
+  });
+  if (found?.status !== "found")
+    return [];
+  const inside = [];
+  for (const hit of found.hits) {
+    if (!hit.path.startsWith(folder))
+      continue;
+    const child = hit.path.slice(folder.length, -`/${RECORD2}`.length);
+    if (!isWindowName(child) || child.includes("/"))
+      continue;
+    const raw = await standing5(await load(files, scope, `${folder}${child}/`), line);
+    if (raw.records.some((record) => record.op === "made"))
+      inside.push(`${name}/${child}`);
+  }
+  return inside.sort();
+}
+async function snapshotTurnWindows(files, scope, turnFolder) {
+  const base = `${turnFolder}windows/`;
+  const found = await files.find(scope, { by: "glob", pattern: `**/${RECORD2}`, path: base, limit: Number.POSITIVE_INFINITY }).catch(() => {
+    return;
+  });
+  if (found?.status !== "found")
+    return {};
+  const watermarks = {};
+  for (const hit of found.hits) {
+    if (!hit.path.startsWith(base))
+      continue;
+    const name = hit.path.slice(base.length, -`/${RECORD2}`.length);
+    if (!isWindowName(name) || !isCarryableTurnWindow(name))
+      continue;
+    const raw = await load(files, scope, `${base}${name}/`);
+    if (raw.records.some((record) => record.op === "made"))
+      watermarks[name] = newest2(raw);
+  }
+  return watermarks;
+}
+function matchesCarryFilter(name, filter) {
+  if (filter === undefined)
+    return true;
+  return filter.some((wanted) => name === wanted || name.startsWith(`${wanted}/`));
+}
+async function carryTurnWindows(files, from, to, options = {}, release, onCarried) {
+  const carried = [];
+  const skipped = [];
+  const [fromPlaces, toPlaces] = await Promise.all([files.places(from), files.places(to)]);
+  if (fromPlaces.turn === undefined || toPlaces.turn === undefined)
+    return { carried, skipped };
+  const filter = options.names;
+  const isReplyName = (name) => name === REPLY2 || name.startsWith(`${REPLY2}/`);
+  const scanWindowNames = async (base) => {
+    const found = await files.find(from, { by: "glob", pattern: `**/${RECORD2}`, path: base, limit: Number.POSITIVE_INFINITY }).catch(() => {
+      return;
+    });
+    if (found?.status !== "found")
+      return [];
+    return found.hits.flatMap((hit) => {
+      if (!hit.path.startsWith(base))
+        return [];
+      const name = hit.path.slice(base.length, -`/${RECORD2}`.length);
+      return isWindowName(name) ? [name] : [];
+    }).sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
+  };
+  const fromTurnBase = `${fromPlaces.turn}windows/`;
+  const toTurnBase = `${toPlaces.turn}windows/`;
+  const fromSceneBase = fromPlaces.session !== "" ? `${fromPlaces.session}windows/` : undefined;
+  const toSceneBase = toPlaces.session !== "" ? `${toPlaces.session}windows/` : undefined;
+  const [turnNames, sceneNames] = await Promise.all([
+    scanWindowNames(fromTurnBase),
+    fromSceneBase !== undefined && toSceneBase !== undefined ? scanWindowNames(fromSceneBase) : Promise.resolve([])
+  ]);
+  const sceneNameSet = new Set(sceneNames);
+  if (filter !== undefined) {
+    for (const wanted of filter) {
+      const inScene = !isReplyName(wanted) && sceneNames.some((s) => s === wanted || s.startsWith(`${wanted}/`));
+      if (isReplyName(wanted) || !isCarryableTurnWindow(wanted) && !inScene) {
+        if (!skipped.includes(wanted))
+          skipped.push(wanted);
+      }
+    }
+  }
+  const asOf = options.asOf ?? "release";
+  const rewrite = (line) => ({ ...line, turn: to.turn });
+  const keepLineFor = (name, life) => {
+    if (asOf === "latest")
+      return () => true;
+    if (typeof asOf === "object") {
+      const cutoff = asOf.at;
+      return (line) => line.at <= cutoff;
+    }
+    if (release?.windows !== undefined && Object.prototype.hasOwnProperty.call(release.windows, name)) {
+      const watermark = release.windows[name];
+      return (line) => line.n <= watermark;
+    }
+    if (life === "turn" && release?.windows !== undefined) {
+      return () => false;
+    }
+    if (release !== undefined) {
+      const cutoff = release.at;
+      return (line) => line.at <= cutoff;
+    }
+    return () => true;
+  };
+  const serialize = (lines) => `${lines.map((line) => JSON.stringify(line)).join(`
+`)}
+`;
+  for (const name of turnNames) {
+    if (!isCarryableTurnWindow(name)) {
+      if (filter === undefined && name === REPLY2)
+        continue;
+      if (!skipped.includes(name))
+        skipped.push(name);
+      continue;
+    }
+    if (!matchesCarryFilter(name, filter))
+      continue;
+    const toFolder = `${toTurnBase}${name}/`;
+    const existing = await load(files, to, toFolder);
+    if (existing.records.some((record) => record.op === "made")) {
+      if (!skipped.includes(name))
+        skipped.push(name);
+      continue;
+    }
+    const fromFolder = `${fromTurnBase}${name}/`;
+    const raw = await load(files, from, fromFolder);
+    const keepLine = keepLineFor(name, "turn");
+    const filtered = {
+      records: raw.records.filter(keepLine).map(rewrite),
+      versions: raw.versions.filter(keepLine).map(rewrite),
+      said: raw.said.filter(keepLine).map(rewrite)
+    };
+    if (!filtered.records.some((record) => record.op === "made")) {
+      if (!skipped.includes(name))
+        skipped.push(name);
+      continue;
+    }
+    await files.write(to, `${toFolder}${RECORD2}`, { op: "write", text: serialize(filtered.records) }, "harness");
+    if (filtered.versions.length > 0)
+      await files.write(to, `${toFolder}${VERSIONS}`, { op: "write", text: serialize(filtered.versions) }, "harness");
+    if (filtered.said.length > 0)
+      await files.write(to, `${toFolder}${SAID2}`, { op: "write", text: serialize(filtered.said) }, "harness");
+    const view = viewOf3(name, filtered, []);
+    if (view !== undefined) {
+      for (const part of view.parts) {
+        const text = part.versions.at(-1)?.text ?? "";
+        const path = `${toFolder}${PARTS5}${String(part.order).padStart(2, "0")}-${part.name}.md`;
+        await files.write(to, path, { op: "write", text }, "harness");
+      }
+    }
+    carried.push(name);
+  }
+  if (fromSceneBase !== undefined && toSceneBase !== undefined) {
+    const sameScene = fromSceneBase === toSceneBase;
+    for (const name of sceneNames) {
+      if (isReplyName(name) || carried.includes(name))
+        continue;
+      const eligible = isCarryableTurnWindow(name) || filter !== undefined && matchesCarryFilter(name, filter);
+      if (!eligible || !matchesCarryFilter(name, filter))
+        continue;
+      if (!sceneNameSet.has(name))
+        continue;
+      const fromFolder = `${fromSceneBase}${name}/`;
+      const raw = await load(files, from, fromFolder);
+      const madeRecord = raw.records.find((record) => record.op === "made");
+      if (madeRecord?.op !== "made" || madeRecord.life !== "scene")
+        continue;
+      const keepLine = keepLineFor(name, "scene");
+      if (sameScene) {
+        const alreadyCarried = raw.records.some((line) => line.turn === to.turn) || raw.versions.some((line) => line.turn === to.turn) || raw.said.some((line) => line.turn === to.turn);
+        if (alreadyCarried) {
+          if (!skipped.includes(name))
+            skipped.push(name);
+          continue;
+        }
+        const fromKeep = (line) => line.turn === from.turn && keepLine(line);
+        const combined = [
+          ...raw.records.filter(fromKeep).map((line) => ({ kind: "record", line })),
+          ...raw.versions.filter(fromKeep).map((line) => ({ kind: "version", line })),
+          ...raw.said.filter(fromKeep).map((line) => ({ kind: "said", line }))
+        ].sort((a, b) => a.line.n - b.line.n);
+        if (combined.length === 0)
+          continue;
+        let nextN = newest2(raw);
+        const addRecords = [];
+        const addVersions = [];
+        const addSaid = [];
+        for (const item of combined) {
+          nextN += 1;
+          if (item.kind === "record")
+            addRecords.push({ ...item.line, n: nextN, turn: to.turn });
+          else if (item.kind === "version")
+            addVersions.push({ ...item.line, n: nextN, turn: to.turn });
+          else
+            addSaid.push({ ...item.line, n: nextN, turn: to.turn });
+        }
+        const toFolder = `${toSceneBase}${name}/`;
+        if (addRecords.length > 0)
+          await files.write(to, `${toFolder}${RECORD2}`, { op: "append", text: serialize(addRecords) }, "harness");
+        if (addVersions.length > 0)
+          await files.write(to, `${toFolder}${VERSIONS}`, { op: "append", text: serialize(addVersions) }, "harness");
+        if (addSaid.length > 0)
+          await files.write(to, `${toFolder}${SAID2}`, { op: "append", text: serialize(addSaid) }, "harness");
+        carried.push(name);
+      } else {
+        const toFolder = `${toSceneBase}${name}/`;
+        const existing = await load(files, to, toFolder);
+        if (existing.records.some((record) => record.op === "made")) {
+          if (!skipped.includes(name))
+            skipped.push(name);
+          continue;
+        }
+        const rewriteScene = (line) => line.turn === from.turn ? { ...line, turn: to.turn } : line;
+        const keepSceneLine = (line) => line.turn === from.turn ? keepLine(line) : keepLine(line);
+        const filtered = {
+          records: raw.records.filter(keepSceneLine).map(rewriteScene),
+          versions: raw.versions.filter(keepSceneLine).map(rewriteScene),
+          said: raw.said.filter(keepSceneLine).map(rewriteScene)
+        };
+        if (!filtered.records.some((record) => record.op === "made")) {
+          if (!skipped.includes(name))
+            skipped.push(name);
+          continue;
+        }
+        await files.write(to, `${toFolder}${RECORD2}`, { op: "write", text: serialize(filtered.records) }, "harness");
+        if (filtered.versions.length > 0)
+          await files.write(to, `${toFolder}${VERSIONS}`, { op: "write", text: serialize(filtered.versions) }, "harness");
+        if (filtered.said.length > 0)
+          await files.write(to, `${toFolder}${SAID2}`, { op: "write", text: serialize(filtered.said) }, "harness");
+        carried.push(name);
+      }
+    }
+  }
+  if (carried.length > 0 && onCarried !== undefined)
+    await onCarried(toPlaces.turn);
+  return { carried, skipped };
+}
+var RECORD2 = "record.jsonl", VERSIONS = "versions.jsonl", SAID2 = "said.jsonl", PARTS5 = "parts/", REPLY2 = "reply", NAME4, AS_WRITTEN = (who) => who;
+var init_kept2 = __esm(() => {
+  init_draft();
+  NAME4 = /^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*$/;
+});
+
+// node_modules/rp-harness/src/harness/failing.ts
+class FailingWrites {
+  #log;
+  #failing = new Map;
+  constructor(log) {
+    this.#log = log;
+  }
+  failed(place, message, fields) {
+    const count = this.#failing.get(place);
+    if (count === undefined)
+      this.#log.warn(message, fields);
+    this.#failing.set(place, (count ?? 0) + 1);
+  }
+  landed(place, message, fields) {
+    const count = this.#failing.get(place);
+    if (count === undefined)
+      return;
+    this.#failing.delete(place);
+    this.#log.info(message, { ...fields, missed: count });
+  }
+}
+
+// node_modules/rp-harness/src/harness/gate.ts
+import { createHash as createHash26 } from "crypto";
+function attachedPathFor(agent, name) {
+  return ATTACHED_PATHS.get(agent)?.get(name);
+}
+function gateToolSchemas(tools, options) {
+  if (options.reachesWindow && !options.isReader)
+    return [...tools];
+  return tools.map((tool) => {
+    const strip = [];
+    if (!options.reachesWindow && (tool.added ?? []).includes("into"))
+      strip.push("into");
+    if (options.isReader && tool.name === "file_read")
+      strip.push("question");
+    if (strip.length === 0)
+      return tool;
+    const properties = tool.parameters["properties"];
+    if (typeof properties !== "object" || properties === null || Array.isArray(properties))
+      return tool;
+    if (!strip.some((name) => Object.hasOwn(properties, name)))
+      return tool;
+    const kept = {};
+    for (const [name, schema] of Object.entries(properties))
+      if (!strip.includes(name))
+        kept[name] = schema;
+    return { ...tool, parameters: { ...tool.parameters, properties: kept } };
+  });
+}
+function errorText(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function intoOf(args) {
+  if (typeof args !== "object" || args === null || Array.isArray(args))
+    return;
+  const into = args["into"];
+  if (typeof into !== "object" || into === null || Array.isArray(into))
+    return;
+  const name = typeof into["name"] === "string" ? into["name"].trim() : "";
+  if (name === "")
+    return;
+  const part = typeof into["part"] === "string" && into["part"].trim() !== "" ? into["part"].trim() : undefined;
+  const life = into["life"] === "turn" || into["life"] === "scene" || into["life"] === "chat" ? into["life"] : undefined;
+  return { name, ...part !== undefined ? { part } : {}, ...life !== undefined ? { life } : {} };
+}
+function wholeAsked(args) {
+  return typeof args === "object" && args !== null && !Array.isArray(args) && args["whole"] === true;
+}
+function askedOf(args, added) {
+  if (typeof args !== "object" || args === null || Array.isArray(args))
+    return JSON.stringify(args ?? null);
+  const own = {};
+  for (const [key, value] of Object.entries(args))
+    if (!added.includes(key))
+      own[key] = value;
+  return JSON.stringify(own);
+}
+
+class TurnGate {
+  #d;
+  #added = new Map;
+  #failing;
+  #laid = new Map;
+  constructor(deps) {
+    this.#d = deps;
+    this.#failing = deps.failing ?? new FailingWrites(deps.log);
+  }
+  async before(call, signal) {
+    const d = this.#d;
+    const tool = d.tools.get(call.tool);
+    let right;
+    if (tool?.right !== undefined && d.resolveRight !== undefined) {
+      right = await d.resolveRight(tool);
+      if (right === undefined) {
+        return { refuse: answer3(d.words("not_held", { tool: call.tool }), true), refused: { by: "right", right: tool.right }, remind: [] };
+      }
+    }
+    const thing = tool?.switchable;
+    if (thing !== undefined) {
+      const state = d.switches === undefined ? "off" : await d.switches.state(d.scope.user, thing);
+      if (state !== "on") {
+        const would = await this.permissionOf(call);
+        return { refuse: answer3(d.words("not_switched_on", { tool: call.tool, name: thing.name, kind: thing.kind, ...state === "waiting" ? { waiting: true } : {} }), true), refused: { by: "switch", thing, state }, remind: [], ...would !== undefined ? { permission: would } : {} };
+      }
+    }
+    let permission;
+    let permissions;
+    const lanes = tool?.tier === "write" ? tool.lanes : undefined;
+    if (lanes !== undefined) {
+      const given = await this.#lanesOf(call, lanes, signal);
+      const waits = [];
+      permissions = [];
+      for (const one of given) {
+        const setting = d.approvals === undefined ? "auto" : await this.#settingOf(call, d.approvals, one.lane);
+        if (setting !== "confirm" || d.approvals === undefined) {
+          permissions.push({ lane: one.lane, setting });
+          continue;
+        }
+        const word = await this.#word(d.approvals, call, one.lane, one.args, `${QUESTION}:${one.lane}`);
+        if ("wait" in word)
+          waits.push(word.wait);
+        else
+          permissions.push({ lane: one.lane, setting, answer: word.answer });
+      }
+      if (waits.length > 0)
+        return { wait: waits, remind: [] };
+    } else {
+      const lane = laneOf2(tool);
+      if (lane !== undefined) {
+        const approvals = d.approvals;
+        const setting = approvals === undefined ? "auto" : await this.#settingOf(call, approvals, lane);
+        permission = { lane, setting };
+        if (setting === "never")
+          return { refuse: answer3(d.words("never", { tool: call.tool, lane }), true), refused: { by: "never", lane }, remind: [], permission };
+        if (setting === "confirm" && approvals !== undefined) {
+          const word = await this.#word(approvals, call, lane, call.args, QUESTION);
+          if ("wait" in word)
+            return { wait: [word.wait], remind: [], permission };
+          const said = word.answer;
+          permission = { lane, setting, answer: said };
+          if (!said.go)
+            return { refuse: answer3(d.words("declined", { tool: call.tool, ...said.reason !== undefined ? { reason: said.reason } : {} }), true), refused: { by: "declined", lane, ...said.reason !== undefined ? { reason: said.reason } : {} }, remind: [], permission };
+        }
+      }
+    }
+    let args = call.args;
+    if (d.hooks !== undefined) {
+      const hooked = await d.hooks.run("before-tool", { scope: scopeJson(d.scope), agent: agentJson(d.agent), tool: call.tool, callId: call.callId, args }, { agent: d.agent, ...d.parent !== undefined ? { parent: d.parent } : {}, callId: call.callId }, signal);
+      if (hooked.blocked !== undefined)
+        return { refuse: answer3(hooked.blocked.reason, true), refused: { by: "hook", hook: hooked.blocked.hook, reason: hooked.blocked.reason }, remind: [], ...permission !== undefined ? { permission } : {} };
+      if (hooked.input !== undefined)
+        args = hooked.input;
+      if (hooked.added.length > 0)
+        this.#added.set(call.callId, hooked.added);
+    }
+    const fired = await d.rules.toolCall(d.agent, { id: call.callId, tool: call.tool, args });
+    return { ...fired.hold !== undefined ? { hold: fired.hold } : {}, remind: fired.remind, ...permission !== undefined ? { permission } : {}, ...permissions !== undefined ? { permissions } : {}, ...args !== call.args ? { args } : {}, ...right !== undefined ? { right } : {} };
+  }
+  async#settingOf(call, approvals, lane) {
+    const key = `${SETTING}:${lane}`;
+    const kept = await call.pass?.kept(key);
+    if (kept !== undefined)
+      return kept;
+    const setting = await approvals.permission(this.#d.scope, lane);
+    await call.pass?.keep(key, setting);
+    return setting;
+  }
+  async#lanesOf(call, lanes, signal) {
+    const kept = await call.pass?.kept(LANES);
+    if (Array.isArray(kept))
+      return kept.flatMap((one) => typeof one === "object" && one !== null && !Array.isArray(one) && typeof one["lane"] === "string" ? [{ lane: one["lane"], args: one["args"] ?? null }] : []);
+    const d = this.#d;
+    const given = await lanes(call.args, { scope: d.scope, agent: d.agent, run: d.trace.run, callId: call.callId, signal, onUpdate: () => {
+      return;
+    } });
+    const twice = given.find((one, at) => given.findIndex((other) => other.lane === one.lane) !== at);
+    if (twice !== undefined)
+      throw new Error(`Tool ${call.tool} gave the lane ${twice.lane} twice for one call.`);
+    const copied = given.map((one) => ({ lane: one.lane, args: one.args }));
+    await call.pass?.keep(LANES, copied.map((one) => ({ lane: one.lane, args: one.args })));
+    return copied;
+  }
+  async#word(approvals, call, lane, args, key) {
+    const d = this.#d;
+    const pass = call.pass;
+    const kept = await pass?.kept(`${ASKED2}:${key}`);
+    if (kept === undefined) {
+      const ask = { id: pass?.question(key) ?? `${call.callId}.${key}`, agent: d.agent, callId: call.callId, tool: call.tool, lane, args, at: d.clock.now() };
+      await pass?.keep(`${ASKED2}:${key}`, { ask, scope: d.scope });
+      pass?.tell(ask.id);
+      d.trace.event(d.agent, d.parent, { kind: "approval_asked", callId: call.callId, tool: call.tool, lane });
+      const said = await approvals.asked(d.scope, ask);
+      if (said !== undefined) {
+        d.trace.event(d.agent, d.parent, { kind: "approval_answered", callId: call.callId, tool: call.tool, lane, answer: said });
+        await pass?.keep(`${SETTLED2}:${key}`, true);
+        return { answer: said };
+      }
+      if (pass === undefined)
+        throw new Error(`The question of call ${call.callId} on ${lane} has nowhere to wait for the user's word.`);
+      return { wait: key };
+    }
+    const said = await pass?.answer(key);
+    if (said === undefined) {
+      if (pass?.tell(kept.ask.id) === true)
+        await approvals.asked(d.scope, kept.ask);
+      return { wait: key };
+    }
+    d.trace.event(d.agent, d.parent, { kind: "approval_answered", callId: call.callId, tool: call.tool, lane, answer: said });
+    await pass?.keep(`${SETTLED2}:${key}`, true);
+    await approvals.settled(d.scope, kept.ask.id, { answered: said });
+    return { answer: said };
+  }
+  async permissionOf(call) {
+    const d = this.#d;
+    const lane = laneOf2(d.tools.get(call.tool));
+    if (lane === undefined)
+      return;
+    return { lane, setting: d.approvals === undefined ? "auto" : await d.approvals.permission(d.scope, lane) };
+  }
+  async after(call, given, signal, added = [], room) {
+    const d = this.#d;
+    const result = ownAnswer(given);
+    const saved = d.tools.get(call.tool)?.tier === "read" ? await this.#saveRead(call, result) : undefined;
+    let remind = [];
+    const beside = [];
+    try {
+      remind = await d.rules.toolResult(d.agent, { id: call.callId, tool: call.tool }, result);
+    } catch (error) {
+      d.log.warn("The rules on a tool's answer could not be asked; the answer stands as the tool gave it.", { agent: d.agent.id, tool: call.tool, callId: call.callId, error: errorText(error) });
+      const line = d.words("rule_unasked", { tool: call.tool });
+      if (line !== undefined)
+        beside.push(line);
+    }
+    const hookAdded = this.#added.get(call.callId) ?? [];
+    this.#added.delete(call.callId);
+    let read = result;
+    if (d.hooks !== undefined) {
+      const text = [...result.content.flatMap((part) => part.type === "text" ? [part.text] : []), ...result.reports ?? []].join(`
+`);
+      const hooked = await d.hooks.run("after-tool", { scope: scopeJson(d.scope), agent: agentJson(d.agent), tool: call.tool, callId: call.callId, args: call.args, result: { text, ...result.error === true ? { error: true } : {} } }, { agent: d.agent, ...d.parent !== undefined ? { parent: d.parent } : {}, callId: call.callId }, signal);
+      hookAdded.push(...hooked.added);
+      if (hooked.blocked !== undefined) {
+        const whole = result.kept ?? await this.#keep(call, text);
+        read = { content: [{ type: "text", text: hooked.blocked.reason }], ...result.details !== undefined ? { details: result.details } : {}, ...whole !== undefined ? { kept: whole } : {} };
+      }
+    }
+    const texts = [...added, ...hookAdded, ...remind.map((fired) => fired.text.trimEnd())];
+    const own = read === result;
+    const into = own && result.error !== true && await this.#acts(call.tool, "into") ? intoOf(call.args) : undefined;
+    let ahead = [];
+    if (into !== undefined) {
+      const put = await this.#into(call, read, into);
+      if (put !== undefined && "line" in put) {
+        const kept = read.kept ?? saved;
+        this.#laid.set(call.callId, kept !== undefined ? { file: kept } : {});
+        const lines = (shown) => shown.map((text) => ({ type: "text", text }));
+        return { result: { content: lines([put.line, ...beside]), ...read.details !== undefined ? { details: read.details } : {}, ...kept !== undefined ? { kept } : {} }, read: lines([put.line, ...texts, ...beside]), remind };
+      }
+      if (put?.not !== undefined)
+        ahead = [{ type: "text", text: put.not }];
+    }
+    const door = own && !(await this.#acts(call.tool, "whole") && wholeAsked(call.args)) ? { saved } : undefined;
+    const bounded = await this.#bound(call, read, texts, room, beside, door);
+    const final = bounded.result.kept !== undefined || saved === undefined ? bounded : { ...bounded, result: { ...bounded.result, kept: saved } };
+    const path = final.result.kept;
+    this.#laid.set(call.callId, path !== undefined ? { file: path } : final.result.notKept === true ? { notKept: true } : {});
+    if (ahead.length === 0)
+      return { ...final, remind };
+    return { result: { ...final.result, content: [...ahead, ...final.result.content] }, read: [...ahead, ...final.read ?? final.result.content], remind };
+  }
+  async#acts(tool, argument) {
+    if (argument === "into" && !this.#d.reaches("window"))
+      return false;
+    return (this.#d.tools.get(tool)?.added ?? []).includes(argument) && await this.#d.takes(tool, argument);
+  }
+  #ratio() {
+    return this.#d.ratio();
+  }
+  async#into(call, result, into) {
+    const d = this.#d;
+    const shared = d.shared;
+    if (shared === undefined)
+      return;
+    const text = [...result.content.flatMap((part) => part.type === "text" ? [part.text] : []), ...result.reports ?? []].join(`
+`);
+    const part = into.part ?? call.tool;
+    const fields = { tool: call.tool, window: into.name };
+    const not = (cause) => ({ not: d.words("into_not", { ...fields, ...cause }) });
+    const written = (more) => {
+      const line = d.words("into_written", { ...fields, tokens: tokensOf(text, this.#ratio()), part, ...more });
+      return line === undefined ? { not: undefined } : { line };
+    };
+    const refused = (answer) => {
+      switch (answer.refused) {
+        case "exists":
+          return not({ taken: true });
+        case "no_part":
+          return not({ bad_part: true, part: answer.part ?? part });
+        case "no_window":
+          return not(isWindowName(into.name) ? { gone: true } : { bad_name: true });
+        case "no_reason":
+          return not({ locked: true, yours: true });
+        default:
+          return not({ not_yours: true });
+      }
+    };
+    if (!isWindowName(into.name))
+      return not({ bad_name: true });
+    const read = await shared.read(d.agent, into.name);
+    if (!("ok" in read)) {
+      if (read.refused !== "no_window")
+        return refused(read);
+      const turn = d.places.turn !== undefined;
+      if (into.life === "turn" && !turn)
+        return not({ no_turn: true });
+      const life = into.life ?? (turn ? "turn" : "scene");
+      const made = await shared.make(d.agent, into.name, { life, parts: [{ name: part, text }] });
+      if ("ok" in made)
+        return written({ made: true, [life]: true });
+      return made.refused === "no_window" ? not({ failed: true }) : refused(made);
+    }
+    if (shared.role(d.agent, into.name) !== "owner")
+      return not({ not_yours: true });
+    const replaced = read.ok.parts.some((one) => one.name === part);
+    const wrote = await shared.write(d.agent, into.name, part, { text });
+    if (!("ok" in wrote))
+      return refused(wrote);
+    return written(replaced ? { replaced: true } : {});
+  }
+  async#doorLine(call, whole, door, ratio, rescued, scale = 1, size, picturesAt = []) {
+    const d = this.#d;
+    const { text, path } = whole;
+    const terms = { tokens: door, outlineLines: d.door?.outlineLines ?? null, outlineLineChars: d.door?.outlineLineChars ?? null, ratio };
+    const reading = d.tools.get(call.tool)?.reading === true;
+    const fileRead = d.reaches("file_read") && keptReaches(await d.files.places(d.scope, d.agent), path);
+    const readWhole = fileRead && await d.takes("file_read", "whole");
+    const intoWindow = d.reaches("window");
+    const ways = fileRead ? { file_read: true, ...d.reader && await d.takes("file_read", "question") ? { read_question: true } : {}, ...intoWindow && await d.takes("file_read", "into") ? { read_into: true } : {}, ...readWhole ? { read_whole: true } : {} } : {};
+    const again = reading && !rescued && !readWhole && await d.takes(call.tool, "whole") ? { again: true, ...intoWindow && await d.takes(call.tool, "into") ? { into: true } : {} } : {};
+    const asked = heldTo3(askedOf(call.args, d.tools.get(call.tool)?.added ?? []), lineChars(terms));
+    const pictured = size !== undefined && size.pictures.length > 0 ? { tokens: scaledTokens(size.tokens, scale), pictures: size.pictures.length } : { tokens: scaledTokens(tokensOf(text, ratio), scale) };
+    const kept = picturesAt.length > 0 ? { pictures_kept: true, pictures_at: picturesAt.map((at) => ({ path: at })) } : {};
+    const line = d.words("door", { tool: call.tool, ...pictured, chars: text.length, door, ...asked !== "{}" ? { asked } : {}, ...!reading ? { done: true } : {}, ...ways, ...again, path, ...kept });
+    if (line === undefined || line === "")
+      return;
+    return { text: [line, ...outlineLines(d.words, text, terms)].join(`
+`), path };
+  }
+  async door(call, text, size, scale = 1) {
+    const d = this.#d;
+    const at = d.door?.tokens(call.tool) ?? d.door?.every ?? 0;
+    const ratio = this.#ratio();
+    const laid = this.#laid.get(call.callId) ?? await d.recorded?.(call.callId);
+    if (laid === undefined || laid.notKept === true || scaledTokens(size.tokens, scale) <= at)
+      return;
+    const stands = laid.file;
+    if (stands !== undefined) {
+      const read = await d.files.read(d.scope, stands).catch(() => {
+        return;
+      });
+      if (read?.status !== "read")
+        return;
+      const picturesAt = await this.#keepPictures(call, read.path, size.pictures);
+      if (picturesAt === undefined)
+        return;
+      return this.#doorLine(call, { text: read.text, path: read.path }, at, ratio, true, scale, size, picturesAt);
+    }
+    const file = `${call.callId}${RESCUED}`;
+    const path = this.#keptAt(file);
+    const picturesAt = await this.#keepPictures(call, path, size.pictures);
+    if (picturesAt === undefined)
+      return;
+    const line = await this.#doorLine(call, { text, path }, at, ratio, true, scale, size, picturesAt);
+    if (line === undefined)
+      return;
+    return await this.#keep(call, text, file) === undefined ? undefined : line;
+  }
+  async rescued(items) {
+    const d = this.#d;
+    const places = await d.files.places(d.scope, d.agent);
+    const fileRead = d.reaches("file_read") && items.every((item) => keptReaches(places, item.path));
+    return d.words("rescued", { names: items.map((item) => item.name).join(", "), ...d.reaches("window") ? { window: true } : {}, ...fileRead ? { file_read: true } : {} });
+  }
+  async attached(name, text, atHand, laidAt) {
+    const d = this.#d;
+    const door = d.door?.every;
+    const ratio = laidAt ?? this.#ratio();
+    if (door === undefined || tokensOf(text, ratio) <= door)
+      return;
+    const places = await d.files.places(d.scope, d.agent);
+    const shared = `${d.places.turn ?? d.places.session}${KEPT_GIVEN}`;
+    const file = `${agentFileName(d.agent)}.${name}`;
+    const ownFolder = !keptReaches(places, keptName(shared, file)) && places.own !== undefined;
+    const folder = ownFolder ? `${places.own}${KEPT_GIVEN}` : shared;
+    const path = keptName(folder, file);
+    const terms = { tokens: door, outlineLines: d.door?.outlineLines ?? null, outlineLineChars: d.door?.outlineLineChars ?? null, ratio };
+    const line = d.words("door_attached", { name, tokens: tokensOf(text, ratio), door, ...atHand && d.reaches("window") ? { window: true } : {}, ...d.reaches("file_read") && keptReaches(places, path) ? { file_read: true } : {}, path });
+    if (line === undefined || line === "")
+      return;
+    const laid = [line, ...outlineLines(d.words, text, terms)].join(`
+`);
+    if (laid.length >= text.length)
+      return;
+    const keptPath = await this.#keepAt(folder, file, text, { tool: "attached", callId: name }, ownFolder ? d.agent : "harness");
+    if (keptPath === undefined)
+      return;
+    let byAgent = ATTACHED_PATHS.get(d.agent);
+    if (byAgent === undefined) {
+      byAgent = new Map;
+      ATTACHED_PATHS.set(d.agent, byAgent);
+    }
+    byAgent.set(name, keptPath);
+    return laid;
+  }
+  async#saveRead(call, result) {
+    const d = this.#d;
+    const folder = `${d.places.turn ?? d.places.session}${QUERIES}`;
+    const at = keptName(folder, `${agentFileName(d.agent)}.${call.callId}.${call.tool}`);
+    const text = [...result.content.flatMap((part) => part.type === "text" ? [part.text] : []), ...result.reports ?? []].join(`
+`);
+    const failed = "A read's result could not be saved in queries/.";
+    try {
+      const written = await d.files.write(d.scope, at, { op: "write", text }, "harness");
+      if (written.status === "written") {
+        this.#failing.landed(folder, "Reads' results are saved in queries/ again; those that failed before are not there.", { agent: d.agent.id, folder });
+        await this.#keepPictures(call, written.path, result.content.flatMap((part) => part.type === "image" ? [part] : []));
+        return written.path;
+      }
+      this.#failing.failed(folder, failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: at, status: written.status, reason: written.reason });
+    } catch (error) {
+      this.#failing.failed(folder, failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: at, error: errorText(error) });
+    }
+    return;
+  }
+  async#keepPictures(call, whole, pictures) {
+    const d = this.#d;
+    const paths = [];
+    const failed = "An answer's picture could not be kept beside its whole; the answer is not let go.";
+    for (const [n, picture] of pictures.entries()) {
+      const at = picturePath(whole, n, picture.mimeType);
+      if (at === undefined) {
+        d.log.warn(failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: whole, mimeType: picture.mimeType });
+        return;
+      }
+      try {
+        const written = await d.files.write(d.scope, at, { op: "bytes", data: Buffer.from(picture.data, "base64") }, "harness");
+        if (written.status !== "written") {
+          this.#failing.failed(at, failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: at, status: written.status, reason: written.reason });
+          return;
+        }
+        paths.push(written.path);
+      } catch (error) {
+        this.#failing.failed(at, failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: at, error: errorText(error) });
+        return;
+      }
+    }
+    return paths;
+  }
+  bound(call, result, added = [], room) {
+    return this.#bound(call, ownAnswer(result), added, room, []);
+  }
+  async#bound(call, result, added, room, beside, door) {
+    const d = this.#d;
+    const most = Math.min(d.clipChars ?? Number.POSITIVE_INFINITY, room ?? Number.POSITIVE_INFINITY);
+    const texts = result.content.flatMap((part) => part.type === "text" ? [part.text] : []);
+    const reports = result.reports ?? [];
+    const whole = [...texts, ...reports, ...added];
+    const length = whole.reduce((sum, text) => sum + text.length, 0);
+    const lines = (shown) => shown.map((text) => ({ type: "text", text }));
+    const at = door === undefined ? undefined : d.door?.tokens(call.tool);
+    const answered = [...texts, ...reports].join(`
+`);
+    const counted = contentTokens([...result.content, ...lines(reports)], this.#ratio(), d.pictureTokens);
+    if (door !== undefined && at !== undefined && counted > at) {
+      const stands = result.kept ?? door.saved;
+      const line = await this.#doorLine(call, { text: answered, path: stands ?? this.#keptAt(call.callId) }, at, this.#ratio(), false, 1, { tokens: counted, pictures: result.content.flatMap((part) => part.type === "image" ? [part] : []) });
+      if (line !== undefined && line.text.length < answered.length && line.text.length <= most && (stands !== undefined || await this.#keep(call, answered) !== undefined)) {
+        const content = [...result.content.filter((part) => part.type !== "text"), ...lines([line.text])];
+        const { reports: _reports, content: _content, ...rest } = result;
+        return { result: { ...rest, content: [...content, ...lines(beside)], kept: line.path }, read: [...content, ...lines([...added, ...beside])] };
+      }
+    }
+    if (length <= most) {
+      const read = [...result.content, ...lines([...reports, ...added, ...beside])];
+      if (beside.length === 0)
+        return { result, read };
+      return reports.length > 0 ? { result: { ...result, reports: [...reports, ...beside] }, read } : { result: { ...result, content: [...result.content, ...lines(beside)] }, read };
+    }
+    let left = most;
+    const cut = (text) => {
+      if (left <= 0)
+        return;
+      const kept = text.slice(0, left);
+      left -= kept.length;
+      return kept;
+    };
+    const content = result.content.flatMap((part) => {
+      if (part.type !== "text")
+        return [part];
+      const kept = cut(part.text);
+      return kept === undefined ? [] : [{ ...part, text: kept }];
+    });
+    const shownReports = reports.flatMap((report) => {
+      const kept = cut(report);
+      return kept === undefined ? [] : [kept];
+    });
+    const shownAdded = added.flatMap((text) => {
+      const kept = cut(text);
+      return kept === undefined ? [] : [kept];
+    });
+    const shown = most - left;
+    const reportsLeft = reports.length - shownReports.filter((kept, at) => kept.length === reports[at]?.length).length;
+    const path = result.kept ?? await this.#keep(call, whole.join(`
+`));
+    const named = path !== undefined && keptReaches(await d.files.places(d.scope, d.agent), path) ? path : undefined;
+    const line = d.words("clipped", { shown, length, left: length - shown, ...reportsLeft > 0 ? { reports: reports.length, reports_left: reportsLeft } : {}, ...named !== undefined ? { path: named } : {} });
+    const notKept = path === undefined ? d.words("not_kept", { tool: call.tool }) : undefined;
+    const said = [line, notKept, ...beside].filter((text) => text !== undefined);
+    const read = [...content, ...lines([...shownReports, ...shownAdded, ...said])];
+    const kept = path === undefined ? { notKept: true } : { kept: path };
+    if (reports.length > 0)
+      return { result: { ...result, ...kept, content, reports: [...shownReports, ...said] }, read };
+    return { result: { ...result, ...kept, content: [...content, ...lines(said)] }, read };
+  }
+  #keep(call, text, file = call.callId) {
+    return this.#keepAt(this.#results(), file, text, call);
+  }
+  #results() {
+    return `${this.#d.places.turn ?? this.#d.places.session}${KEPT_RESULTS2}`;
+  }
+  #keptAt(file) {
+    return keptName(this.#results(), file);
+  }
+  async#keepAt(folder, file, text, call, by = "harness") {
+    const d = this.#d;
+    const at = keptName(folder, file);
+    const failed = "A clipped tool answer's whole could not be kept.";
+    try {
+      const written = await d.files.write(d.scope, at, { op: "write", text }, by);
+      if (written.status === "written") {
+        this.#failing.landed(folder, "Clipped tool answers' wholes are kept again; those that failed before are not.", { agent: d.agent.id, folder });
+        return written.path;
+      }
+      this.#failing.failed(folder, failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: at, status: written.status, reason: written.reason });
+    } catch (error) {
+      this.#failing.failed(folder, failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: at, error: errorText(error) });
+    }
+    return;
+  }
+}
+function ownAnswer(result) {
+  if (result.notKept === undefined)
+    return result;
+  const { notKept: _set, ...own } = result;
+  return own;
+}
+function boundedStem(raw) {
+  const safe = raw.replace(/[^A-Za-z0-9._-]/g, "_");
+  if (safe.length <= MAX_STEM)
+    return safe;
+  const hash = createHash26("sha256").update(raw).digest("hex").slice(0, 12);
+  return `${safe.slice(0, PREFIX_STEM)}-${hash}`;
+}
+function keptName(folder, file) {
+  return `${folder}${boundedStem(file)}.md`;
+}
+function picturePath(whole, n, mimeType) {
+  const ending = pictureEnding(mimeType);
+  return ending === undefined ? undefined : `${whole.replace(/\.md$/, "")}.picture-${n + 1}.${ending}`;
+}
+function laneOf2(tool) {
+  return tool?.tier === "external" ? "external" : tool?.tier === "write" ? tool.lane : undefined;
+}
+var KEPT_RESULTS2 = "cache/results/", KEPT_GIVEN = "cache/given/", RESCUED = ".rescued", QUERIES = "queries/", ATTACHED_PATHS, MAX_STEM = 80, PREFIX_STEM = 64;
+var init_gate = __esm(() => {
+  init_hooks2();
+  init_tokens();
+  init_kit4();
+  init_files5();
+  init_kept2();
+  init_door();
+  init_requests();
+  ATTACHED_PATHS = new WeakMap;
 });
 
 // node_modules/rp-harness/src/tools/registry.ts
@@ -259554,16 +262535,16 @@ var init_registry2 = __esm(() => {
 });
 
 // node_modules/rp-harness/src/tools/base/deps.ts
-async function linesOf9(guidance, name) {
+async function linesOf10(guidance, name) {
   const part = await guidance.part(name);
   const lines = part?.format === "lines" ? part : undefined;
   return (line, fields) => lines?.line(line, fields);
 }
 function wordsOf14(guidance) {
-  return linesOf9(guidance, BASE_PART);
+  return linesOf10(guidance, BASE_PART);
 }
 function noticesOf(guidance) {
-  return linesOf9(guidance, NOTICES_PART);
+  return linesOf10(guidance, NOTICES_PART);
 }
 async function inChat(guidance, ctx, tool) {
   const scope = ctx.scope;
@@ -262006,638 +264987,8 @@ var init_search5 = __esm(() => {
   SEARCH_TOOLS = [TOOL_SEARCH, TOOL_USE];
 });
 
-// node_modules/rp-harness/src/reply/draft.ts
-function isPartName(name) {
-  return PART_NAME.test(name);
-}
-function mend(text, edit) {
-  if ("text" in edit)
-    return { ok: true, text: edit.text, times: 1 };
-  const times = count2(text, edit.old);
-  if (edit.old === "" || times === 0)
-    return { ok: false, why: "unmatched" };
-  if (times > 1 && !edit.all)
-    return { ok: false, why: "ambiguous", times };
-  const at = text.indexOf(edit.old);
-  return { ok: true, text: edit.all ? text.split(edit.old).join(edit.new) : `${text.slice(0, at)}${edit.new}${text.slice(at + edit.old.length)}`, times, at };
-}
-function lineAt(text, at) {
-  const start = text.lastIndexOf(`
-`, at - 1) + 1;
-  const end = text.indexOf(`
-`, at);
-  return text.slice(start, end < 0 ? text.length : end).trim();
-}
-function count2(text, sought) {
-  let times = 0;
-  for (let at = text.indexOf(sought);at >= 0; at = text.indexOf(sought, at + sought.length))
-    times += 1;
-  return times;
-}
-
-class ReplyDraft {
-  #d;
-  #parts = [];
-  #writes = new Map;
-  #out = false;
-  constructor(deps, read = []) {
-    this.#d = deps;
-    for (const part of [...read].sort((a, b) => a.order - b.order)) {
-      this.#parts.push({
-        name: part.name,
-        order: part.order,
-        text: part.text,
-        since: [],
-        edits: part.edits ?? 0,
-        ...part.held !== undefined ? { held: part.held } : {},
-        ...part.beats !== undefined ? { beats: [...part.beats] } : {},
-        ...part.releasedAt !== undefined ? { releasedAt: part.releasedAt } : {}
-      });
-    }
-  }
-  isReleased(name) {
-    return this.part(name)?.releasedAt !== undefined;
-  }
-  markReleased(names, at) {
-    let changed = false;
-    for (const name of names) {
-      const part = this.part(name);
-      if (part === undefined || part.releasedAt !== undefined)
-        continue;
-      part.releasedAt = at;
-      changed = true;
-    }
-    if (changed)
-      this.#keepState();
-  }
-  out() {
-    this.#out = true;
-  }
-  get released() {
-    return this.#out;
-  }
-  hold(name, thing) {
-    const part = this.part(name);
-    if (part === undefined)
-      return;
-    part.held = { thing, edits: part.edits };
-    this.#keepState();
-  }
-  made(owner, writers) {
-    this.#d.window?.made(owner, writers);
-  }
-  parts() {
-    return this.#parts;
-  }
-  part(name) {
-    return this.#parts.find((part) => part.name === name);
-  }
-  file(part) {
-    return this.#d.turn === undefined ? undefined : `${this.#d.turn}${DRAFT_FOLDER}${String(part.order).padStart(2, "0")}-${part.name}.md`;
-  }
-  write(name, text, by, reason, beats) {
-    const had = this.part(name);
-    const part = had ?? { name, order: (this.#parts.at(-1)?.order ?? 0) + 1, text, since: [], edits: 0 };
-    part.text = text;
-    part.by = by;
-    part.since = [];
-    if (beats !== undefined)
-      part.beats = [...beats];
-    else
-      delete part.beats;
-    if (had === undefined)
-      this.#parts.push(part);
-    this.#keep(part);
-    this.#d.window?.changed(part, { text }, by, had === undefined, reason);
-    return { part, again: had !== undefined };
-  }
-  edit(name, edit, by, reason) {
-    const part = this.part(name);
-    if (part === undefined)
-      return { ok: false, why: "no_part" };
-    if (part.releasedAt !== undefined)
-      return { ok: false, why: "part_out" };
-    const mended = mend(part.text, edit);
-    if (!mended.ok)
-      return mended;
-    part.text = mended.text;
-    part.since.push(edit);
-    part.edits += 1;
-    this.#keep(part);
-    this.#d.window?.changed(part, edit, by, false, reason);
-    return { ok: true, part, times: mended.times, ...mended.at !== undefined ? { at: lineAt(part.text, mended.at) } : {} };
-  }
-  seen() {
-    const changed = this.#parts.filter((part) => part.since.length > 0).map((part) => ({ part: part.name, edits: [...part.since] }));
-    for (const part of this.#parts)
-      part.since = [];
-    return changed;
-  }
-  joined(between) {
-    return this.joinParts(this.#parts, between);
-  }
-  joinParts(parts, between) {
-    return parts.map((part) => part.text.replace(/^\s*\n/, "").trimEnd()).filter((text) => text.trim() !== "").join(between);
-  }
-  #keep(part) {
-    const path = this.file(part);
-    if (path === undefined)
-      return;
-    this.#write(path, part.text);
-    this.#keepState();
-  }
-  #keepState() {
-    if (this.#d.turn === undefined)
-      return;
-    const parts = {};
-    for (const part of this.#parts) {
-      parts[part.name] = {
-        edits: part.edits,
-        ...part.held !== undefined ? { held: part.held } : {},
-        ...part.beats !== undefined ? { beats: [...part.beats] } : {},
-        ...part.releasedAt !== undefined ? { releasedAt: part.releasedAt } : {}
-      };
-    }
-    this.#write(`${this.#d.turn}${DRAFT_STATE}`, JSON.stringify({ parts }));
-  }
-  #write(path, text) {
-    const { files, scope, log } = this.#d;
-    const failed = "A part of the reply's draft could not be written to the turn's folder; the turn holds it while it runs.";
-    const write = (this.#writes.get(path) ?? Promise.resolve()).then(() => files.write(scope, path, { op: "write", text }, "harness").then((written) => {
-      if (written.status !== "written")
-        log.warn(failed, { path, status: written.status });
-    }, (error) => log.warn(failed, { path, error: error instanceof Error ? error.message : String(error) })));
-    this.#writes.set(path, write);
-    this.#d.track(write);
-  }
-}
-function keptStates(text) {
-  let value;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return {};
-  }
-  if (typeof value !== "object" || value === null || !("parts" in value))
-    return {};
-  const { parts } = value;
-  return typeof parts === "object" && parts !== null && !Array.isArray(parts) ? { ...parts } : {};
-}
-async function readReleased(files, scope, turn) {
-  const read = await files.read(scope, `${turn}${RELEASED_FILE}`).catch(() => {
-    return;
-  });
-  return read?.status === "read";
-}
-async function readDraft(files, scope, turn) {
-  const folder = `${turn}${DRAFT_FOLDER}`;
-  const found = await files.find(scope, { by: "glob", pattern: "*.md", path: folder }).catch(() => {
-    return;
-  });
-  if (found?.status !== "found")
-    return [];
-  const state = await files.read(scope, `${turn}${DRAFT_STATE}`).catch(() => {
-    return;
-  });
-  const states = state?.status === "read" ? keptStates(state.text) : {};
-  const parts = [];
-  for (const hit of found.hits) {
-    const named = PART_FILE.exec(hit.path.slice(hit.path.lastIndexOf("/") + 1));
-    if (named?.[1] === undefined || named[2] === undefined)
-      continue;
-    const read = await files.read(scope, hit.path).catch(() => {
-      return;
-    });
-    if (read?.status !== "read")
-      continue;
-    const kept = Object.hasOwn(states, named[2]) ? states[named[2]] : undefined;
-    parts.push({
-      order: Number(named[1]),
-      name: named[2],
-      text: read.text,
-      ...typeof kept?.edits === "number" ? { edits: kept.edits } : {},
-      ...typeof kept?.held?.thing === "string" && typeof kept.held.edits === "number" ? { held: { thing: kept.held.thing, edits: kept.held.edits } } : {},
-      ...Array.isArray(kept?.beats) && kept.beats.every((b) => typeof b === "string") ? { beats: [...kept.beats] } : {},
-      ...typeof kept?.releasedAt === "number" ? { releasedAt: kept.releasedAt } : {}
-    });
-  }
-  return parts.sort((a, b) => a.order - b.order);
-}
-var WHOLE_PART = "reply", DRAFT_FOLDER = "output/draft/", RELEASED_FILE = "output/reply.md", DRAFT_STATE = "cache/draft.json", PART_NAME, PART_FILE;
-var init_draft = __esm(() => {
-  PART_NAME = /^[A-Za-z0-9_-]+$/;
-  PART_FILE = /^(\d+)-([A-Za-z0-9_-]+)\.md$/;
-});
-
-// node_modules/rp-harness/src/windows/kept.ts
-function isWindowName(name) {
-  return NAME4.test(name);
-}
-function isCarryableTurnWindow(name) {
-  return name === "outline" || name === "sandbox" || name === "told" || name === "play" || name.startsWith("play/");
-}
-function whoOf(agent) {
-  return agent.key ?? agent.id;
-}
-function memberOf(agent) {
-  return agent.key !== undefined ? `@${agent.key}` : agent.definition;
-}
-function nextLineId(said) {
-  let max = 0;
-  for (const entry of said) {
-    if (entry.id === undefined)
-      continue;
-    const match = /^l(\d+)$/.exec(entry.id);
-    if (match !== null)
-      max = Math.max(max, Number(match[1]));
-  }
-  return `l${Math.max(max, said.length) + 1}`;
-}
-function linesOf10(text) {
-  if (text === undefined)
-    return [];
-  const out = [];
-  for (const row of text.split(`
-`)) {
-    if (row.trim() === "")
-      continue;
-    try {
-      const value = JSON.parse(row);
-      if (typeof value === "object" && value !== null && typeof value.n === "number")
-        out.push(value);
-    } catch {}
-  }
-  return out;
-}
-async function load(files, scope, folder) {
-  const read = async (file) => {
-    const got = await files.read(scope, `${folder}${file}`).catch(() => {
-      return;
-    });
-    return got?.status === "read" ? got.text : undefined;
-  };
-  const [records, versions, said] = await Promise.all([read(RECORD2), read(VERSIONS), read(SAID2)]);
-  return { records: linesOf10(records), versions: linesOf10(versions), said: linesOf10(said) };
-}
-function newest2(raw) {
-  let n = 0;
-  for (const line of [...raw.records, ...raw.versions, ...raw.said])
-    n = Math.max(n, line.n);
-  return n;
-}
-async function standing5(raw, line) {
-  const turns = [...new Set([...raw.records, ...raw.versions, ...raw.said].flatMap((entry) => entry.turn !== undefined ? [entry.turn] : []))];
-  if (turns.length === 0)
-    return raw;
-  const places = await line(turns);
-  const off = new Set(turns.filter((_, at) => places[at] === null || places[at] === undefined));
-  if (off.size === 0)
-    return raw;
-  const stands = (entry) => entry.turn === undefined || !off.has(entry.turn);
-  return { records: raw.records.filter(stands), versions: raw.versions.filter(stands), said: raw.said.filter(stands) };
-}
-function membersOf4(made, records, now) {
-  const members = { owner: made?.owner ?? "", writers: [...made?.writers ?? []], readers: [...made?.readers ?? []] };
-  const same = (one, other) => one === other || now(one) === now(other);
-  for (const record of records) {
-    if (record.op !== "members")
-      continue;
-    for (const who of record.remove ?? []) {
-      members.writers = members.writers.filter((other) => !same(other, who));
-      members.readers = members.readers.filter((other) => !same(other, who));
-    }
-    for (const added of record.add ?? []) {
-      if (same(added.who, members.owner))
-        continue;
-      members.writers = members.writers.filter((other) => !same(other, added.who));
-      members.readers = members.readers.filter((other) => !same(other, added.who));
-      (added.as === "reader" ? members.readers : members.writers).push(added.who);
-    }
-  }
-  if (now === AS_WRITTEN)
-    return members;
-  const named = (all) => [...new Set(all.map(now))];
-  return { owner: now(members.owner), writers: named(members.writers), readers: named(members.readers) };
-}
-function viewOf3(name, raw, inside, reply, now = AS_WRITTEN) {
-  const made = raw.records.find((record) => record.op === "made");
-  if (made === undefined && reply === undefined)
-    return;
-  const members = made === undefined ? { owner: "", writers: [], readers: ["*"] } : membersOf4(made, raw.records, now);
-  let lock = null;
-  const partLocks = new Map;
-  const orders = new Map;
-  for (const record of raw.records) {
-    if (record.op === "locked") {
-      if (record.part === undefined)
-        lock ??= { by: record.by, at: record.at };
-      else if (!partLocks.has(record.part))
-        partLocks.set(record.part, { by: record.by, at: record.at });
-    } else if (record.op === "part" && !orders.has(record.part))
-      orders.set(record.part, record.order);
-  }
-  const parts = new Map;
-  for (const version of [...raw.versions].sort((a, b) => a.n - b.n)) {
-    let part = parts.get(version.part);
-    if (part === undefined) {
-      part = { name: version.part, order: orders.get(version.part) ?? Math.max(0, ...[...orders.values()]) + parts.size + 1, versions: [] };
-      parts.set(version.part, part);
-    }
-    const before = part.versions.at(-1)?.text ?? "";
-    let text = before;
-    if (version.text !== undefined)
-      text = version.text;
-    else if (version.edit !== undefined) {
-      const mended = mend(before, version.edit);
-      if (mended.ok)
-        text = mended.text;
-    }
-    part.versions.push({ version: version.version, by: version.by ?? "", at: version.at, turn: version.turn ?? "", text, ...version.reason !== undefined ? { reason: version.reason } : {} });
-  }
-  for (const kept of reply?.parts ?? []) {
-    if (!parts.has(kept.name))
-      parts.set(kept.name, { name: kept.name, order: kept.order, versions: [{ version: 1, by: "", at: 0, turn: reply?.turn ?? "", text: kept.text }] });
-  }
-  return {
-    name,
-    life: made?.life ?? "turn",
-    ...made?.weighty === true ? { weighty: true } : {},
-    members,
-    lock,
-    parts: [...parts.values()].sort((a, b) => a.order - b.order).map((part) => {
-      const locked = partLocks.get(part.name);
-      return lock === null && locked !== undefined ? { ...part, lock: locked } : part;
-    }),
-    conversation: raw.said.map((line) => ({ ...line.id !== undefined ? { id: line.id } : {}, from: line.from, text: line.text, at: line.at, turn: line.turn ?? "" })),
-    inside
-  };
-}
-function roleIn(members, agent, now = AS_WRITTEN) {
-  const forms = new Set(["*", agent.definition, ...agent.key !== undefined ? [`@${agent.key}`] : []].flatMap((form) => [form, now(form)]));
-  const is = (who) => forms.has(who) || forms.has(now(who));
-  if (is(members.owner))
-    return "owner";
-  if (members.writers.some(is))
-    return "writer";
-  if (members.readers.some(is))
-    return "reader";
-  return;
-}
-function hearers(members, speaker, now = AS_WRITTEN) {
-  const keys = [members.owner, ...members.writers].flatMap((who) => who.startsWith("@") ? [now(who).slice(1)] : []);
-  const self2 = speaker === undefined ? undefined : now(`@${speaker}`).slice(1);
-  return [...new Set(keys)].filter((key) => key !== speaker && key !== self2);
-}
-function partText(view, part) {
-  return view.parts.find((candidate) => candidate.name === part)?.versions.at(-1)?.text;
-}
-function changesSince2(name, raw, seen) {
-  const out = [];
-  for (const version of raw.versions) {
-    if (version.n <= seen)
-      continue;
-    out.push({
-      n: version.n,
-      change: { window: name, part: version.part, from: seen, to: version.n, by: version.by ?? "", ...version.edit !== undefined ? { edits: [version.edit] } : { text: version.text ?? "" }, ...version.reason !== undefined ? { reason: version.reason } : {} }
-    });
-  }
-  for (const line of raw.said) {
-    if (line.n > seen)
-      out.push({ n: line.n, change: { window: name, from: seen, to: line.n, by: line.from, said: [{ ...line.id !== undefined ? { id: line.id } : {}, from: line.from, text: line.text, at: line.at, turn: line.turn ?? "" }] } });
-  }
-  for (const record of raw.records) {
-    if (record.n <= seen || record.op !== "members")
-      continue;
-    out.push({ n: record.n, change: { window: name, from: seen, to: record.n, by: record.by, members: { ...record.add !== undefined ? { add: record.add } : {}, ...record.remove !== undefined ? { remove: record.remove } : {} } } });
-  }
-  return out.sort((a, b) => a.n - b.n).map((item) => item.change);
-}
-function placeIn3(text, sought, from, taken) {
-  for (const start of [from, 0]) {
-    for (let at = text.indexOf(sought, start);at >= 0; at = text.indexOf(sought, at + 1)) {
-      if (!taken.some(([s, e]) => at < e && at + sought.length > s))
-        return at;
-    }
-  }
-  return -1;
-}
-function windowFields(view, role, part) {
-  const parts = view.parts.filter((candidate) => part === undefined || candidate.name === part);
-  const { lock } = view;
-  return {
-    window: {
-      name: view.name,
-      life: view.life,
-      [view.life]: true,
-      owner: view.members.owner,
-      writers: view.members.writers,
-      readers: view.members.readers,
-      ...role !== undefined ? { role, [role]: true } : {},
-      ...lock !== null ? { locked: true, locked_by: lock.by } : {},
-      ...part !== undefined ? { one_part: part } : {},
-      parts: parts.map((one) => {
-        const newest = one.versions.at(-1);
-        return { name: one.name, order: one.order, text: newest?.text ?? "", version: newest?.version ?? 0, by: newest?.by ?? "", ...one.lock !== undefined ? { locked: true, locked_by: one.lock.by } : {} };
-      }),
-      ...part === undefined && view.conversation.length > 0 ? { said: view.conversation.map((line) => ({ ...line.id !== undefined ? { id: line.id } : {}, from: line.from, text: line.text })), said_count: view.conversation.length } : {},
-      ...part === undefined && view.inside.length > 0 ? { inside: view.inside } : {}
-    }
-  };
-}
-function laidOut2(view, role, kept, part) {
-  let text = kept?.(windowFields(view, role, part)) ?? "";
-  const taken = [];
-  const at = new Map;
-  const lacking = [];
-  let from = 0;
-  for (const one of view.parts.filter((candidate) => part === undefined || candidate.name === part)) {
-    const whole = (one.versions.at(-1)?.text ?? "").trim();
-    if (whole === "")
-      continue;
-    const found = placeIn3(text, whole, from, taken);
-    if (found < 0) {
-      lacking.push({ part: one.name, text: whole });
-      continue;
-    }
-    at.set(one.name, [found, found + whole.length]);
-    taken.push([found, found + whole.length]);
-    from = found + whole.length;
-  }
-  let said;
-  if (part === undefined && view.conversation.length > 0) {
-    const first = view.conversation[0].text.trim();
-    const last = view.conversation.at(-1).text.trim();
-    const start = first === "" ? -1 : placeIn3(text, first, from, taken);
-    const end = start < 0 || last === "" ? -1 : text.indexOf(last, start);
-    if (start >= 0 && end >= 0)
-      said = [start, end + last.length];
-    else
-      lacking.push({ text: view.conversation.map((line) => line.text.trim()).filter((line) => line !== "").join(`
-`) });
-  }
-  for (const piece of lacking) {
-    if (piece.text === "")
-      continue;
-    text = `${text.trimEnd()}${text.trim() === "" ? "" : `
-
-`}${piece.text}`;
-    const range = [text.length - piece.text.length, text.length];
-    if (piece.part !== undefined)
-      at.set(piece.part, range);
-    else
-      said = range;
-  }
-  return { text, parts: at, ...said !== undefined ? { said } : {} };
-}
-function editOf(change) {
-  return "text" in change ? { text: change.text } : { edit: { old: change.old, new: change.new, all: change.all } };
-}
-async function insideOf(files, scope, folder, name, line) {
-  const found = await files.find(scope, { by: "glob", pattern: `*/${RECORD2}`, path: folder, limit: Number.POSITIVE_INFINITY }).catch(() => {
-    return;
-  });
-  if (found?.status !== "found")
-    return [];
-  const inside = [];
-  for (const hit of found.hits) {
-    if (!hit.path.startsWith(folder))
-      continue;
-    const child = hit.path.slice(folder.length, -`/${RECORD2}`.length);
-    if (!isWindowName(child) || child.includes("/"))
-      continue;
-    const raw = await standing5(await load(files, scope, `${folder}${child}/`), line);
-    if (raw.records.some((record) => record.op === "made"))
-      inside.push(`${name}/${child}`);
-  }
-  return inside.sort();
-}
-async function snapshotTurnWindows(files, scope, turnFolder) {
-  const base = `${turnFolder}windows/`;
-  const found = await files.find(scope, { by: "glob", pattern: `**/${RECORD2}`, path: base, limit: Number.POSITIVE_INFINITY }).catch(() => {
-    return;
-  });
-  if (found?.status !== "found")
-    return {};
-  const watermarks = {};
-  for (const hit of found.hits) {
-    if (!hit.path.startsWith(base))
-      continue;
-    const name = hit.path.slice(base.length, -`/${RECORD2}`.length);
-    if (!isWindowName(name) || !isCarryableTurnWindow(name))
-      continue;
-    const raw = await load(files, scope, `${base}${name}/`);
-    if (raw.records.some((record) => record.op === "made"))
-      watermarks[name] = newest2(raw);
-  }
-  return watermarks;
-}
-function matchesCarryFilter(name, filter) {
-  if (filter === undefined)
-    return true;
-  return filter.some((wanted) => name === wanted || name.startsWith(`${wanted}/`));
-}
-async function carryTurnWindows(files, from, to, options = {}, release, onCarried) {
-  const carried = [];
-  const skipped = [];
-  const [fromPlaces, toPlaces] = await Promise.all([files.places(from), files.places(to)]);
-  if (fromPlaces.turn === undefined || toPlaces.turn === undefined)
-    return { carried, skipped };
-  const filter = options.names;
-  if (filter !== undefined) {
-    for (const wanted of filter) {
-      if (!isCarryableTurnWindow(wanted) && !skipped.includes(wanted))
-        skipped.push(wanted);
-    }
-  }
-  const fromBase = `${fromPlaces.turn}windows/`;
-  const toBase = `${toPlaces.turn}windows/`;
-  const found = await files.find(from, { by: "glob", pattern: `**/${RECORD2}`, path: fromBase, limit: Number.POSITIVE_INFINITY }).catch(() => {
-    return;
-  });
-  if (found?.status !== "found")
-    return { carried, skipped };
-  const names = found.hits.flatMap((hit) => {
-    if (!hit.path.startsWith(fromBase))
-      return [];
-    const name = hit.path.slice(fromBase.length, -`/${RECORD2}`.length);
-    return isWindowName(name) ? [name] : [];
-  }).sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
-  const asOf = options.asOf ?? "release";
-  const rewrite = (line) => ({ ...line, turn: to.turn });
-  for (const name of names) {
-    if (!isCarryableTurnWindow(name)) {
-      if (filter === undefined && name === REPLY2)
-        continue;
-      if (!skipped.includes(name))
-        skipped.push(name);
-      continue;
-    }
-    if (!matchesCarryFilter(name, filter))
-      continue;
-    const toFolder = `${toBase}${name}/`;
-    const existing = await load(files, to, toFolder);
-    if (existing.records.some((record) => record.op === "made")) {
-      if (!skipped.includes(name))
-        skipped.push(name);
-      continue;
-    }
-    const fromFolder = `${fromBase}${name}/`;
-    const raw = await load(files, from, fromFolder);
-    let keepLine;
-    if (asOf === "latest") {
-      keepLine = () => true;
-    } else if (typeof asOf === "object") {
-      const cutoff = asOf.at;
-      keepLine = (line) => line.at <= cutoff;
-    } else if (release?.windows !== undefined) {
-      const watermark = release.windows[name] ?? 0;
-      keepLine = (line) => line.n <= watermark;
-    } else if (release !== undefined) {
-      const cutoff = release.at;
-      keepLine = (line) => line.at <= cutoff;
-    } else {
-      keepLine = () => true;
-    }
-    const filtered = {
-      records: raw.records.filter(keepLine).map(rewrite),
-      versions: raw.versions.filter(keepLine).map(rewrite),
-      said: raw.said.filter(keepLine).map(rewrite)
-    };
-    if (!filtered.records.some((record) => record.op === "made")) {
-      if (!skipped.includes(name))
-        skipped.push(name);
-      continue;
-    }
-    const serialize = (lines) => `${lines.map((line) => JSON.stringify(line)).join(`
-`)}
-`;
-    await files.write(to, `${toFolder}${RECORD2}`, { op: "write", text: serialize(filtered.records) }, "harness");
-    if (filtered.versions.length > 0)
-      await files.write(to, `${toFolder}${VERSIONS}`, { op: "write", text: serialize(filtered.versions) }, "harness");
-    if (filtered.said.length > 0)
-      await files.write(to, `${toFolder}${SAID2}`, { op: "write", text: serialize(filtered.said) }, "harness");
-    const view = viewOf3(name, filtered, []);
-    if (view !== undefined) {
-      for (const part of view.parts) {
-        const text = part.versions.at(-1)?.text ?? "";
-        const path = `${toFolder}${PARTS5}${String(part.order).padStart(2, "0")}-${part.name}.md`;
-        await files.write(to, path, { op: "write", text }, "harness");
-      }
-    }
-    carried.push(name);
-  }
-  if (carried.length > 0 && onCarried !== undefined)
-    await onCarried(toPlaces.turn);
-  return { carried, skipped };
-}
-var RECORD2 = "record.jsonl", VERSIONS = "versions.jsonl", SAID2 = "said.jsonl", PARTS5 = "parts/", REPLY2 = "reply", NAME4, AS_WRITTEN = (who) => who;
-var init_kept2 = __esm(() => {
-  init_draft();
-  NAME4 = /^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*$/;
-});
-
 // node_modules/rp-harness/src/loop/window.ts
-import { createHash as createHash23 } from "crypto";
+import { createHash as createHash27 } from "crypto";
 function textOf12(message) {
   const m = message;
   if (typeof m.content === "string")
@@ -262830,7 +265181,7 @@ function unreadableOf(saved) {
   return saved.unreadable === true ? { unreadable: true, ...saved.textHash !== undefined ? { textHash: saved.textHash } : {} } : {};
 }
 function hashOf9(text) {
-  return createHash23("sha256").update(text, "utf8").digest("hex");
+  return createHash27("sha256").update(text, "utf8").digest("hex");
 }
 function movedBy2(cuts, start, end) {
   let shift = 0;
@@ -265602,7 +267953,7 @@ function workflowTool(deps, own) {
       const named = text15(given, "name")?.trim() || undefined;
       const phase = text15(given, "phase")?.trim() || undefined;
       const agent = ctx.agent;
-      const words = await linesOf9(guidance, WORKFLOW_PART);
+      const words = await linesOf10(guidance, WORKFLOW_PART);
       const names = async () => (await guidance.workflows()).map((workflow) => workflow.name);
       const kept = ctx.kept?.workflow.now(ctx) ?? { loaded: [], skills: [] };
       const next = { ...kept.chosen !== undefined ? { chosen: kept.chosen } : {}, loaded: [...kept.loaded], skills: [...kept.skills] };
@@ -353404,7 +355755,7 @@ var init_effort = __esm(() => {
 });
 
 // node_modules/rp-harness/src/model/call.ts
-import { createHash as createHash24 } from "crypto";
+import { createHash as createHash28 } from "crypto";
 function sleepOn(deps) {
   return (ms, signal) => {
     if (signal?.aborted === true)
@@ -353427,7 +355778,7 @@ async function termsOf2(deps, scope) {
   return { settings, texts };
 }
 function sessionKey2(user, session) {
-  return createHash24("sha256").update(JSON.stringify([user, session])).digest("hex");
+  return createHash28("sha256").update(JSON.stringify([user, session])).digest("hex");
 }
 function throttleOf(settings, connection) {
   const set = settings.throttles.connections;
@@ -354885,7 +357236,7 @@ var init_codemode4 = __esm(() => {
 });
 
 // node_modules/rp-harness/src/harness/opening.ts
-import { createHash as createHash25 } from "crypto";
+import { createHash as createHash29 } from "crypto";
 function canLoadSkills(tools, outOfReach, states) {
   const holds = (name) => tools.some((tool) => tool.name === name);
   const out = states !== undefined ? toolState(states, { name: SKILL_LOAD, family: SKILLS_FAMILY }) === "off" : outOfReach.includes(SKILLS_FAMILY);
@@ -354921,7 +357272,7 @@ function filePart(kind, part, source, text) {
 }
 function sectionKey(prefix, raw) {
   const slug = raw.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 24);
-  const hash = createHash25("sha256").update(raw).digest("hex").slice(0, 8);
+  const hash = createHash29("sha256").update(raw).digest("hex").slice(0, 8);
   return `${prefix}_${slug !== "" ? `${slug}_` : ""}${hash}`;
 }
 async function openingOf2(o) {
@@ -355025,7 +357376,7 @@ ${part.part}` : part.part);
       continue;
     }
     const text = o.items.layout === undefined ? found.text : joined([o.items.layout.render({ attachments: [{ name: found.name, text: found.text }] }).text]);
-    parts.push({ ...at, hash: createHash25("sha256").update(text).digest("hex"), text });
+    parts.push({ ...at, hash: createHash29("sha256").update(text).digest("hex"), text });
     addSection(sectionKey("given", ref), text);
   }
   for (const entry of stack.entries)
@@ -355221,14 +357572,14 @@ var init_opening = __esm(() => {
 });
 
 // node_modules/rp-harness/src/agents/team.ts
-import { createHash as createHash26 } from "crypto";
+import { createHash as createHash30 } from "crypto";
 function isParkedCheckpoint(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) && value.rphHelper === 1 && Array.isArray(value.helpers);
 }
 function momentOf2(call) {
   return { task: call.brief, ...call.for !== undefined ? { purpose: call.for } : {} };
 }
-function laneOf2(definition) {
+function laneOf3(definition) {
   const lane = definition?.lane;
   const tier = definition?.tier;
   return { ...lane !== undefined && lane !== "none" ? { agentLane: lane } : {}, ...tier !== undefined && tier !== "none" ? { tier } : {} };
@@ -355266,7 +357617,7 @@ function fieldsOf10(ref) {
   return { ...fields };
 }
 function textHash4(text) {
-  return createHash26("sha256").update(text).digest("hex");
+  return createHash30("sha256").update(text).digest("hex");
 }
 function heldBy4(kept) {
   const held = {};
@@ -355925,9 +358276,10 @@ class Team {
       return this.#limited(ctx, { limit: "agents", per, max: agents, value: this.#started }, words("agents", { agent: name, max: agents, value: this.#started }));
     this.#started += 1;
     const parent = { agent: ctx.agent.id, run: ctx.run, call: ctx.callId };
+    const sourcePath = fileReadSource(ctx);
     let made;
     try {
-      made = await this.#make({ agent: name, brief: question, attach: [], sources, ...ctx.agent.plays !== undefined ? { plays: ctx.agent.plays } : {} }, { agent: ctx.agent.id, parent, startedBy: ctx.agent, operation: "reader", ...pi !== undefined ? { slot: 0 } : {} }, loaded);
+      made = await this.#make({ agent: name, brief: question, attach: [], sources, ...sourcePath !== undefined ? { sourcePaths: [sourcePath] } : {}, ...ctx.agent.plays !== undefined ? { plays: ctx.agent.plays } : {} }, { agent: ctx.agent.id, parent, startedBy: ctx.agent, operation: "reader", ...pi !== undefined ? { slot: 0 } : {} }, loaded);
     } catch (error) {
       this.#started -= 1;
       throw error;
@@ -355967,7 +358319,8 @@ class Team {
         task: question,
         operation: "reader",
         reports: [...made.reports],
-        sources: sources.length
+        sources: sources.length,
+        ...made.allowedPaths !== undefined ? { allowedPaths: made.allowedPaths } : {}
       };
       const checkpoint = { rphHelper: 1, kind: "reader", tool: "reader", callId: ctx.callId, parent, caller: ctx.agent, helpers: [helper] };
       return { content: [], park: { kind: "sleep", signals: [SubmissionSettled.key(key)], checkpoint } };
@@ -356140,7 +358493,7 @@ class Team {
     if (origin.id === undefined)
       this.#numbers.set(definition.name, number);
     const stand = origin.standing;
-    const ref = { id: origin.id ?? `${definition.name}-${number}`, definition: definition.name, ...origin.agent !== undefined ? { parent: origin.agent } : {}, ...d.job !== undefined ? { job: d.job } : {}, ...call.plays !== undefined ? { plays: call.plays } : {}, ...stand !== undefined ? { key: stand.key } : {}, ...laneOf2(definition) };
+    const ref = { id: origin.id ?? `${definition.name}-${number}`, definition: definition.name, ...origin.agent !== undefined ? { parent: origin.agent } : {}, ...d.job !== undefined ? { job: d.job } : {}, ...call.plays !== undefined ? { plays: call.plays } : {}, ...stand !== undefined ? { key: stand.key } : {}, ...laneOf3(definition) };
     this.#definitions.set(ref.id, definition.name);
     this.#runs.set(ref.id, run);
     if (stand?.name !== undefined && call.plays !== undefined)
@@ -356153,7 +358506,7 @@ class Team {
     };
     const held = d.hold(definition.tools);
     const permitted = filterPermittedTools(held.tools, definition, { ...d.registry !== undefined ? { registry: d.registry } : {}, played: ref.plays !== undefined });
-    const tools = await worded2(permitted, d.guidance.as(definition.name));
+    const rawTools = await worded2(permitted, d.guidance.as(definition.name));
     const own = await this.#load(definition.name);
     const { limits } = means;
     if (held.missing.length > 0)
@@ -356162,7 +358515,10 @@ class Team {
     const ratio = () => d.trace.ratioOf(ref.id) ?? ratioOn(terms, connection.label);
     const opensAt = ratio();
     const canUse = (tool) => canUseTool(definition, tool, { ...d.registry !== undefined ? { registry: d.registry } : {}, played: ref.plays !== undefined });
-    const reachable = reachableName(tools, definition.outOfReach, (name) => d.hold([name]).tools[0], definition.toolStates, canUse);
+    const reachable = reachableName(rawTools, definition.outOfReach, (name) => d.hold([name]).tools[0], definition.toolStates, canUse);
+    const reachesWindow = rawTools.some((tool) => tool.name === "window") || reachable("window");
+    const isReader = origin.operation === "reader" || run.ways?.includes("reader") === true;
+    const tools = gateToolSchemas(rawTools, { reachesWindow, isReader });
     const gate = d.gate(ref, origin.parent, tools, ownOf2(ratio, tools, reachable, (name) => d.hold([name]).tools[0], (name) => leavesOf(d.guidance.as(definition.name), name)));
     const ownFolder = await ownFolderOf(d.env.files, d.trace.scope, ref, tools);
     const opened = definition.opening.length === 0 ? undefined : await this.#opened(definition, ref, moment, own);
@@ -356194,7 +358550,19 @@ class Team {
     const handedTexts = (fresh ?? hashed).map(({ block, thing, hash }) => handedText(block, holding === undefined ? undefined : { hash, changed: holding[thing] !== undefined }));
     const laidAt = (origin.session !== undefined ? await d.laidAt?.(origin.session, stand !== undefined) : undefined) ?? ratio();
     const blocks = await doored(gate, handedTexts, holds, laidAt);
-    const sources = await Promise.all((call.sources ?? []).map(async ({ name, text }) => ({ name, text: await gate.attached?.(name, text, false, laidAt) ?? text })));
+    const readerPaths = new Set(call.sourcePaths ?? []);
+    const sources = await Promise.all((call.sources ?? []).map(async ({ name, text }) => {
+      const laid = await gate.attached?.(name, text, false, laidAt);
+      if (laid !== undefined) {
+        const kept = attachedPathFor(ref, name);
+        if (kept !== undefined)
+          readerPaths.add(kept);
+      }
+      return { name, text: laid ?? text };
+    }));
+    const allowedPaths = isReader ? [...readerPaths] : undefined;
+    if (allowedPaths !== undefined)
+      confineReader(ref, allowedPaths);
     const attachments = [...blocks, ...sources];
     const sized = blocks.some((block, at) => block.atHand !== undefined || block !== handedTexts[at]) || sources.some((source, at) => source.text !== call.sources?.[at]?.text);
     const laidText = await this.#laidTexts(blocks, laidAt);
@@ -356451,7 +358819,7 @@ class Team {
       agentWindow.place(homes, givenThings(message, allWindowItems, homes, "brief"));
       return { message: await agentWindow.lay(message), ...shownClosedScenes !== undefined ? { shownClosedScenes } : {} };
     };
-    return { ref, runner, given: [...promptSent.map((item) => item.name), ...attachments.map((block) => block.name)], missing: given.missing, reports, sent: [...openedSent, ...promptSent, ...sentOf2(asLaid, chosen, ratio())], found, limits: model.limits, again, texts: new Map(given.blocks.map((block) => [block.name, block.text])), holds: holds && agentWindow !== undefined, door: { gate, ratio }, session, ...sized ? { laidAt } : {}, model: model.model, ...limits?.messages !== undefined ? { most: limits.messages } : {}, ...anchor !== undefined ? { anchor } : {}, ...reporterTaskId !== undefined ? { reporterTaskId } : {}, placeHolder, ...handed, ...stand !== undefined ? { input } : {}, ...compactAtClose !== undefined ? { compactAtClose } : {} };
+    return { ref, runner, given: [...promptSent.map((item) => item.name), ...attachments.map((block) => block.name)], missing: given.missing, reports, sent: [...openedSent, ...promptSent, ...sentOf2(asLaid, chosen, ratio())], found, limits: model.limits, again, texts: new Map(given.blocks.map((block) => [block.name, block.text])), holds: holds && agentWindow !== undefined, door: { gate, ratio }, session, ...sized ? { laidAt } : {}, model: model.model, ...limits?.messages !== undefined ? { most: limits.messages } : {}, ...anchor !== undefined ? { anchor } : {}, ...reporterTaskId !== undefined ? { reporterTaskId } : {}, ...allowedPaths !== undefined ? { allowedPaths } : {}, placeHolder, ...handed, ...stand !== undefined ? { input } : {}, ...compactAtClose !== undefined ? { compactAtClose } : {} };
   }
   async#laidTexts(items, ratio) {
     const laid = new Map;
@@ -356553,7 +358921,7 @@ class Team {
     }
     const number = (this.#numbers.get(definition.name) ?? 0) + 1;
     this.#numbers.set(definition.name, number);
-    const ref = { id: `${definition.name}-${number}`, definition: definition.name, parent: ctx.agent.id, ...d.job !== undefined ? { job: d.job } : {}, ...ctx.agent.plays !== undefined ? { plays: ctx.agent.plays } : {}, ...laneOf2(definition) };
+    const ref = { id: `${definition.name}-${number}`, definition: definition.name, parent: ctx.agent.id, ...d.job !== undefined ? { job: d.job } : {}, ...ctx.agent.plays !== undefined ? { plays: ctx.agent.plays } : {}, ...laneOf3(definition) };
     this.#definitions.set(ref.id, definition.name);
     this.#runs.set(ref.id, forkRun);
     const { limits } = means;
@@ -356830,7 +359198,7 @@ class Team {
     if (definition === undefined)
       return answer3(words("no_agent", { agent: call.agent }), true);
     const number = as === "job" ? 1 : (this.#numbers.get(definition.name) ?? 0) + 1;
-    const ref = { id: `${definition.name}-${number}`, definition: definition.name, parent: ctx.agent.id, ...as === "sub" && d.job !== undefined ? { job: d.job } : {}, ...call.plays !== undefined ? { plays: call.plays } : {}, ...laneOf2(definition) };
+    const ref = { id: `${definition.name}-${number}`, definition: definition.name, parent: ctx.agent.id, ...as === "sub" && d.job !== undefined ? { job: d.job } : {}, ...call.plays !== undefined ? { plays: call.plays } : {}, ...laneOf3(definition) };
     const wanted = await this.#wanted(definition, call, previewRun);
     const slice = d.slice?.bind(d);
     const hands = await this.#hands(ctx.agent);
@@ -357300,7 +359668,7 @@ class Team {
     const colon = to.key.indexOf(":");
     const definition = colon < 0 ? to.key : to.key.slice(0, colon);
     const plays = to.plays?.id ?? (colon < 0 ? undefined : to.key.slice(colon + 1));
-    return { id: addressOf6(to.key), definition, key: to.key, ...plays !== undefined ? { plays } : {}, ...laneOf2(await this.#d.guidance.definition(definition)) };
+    return { id: addressOf6(to.key), definition, key: to.key, ...plays !== undefined ? { plays } : {}, ...laneOf3(await this.#d.guidance.definition(definition)) };
   }
   async#toSession(to, start, ctx, loaded, away = true, framed = true, tool = "delegate", wait = true) {
     const scope = this.#chat();
@@ -358605,16 +360973,21 @@ class Team {
       return;
     }
     const ref = h.agent;
+    if (h.operation === "reader")
+      confineReader(ref, h.allowedPaths ?? []);
     this.#recordHandle(ref);
     this.#runs.set(ref.id, run);
     const held = d.hold(definition.tools);
     const permitted = filterPermittedTools(held.tools, definition, { ...d.registry !== undefined ? { registry: d.registry } : {}, played: ref.plays !== undefined });
-    const tools = await worded2(permitted, d.guidance.as(definition.name));
+    const rawTools = await worded2(permitted, d.guidance.as(definition.name));
     const terms = d.terms(means.sampling);
     const ratio = () => d.trace.ratioOf(ref.id) ?? ratioOn(terms, connection.label);
     const opensAt = ratio();
     const canUse = (tool) => canUseTool(definition, tool, { ...d.registry !== undefined ? { registry: d.registry } : {}, played: ref.plays !== undefined });
-    const reachable = reachableName(tools, definition.outOfReach, (name) => d.hold([name]).tools[0], definition.toolStates, canUse);
+    const reachable = reachableName(rawTools, definition.outOfReach, (name) => d.hold([name]).tools[0], definition.toolStates, canUse);
+    const reachesWindow = rawTools.some((tool) => tool.name === "window") || reachable("window");
+    const isReader = h.operation === "reader" || run.ways?.includes("reader") === true;
+    const tools = gateToolSchemas(rawTools, { reachesWindow, isReader });
     const gate = d.gate(ref, cp.parent, tools, ownOf2(ratio, tools, reachable, (name) => d.hold([name]).tools[0], (name) => leavesOf(d.guidance.as(definition.name), name)));
     const fields = this.#fields(ref);
     const own = await this.#load(definition.name);
@@ -358926,6 +361299,7 @@ var init_team = __esm(() => {
   init_compact();
   init_tokens();
   init_door();
+  init_gate();
   init_tools8();
   init_registry2();
   init_files5();
@@ -358945,546 +361319,6 @@ var init_agents4 = __esm(() => {
   init_say();
   init_team();
   init_tools7();
-});
-
-// node_modules/rp-harness/src/harness/failing.ts
-class FailingWrites {
-  #log;
-  #failing = new Map;
-  constructor(log) {
-    this.#log = log;
-  }
-  failed(place, message, fields) {
-    const count = this.#failing.get(place);
-    if (count === undefined)
-      this.#log.warn(message, fields);
-    this.#failing.set(place, (count ?? 0) + 1);
-  }
-  landed(place, message, fields) {
-    const count = this.#failing.get(place);
-    if (count === undefined)
-      return;
-    this.#failing.delete(place);
-    this.#log.info(message, { ...fields, missed: count });
-  }
-}
-
-// node_modules/rp-harness/src/harness/gate.ts
-function errorText(error) {
-  return error instanceof Error ? error.message : String(error);
-}
-function intoOf(args) {
-  if (typeof args !== "object" || args === null || Array.isArray(args))
-    return;
-  const into = args["into"];
-  if (typeof into !== "object" || into === null || Array.isArray(into))
-    return;
-  const name = typeof into["name"] === "string" ? into["name"].trim() : "";
-  if (name === "")
-    return;
-  const part = typeof into["part"] === "string" && into["part"].trim() !== "" ? into["part"].trim() : undefined;
-  const life = into["life"] === "turn" || into["life"] === "scene" || into["life"] === "chat" ? into["life"] : undefined;
-  return { name, ...part !== undefined ? { part } : {}, ...life !== undefined ? { life } : {} };
-}
-function wholeAsked(args) {
-  return typeof args === "object" && args !== null && !Array.isArray(args) && args["whole"] === true;
-}
-function askedOf(args, added) {
-  if (typeof args !== "object" || args === null || Array.isArray(args))
-    return JSON.stringify(args ?? null);
-  const own = {};
-  for (const [key, value] of Object.entries(args))
-    if (!added.includes(key))
-      own[key] = value;
-  return JSON.stringify(own);
-}
-
-class TurnGate {
-  #d;
-  #added = new Map;
-  #failing;
-  #laid = new Map;
-  constructor(deps) {
-    this.#d = deps;
-    this.#failing = deps.failing ?? new FailingWrites(deps.log);
-  }
-  async before(call, signal) {
-    const d = this.#d;
-    const tool = d.tools.get(call.tool);
-    let right;
-    if (tool?.right !== undefined && d.resolveRight !== undefined) {
-      right = await d.resolveRight(tool);
-      if (right === undefined) {
-        return { refuse: answer3(d.words("not_held", { tool: call.tool }), true), refused: { by: "right", right: tool.right }, remind: [] };
-      }
-    }
-    const thing = tool?.switchable;
-    if (thing !== undefined) {
-      const state = d.switches === undefined ? "off" : await d.switches.state(d.scope.user, thing);
-      if (state !== "on") {
-        const would = await this.permissionOf(call);
-        return { refuse: answer3(d.words("not_switched_on", { tool: call.tool, name: thing.name, kind: thing.kind, ...state === "waiting" ? { waiting: true } : {} }), true), refused: { by: "switch", thing, state }, remind: [], ...would !== undefined ? { permission: would } : {} };
-      }
-    }
-    let permission;
-    let permissions;
-    const lanes = tool?.tier === "write" ? tool.lanes : undefined;
-    if (lanes !== undefined) {
-      const given = await this.#lanesOf(call, lanes, signal);
-      const waits = [];
-      permissions = [];
-      for (const one of given) {
-        const setting = d.approvals === undefined ? "auto" : await this.#settingOf(call, d.approvals, one.lane);
-        if (setting !== "confirm" || d.approvals === undefined) {
-          permissions.push({ lane: one.lane, setting });
-          continue;
-        }
-        const word = await this.#word(d.approvals, call, one.lane, one.args, `${QUESTION}:${one.lane}`);
-        if ("wait" in word)
-          waits.push(word.wait);
-        else
-          permissions.push({ lane: one.lane, setting, answer: word.answer });
-      }
-      if (waits.length > 0)
-        return { wait: waits, remind: [] };
-    } else {
-      const lane = laneOf3(tool);
-      if (lane !== undefined) {
-        const approvals = d.approvals;
-        const setting = approvals === undefined ? "auto" : await this.#settingOf(call, approvals, lane);
-        permission = { lane, setting };
-        if (setting === "never")
-          return { refuse: answer3(d.words("never", { tool: call.tool, lane }), true), refused: { by: "never", lane }, remind: [], permission };
-        if (setting === "confirm" && approvals !== undefined) {
-          const word = await this.#word(approvals, call, lane, call.args, QUESTION);
-          if ("wait" in word)
-            return { wait: [word.wait], remind: [], permission };
-          const said = word.answer;
-          permission = { lane, setting, answer: said };
-          if (!said.go)
-            return { refuse: answer3(d.words("declined", { tool: call.tool, ...said.reason !== undefined ? { reason: said.reason } : {} }), true), refused: { by: "declined", lane, ...said.reason !== undefined ? { reason: said.reason } : {} }, remind: [], permission };
-        }
-      }
-    }
-    let args = call.args;
-    if (d.hooks !== undefined) {
-      const hooked = await d.hooks.run("before-tool", { scope: scopeJson(d.scope), agent: agentJson(d.agent), tool: call.tool, callId: call.callId, args }, { agent: d.agent, ...d.parent !== undefined ? { parent: d.parent } : {}, callId: call.callId }, signal);
-      if (hooked.blocked !== undefined)
-        return { refuse: answer3(hooked.blocked.reason, true), refused: { by: "hook", hook: hooked.blocked.hook, reason: hooked.blocked.reason }, remind: [], ...permission !== undefined ? { permission } : {} };
-      if (hooked.input !== undefined)
-        args = hooked.input;
-      if (hooked.added.length > 0)
-        this.#added.set(call.callId, hooked.added);
-    }
-    const fired = await d.rules.toolCall(d.agent, { id: call.callId, tool: call.tool, args });
-    return { ...fired.hold !== undefined ? { hold: fired.hold } : {}, remind: fired.remind, ...permission !== undefined ? { permission } : {}, ...permissions !== undefined ? { permissions } : {}, ...args !== call.args ? { args } : {}, ...right !== undefined ? { right } : {} };
-  }
-  async#settingOf(call, approvals, lane) {
-    const key = `${SETTING}:${lane}`;
-    const kept = await call.pass?.kept(key);
-    if (kept !== undefined)
-      return kept;
-    const setting = await approvals.permission(this.#d.scope, lane);
-    await call.pass?.keep(key, setting);
-    return setting;
-  }
-  async#lanesOf(call, lanes, signal) {
-    const kept = await call.pass?.kept(LANES);
-    if (Array.isArray(kept))
-      return kept.flatMap((one) => typeof one === "object" && one !== null && !Array.isArray(one) && typeof one["lane"] === "string" ? [{ lane: one["lane"], args: one["args"] ?? null }] : []);
-    const d = this.#d;
-    const given = await lanes(call.args, { scope: d.scope, agent: d.agent, run: d.trace.run, callId: call.callId, signal, onUpdate: () => {
-      return;
-    } });
-    const twice = given.find((one, at) => given.findIndex((other) => other.lane === one.lane) !== at);
-    if (twice !== undefined)
-      throw new Error(`Tool ${call.tool} gave the lane ${twice.lane} twice for one call.`);
-    const copied = given.map((one) => ({ lane: one.lane, args: one.args }));
-    await call.pass?.keep(LANES, copied.map((one) => ({ lane: one.lane, args: one.args })));
-    return copied;
-  }
-  async#word(approvals, call, lane, args, key) {
-    const d = this.#d;
-    const pass = call.pass;
-    const kept = await pass?.kept(`${ASKED2}:${key}`);
-    if (kept === undefined) {
-      const ask = { id: pass?.question(key) ?? `${call.callId}.${key}`, agent: d.agent, callId: call.callId, tool: call.tool, lane, args, at: d.clock.now() };
-      await pass?.keep(`${ASKED2}:${key}`, { ask, scope: d.scope });
-      pass?.tell(ask.id);
-      d.trace.event(d.agent, d.parent, { kind: "approval_asked", callId: call.callId, tool: call.tool, lane });
-      const said = await approvals.asked(d.scope, ask);
-      if (said !== undefined) {
-        d.trace.event(d.agent, d.parent, { kind: "approval_answered", callId: call.callId, tool: call.tool, lane, answer: said });
-        await pass?.keep(`${SETTLED2}:${key}`, true);
-        return { answer: said };
-      }
-      if (pass === undefined)
-        throw new Error(`The question of call ${call.callId} on ${lane} has nowhere to wait for the user's word.`);
-      return { wait: key };
-    }
-    const said = await pass?.answer(key);
-    if (said === undefined) {
-      if (pass?.tell(kept.ask.id) === true)
-        await approvals.asked(d.scope, kept.ask);
-      return { wait: key };
-    }
-    d.trace.event(d.agent, d.parent, { kind: "approval_answered", callId: call.callId, tool: call.tool, lane, answer: said });
-    await pass?.keep(`${SETTLED2}:${key}`, true);
-    await approvals.settled(d.scope, kept.ask.id, { answered: said });
-    return { answer: said };
-  }
-  async permissionOf(call) {
-    const d = this.#d;
-    const lane = laneOf3(d.tools.get(call.tool));
-    if (lane === undefined)
-      return;
-    return { lane, setting: d.approvals === undefined ? "auto" : await d.approvals.permission(d.scope, lane) };
-  }
-  async after(call, given, signal, added = [], room) {
-    const d = this.#d;
-    const result = ownAnswer(given);
-    const saved = d.tools.get(call.tool)?.tier === "read" ? await this.#saveRead(call, result) : undefined;
-    let remind = [];
-    const beside = [];
-    try {
-      remind = await d.rules.toolResult(d.agent, { id: call.callId, tool: call.tool }, result);
-    } catch (error) {
-      d.log.warn("The rules on a tool's answer could not be asked; the answer stands as the tool gave it.", { agent: d.agent.id, tool: call.tool, callId: call.callId, error: errorText(error) });
-      const line = d.words("rule_unasked", { tool: call.tool });
-      if (line !== undefined)
-        beside.push(line);
-    }
-    const hookAdded = this.#added.get(call.callId) ?? [];
-    this.#added.delete(call.callId);
-    let read = result;
-    if (d.hooks !== undefined) {
-      const text = [...result.content.flatMap((part) => part.type === "text" ? [part.text] : []), ...result.reports ?? []].join(`
-`);
-      const hooked = await d.hooks.run("after-tool", { scope: scopeJson(d.scope), agent: agentJson(d.agent), tool: call.tool, callId: call.callId, args: call.args, result: { text, ...result.error === true ? { error: true } : {} } }, { agent: d.agent, ...d.parent !== undefined ? { parent: d.parent } : {}, callId: call.callId }, signal);
-      hookAdded.push(...hooked.added);
-      if (hooked.blocked !== undefined) {
-        const whole = result.kept ?? await this.#keep(call, text);
-        read = { content: [{ type: "text", text: hooked.blocked.reason }], ...result.details !== undefined ? { details: result.details } : {}, ...whole !== undefined ? { kept: whole } : {} };
-      }
-    }
-    const texts = [...added, ...hookAdded, ...remind.map((fired) => fired.text.trimEnd())];
-    const own = read === result;
-    const into = own && result.error !== true && await this.#acts(call.tool, "into") ? intoOf(call.args) : undefined;
-    let ahead = [];
-    if (into !== undefined) {
-      const put = await this.#into(call, read, into);
-      if (put !== undefined && "line" in put) {
-        const kept = read.kept ?? saved;
-        this.#laid.set(call.callId, kept !== undefined ? { file: kept } : {});
-        const lines = (shown) => shown.map((text) => ({ type: "text", text }));
-        return { result: { content: lines([put.line, ...beside]), ...read.details !== undefined ? { details: read.details } : {}, ...kept !== undefined ? { kept } : {} }, read: lines([put.line, ...texts, ...beside]), remind };
-      }
-      if (put?.not !== undefined)
-        ahead = [{ type: "text", text: put.not }];
-    }
-    const door = own && !(await this.#acts(call.tool, "whole") && wholeAsked(call.args)) ? { saved } : undefined;
-    const bounded = await this.#bound(call, read, texts, room, beside, door);
-    const final = bounded.result.kept !== undefined || saved === undefined ? bounded : { ...bounded, result: { ...bounded.result, kept: saved } };
-    const path = final.result.kept;
-    this.#laid.set(call.callId, path !== undefined ? { file: path } : final.result.notKept === true ? { notKept: true } : {});
-    if (ahead.length === 0)
-      return { ...final, remind };
-    return { result: { ...final.result, content: [...ahead, ...final.result.content] }, read: [...ahead, ...final.read ?? final.result.content], remind };
-  }
-  async#acts(tool, argument) {
-    return (this.#d.tools.get(tool)?.added ?? []).includes(argument) && await this.#d.takes(tool, argument);
-  }
-  #ratio() {
-    return this.#d.ratio();
-  }
-  async#into(call, result, into) {
-    const d = this.#d;
-    const shared = d.shared;
-    if (shared === undefined)
-      return;
-    const text = [...result.content.flatMap((part) => part.type === "text" ? [part.text] : []), ...result.reports ?? []].join(`
-`);
-    const part = into.part ?? call.tool;
-    const fields = { tool: call.tool, window: into.name };
-    const not = (cause) => ({ not: d.words("into_not", { ...fields, ...cause }) });
-    const written = (more) => {
-      const line = d.words("into_written", { ...fields, tokens: tokensOf(text, this.#ratio()), part, ...more });
-      return line === undefined ? { not: undefined } : { line };
-    };
-    const refused = (answer) => {
-      switch (answer.refused) {
-        case "exists":
-          return not({ taken: true });
-        case "no_part":
-          return not({ bad_part: true, part: answer.part ?? part });
-        case "no_window":
-          return not(isWindowName(into.name) ? { gone: true } : { bad_name: true });
-        case "no_reason":
-          return not({ locked: true, yours: true });
-        default:
-          return not({ not_yours: true });
-      }
-    };
-    if (!isWindowName(into.name))
-      return not({ bad_name: true });
-    const read = await shared.read(d.agent, into.name);
-    if (!("ok" in read)) {
-      if (read.refused !== "no_window")
-        return refused(read);
-      const turn = d.places.turn !== undefined;
-      if (into.life === "turn" && !turn)
-        return not({ no_turn: true });
-      const life = into.life ?? (turn ? "turn" : "scene");
-      const made = await shared.make(d.agent, into.name, { life, parts: [{ name: part, text }] });
-      if ("ok" in made)
-        return written({ made: true, [life]: true });
-      return made.refused === "no_window" ? not({ failed: true }) : refused(made);
-    }
-    if (shared.role(d.agent, into.name) !== "owner")
-      return not({ not_yours: true });
-    const replaced = read.ok.parts.some((one) => one.name === part);
-    const wrote = await shared.write(d.agent, into.name, part, { text });
-    if (!("ok" in wrote))
-      return refused(wrote);
-    return written(replaced ? { replaced: true } : {});
-  }
-  async#doorLine(call, whole, door, ratio, rescued, scale = 1, size, picturesAt = []) {
-    const d = this.#d;
-    const { text, path } = whole;
-    const terms = { tokens: door, outlineLines: d.door?.outlineLines ?? null, outlineLineChars: d.door?.outlineLineChars ?? null, ratio };
-    const reading = d.tools.get(call.tool)?.reading === true;
-    const fileRead = d.reaches("file_read") && keptReaches(await d.files.places(d.scope, d.agent), path);
-    const readWhole = fileRead && await d.takes("file_read", "whole");
-    const ways = fileRead ? { file_read: true, ...d.reader && await d.takes("file_read", "question") ? { read_question: true } : {}, ...await d.takes("file_read", "into") ? { read_into: true } : {}, ...readWhole ? { read_whole: true } : {} } : {};
-    const again = reading && !rescued && !readWhole && await d.takes(call.tool, "whole") ? { again: true, ...await d.takes(call.tool, "into") ? { into: true } : {} } : {};
-    const asked = heldTo3(askedOf(call.args, d.tools.get(call.tool)?.added ?? []), lineChars(terms));
-    const pictured = size !== undefined && size.pictures.length > 0 ? { tokens: scaledTokens(size.tokens, scale), pictures: size.pictures.length } : { tokens: scaledTokens(tokensOf(text, ratio), scale) };
-    const kept = picturesAt.length > 0 ? { pictures_kept: true, pictures_at: picturesAt.map((at) => ({ path: at })) } : {};
-    const line = d.words("door", { tool: call.tool, ...pictured, chars: text.length, door, ...asked !== "{}" ? { asked } : {}, ...!reading ? { done: true } : {}, ...ways, ...again, path, ...kept });
-    if (line === undefined || line === "")
-      return;
-    return { text: [line, ...outlineLines(d.words, text, terms)].join(`
-`), path };
-  }
-  async door(call, text, size, scale = 1) {
-    const d = this.#d;
-    const at = d.door?.tokens(call.tool) ?? d.door?.every ?? 0;
-    const ratio = this.#ratio();
-    const laid = this.#laid.get(call.callId) ?? await d.recorded?.(call.callId);
-    if (laid === undefined || laid.notKept === true || scaledTokens(size.tokens, scale) <= at)
-      return;
-    const stands = laid.file;
-    if (stands !== undefined) {
-      const read = await d.files.read(d.scope, stands).catch(() => {
-        return;
-      });
-      if (read?.status !== "read")
-        return;
-      const picturesAt = await this.#keepPictures(call, read.path, size.pictures);
-      if (picturesAt === undefined)
-        return;
-      return this.#doorLine(call, { text: read.text, path: read.path }, at, ratio, true, scale, size, picturesAt);
-    }
-    const file = `${call.callId}${RESCUED}`;
-    const path = this.#keptAt(file);
-    const picturesAt = await this.#keepPictures(call, path, size.pictures);
-    if (picturesAt === undefined)
-      return;
-    const line = await this.#doorLine(call, { text, path }, at, ratio, true, scale, size, picturesAt);
-    if (line === undefined)
-      return;
-    return await this.#keep(call, text, file) === undefined ? undefined : line;
-  }
-  async rescued(items) {
-    const d = this.#d;
-    const places = await d.files.places(d.scope, d.agent);
-    const fileRead = d.reaches("file_read") && items.every((item) => keptReaches(places, item.path));
-    return d.words("rescued", { names: items.map((item) => item.name).join(", "), ...d.reaches("window") ? { window: true } : {}, ...fileRead ? { file_read: true } : {} });
-  }
-  async attached(name, text, atHand, laidAt) {
-    const d = this.#d;
-    const door = d.door?.every;
-    const ratio = laidAt ?? this.#ratio();
-    if (door === undefined || tokensOf(text, ratio) <= door)
-      return;
-    const places = await d.files.places(d.scope, d.agent);
-    const shared = `${d.places.turn ?? d.places.session}${KEPT_GIVEN}`;
-    const file = `${agentFileName(d.agent)}.${name}`;
-    const ownFolder = !keptReaches(places, keptName(shared, file)) && places.own !== undefined;
-    const folder = ownFolder ? `${places.own}${KEPT_GIVEN}` : shared;
-    const path = keptName(folder, file);
-    const terms = { tokens: door, outlineLines: d.door?.outlineLines ?? null, outlineLineChars: d.door?.outlineLineChars ?? null, ratio };
-    const line = d.words("door_attached", { name, tokens: tokensOf(text, ratio), door, ...atHand && d.reaches("window") ? { window: true } : {}, ...d.reaches("file_read") && keptReaches(places, path) ? { file_read: true } : {}, path });
-    if (line === undefined || line === "")
-      return;
-    const laid = [line, ...outlineLines(d.words, text, terms)].join(`
-`);
-    if (laid.length >= text.length)
-      return;
-    return await this.#keepAt(folder, file, text, { tool: "attached", callId: name }, ownFolder ? d.agent : "harness") === undefined ? undefined : laid;
-  }
-  async#saveRead(call, result) {
-    const d = this.#d;
-    const name = `${agentFileName(d.agent)}.${call.callId}.${call.tool}`.replace(/[^A-Za-z0-9._-]/g, "_");
-    const folder = `${d.places.turn ?? d.places.session}${QUERIES}`;
-    const at = `${folder}${name}.md`;
-    const text = [...result.content.flatMap((part) => part.type === "text" ? [part.text] : []), ...result.reports ?? []].join(`
-`);
-    const failed = "A read's result could not be saved in queries/.";
-    try {
-      const written = await d.files.write(d.scope, at, { op: "write", text }, "harness");
-      if (written.status === "written") {
-        this.#failing.landed(folder, "Reads' results are saved in queries/ again; those that failed before are not there.", { agent: d.agent.id, folder });
-        await this.#keepPictures(call, written.path, result.content.flatMap((part) => part.type === "image" ? [part] : []));
-        return written.path;
-      }
-      this.#failing.failed(folder, failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: at, status: written.status, reason: written.reason });
-    } catch (error) {
-      this.#failing.failed(folder, failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: at, error: errorText(error) });
-    }
-    return;
-  }
-  async#keepPictures(call, whole, pictures) {
-    const d = this.#d;
-    const paths = [];
-    const failed = "An answer's picture could not be kept beside its whole; the answer is not let go.";
-    for (const [n, picture] of pictures.entries()) {
-      const at = picturePath(whole, n, picture.mimeType);
-      if (at === undefined) {
-        d.log.warn(failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: whole, mimeType: picture.mimeType });
-        return;
-      }
-      try {
-        const written = await d.files.write(d.scope, at, { op: "bytes", data: Buffer.from(picture.data, "base64") }, "harness");
-        if (written.status !== "written") {
-          this.#failing.failed(at, failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: at, status: written.status, reason: written.reason });
-          return;
-        }
-        paths.push(written.path);
-      } catch (error) {
-        this.#failing.failed(at, failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: at, error: errorText(error) });
-        return;
-      }
-    }
-    return paths;
-  }
-  bound(call, result, added = [], room) {
-    return this.#bound(call, ownAnswer(result), added, room, []);
-  }
-  async#bound(call, result, added, room, beside, door) {
-    const d = this.#d;
-    const most = Math.min(d.clipChars ?? Number.POSITIVE_INFINITY, room ?? Number.POSITIVE_INFINITY);
-    const texts = result.content.flatMap((part) => part.type === "text" ? [part.text] : []);
-    const reports = result.reports ?? [];
-    const whole = [...texts, ...reports, ...added];
-    const length = whole.reduce((sum, text) => sum + text.length, 0);
-    const lines = (shown) => shown.map((text) => ({ type: "text", text }));
-    const at = door === undefined ? undefined : d.door?.tokens(call.tool);
-    const answered = [...texts, ...reports].join(`
-`);
-    const counted = contentTokens([...result.content, ...lines(reports)], this.#ratio(), d.pictureTokens);
-    if (door !== undefined && at !== undefined && counted > at) {
-      const stands = result.kept ?? door.saved;
-      const line = await this.#doorLine(call, { text: answered, path: stands ?? this.#keptAt(call.callId) }, at, this.#ratio(), false, 1, { tokens: counted, pictures: result.content.flatMap((part) => part.type === "image" ? [part] : []) });
-      if (line !== undefined && line.text.length < answered.length && line.text.length <= most && (stands !== undefined || await this.#keep(call, answered) !== undefined)) {
-        const content = [...result.content.filter((part) => part.type !== "text"), ...lines([line.text])];
-        const { reports: _reports, content: _content, ...rest } = result;
-        return { result: { ...rest, content: [...content, ...lines(beside)], kept: line.path }, read: [...content, ...lines([...added, ...beside])] };
-      }
-    }
-    if (length <= most) {
-      const read = [...result.content, ...lines([...reports, ...added, ...beside])];
-      if (beside.length === 0)
-        return { result, read };
-      return reports.length > 0 ? { result: { ...result, reports: [...reports, ...beside] }, read } : { result: { ...result, content: [...result.content, ...lines(beside)] }, read };
-    }
-    let left = most;
-    const cut = (text) => {
-      if (left <= 0)
-        return;
-      const kept = text.slice(0, left);
-      left -= kept.length;
-      return kept;
-    };
-    const content = result.content.flatMap((part) => {
-      if (part.type !== "text")
-        return [part];
-      const kept = cut(part.text);
-      return kept === undefined ? [] : [{ ...part, text: kept }];
-    });
-    const shownReports = reports.flatMap((report) => {
-      const kept = cut(report);
-      return kept === undefined ? [] : [kept];
-    });
-    const shownAdded = added.flatMap((text) => {
-      const kept = cut(text);
-      return kept === undefined ? [] : [kept];
-    });
-    const shown = most - left;
-    const reportsLeft = reports.length - shownReports.filter((kept, at) => kept.length === reports[at]?.length).length;
-    const path = result.kept ?? await this.#keep(call, whole.join(`
-`));
-    const named = path !== undefined && keptReaches(await d.files.places(d.scope, d.agent), path) ? path : undefined;
-    const line = d.words("clipped", { shown, length, left: length - shown, ...reportsLeft > 0 ? { reports: reports.length, reports_left: reportsLeft } : {}, ...named !== undefined ? { path: named } : {} });
-    const notKept = path === undefined ? d.words("not_kept", { tool: call.tool }) : undefined;
-    const said = [line, notKept, ...beside].filter((text) => text !== undefined);
-    const read = [...content, ...lines([...shownReports, ...shownAdded, ...said])];
-    const kept = path === undefined ? { notKept: true } : { kept: path };
-    if (reports.length > 0)
-      return { result: { ...result, ...kept, content, reports: [...shownReports, ...said] }, read };
-    return { result: { ...result, ...kept, content: [...content, ...lines(said)] }, read };
-  }
-  #keep(call, text, file = call.callId) {
-    return this.#keepAt(this.#results(), file, text, call);
-  }
-  #results() {
-    return `${this.#d.places.turn ?? this.#d.places.session}${KEPT_RESULTS2}`;
-  }
-  #keptAt(file) {
-    return keptName(this.#results(), file);
-  }
-  async#keepAt(folder, file, text, call, by = "harness") {
-    const d = this.#d;
-    const at = keptName(folder, file);
-    const failed = "A clipped tool answer's whole could not be kept.";
-    try {
-      const written = await d.files.write(d.scope, at, { op: "write", text }, by);
-      if (written.status === "written") {
-        this.#failing.landed(folder, "Clipped tool answers' wholes are kept again; those that failed before are not.", { agent: d.agent.id, folder });
-        return written.path;
-      }
-      this.#failing.failed(folder, failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: at, status: written.status, reason: written.reason });
-    } catch (error) {
-      this.#failing.failed(folder, failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: at, error: errorText(error) });
-    }
-    return;
-  }
-}
-function ownAnswer(result) {
-  if (result.notKept === undefined)
-    return result;
-  const { notKept: _set, ...own } = result;
-  return own;
-}
-function keptName(folder, file) {
-  return `${folder}${file.replace(/[^A-Za-z0-9._-]/g, "_")}.md`;
-}
-function picturePath(whole, n, mimeType) {
-  const ending = pictureEnding(mimeType);
-  return ending === undefined ? undefined : `${whole.replace(/\.md$/, "")}.picture-${n + 1}.${ending}`;
-}
-function laneOf3(tool) {
-  return tool?.tier === "external" ? "external" : tool?.tier === "write" ? tool.lane : undefined;
-}
-var KEPT_RESULTS2 = "cache/results/", KEPT_GIVEN = "cache/given/", RESCUED = ".rescued", QUERIES = "queries/";
-var init_gate = __esm(() => {
-  init_hooks2();
-  init_tokens();
-  init_kit4();
-  init_files5();
-  init_kept2();
-  init_door();
-  init_requests();
 });
 
 // node_modules/rp-harness/src/harness/transcripts.ts
@@ -370886,27 +372720,75 @@ class Watches {
   #files;
   #log;
   #watches = new Map;
+  #tracked = new Map;
   #closed = false;
   constructor(files, log) {
     this.#files = files;
     this.#log = log;
   }
+  async ensure(scope) {
+    if (this.#files.watch === undefined || this.#closed)
+      return;
+    const shared = JSON.stringify([scope.user]);
+    const own = "chat" in scope && scope.chat !== undefined ? JSON.stringify([scope.user, scope.chat]) : undefined;
+    this.#open(shared, { user: scope.user });
+    if (own !== undefined && "chat" in scope)
+      this.#open(own, { user: scope.user, chat: scope.chat, session: scope.session });
+    const openings = [shared, ...own !== undefined ? [own] : []].map((key) => this.#watches.get(key)?.opening).filter((p) => p !== undefined);
+    if (openings.length > 0)
+      await Promise.all(openings);
+  }
+  invalidate(scope) {
+    const shared = JSON.stringify([scope.user]);
+    const own = "chat" in scope && scope.chat !== undefined ? JSON.stringify([scope.user, scope.chat]) : undefined;
+    for (const key of [shared, ...own !== undefined ? [own] : []]) {
+      const watch = this.#watches.get(key);
+      if (watch !== undefined)
+        watch.count += 1;
+    }
+  }
+  currentStamp(scope) {
+    if (this.#files.watch === undefined)
+      return;
+    const shared = JSON.stringify([scope.user]);
+    const own = "chat" in scope && scope.chat !== undefined ? JSON.stringify([scope.user, scope.chat]) : undefined;
+    return this.#stamp(own === undefined ? [shared] : [shared, own]);
+  }
   fresh(scope, read) {
     const shared = JSON.stringify([scope.user]);
-    const own = JSON.stringify([scope.user, scope.chat]);
-    const keys = [shared, own];
+    const own = "chat" in scope && scope.chat !== undefined ? JSON.stringify([scope.user, scope.chat]) : undefined;
+    const keys = own === undefined ? [shared] : [shared, own];
     if (this.#files.watch !== undefined) {
       this.#open(shared, { user: scope.user });
-      this.#open(own, { user: scope.user, chat: scope.chat, session: scope.session });
+      if (own !== undefined && "chat" in scope)
+        this.#open(own, { user: scope.user, chat: scope.chat, session: scope.session });
     }
     let last;
+    let inflight;
     return async () => {
+      if (this.#files.watch !== undefined) {
+        const openings = keys.map((key) => this.#watches.get(key)?.opening).filter((p) => p !== undefined);
+        if (openings.length > 0)
+          await Promise.all(openings);
+      }
       const stamp = this.#stamp(keys);
       if (stamp !== undefined && last !== undefined && last.stamp === stamp)
         return last.value;
-      const value = await read();
-      last = stamp === undefined ? undefined : { stamp, value };
-      return value;
+      if (stamp !== undefined && inflight !== undefined && inflight.stamp === stamp)
+        return inflight.promise;
+      const promise = read().then((value) => {
+        if (stamp !== undefined)
+          last = { stamp, value };
+        return value;
+      });
+      const entry = { stamp, promise };
+      inflight = entry;
+      try {
+        return await promise;
+      } finally {
+        if (inflight === entry)
+          inflight = undefined;
+      }
     };
   }
   pinned(scope, paths) {
@@ -370940,7 +372822,7 @@ class Watches {
     };
   }
   writes(files) {
-    return new Proxy(files, {
+    const proxied = new Proxy(files, {
       get: (target, key) => {
         if (key !== "write") {
           const value = Reflect.get(target, key, target);
@@ -370954,14 +372836,33 @@ class Watches {
         };
       }
     });
+    registerTreeWatches(proxied, {
+      stamp: (scope) => this.currentStamp(scope),
+      track: (scope, path) => {
+        let paths = this.#tracked.get(scope.user);
+        if (paths === undefined) {
+          paths = new Set;
+          this.#tracked.set(scope.user, paths);
+        }
+        if (paths.size < 2048)
+          paths.add(path);
+      }
+    });
+    return proxied;
   }
   #wrote(scope, path) {
     const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
     const over = (target) => target.path === path || target.path === folder || target.recursive === true && path.startsWith(target.path);
+    const tracked = this.#tracked.get(scope.user)?.has(path) === true;
     for (const [key, watch] of this.#watches) {
-      if (JSON.parse(key)[0] !== scope.user || !watch.targets.some(over))
+      if (JSON.parse(key)[0] !== scope.user)
+        continue;
+      const matchesTarget = watch.targets.some(over);
+      if (!matchesTarget && !tracked)
         continue;
       watch.count += 1;
+      if (!matchesTarget)
+        continue;
       for (const ref of watch.told) {
         const pending = ref.deref();
         if (pending === undefined)
@@ -371111,6 +373012,7 @@ ${cause}`;
 var NOT_SET = "The files of guidance could not be watched; they are read again before each of an agent's requests.", STOPPED4 = "The watch on the files of guidance stopped; they are read again before each of an agent's requests.", POLLING_OFF = "The files of guidance can only be watched by looking at them again and again, which is switched off; they are read again before each of an agent's requests.";
 var init_watches = __esm(() => {
   init_context();
+  init_tree();
   init_files();
   init_settings();
 });
@@ -371699,7 +373601,7 @@ class McpOAuthProvider {
 }
 
 // node_modules/@earendil-works/pi-mcp/dist/oauth/client-settings.js
-import { createHash as createHash27 } from "crypto";
+import { createHash as createHash31 } from "crypto";
 function createOAuthClientProvider(options, redirectUrl, onRedirect = () => {}) {
   const { serverUrl, settings, clientMetadataDocuments: documents } = options;
   return new McpOAuthProvider({
@@ -371744,7 +373646,7 @@ function serverSpecificPath(path, serverUrl) {
 function callbackId(serverUrl) {
   const url = new URL(serverUrl);
   url.hash = "";
-  return createHash27("sha256").update(url.href).digest().subarray(0, 9).toString("base64url");
+  return createHash31("sha256").update(url.href).digest().subarray(0, 9).toString("base64url");
 }
 function registeredRedirectUrls(client) {
   return client && "redirect_uris" in client ? client.redirect_uris : [];
@@ -374238,12 +376140,12 @@ function normalizeMcpInputSchema(schema) {
 }
 
 // node_modules/@earendil-works/pi-mcp/dist/naming.js
-import { createHash as createHash28 } from "crypto";
+import { createHash as createHash32 } from "crypto";
 function createMcpToolName(server, tool, isTaken = () => false) {
   const name = `mcp__${server}__${tool}`.replace(/[^A-Za-z0-9_]/g, "_");
   if (name.length <= MAX_TOOL_NAME_LENGTH && !isTaken(name))
     return name;
-  const hash = createHash28("sha256").update(`${server}\x00${tool}`).digest("hex").slice(0, 8);
+  const hash = createHash32("sha256").update(`${server}\x00${tool}`).digest("hex").slice(0, 8);
   return `${name.slice(0, MAX_TOOL_NAME_LENGTH - hash.length - 1)}_${hash}`;
 }
 function mcpNamespace(server) {
@@ -376087,9 +377989,9 @@ var init_external = __esm(() => {
 });
 
 // node_modules/rp-harness/src/sessions/listing.ts
-import { createHash as createHash29 } from "crypto";
+import { createHash as createHash33 } from "crypto";
 function indexKey(chat) {
-  return `sessions/index/${createHash29("sha256").update(chat).digest("hex").slice(0, 32)}`;
+  return `sessions/index/${createHash33("sha256").update(chat).digest("hex").slice(0, 32)}`;
 }
 function indexOf4(value) {
   return isMapping(value) ? value : undefined;
@@ -376209,8 +378111,9 @@ function sessionsApi(store, d) {
       d.told(scope, { session: scope.session, change: "closed", ...turnOf(scope), ...by });
       if (scope.chat !== undefined && d.standing?.sceneClosed !== undefined) {
         const scene = d.sceneOf !== undefined ? await d.sceneOf(scope) : scope.session;
+        const turn = scope.turn !== undefined && scope.turn !== "" ? scope.turn : undefined;
         if (scene !== "")
-          await d.standing.sceneClosed(scope.user, scope.chat, scene);
+          await d.standing.sceneClosed(scope.user, scope.chat, scene, turn);
       }
       return { ...view, ...hooked !== undefined && hooked.added.length > 0 ? { hooked: joined(hooked.added) } : {} };
     },
@@ -376323,8 +378226,9 @@ function sessionsApi(store, d) {
       if (scope.chat === undefined || d.standing?.sceneClosed === undefined)
         return;
       const resolved = scene ?? (d.sceneOf !== undefined ? await d.sceneOf(scope) : scope.session);
+      const turn = scope.turn !== undefined && scope.turn !== "" ? scope.turn : undefined;
       if (resolved !== "")
-        await d.standing.sceneClosed(scope.user, scope.chat, resolved);
+        await d.standing.sceneClosed(scope.user, scope.chat, resolved, turn);
     },
     holding: async (user, chat, key) => await d.standing?.holding?.(user, chat, key) ?? { key, tokens: 0, count: 0, atWork: false, items: [] },
     letGo: async (user, chat, key, items, options) => await d.standing?.letGoWindow?.(user, chat, key, items, { owner: true }, options?.why) ?? { ok: false, why: "not_held", name: items[0]?.name ?? "" },
@@ -376601,6 +378505,9 @@ var init_sessions9 = __esm(() => {
 
 // node_modules/rp-harness/src/standing/standing.ts
 import { AsyncLocalStorage as AsyncLocalStorage3 } from "async_hooks";
+function scopeOf3(user, chat, session, turn) {
+  return turn !== undefined && turn !== BEFORE_ANY ? { user, chat, session, turn } : { user, chat, session };
+}
 function safeKey3(key) {
   return key.replace(/[^A-Za-z0-9_-]/g, "-");
 }
@@ -376644,25 +378551,124 @@ class Standing {
   async#resolved(scope, asked, plays) {
     if (this.#d.records === undefined)
       return;
-    const guidance = this.#d.guidance(scope);
+    const normScope = scopeOf3(scope.user, scope.chat, scope.session, scope.turn);
+    const guidance = this.#d.guidance(normScope);
     const found = await guidance.definition(asked);
-    if (found?.standing !== true)
+    if (found === undefined) {
+      if (plays !== undefined)
+        return;
+      const moves = await guidance.moved?.();
+      return this.#resolveBareName(this.#chat(normScope.user, normScope.chat), normScope, asked, moves);
+    }
+    if (found.standing !== true)
       return;
     const moves = await guidance.moved?.();
     const definition = moves?.definition(asked) ?? asked;
     if (plays === undefined)
-      return { key: await this.#kept(scope, moves, definition, definition) };
+      return { key: await this.#kept(normScope, moves, definition, definition) };
     const names = this.#d.names;
     if (names?.played === undefined)
       return;
-    const named = await names.played(scope, plays, definition);
+    const named = await names.played(normScope, plays, definition);
     if (named === undefined) {
-      const near = await names.near?.(scope, definition, plays);
+      const near = await names.near?.(normScope, definition, plays);
       return { nobody: true, ...near !== undefined && near.length > 0 ? { near } : {} };
     }
-    const key = await this.#kept(scope, moves, definition, `${definition}:${named.id}`);
-    this.#chat(scope.user, scope.chat).named.set(key, named);
-    return { key, plays: named };
+    const parsed = splitKey(named.id);
+    let targetDef = definition;
+    let targetId = named.id;
+    if (parsed.plays !== undefined) {
+      const routedDef = await guidance.definition(parsed.definition);
+      if (routedDef?.standing === true) {
+        targetDef = moves?.definition(parsed.definition) ?? parsed.definition;
+        targetId = parsed.plays;
+      }
+    }
+    const resolvedPlays = targetId === named.id ? named : { ...named, id: targetId };
+    const candidate = `${targetDef}:${targetId}`;
+    let key = await this.#kept(normScope, moves, targetDef, candidate);
+    if (parsed.plays === undefined && !await this.#d.records.exists(normScope, key)) {
+      const existing = await this.#existingSessionForId(this.#chat(normScope.user, normScope.chat), targetId);
+      if (existing !== undefined)
+        key = existing;
+    }
+    this.#chat(normScope.user, normScope.chat).named.set(key, resolvedPlays);
+    return { key, plays: resolvedPlays };
+  }
+  async#existingSessionForId(chat, id) {
+    for (const existing of chat.sessions.keys()) {
+      if (splitKey(existing).plays === id)
+        return existing;
+    }
+    for (const existing of chat.named.keys()) {
+      if (splitKey(existing).plays === id)
+        return existing;
+    }
+    const known = await this.#keys(chat.user, chat.chat);
+    for (const [existing, info] of Object.entries(known)) {
+      if (info.plays === id || splitKey(existing).plays === id)
+        return existing;
+    }
+    return;
+  }
+  async#resolveBareName(chat, scope, bare, moves, preloaded) {
+    if (this.#d.records === undefined || this.#d.names?.played === undefined)
+      return;
+    if (await this.#d.records.exists(scope, bare) === true)
+      return { key: bare };
+    const guidance = this.#d.guidance(scope);
+    const named = preloaded ?? await this.#d.names.played(scope, bare);
+    if (named === undefined)
+      return;
+    const resolveWithDef = async (fallbackDef, raw) => {
+      const parsed = splitKey(raw.id);
+      let targetDef = fallbackDef;
+      let targetId = raw.id;
+      if (parsed.plays !== undefined) {
+        const routedDef = await guidance.definition(parsed.definition);
+        if (routedDef?.standing === true) {
+          targetDef = moves?.definition(parsed.definition) ?? parsed.definition;
+          targetId = parsed.plays;
+        }
+      } else {
+        targetDef = moves?.definition(fallbackDef) ?? fallbackDef;
+      }
+      const def = await guidance.definition(targetDef);
+      if (def?.standing !== true)
+        return;
+      const resolvedKey = await this.#kept(scope, moves, targetDef, `${targetDef}:${targetId}`);
+      const playsObj = targetId === raw.id ? raw : { ...raw, id: targetId };
+      chat.named.set(resolvedKey, playsObj);
+      return { key: resolvedKey, plays: playsObj };
+    };
+    if (splitKey(named.id).plays !== undefined) {
+      const direct = await resolveWithDef(splitKey(named.id).definition, named);
+      if (direct !== undefined)
+        return direct;
+    }
+    const existingById = await this.#existingSessionForId(chat, named.id);
+    if (existingById !== undefined) {
+      chat.named.set(existingById, named);
+      return { key: existingById, plays: named };
+    }
+    if ((await guidance.definition("ensemble"))?.standing === true) {
+      const group = await this.#d.names.played(scope, bare, "ensemble");
+      if (group !== undefined) {
+        const routed = await resolveWithDef("ensemble", group);
+        if (routed !== undefined)
+          return routed;
+      }
+    }
+    if ((await guidance.definition("character"))?.standing === true) {
+      const byChar = await this.#d.names.played(scope, bare, "character");
+      if (byChar !== undefined) {
+        const routed = await resolveWithDef("character", byChar);
+        if (routed !== undefined)
+          return routed;
+      }
+      return resolveWithDef("character", named);
+    }
+    return;
   }
   async#kept(scope, moves, definition, key) {
     const records = this.#d.records;
@@ -376678,20 +378684,30 @@ class Standing {
   async#keyOf(chat, scope, key) {
     if (chat.leads.has(key) || chat.helperConversations.has(key) || chat.sessions.has(key) || chat.named.has(key))
       return { key };
+    const normScope = scopeOf3(scope.user, scope.chat, scope.session, scope.turn);
     const { definition, plays } = splitKey(key);
     if (plays === undefined) {
-      const moves = await this.#d.guidance(scope).moved?.();
+      const guidance = this.#d.guidance(normScope);
+      const moves = await guidance.moved?.();
+      const now = moves !== undefined && !moves.none ? moves.definition(definition) : definition;
+      if (this.#d.names?.played !== undefined && this.#d.records !== undefined) {
+        const named = await this.#d.names.played(normScope, key);
+        if (named !== undefined && await guidance.definition(now) === undefined) {
+          const bare = await this.#resolveBareName(chat, normScope, key, moves, named);
+          if (bare !== undefined)
+            return bare;
+        }
+      }
       if (moves === undefined || moves.none)
         return { key };
-      const now = moves.definition(definition);
-      return { key: await this.#kept(scope, moves, now, now) };
+      return { key: await this.#kept(normScope, moves, now, now) };
     }
-    const resolved = await this.#resolved(scope, definition, plays);
+    const resolved = await this.#resolved(normScope, definition, plays);
     if (resolved === undefined)
       return { key };
     if ("key" in resolved)
       return { key: resolved.key };
-    return await this.#d.records?.exists(scope, key) === true ? { key } : resolved;
+    return await this.#d.records?.exists(normScope, key) === true ? { key } : resolved;
   }
   async member(scope, who) {
     if (!who.startsWith("@"))
@@ -376713,6 +378729,12 @@ class Standing {
     const routed = await this.#resolved(scope, definition, plays);
     if (routed !== undefined)
       return "key" in routed ? routed.key : undefined;
+    if (plays === undefined) {
+      const moves = await this.#d.guidance(scope).moved?.();
+      const bare = await this.#resolveBareName(this.#chat(user, chat), scope, written, moves);
+      if (bare !== undefined)
+        return bare.key;
+    }
     return await this.#target(this.#chat(user, chat), written, scope) !== undefined ? written : undefined;
   }
   async#ownerScope(user, chat, key, at) {
@@ -376720,27 +378742,28 @@ class Standing {
     const known = head === undefined || head.session === "" ? undefined : head.session;
     const session = at.session ?? known ?? this.#d.records?.sessionOf(key) ?? "";
     const turn = at.turn ?? head?.turn;
-    return { user, chat, session, ...turn !== undefined ? { turn } : {} };
+    return scopeOf3(user, chat, session, turn);
   }
   async say(say) {
-    const chat = this.#chat(say.scope.user, say.scope.chat);
+    const scope = scopeOf3(say.scope.user, say.scope.chat, say.scope.session, say.scope.turn);
+    const chat = this.#chat(scope.user, scope.chat);
     const fromId = speakerId(say.from);
     if ("helper" in say.from) {
       if (!chat.helperConversations.has(fromId) || say.callerConversation !== undefined)
         chat.helperConversations.set(fromId, say.callerConversation);
     }
     const cause = this.#causeOf(chat, say);
-    const turn = say.scope.turn ?? (await this.#d.head(chat.user, chat.chat)).turn ?? BEFORE_ANY;
+    const turn = scope.turn ?? (await this.#d.head(chat.user, chat.chat)).turn ?? BEFORE_ANY;
     let to = say.to;
     if (typeof to === "string") {
-      const found = await this.#keyOf(chat, say.scope, to);
+      const found = await this.#keyOf(chat, scope, to);
       if ("nobody" in found)
         return { kind: "off", why: "no-session" };
       to = found.key;
     }
     const waiter = say.wait ? this.#waiter(chat, fromId, typeof to === "string" ? to : to.window, typeof to === "string" ? undefined : to.window) : undefined;
     const words = {
-      scope: say.scope,
+      scope,
       from: say.from,
       text: say.text,
       attached: say.attached,
@@ -376794,19 +378817,20 @@ class Standing {
     const records = this.#d.records;
     if (records?.ensureConversation === undefined)
       return { kind: "immediate", answer: await this.say(say) };
-    const chat = this.#chat(say.scope.user, say.scope.chat);
+    const scope = scopeOf3(say.scope.user, say.scope.chat, say.scope.session, say.scope.turn);
+    const chat = this.#chat(scope.user, scope.chat);
     const fromId = speakerId(say.from);
     if ("helper" in say.from)
       chat.helperConversations.set(fromId, say.callerConversation);
     const cause = this.#causeOf(chat, say);
-    const turn = say.scope.turn ?? (await this.#d.head(chat.user, chat.chat)).turn ?? BEFORE_ANY;
+    const turn = scope.turn ?? (await this.#d.head(chat.user, chat.chat)).turn ?? BEFORE_ANY;
     const at = this.#d.now();
     if (typeof say.to === "string") {
-      const found = await this.#keyOf(chat, say.scope, say.to);
+      const found = await this.#keyOf(chat, scope, say.to);
       if ("nobody" in found)
         return { kind: "immediate", answer: { kind: "off", why: "no-session" } };
       const key = found.key;
-      const kind = await this.#target(chat, key, say.scope);
+      const kind = await this.#target(chat, key, scope);
       if (kind === undefined)
         return { kind: "immediate", answer: { kind: "off", why: "no-session" } };
       let heard = false;
@@ -376831,7 +378855,7 @@ class Standing {
       const interrupted = await records.interruptParkedSay?.(chat.user, chat.chat, { target: key, from: fromId, ...say.askWindow !== undefined ? { askWindow: say.askWindow } : {}, ...say.onBehalfOf !== undefined ? { onBehalfOf: say.onBehalfOf } : {}, words: say.text, wait: true }) ?? [];
       if (interrupted.includes(key)) {
         heard = true;
-        await this.#resumeInterrupted(chat, key, say.scope, turn);
+        await this.#resumeInterrupted(chat, key, scope, turn);
       }
       if (heard) {
         const targetSession = chat.sessions.get(key);
@@ -376852,7 +378876,7 @@ class Standing {
         const lead = chat.leads.get(key);
         if (lead?.conversation === undefined || records.admitOn === undefined)
           return { kind: "immediate", answer: await this.say(say) };
-        const hearsAtWork = await this.#hearsAtWork(say.scope, key);
+        const hearsAtWork = await this.#hearsAtWork(scope, key);
         const steer = say.urgent || hearsAtWork;
         const itemId = this.#d.ids();
         const leadData = {
@@ -376889,7 +378913,7 @@ class Standing {
       await records.waitForReadyReporters?.(chat.user, chat.chat, key);
       const conv = await records.ensureConversation(chat.user, chat.chat, key);
       const restartRun = session.stretch === undefined ? await record.fromRestart?.() : undefined;
-      const hearsAtWork = await this.#hearsAtWork(say.scope, key);
+      const hearsAtWork = await this.#hearsAtWork(scope, key);
       const itemId = this.#d.ids();
       const data = {
         id: itemId,
@@ -376925,7 +378949,7 @@ class Standing {
         data,
         ...restartRun !== undefined && say.wake ? { passive: false, whenBusy: "steer", restartRun } : say.wake ? { whenBusy } : { passive: true }
       };
-      const wordsForResume = { scope: say.scope, from: say.from, text: say.text, attached: say.attached, wake: say.wake, urgent: say.urgent, turn, ...say.purpose !== undefined ? { purpose: say.purpose } : {}, ...say.leave !== undefined ? { leave: say.leave } : {}, ...cause !== undefined ? { cause } : {} };
+      const wordsForResume = { scope, from: say.from, text: say.text, attached: say.attached, wake: say.wake, urgent: say.urgent, turn, ...say.purpose !== undefined ? { purpose: say.purpose } : {}, ...say.leave !== undefined ? { leave: say.leave } : {}, ...cause !== undefined ? { cause } : {} };
       const afterAdmit = restartRun !== undefined && say.wake ? () => this.#resumeGeneration(chat, session, restartRun, wordsForResume, inboxItemOf(data)) : undefined;
       return { kind: "park", callerKey: fromId, turn, session: say.scope.session, targets: [target], directTargets: [], waitingOn: [key], ...afterAdmit !== undefined ? { afterAdmit } : {} };
     }
@@ -376947,19 +378971,19 @@ class Standing {
     const interrupted = await records.interruptParkedSay?.(chat.user, chat.chat, { window: winName, from: fromId, words: say.text, wait: true }) ?? [];
     for (const who of interrupted) {
       endedFor.add(who);
-      await this.#resumeInterrupted(chat, who, say.scope, turn);
+      await this.#resumeInterrupted(chat, who, scope, turn);
     }
     const members = new Map;
     const nobody = [];
     for (const named of new Set(hear)) {
-      const found = await this.#keyOf(chat, say.scope, named);
+      const found = await this.#keyOf(chat, scope, named);
       if ("nobody" in found) {
         nobody.push({ who: named, ...found.near !== undefined ? { near: found.near } : {} });
         continue;
       }
       if (found.key === fromId || members.has(found.key))
         continue;
-      const kind = await this.#target(chat, found.key, say.scope);
+      const kind = await this.#target(chat, found.key, scope);
       if (kind === undefined)
         nobody.push({ who: named });
       else
@@ -376975,7 +378999,7 @@ class Standing {
     const targets = [];
     const directTargets = [];
     const resumes = [];
-    const baseWords = { scope: say.scope, from: say.from, text: say.text, attached: say.attached, ...say.attachedBy !== undefined ? { attachedBy: say.attachedBy } : {}, wake: say.wake, urgent: say.urgent, turn, window: winName, ...say.weighty === true ? { weighty: true } : {}, ...say.purpose !== undefined ? { purpose: say.purpose } : {}, ...say.leave !== undefined ? { leave: say.leave } : {}, ...cause !== undefined ? { cause } : {} };
+    const baseWords = { scope, from: say.from, text: say.text, attached: say.attached, ...say.attachedBy !== undefined ? { attachedBy: say.attachedBy } : {}, wake: say.wake, urgent: say.urgent, turn, window: winName, ...say.weighty === true ? { weighty: true } : {}, ...say.purpose !== undefined ? { purpose: say.purpose } : {}, ...say.leave !== undefined ? { leave: say.leave } : {}, ...cause !== undefined ? { cause } : {} };
     for (const [key, kind] of members) {
       const memberAttached = say.attachedBy?.get(key) ?? say.attached;
       if (endedFor.has(key)) {
@@ -377005,7 +379029,7 @@ class Standing {
       await records.waitForReadyReporters?.(chat.user, chat.chat, key);
       const conv = await records.ensureConversation(chat.user, chat.chat, key);
       const restartRun = session.stretch === undefined ? await record.fromRestart?.() : undefined;
-      const hearsAtWork = await this.#hearsAtWork(say.scope, key);
+      const hearsAtWork = await this.#hearsAtWork(scope, key);
       const itemId = this.#d.ids();
       const data = {
         id: itemId,
@@ -377918,6 +379942,7 @@ class Standing {
       this.#d.log.error("A standing session's resumed piece could not be taken up.", { user: chat.user, chat: chat.chat, key: session.key, error: why });
       const toSettle = placed !== undefined && placed.length > 0 ? placed : [{ data: { ...item, session: words.scope.session } }];
       await this.#settleDropped(chat, session, record, toSettle, "failed", why);
+      await this.#reportStretchFailure(chat, session, words.cause?.run, words.turn, error, why);
     }).finally(() => {
       session.activeGenerations -= 1;
       this.#rest(chat, session);
@@ -378019,11 +380044,20 @@ class Standing {
         }
       }
       const run = wakerCause?.run;
-      if (run?.trace !== undefined && failedOpen(error) !== undefined) {
-        const definition = await this.#runsAs({ user: chat.user, chat: chat.chat, session: session.session, ...run.ids.turn !== undefined ? { turn: run.ids.turn } : {} }, session.definition);
-        const as = { id: session.key, definition, ...session.plays !== undefined ? { plays: session.plays.id } : {} };
-        run.trace.event(as, undefined, { kind: "session", session: session.session, change: "unkept", key: session.key, ...run.ids.turn !== undefined ? { turn: run.ids.turn } : {}, ...unkeptOf(error) });
-      }
+      const placedTurn = placed?.find((one) => one.data.turn !== BEFORE_ANY)?.data.turn;
+      await this.#reportStretchFailure(chat, session, run, placedTurn, error, why);
+    }
+  }
+  async#reportStretchFailure(chat, session, run, turn, error, why) {
+    const turnId = run?.ids.turn ?? (turn !== undefined && turn !== BEFORE_ANY ? turn : undefined);
+    const scope = scopeOf3(chat.user, chat.chat, session.session, turnId);
+    const event = failedOpen(error) !== undefined ? { kind: "session", session: session.session, change: "unkept", key: session.key, ...turnId !== undefined ? { turn: turnId } : {}, ...unkeptOf(error) } : { kind: "session", session: session.session, change: "unreadable", key: session.key, ...turnId !== undefined ? { turn: turnId } : {}, reason: why };
+    if (run?.trace !== undefined) {
+      const definition = await this.#runsAs(scope, session.definition).catch(() => session.definition);
+      const as = { id: session.key, definition, ...session.plays !== undefined ? { plays: session.plays.id } : {} };
+      run.trace.event(as, undefined, event);
+    } else {
+      this.#d.hostWord(scope, [event]);
     }
   }
   #driveFake(chat, session) {
@@ -378042,13 +380076,9 @@ class Standing {
           await this.#stretch(chat, session, picked);
         }
       } catch (error) {
-        this.#d.log.error("A standing session's stretch could not be begun; its words wait in its inbox.", { user: chat.user, chat: chat.chat, key: session.key, error: errorText7(error) });
-        const run = picked?.cause?.run;
-        if (run?.trace !== undefined && failedOpen(error) !== undefined) {
-          const definition = await this.#runsAs({ user: chat.user, chat: chat.chat, session: session.session, ...run.ids.turn !== undefined ? { turn: run.ids.turn } : {} }, session.definition);
-          const as = { id: session.key, definition, ...session.plays !== undefined ? { plays: session.plays.id } : {} };
-          run.trace.event(as, undefined, { kind: "session", session: session.session, change: "unkept", key: session.key, ...run.ids.turn !== undefined ? { turn: run.ids.turn } : {}, ...unkeptOf(error) });
-        }
+        const why = errorText7(error);
+        this.#d.log.error("A standing session's stretch could not be begun; its words wait in its inbox.", { user: chat.user, chat: chat.chat, key: session.key, error: why });
+        await this.#reportStretchFailure(chat, session, picked?.cause?.run, picked?.turn, error, why);
       } finally {
         session.drivingFake = false;
         this.#rest(chat, session);
@@ -378093,29 +380123,30 @@ class Standing {
       if (!items.some((item) => item.wake))
         return { kind: "answered", by: session.key, stretch: "", status: "nothing_to_answer", words: "" };
     }
-    const asked = turn === BEFORE_ANY ? { user: chat.user, chat: chat.chat, session: record.session } : { user: chat.user, chat: chat.chat, session: record.session, turn };
+    const asked = scopeOf3(chat.user, chat.chat, record.session, turn);
     const [definition, inboxPart] = await Promise.all([this.#runsAs(asked, session.definition), this.#inboxPart(asked)]);
     const wakerCause = pick.cause;
     const job = wakerCause !== undefined && wakerCause.run.own === session.key ? wakerCause.run.team : undefined;
     const where = { user: chat.user, chat: chat.chat, session: pick.session, turn };
+    const whereScope = scopeOf3(chat.user, chat.chat, pick.session, turn);
     let runId;
     const ownId = () => runId ??= this.#d.ids();
     const cause = wakerCause ?? this.#ownCause(ownId(), where);
     const nth = (cause.nth.get(session.key) ?? 0) + 1;
     cause.nth.set(session.key, nth);
     const handle = nth > 1 ? `${safeKey3(session.key)}-${nth}` : safeKey3(session.key);
-    const ranAt = job !== undefined ? wakerCause.run.scope : where;
+    const ranAt = job !== undefined ? wakerCause.run.scope : whereScope;
     let about;
-    const resolvedScene = this.#d.turnScene?.(where) ?? await this.#d.chat.scene?.(where).catch(() => {
+    const resolvedScene = this.#d.turnScene?.(whereScope) ?? await this.#d.chat.scene?.(whereScope).catch(() => {
       return;
-    }) ?? (where.session !== "" ? where.session : undefined);
+    }) ?? (whereScope.session !== "" ? whereScope.session : undefined);
     const begun = await record.begin({
       turn,
       ...resolvedScene !== undefined ? { scene: resolvedScene } : {},
       cause: wakerCause === undefined ? { owner: true } : wakerCause.run.ids,
       line,
       took: items.map((item) => item.id),
-      ran: { session: ranAt.session, ...ranAt.turn !== undefined ? { turn: ranAt.turn } : {}, handle },
+      ran: { session: ranAt.session, ...ranAt.turn !== undefined && ranAt.turn !== BEFORE_ANY ? { turn: ranAt.turn } : {}, handle },
       about: () => about?.(),
       ...inboxPart !== undefined ? { inbox: inboxPart } : {},
       ...piRun?.resume === true ? { resume: true } : {}
@@ -378209,7 +380240,7 @@ class Standing {
         }
         this.#pulse();
       };
-      const chatClosed = await this.#closedScenes(chat.user, chat.chat);
+      const chatClosed = await this.#closedScenes(chat.user, chat.chat, line);
       const shownClosed = new Set(begun.shownClosedScenes ?? []);
       const livedScenes = new Set((begun.pieces ?? []).flatMap((piece) => piece.scene !== undefined ? [piece.scene] : []));
       const pendingClosedScenes = chatClosed.filter((scene) => livedScenes.has(scene) && !shownClosed.has(scene));
@@ -378255,7 +380286,7 @@ class Standing {
         about = () => ({
           run: ownId(),
           what: "stretch",
-          scope: where,
+          scope: whereScope,
           agent: made.ref,
           ...stretch.purpose !== undefined ? { purpose: stretch.purpose } : {},
           ...this.#isOwedStretch(stretch) ? { owed: true } : {}
@@ -378473,7 +380504,7 @@ class Standing {
         if (own !== undefined)
           this.#hold(endedRun);
         if (turn !== BEFORE_ANY && this.#d.onStretchEnded !== undefined) {
-          this.#hold(endedRun.then(() => this.#d.onStretchEnded?.(where)));
+          this.#hold(endedRun.then(() => this.#d.onStretchEnded?.(whereScope)));
         }
       }
     }
@@ -378562,7 +380593,7 @@ class Standing {
       ...failure !== undefined && failure !== "" ? { why: failure } : {},
       ...givenBack ? { back: true } : {}
     };
-    const scope = { user: chat.user, chat: chat.chat, session: stretch.session, ...stretch.turn !== BEFORE_ANY ? { turn: stretch.turn } : {} };
+    const scope = scopeOf3(chat.user, chat.chat, stretch.session, stretch.turn);
     const back = new Map;
     const waitedSpeakers = new Set;
     for (const item of stretch.took) {
@@ -378642,7 +380673,7 @@ class Standing {
       if (failNotify.size > 0) {
         const accountFailure = failureKind === "credit" || failureKind === "key";
         const fromRef = stretch.ref ?? { id: `@${session.key}`, definition: session.definition, key: session.key };
-        const deliverScope = { user: chat.user, chat: chat.chat, session: stretch.session, turn: stretch.turn };
+        const deliverScope = scopeOf3(chat.user, chat.chat, stretch.session, stretch.turn);
         session.answering += 1;
         this.#hold((async () => {
           const delegation = await this.#d.guidance(deliverScope).part("delegation");
@@ -378681,7 +380712,7 @@ class Standing {
     const ref = stretch.ref;
     if (ref === undefined || words.trim() === "")
       return;
-    const deliverScope = { user: chat.user, chat: chat.chat, session: stretch.session, turn: stretch.turn };
+    const deliverScope = scopeOf3(chat.user, chat.chat, stretch.session, stretch.turn);
     for (const id of back.keys()) {
       session.answering += 1;
       this.#hold(this.#deliver(chat, id, { scope: deliverScope, from: { key: session.key, agent: ref }, text: words, attached: [], wake: false, urgent: false, turn: stretch.turn, cause: stretch.cause, answer: true }).catch((error) => this.#d.log.error("A standing session's last words could not be given back to whoever spoke to it.", { key: session.key, to: id, error: errorText7(error) })).finally(() => {
@@ -379301,15 +381332,25 @@ class Standing {
         read = { session, stretches: [], waiting: [], line: this.#lineOf(state, at !== "" ? at : session, undefined) };
       }
       const { session, stretches, waiting, line } = read;
-      const places = await line(stretches.map((stretch) => stretch.turn));
+      const turns = [...new Set(stretches.map((stretch) => stretch.turn))];
+      const placed = turns.length > 0 ? await line(turns) : [];
+      const placeMap = new Map;
+      turns.forEach((turn, idx) => {
+        const p = placed[idx];
+        if (p !== null && p !== undefined)
+          placeMap.set(turn, p);
+      });
+      const byId = new Map(stretches.map((stretch) => [stretch.id, stretch]));
       let last;
-      stretches.forEach((stretch, at) => {
-        const place = places[at];
-        if (place === null || place === undefined || stretch.status === "working")
-          return;
+      for (const stretch of stretches) {
+        if (stretch.status === "working")
+          continue;
+        const place = effectivePlace(stretch, placeMap, byId);
+        if (place === undefined)
+          continue;
         if (last === undefined || place > last.place || place === last.place && stretch.began >= last.stretch.began)
           last = { stretch, place };
-      });
+      }
       const words = waiting.filter((item) => item.wake).length;
       const newest = last?.stretch;
       const held = state.sessions.get(key);
@@ -379441,7 +381482,7 @@ class Standing {
     const state = this.#chat(user, chat);
     const head = options.session !== undefined && options.turn !== undefined ? undefined : await this.#d.head(user, chat);
     const turn = options.turn ?? head?.turn;
-    const scope = { user, chat, session: options.session ?? head?.session ?? "", ...turn !== undefined ? { turn } : {} };
+    const scope = scopeOf3(user, chat, options.session ?? head?.session ?? "", turn);
     const wake = options.wake ?? false;
     const urgent = options.urgent ?? false;
     this.#d.hostWord(scope, [
@@ -379545,7 +381586,7 @@ class Standing {
       key = resolved ?? written;
     }
     const session = headSession ?? this.#d.records?.sessionOf(key) ?? "standing";
-    const scope = { user, chat, session, ...head?.turn !== undefined ? { turn: head.turn } : {} };
+    const scope = scopeOf3(user, chat, session, head?.turn);
     return { key, scope };
   }
   async holding(user, chat, named) {
@@ -379642,11 +381683,13 @@ class Standing {
       try {
         const { input } = helper;
         const turn = input.turn || BEFORE_ANY;
-        const where = { user, chat: chatId, session: input.session || this.#d.records.sessionOf(input.callerKey), turn };
+        const helperSession = input.session || this.#d.records.sessionOf(input.callerKey);
+        const where = { user, chat: chatId, session: helperSession, turn };
+        const whereScope = scopeOf3(user, chatId, helperSession, turn);
         const { definition } = splitKey(input.callerKey);
         const ownId = this.#d.ids();
         const cause = this.#ownCause(ownId, where);
-        own = await this.#d.ownerRun(where, input.callerKey, await this.#runsAs(where, definition), { id: ownId, cause: () => cause.handle });
+        own = await this.#d.ownerRun(where, input.callerKey, await this.#runsAs(whereScope, definition), { id: ownId, cause: () => cause.handle });
         const team = own.team(input.callerKey);
         await team.resumeHelper?.({ conversation: helper.helperConversation, input, loops: hold.loops });
       } catch (error) {
@@ -379684,6 +381727,12 @@ class Standing {
       this.#rest(chat, session);
     }
     await this.#d.records?.leaveTurn?.(scope.user, scope.chat, turn);
+    await this.#d.store.update({ user: scope.user }, closedScenesKey(scope.chat), (current) => {
+      if (!Array.isArray(current))
+        return current;
+      const kept = current.filter((one) => !(typeof one === "object" && one !== null && !Array.isArray(one) && one.turn === turn));
+      return kept;
+    });
     this.#pulse();
   }
   async turnShown(scope) {
@@ -379789,7 +381838,7 @@ class Standing {
       const asked = turns.filter((one) => one !== BEFORE_ANY);
       let places;
       if (port !== undefined)
-        places = asked.length > 0 ? await port.call(this.#d.chat, { user: chat.user, chat: chat.chat, session, ...turn !== undefined && turn !== BEFORE_ANY ? { turn } : {} }, asked) : [];
+        places = asked.length > 0 ? await port.call(this.#d.chat, scopeOf3(chat.user, chat.chat, session, turn), asked) : [];
       else {
         if (turn !== undefined && turn !== BEFORE_ANY && !chat.met.has(turn))
           chat.met.set(turn, chat.met.size);
@@ -379867,17 +381916,47 @@ class Standing {
     this.#going.add(going);
     going.then(() => this.#going.delete(going));
   }
-  async sceneClosed(user, chat, scene) {
+  async sceneClosed(user, chat, scene, turn) {
     if (scene === "")
       return;
+    const rawTurn = turn ?? (await this.#d.head(user, chat)).turn;
+    const closingTurn = rawTurn !== undefined && rawTurn !== BEFORE_ANY ? rawTurn : undefined;
     await this.#d.store.update({ user }, closedScenesKey(chat), (current) => {
-      const list = Array.isArray(current) ? current.filter((one) => typeof one === "string") : [];
-      return list.includes(scene) ? list : [...list, scene];
+      const list = Array.isArray(current) ? current.filter((one) => typeof one === "string" || typeof one === "object" && one !== null && !Array.isArray(one) && typeof one.scene === "string") : [];
+      const already = list.some((one) => typeof one === "string" ? one === scene && closingTurn === undefined : one.scene === scene && one.turn === closingTurn);
+      if (already)
+        return list;
+      const entry = closingTurn !== undefined ? { scene, turn: closingTurn } : scene;
+      return [...list, entry];
     });
   }
-  async#closedScenes(user, chat) {
+  async#closedScenes(user, chat, line) {
     const raw = await this.#d.store.get({ user }, closedScenesKey(chat));
-    return Array.isArray(raw) ? raw.filter((one) => typeof one === "string") : [];
+    if (!Array.isArray(raw))
+      return [];
+    const entries = raw.flatMap((one) => {
+      if (typeof one === "string")
+        return [{ scene: one }];
+      if (typeof one === "object" && one !== null && !Array.isArray(one) && typeof one.scene === "string") {
+        const t = one.turn;
+        return [{ scene: one.scene, ...typeof t === "string" && t !== BEFORE_ANY ? { turn: t } : {} }];
+      }
+      return [];
+    });
+    const turns = [...new Set(entries.flatMap((one) => one.turn !== undefined ? [one.turn] : []))];
+    let onLine;
+    if (line !== undefined && turns.length > 0) {
+      const places = await line(turns);
+      onLine = new Set(turns.filter((_, idx) => places[idx] !== null && places[idx] !== undefined));
+    }
+    const out = [];
+    for (const one of entries) {
+      if (one.turn !== undefined && onLine !== undefined && !onLine.has(one.turn))
+        continue;
+      if (!out.includes(one.scene))
+        out.push(one.scene);
+    }
+    return out;
   }
   async#until(changed, signal) {
     if (signal.aborted)
@@ -382613,7 +384692,7 @@ class WindowsState {
     return this.#bases;
   }
   noteTurnN(name, life, n) {
-    if (life === "turn" && isCarryableTurnWindow(name))
+    if ((life === "turn" || life === "scene") && isCarryableTurnWindow(name))
       this.turnN.set(name, n);
   }
   async index() {
@@ -382888,12 +384967,15 @@ class Opened {
       return { refused: "no_part", window: name, part };
     if (name === REPLY2)
       return this.#writeReply(by, part, change, reason);
+    let writeGranted = false;
     if (this.#d.windowRight !== undefined) {
       const right = await this.#d.windowRight(by, name);
       if (right === undefined)
         return { refused: "not_member", window: name, part };
       if (right === "read")
         return { refused: "not_writer", window: name, part };
+      if (right === "write")
+        writeGranted = true;
     }
     const where = await this.#locate(name);
     if (where === undefined)
@@ -382902,7 +384984,7 @@ class Opened {
       const fresh = await this.#fresh(name);
       if (fresh === undefined)
         return { refused: "no_window", window: name };
-      const may = this.#may(fresh.view, by, part, reason);
+      const may = this.#may(fresh.view, by, part, reason, writeGranted);
       if ("refused" in may)
         return { refused: may.refused, window: name, part, ...may.owner !== undefined ? { owner: may.owner } : {} };
       const had = fresh.view.parts.find((one) => one.name === part);
@@ -383507,6 +385589,17 @@ class Turn {
         }
       }
     };
+    shareTreeWatches(files, this.#env.files);
+  }
+  standingWriting(path, by) {
+    if (this.#standingLead === undefined || typeof by === "string")
+      return;
+    this.#writing(path, by);
+  }
+  async standingWritten(by, path) {
+    if (this.#standingLead === undefined || typeof by === "string")
+      return;
+    await this.#written(by, path);
   }
   open() {
     if (!this.#open)
@@ -383772,6 +385865,7 @@ class Turn {
         this.#c.hub.waits(this.run, undefined);
       };
     }
+    await this.#c.watches?.ensure(scope);
     const guidance = loadGuidance2(env.files, scope, { rendered: this.#c.fields.keeper(env.store, scope, env.log) });
     this.#guidance = guidance;
     const moves = await guidance.moved();
@@ -383809,7 +385903,7 @@ class Turn {
       });
     }
     this.#settings = settings;
-    Object.assign(this.#lead, laneOf2(definition));
+    Object.assign(this.#lead, laneOf3(definition));
     const seats = this.#c.seats;
     let unkept;
     const owner = { user: scope.user, ...scope.chat !== undefined ? { chat: scope.chat } : {}, session: scope.session };
@@ -384218,7 +386312,10 @@ class Turn {
     await this.#unregistered(req.lead, definition.tools.filter((name) => !Object.hasOwn(opening.declared, name) && !registry.has(name)), "Tools the lead's definition lists are registered by nobody; it holds the rest.");
     const held = registry.opened(opening.tools, opening.declared, async (tool) => answer3(this.#words("withdrawn", { tool }), true));
     this.#unheld("withdrawn", req.lead, held.withdrawn, "Tools the lead's session declared as it opened are no longer offered by the host; each answers that it is gone.");
-    const declared = held.tools;
+    const leadCanUse = (tool) => canUseTool(definition, tool, { registry, played: this.#lead.plays !== undefined });
+    const leadReachable = reachableName(held.tools, opening.outOfReach, (name) => this.#registry?.hold([name]).tools[0], opening.states, leadCanUse);
+    const leadReachesWindow = held.tools.some((tool) => tool.name === "window") || leadReachable("window");
+    const declared = gateToolSchemas(held.tools, { reachesWindow: leadReachesWindow, isReader: false });
     const leadTerms = callTerms(settings, leadMeans.sampling, { ratios: this.#c.ratios, user: this.scope.user });
     const leadRatio = () => this.#trace.ratioOf(this.#lead.id) ?? ratioOn(leadTerms, leadOn.label);
     this.#leadRatio = leadRatio;
@@ -384250,8 +386347,6 @@ class Turn {
     }
     const at = env.clock.now();
     const ratio = leadRatio();
-    const leadCanUse = (tool) => canUseTool(definition, tool, { registry, played: this.#lead.plays !== undefined });
-    const leadReachable = reachableName(declared, opening.outOfReach, (name) => this.#registry?.hold([name]).tools[0], opening.states, leadCanUse);
     const leadGate = this.#agentRuns().gate(this.#lead, undefined, ownOf2(leadRatio, declared, leadReachable, (name) => this.#registry?.hold([name]).tools[0], (name) => leavesOf(guidance.as(this.#lead.definition), name)));
     const messages = [];
     const handed = [];
@@ -384467,6 +386562,13 @@ class Turn {
     });
     const initialLeadBlock = currentLeadBlock;
     let firstOpeningCheck = true;
+    const checkLeadOpening = async () => {
+      const fresh = loadGuidance2(env.files, scope);
+      const [curDef, curContract, curNotices] = await Promise.all([fresh.definition(req.lead), fresh.as(req.lead).part("reply-contract"), fresh.as(req.lead).part("notices")]);
+      const curBlock = await this.#leadBlock(fresh, curDef ?? definition, template2(curContract), opening);
+      return { sections: desiredSections(opening, curBlock), ...curNotices !== undefined ? { notices: curNotices } : {} };
+    };
+    const keptLeadOpening = watching === undefined ? checkLeadOpening : watching.fresh(scope, checkLeadOpening);
     const leadOpeningConfig = {
       first: true,
       baseline: openingSectionsOf(opening),
@@ -384478,10 +386580,7 @@ class Turn {
           return { sections: desiredSections(opening, initialLeadBlock), ...notices !== undefined ? { notices } : {} };
         }
         firstOpeningCheck = false;
-        const fresh = loadGuidance2(env.files, scope);
-        const [curDef, curContract, curNotices] = await Promise.all([fresh.definition(req.lead), fresh.as(req.lead).part("reply-contract"), fresh.as(req.lead).part("notices")]);
-        const curBlock = await this.#leadBlock(fresh, curDef ?? definition, template2(curContract), opening);
-        return { sections: desiredSections(opening, curBlock), ...curNotices !== undefined ? { notices: curNotices } : {} };
+        return keptLeadOpening();
       }
     };
     const leadOptions = {
@@ -385420,21 +387519,23 @@ ${text}` } : { op: "write", text };
     this.#tell(env.files.write(this.scope, `${turn}${file}`, op, "harness"));
   }
   #writing(path, by) {
-    const file = this.#opening?.intentFile;
+    const file = this.#opening?.intentFile ?? this.#standingLead?.intentFile;
+    const lead = this.#standingLead?.ref ?? this.#lead;
     const turn = this.#places?.turn;
-    if (by === "harness" || by.id !== this.#lead.id || file === undefined || turn === undefined || plainPath(path) !== plainPath(`${turn}${file}`))
+    if (typeof by === "string" || by.id !== lead.id || file === undefined || turn === undefined || plainPath(path) !== plainPath(`${turn}${file}`))
       return;
-    this.#trace.event(this.#lead, undefined, { kind: "intent_began" });
+    (this.#standingLead?.trace ?? this.#trace).event(lead, undefined, { kind: "intent_began" });
   }
   async#written(by, path) {
-    const file = this.#opening?.intentFile;
+    const file = this.#opening?.intentFile ?? this.#standingLead?.intentFile;
+    const lead = this.#standingLead?.ref ?? this.#lead;
     const turn = this.#places?.turn;
-    if (by.id !== this.#lead.id || file === undefined || turn === undefined || path !== `${turn}${file}`)
+    if (by.id !== lead.id || file === undefined || turn === undefined || plainPath(path) !== plainPath(`${turn}${file}`))
       return;
     const read = await this.#c.env.files.read(this.scope, path);
     if (read.status !== "read" || read.text === "")
       return;
-    this.#trace.event(this.#lead, undefined, { kind: "intent", text: read.text });
+    (this.#standingLead?.trace ?? this.#trace).event(lead, undefined, { kind: "intent", text: read.text });
     this.#tell(this.#c.env.events.intent(this.scope, read.text));
   }
   #withReply(path, agent) {
@@ -385636,7 +387737,7 @@ ${text}` } : { op: "write", text };
         ref = kept.ref;
       else if (this.#standingWriter !== undefined) {
         fresh = this.#standingWriter.definition;
-        ref = { id: this.#c.ids(), definition: fresh.name, parent: ctx.agent.id, ...laneOf2(fresh) };
+        ref = { id: this.#c.ids(), definition: fresh.name, parent: ctx.agent.id, ...laneOf3(fresh) };
       } else {
         const writer = guidance === undefined ? undefined : (await guidance.definition(ctx.agent.definition, this.#runOf(ctx.agent)))?.writer;
         const writerRun = { ways: ["helper"] };
@@ -385651,7 +387752,7 @@ ${text}` } : { op: "write", text };
           this.#standingWriter ??= { key: routed.key, definition, layout, shown: false };
           return await this.#writeStanding(call, ctx, this.#standingWriter);
         }
-        ref = { id: this.#c.ids(), definition: writer, parent: ctx.agent.id, ...laneOf2(definition) };
+        ref = { id: this.#c.ids(), definition: writer, parent: ctx.agent.id, ...laneOf3(definition) };
         fresh = definition;
       }
       if (call.part !== undefined && !call.live)
@@ -385819,7 +387920,7 @@ ${text}` } : { op: "write", text };
       return writing.shown?.released === true ? { content: [{ type: "text", text: writing.shown.shown }] } : answer3(words("not_written", failed), true);
     if (back.status !== "done" || back.words.trim() === "")
       return answer3(words("not_written", failed), true);
-    const by = writing.ref ?? { id: writer.key, definition: name, key: writer.key, ...laneOf2(writer.definition) };
+    const by = writing.ref ?? { id: writer.key, definition: name, key: writer.key, ...laneOf3(writer.definition) };
     const stood = this.#keepPart(part, back.words, by, { agent: ctx.agent.id, run: this.run, call: ctx.callId }, call.beats);
     const head = words("part_written", { writer: name, agent: by.id, part, order: stood.order, count: stood.count, ...stood.file !== undefined ? { file: stood.file } : {}, ...stood.again ? { again: true } : {} });
     return { content: [{ type: "text", text: joined6([head ?? "", back.words, ...said.reports]) }] };
@@ -386265,8 +388366,9 @@ ${text}` } : { op: "write", text };
       case "call_ended": {
         if (event.stop === "cut" || event.stop === "error" || event.stop === "aborted")
           return;
-        if (agent === this.#lead.id && event.error === undefined) {
-          const tags = this.#opening?.form === "tags" ? this.#opening.tags : undefined;
+        const leadId = this.#standingLead?.ref?.id ?? this.#lead.id;
+        if (agent === leadId && event.error === undefined) {
+          const tags = this.#opening?.form === "tags" ? this.#opening.tags : this.#standingLead?.form === "tags" ? this.#standingLead.tags : undefined;
           const plain = (tags !== undefined ? outsideTags(event.text, tags) : event.text).trim();
           if (plain !== "")
             this.#lastText = plain;
@@ -386318,6 +388420,12 @@ ${text}` } : { op: "write", text };
         return;
       case "call_ended":
         this.#thinking?.ended(record.agent, event.call);
+        if (this.#standingLead !== undefined && agent === this.#standingLead.ref?.id && event.error === undefined && event.stop !== "cut" && event.stop !== "error" && event.stop !== "aborted") {
+          const tags = this.#standingLead.form === "tags" ? this.#standingLead.tags : undefined;
+          const plain = (tags !== undefined ? outsideTags(event.text, tags) : event.text).trim();
+          if (plain !== "")
+            this.#lastText = plain;
+        }
         return;
       case "agent_ended":
         this.#thinking?.agentEnded(record.agent);
@@ -386350,13 +388458,15 @@ ${text}` } : { op: "write", text };
     }
   }
   #late(agent, judged) {
-    if (judged.deliver === "now" && agent.id !== this.#lead.id) {
+    const leadId = this.#standingLead?.ref?.id ?? this.#lead.id;
+    if (judged.deliver === "now" && agent.id !== leadId) {
       this.#c.env.log.info("A rule's question was answered yes after its agent's work had ended; its text went to no agent.", { agent: agent.id, rule: judged.fired.firing.rule });
       return;
     }
     if (judged.deliver === "now")
       this.#rulesRun().hold(agent, judged.fired);
-    this.#trace.event(agent, this.#parents.get(agent.id), { kind: "rule_fired", firing: { ...judged.fired.firing, agent, action: "briefing" } });
+    const trace = agent.id === this.#standingLead?.ref?.id ? this.#standingLead?.trace ?? this.#trace : this.#trace;
+    trace.event(agent, this.#parents.get(agent.id), { kind: "rule_fired", firing: { ...judged.fired.firing, agent, action: "briefing" } });
     this.#then(agent.id, () => true, { did: "ended" });
   }
   #then(agent, which, then) {
@@ -386414,6 +388524,8 @@ var init_turn2 = __esm(() => {
   init_tokens();
   init_words();
   init_door();
+  init_gate();
+  init_tree();
   init_reply4();
   init_progress();
   init_draft();
@@ -386563,8 +388675,28 @@ function createHarness(env, options = {}) {
 function harnessOf(given, options) {
   if (given.durable !== undefined)
     requireBunFloor();
+  const turns = new Map;
   const watches = new Watches(given.files, given.log);
-  const files = watches.writes(given.files);
+  const watchedFiles = watches.writes(given.files);
+  const files = new Proxy(watchedFiles, {
+    get: (target, key) => {
+      if (key !== "write") {
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+      return async (...args) => {
+        const [scope, path, _op, by] = args;
+        const openTurn = "chat" in scope && scope.chat !== undefined && scope.turn !== undefined ? turns.get(turnKey3({ user: scope.user, chat: scope.chat, session: scope.session, turn: scope.turn })) : undefined;
+        if (openTurn !== undefined && by !== "owner")
+          openTurn.standingWriting(path, by);
+        const written = await target.write(...args);
+        if (openTurn !== undefined && by !== "owner" && written.status === "written")
+          await openTurn.standingWritten(by, written.path);
+        return written;
+      };
+    }
+  });
+  shareTreeWatches(watchedFiles, files);
   const env = new Proxy(given, {
     get: (target, key) => {
       if (key === "files")
@@ -386573,6 +388705,35 @@ function harnessOf(given, options) {
       return typeof value === "function" ? value.bind(target) : value;
     }
   });
+  const perScope = (read) => {
+    const readers = new Map;
+    return (scope) => {
+      if (env.files.watch === undefined)
+        return read(scope);
+      const key = treeScopeKey(scope);
+      let kept = readers.get(key);
+      if (kept === undefined) {
+        let latest = scope;
+        const run = watches.fresh(scope, () => read(latest));
+        kept = (current) => {
+          latest = current;
+          return run();
+        };
+        readers.set(key, kept);
+        while (readers.size > 64) {
+          const oldest = readers.keys().next().value;
+          if (oldest === undefined)
+            break;
+          readers.delete(oldest);
+        }
+      }
+      return kept(scope);
+    };
+  };
+  const cachedModelTexts = perScope((scope) => modelTexts(env.files, scope));
+  const cachedModelSettings = perScope((scope) => readModelSettings(env.files, scope, env.log));
+  const cachedSettings = perScope((scope) => readSettings(loadGuidance2(env.files, scope), env, scope));
+  const cachedDurableSettings = perScope((scope) => readSettingsOf([DURABLE], { layers: () => env.files.layers(scope) }, env.files, scope, env.log));
   const ids = options.ids ?? (() => crypto.randomUUID());
   const ratios = options.ratios ?? new Ratios;
   const telemetry = env.telemetry !== undefined ? guardedLive(env.telemetry, (text, fields) => env.log.warn(text, fields), () => seats.latest.telemetry?.sinkWaitMs) : undefined;
@@ -386591,8 +388752,8 @@ function harnessOf(given, options) {
     embedded: (user, spent) => usage.embedded(user, spent),
     ...telemetry !== undefined ? { telemetry } : {},
     appName: options.appName ?? env.id,
-    texts: (scope) => modelTexts(env.files, scope),
-    settings: (scope) => readModelSettings(env.files, scope, env.log),
+    texts: (scope) => cachedModelTexts(scope),
+    settings: (scope) => cachedModelSettings(scope),
     ...env.switches !== undefined ? { switches: env.switches } : {}
   });
   const hub = new LiveHub2({ log: env.log, store: env.store });
@@ -386606,7 +388767,7 @@ function harnessOf(given, options) {
     ...env.durable !== undefined ? { records: new RunRecords(env.store, env.log, env.durable) } : {},
     ...env.approvals !== undefined ? { approvals: env.approvals } : {},
     ...telemetry !== undefined ? { telemetry } : {},
-    pictures: (user) => images.fitting(env.clock, async () => (await readModelSettings(env.files, { user }, env.log)).pictureFit),
+    pictures: (user) => images.fitting(env.clock, async () => (await cachedModelSettings({ user })).pictureFit),
     onAgentConversation: (info) => traceRecorder?.attachConversation(info),
     refused: (owner) => closedError("database", owner.user, "database", { session: owner.session })
   });
@@ -386619,9 +388780,9 @@ function harnessOf(given, options) {
   seats.roots = async (user, chat) => [...new Set([...await earlierRoots(env.store, user, chat), ...durablePort !== undefined ? await durablePort.earlierSessions({ user, chat }) : []])].sort();
   seats.now = () => env.clock.now();
   seats.clock = env.clock;
-  seats.retryOf = async (user) => retryTermsOf(await readModelSettings(env.files, { user }, env.log));
+  seats.retryOf = async (user) => retryTermsOf(await cachedModelSettings({ user }));
   seats.compactionOf = async (user) => {
-    const s = await readSettings(loadGuidance2(env.files, { user }), env, { user });
+    const s = await cachedSettings({ user });
     return {
       reserveTokens: s.compaction.reserveTokens,
       keepRecentTokens: s.compaction.keepRecentTokens,
@@ -386631,9 +388792,9 @@ function harnessOf(given, options) {
     };
   };
   seats.named = (user, chat) => sessionRoots(env.store, user, chat);
-  seats.settingsOf = async (user) => (await readSettingsOf([DURABLE], { layers: () => env.files.layers({ user }) }, env.files, { user }, env.log)).durable;
+  seats.settingsOf = async (user) => (await cachedDurableSettings({ user })).durable;
   seats.tokensOf = async (user) => {
-    const s = await readSettings(loadGuidance2(env.files, { user }), env, { user });
+    const s = await cachedSettings({ user });
     return { charsPerToken: s.tokens.charsPerToken, pictureTokens: s.tokens.pictureTokens };
   };
   const keeping = {
@@ -386887,7 +389048,7 @@ function harnessOf(given, options) {
     holds: hub.holds,
     ended: (user, session) => (options.models ?? layer).ended?.(user, session),
     onStretchEnded: (scope) => checkTurnSettled(scope, true),
-    windowRatio: async (scope) => (await readSettings(loadGuidance2(env.files, scope), env, scope)).tokens.charsPerToken
+    windowRatio: async (scope) => (await cachedSettings(scope)).tokens.charsPerToken
   });
   const generalRuns = new GeneralRuns;
   const recordGeneralRun = (entry) => generalRuns.record(entry);
@@ -386896,7 +389057,6 @@ function harnessOf(given, options) {
   const leftStops = new LeftStops;
   const core = { env, ids, models: options.models ?? layer, pictures, scripts, connections: layer.api, hub, usage, sessions: new Sessions6, sessionStore, jobs, external, fields, seats, watches, standing, windows: inProcess, ratios, leftStops, recordGeneralRun };
   const talks = env.durable !== undefined ? new Talks({ core: { env, ids, models: options.models ?? layer, pictures, scripts, connections: layer.api, hub, usage, sessions: sessionStore, jobs, external, fields, seats, watches, standing, sharedWindows: windowsAt, ratios, recordGeneralRun }, seats, starting: (user) => layer.turnStarting(user) }) : undefined;
-  const turns = new Map;
   let closing = false;
   const closedError = async (entry, user, line, fields) => {
     let words;
@@ -387100,7 +389260,15 @@ function harnessOf(given, options) {
     external: { list: (scope) => external.list(scope), signIn: external.signIn.bind(external) },
     parts: partsApi(env),
     approvals: approvalsApi(seats, env.durable, () => closing),
-    ...talks !== undefined ? { talk: async (scope, agent, message, sink, signal, options) => closing ? sink.error({ code: "closed", agent }) : talks.talk(scope, agent, message, sink, signal, options), talks: talks.api } : {},
+    ...talks !== undefined ? {
+      talk: async (scope, agent, message, sink, signal, options) => {
+        if (closing)
+          return sink.error({ code: "closed", agent });
+        watches.invalidate(scope);
+        return talks.talk(scope, agent, message, sink, signal, options);
+      },
+      talks: talks.api
+    } : {},
     async answer(req, sink, signal) {
       if (closing) {
         const error = { code: "closed" };
@@ -387119,7 +389287,10 @@ function harnessOf(given, options) {
       const key = turnKey3(req.scope);
       markTurnActive(req.scope);
       turns.set(key, turn);
-      const answered = Promise.all([layer.turnStarting(req.scope.user), hub.holds.ready(req.scope.user), before]).then(() => turn.answer(signal));
+      const answered = Promise.all([layer.turnStarting(req.scope.user), hub.holds.ready(req.scope.user), before]).then(() => {
+        watches.invalidate(req.scope);
+        return turn.answer(signal);
+      });
       const ended = answered.then(() => {
         return;
       }, () => {
@@ -387296,7 +389467,21 @@ function harnessOf(given, options) {
       switch: (scope, rule, on, level) => switchRule(env, scope, rule, on, level),
       test: (scope, rule, turn) => testRule({ env, shell: machine, sessions: sessionStore, hub, models: options.models ?? layer, connections: layer.api, ids, seats }, scope, rule, turn)
     },
-    live: shut(hub, "live", ["tell"]),
+    live: (() => {
+      const gated = shut(hub, "live", ["tell"]);
+      return new Proxy(gated, {
+        get: (target, key) => {
+          if (key === "tell") {
+            return (user, chat, ...rest) => {
+              watches.invalidate({ user, chat, session: "" });
+              return target.tell(user, chat, ...rest);
+            };
+          }
+          const value = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        }
+      });
+    })(),
     watches: hostWatches,
     windows: {
       read: readWindow,
@@ -387306,7 +389491,21 @@ function harnessOf(given, options) {
       }
     },
     usage,
-    jobs: shut(jobs, "jobs", ["start", "owe", "again", "carryOn", "resume", "answer", "tagCheck"]),
+    jobs: (() => {
+      const gated = shut(jobs, "jobs", ["start", "owe", "again", "carryOn", "resume", "answer", "tagCheck"]);
+      return new Proxy(gated, {
+        get: (target, key) => {
+          if (key === "start") {
+            return (scope, ...rest) => {
+              watches.invalidate(scope);
+              return target.start(scope, ...rest);
+            };
+          }
+          const value = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        }
+      });
+    })(),
     definitions: {
       list: async (scope, run) => {
         const guidance = loadGuidance2(env.files, scope);
@@ -387320,6 +389519,7 @@ function harnessOf(given, options) {
       },
       stack: async (scope, agent, options) => (await blockFor(scope, agent, options)).block.parts,
       apply: async (scope) => {
+        watches.invalidate(scope);
         const leads = (await sessionStore.read(scope)).log.openings().map((entry) => entry.lead);
         if (leads.length === 0)
           return;
@@ -387402,6 +389602,7 @@ function harnessOf(given, options) {
       return seats.telemetry({ user: scope.user, ...scope.chat !== undefined ? { chat: scope.chat } : {}, session: scope.session });
     },
     async problems(scope) {
+      watches.invalidate(scope);
       const guidance = loadGuidance2(env.files, scope);
       const [found, leaving, named, unread] = await Promise.all([guidance.problems(), guidance.leavingOut(), guidance.toolsNamed(new Set([CODEMODE2])), unreadProblems(guidance, env, scope)]);
       if (leaving.length === 0 && named.length === 0)
@@ -387471,6 +389672,7 @@ var init_harness2 = __esm(() => {
   init_run5();
   init_hooks2();
   init_files4();
+  init_tree();
   init_general_runs();
   init_definitions();
   init_moved();
@@ -387588,16 +389790,19 @@ function assistantTool(spec, text, made) {
   };
 }
 async function familyTools(families, deps, files, settings, options) {
-  const kit = linesOf12(await files.read("prompts", KIT_PART), KIT_PART);
   const company = options?.company === true;
   const onlyFamily = options?.onlyFamily;
+  const picked = families.map((family) => ({
+    family,
+    tools: onlyFamily === undefined ? family.tools : family.tools.filter((spec) => (spec.family ?? family.name) === onlyFamily)
+  })).filter((entry) => entry.tools.length > 0);
+  if (picked.length === 0)
+    return [];
+  const kit = linesOf12(await files.read("prompts", KIT_PART), KIT_PART);
   const out = [];
-  for (const family of families) {
+  for (const { family, tools } of picked) {
     const lines = linesOf12(await files.read("prompts", answersPart(family.name)), answersPart(family.name));
-    for (const spec of family.tools) {
-      const effectiveFamily = spec.family ?? family.name;
-      if (onlyFamily !== undefined && effectiveFamily !== onlyFamily)
-        continue;
+    for (const spec of tools) {
       const file = await files.read("tools", spec.name);
       if (file !== undefined)
         out.push(assistantTool(spec, toolText(file, `.tools/${spec.name}.md`), { family: family.name, kit, lines, deps, settings, company }));
@@ -389534,17 +391739,14 @@ var init_inspect = __esm(() => {
   LAY_BEFORE_CAST_ALWAYS = ["_tier.cast", "director", "co-writer", "narrator", "editor"];
   RPH_TOOL_RIGHTS = {
     write_reply: "windows.reply",
-    reply_mend: "reply.mend",
+    reply_edit: "reply.mend",
     reply_release: "reply.release",
     picture_draw: "draw",
     say: "speak",
     delegate: "start",
     task: "start",
     job_start: "start",
-    session_read: "sessions.read",
-    session_pause: "sessions.pause",
-    session_stop: "sessions.stop",
-    session_tidy: "sessions.tidy"
+    session: "sessions"
   };
   MAP_PREFIXES = {
     agent: [],
@@ -390220,7 +392422,7 @@ var init_docs_sources = __esm(() => {
 });
 
 // src/assistant/tools/yourfiles-support.ts
-import { createHash as createHash30 } from "crypto";
+import { createHash as createHash34 } from "crypto";
 function textOf15(args, name) {
   const value = args[name];
   return typeof value === "string" ? value : undefined;
@@ -390274,7 +392476,7 @@ function slimEntry(entry) {
   };
 }
 function hashOfText(text) {
-  return createHash30("sha256").update(text).digest("hex");
+  return createHash34("sha256").update(text).digest("hex");
 }
 function changesOf(lines) {
   const changes = [];
@@ -395141,12 +397343,14 @@ function currentSceneContext(turns, user, chat) {
   const preUpdateTurns = new Set;
   const openSceneTurns = new Set;
   let sceneId = null;
+  let openSceneOpened = null;
   if (u.chat(chat) !== null) {
     try {
       const story = StoryRecord.read(turns.store, user, storyAt(u, chat, null));
       const current = story.current("scene");
       if (current !== null && current.closedBy === null) {
         sceneId = current.id;
+        openSceneOpened = current.opened ?? null;
         const pathTurns = u.path(chat).flatMap((e) => e.turn === null ? [] : [e.turn]);
         const openAt = current.opened !== null ? pathTurns.indexOf(current.opened) : -1;
         if (openAt >= 0) {
@@ -395166,9 +397370,10 @@ function currentSceneContext(turns, user, chat) {
       }
     } catch {}
   }
-  return { sceneId, openSceneTurns, preUpdateTurns, updateAt };
+  const openSceneIsPreUpdate = sceneId !== null && (openSceneOpened !== null ? preUpdateTurns.has(openSceneOpened) : openSceneTurns.size > 0 && [...openSceneTurns].every((t) => preUpdateTurns.has(t)));
+  return { sceneId, openSceneOpened, openSceneIsPreUpdate, openSceneTurns, preUpdateTurns, updateAt };
 }
-function isKeptStandingItem(item, role, openSceneId, openSceneTurns, preUpdateTurns, afterUpdate) {
+function isKeptStandingItem(item, role, openSceneId, openSceneIsPreUpdate, openSceneTurns, preUpdateTurns) {
   if (item.state !== "carried")
     return false;
   const name = item.name;
@@ -395179,15 +397384,15 @@ function isKeptStandingItem(item, role, openSceneId, openSceneTurns, preUpdateTu
       return true;
     if (name.startsWith("scene:")) {
       const sid = name.slice("scene:".length);
-      if (openSceneId !== null && sid === openSceneId && !afterUpdate)
+      if (openSceneId !== null && sid === openSceneId && !openSceneIsPreUpdate)
         return true;
       return false;
     }
     if (name.startsWith("piece:")) {
       const turnId = name.slice("piece:".length).split("#")[0] ?? "";
-      if (afterUpdate && preUpdateTurns.has(turnId))
+      if (preUpdateTurns.has(turnId))
         return false;
-      if (!afterUpdate && openSceneTurns.has(turnId))
+      if (openSceneTurns.has(turnId))
         return true;
       return false;
     }
@@ -395197,10 +397402,10 @@ function isKeptStandingItem(item, role, openSceneId, openSceneTurns, preUpdateTu
     return true;
   return false;
 }
-function isLetGoCandidate(item, role, openSceneId, openSceneTurns, preUpdateTurns, afterUpdate) {
+function isLetGoCandidate(item, role, openSceneId, openSceneIsPreUpdate, openSceneTurns, preUpdateTurns) {
   if (item.state !== "carried")
     return false;
-  if (isKeptStandingItem(item, role, openSceneId, openSceneTurns, preUpdateTurns, afterUpdate))
+  if (isKeptStandingItem(item, role, openSceneId, openSceneIsPreUpdate, openSceneTurns, preUpdateTurns))
     return false;
   const name = item.name;
   if (name.startsWith("piece:") || name.startsWith("scene:") || name.startsWith("call:") || name.startsWith("briefing:") || name.startsWith("lore:") || name.startsWith("given:")) {
@@ -395211,19 +397416,15 @@ function isLetGoCandidate(item, role, openSceneId, openSceneTurns, preUpdateTurn
 function standingTokens(held, view) {
   return held !== undefined && (held.tokens > 0 || held.items.length > 0 || held.lastHandAt !== undefined) ? held.tokens : view.window?.tokens ?? 0;
 }
-function earlierPiecesOf(turns, user, chat, standing, role, openSceneTurns, preUpdateTurns, afterUpdate, lastHandAt) {
+function earlierPiecesOf(turns, user, chat, standing, role, openSceneTurns, preUpdateTurns, lastHandAt) {
   const seen = new Set;
   const out = [];
   const addTurn = (turnId) => {
     if (turnId === "" || seen.has(turnId))
       return;
     if (role === "person") {
-      if (afterUpdate) {
-        if (!preUpdateTurns.has(turnId))
-          return;
-      } else if (openSceneTurns.has(turnId)) {
+      if (!preUpdateTurns.has(turnId) && openSceneTurns.has(turnId))
         return;
-      }
     }
     seen.add(turnId);
     out.push(`piece:${turnId}`);
@@ -395325,18 +397526,25 @@ async function housekeepingBrief(turns, user, chat, role) {
     return line;
   throw new RouteError(500, `The shipped company-jobs prompt has no "${key}" brief.`);
 }
-function planHandForSession(turns, user, chat, view, role, held, ctx, afterUpdate) {
+function planHandForSession(turns, user, chat, view, role, held, ctx) {
   const items = held?.items ?? [];
   const toLetGo = [];
   const toKeep = [];
   for (const item of items) {
-    if (isKeptStandingItem(item, role, ctx.sceneId, ctx.openSceneTurns, ctx.preUpdateTurns, afterUpdate)) {
+    if (isKeptStandingItem(item, role, ctx.sceneId, ctx.openSceneIsPreUpdate, ctx.openSceneTurns, ctx.preUpdateTurns)) {
       toKeep.push(item.name);
-    } else if (isLetGoCandidate(item, role, ctx.sceneId, ctx.openSceneTurns, ctx.preUpdateTurns, afterUpdate)) {
+    } else if (isLetGoCandidate(item, role, ctx.sceneId, ctx.openSceneIsPreUpdate, ctx.openSceneTurns, ctx.preUpdateTurns)) {
       toLetGo.push({ name: item.name, tokens: item.tokens });
     }
   }
-  const earlierPieces = earlierPiecesOf(turns, user, chat, view, role, ctx.openSceneTurns, ctx.preUpdateTurns, afterUpdate, held?.lastHandAt);
+  const earlierPieces = earlierPiecesOf(turns, user, chat, view, role, ctx.openSceneTurns, ctx.preUpdateTurns, held?.lastHandAt);
+  const hasPreUpdate = toLetGo.some((i) => {
+    if (i.name.startsWith("piece:"))
+      return ctx.preUpdateTurns.has(i.name.slice("piece:".length).split("#")[0] ?? "");
+    if (i.name.startsWith("scene:"))
+      return ctx.sceneId !== null && i.name.slice("scene:".length) === ctx.sceneId && ctx.openSceneIsPreUpdate;
+    return false;
+  }) || earlierPieces.some((p) => ctx.preUpdateTurns.has(p.startsWith("piece:") ? p.slice("piece:".length).split("#")[0] ?? "" : p));
   const hasExplicitPieceItem = toLetGo.some((i) => i.name.startsWith("piece:") || i.name.startsWith("scene:"));
   const letGoTokens = toLetGo.reduce((sum, i) => sum + i.tokens, 0);
   if (toLetGo.length > 0 && (hasExplicitPieceItem || earlierPieces.length === 0)) {
@@ -395345,7 +397553,8 @@ function planHandForSession(turns, user, chat, view, role, held, ctx, afterUpdat
       keepItems: toKeep,
       handPieces: earlierPieces,
       handTokens: letGoTokens,
-      handMode: "let_go"
+      handMode: "let_go",
+      hasPreUpdate
     };
   }
   if (earlierPieces.length > 0 || toLetGo.length > 0) {
@@ -395355,10 +397564,11 @@ function planHandForSession(turns, user, chat, view, role, held, ctx, afterUpdat
       keepItems: toKeep,
       handPieces: earlierPieces,
       handTokens: Math.max(letGoTokens, totalTokens),
-      handMode: "handoff"
+      handMode: "handoff",
+      hasPreUpdate
     };
   }
-  return { handItems: [], keepItems: toKeep, handPieces: [], handTokens: 0, handMode: "none" };
+  return { handItems: [], keepItems: toKeep, handPieces: [], handTokens: 0, handMode: "none", hasPreUpdate: false };
 }
 async function executeHandOnSession(turns, user, chat, view, role, plan, afterUpdate) {
   const why = afterUpdate ? "Housekeeping now by hand after the update: earlier pieces were let go to lines that name them; each comes back whole by its name." : "Housekeeping now by hand: earlier pieces were let go to lines that name them; each comes back whole by its name.";
@@ -395395,14 +397605,16 @@ async function previewHousekeeping(turns, user, chat) {
   const standing = await turns.harness.sessions.standing(user, chat);
   const namer = new ChatSessionNamer(turns.store, user, chat);
   const ctx = currentSceneContext(turns, user, chat);
-  const afterUpdate = ctx.preUpdateTurns.size > 0;
+  let afterUpdate = false;
   const entries = await Promise.all(standing.map(async (view) => {
     const name = namer.resolve(view);
     const held = await turns.harness.sessions.holding(user, chat, view.key).catch(() => {
       return;
     });
     const tokens = standingTokens(held, view);
-    const plan = planHandForSession(turns, user, chat, view, name.role, held, ctx, afterUpdate);
+    const plan = planHandForSession(turns, user, chat, view, name.role, held, ctx);
+    if (plan.hasPreUpdate)
+      afterUpdate = true;
     const largest = (held?.items ?? []).filter((it) => it.state === "carried").slice(0, 3).map((it) => ({ name: it.name, what: it.what, tokens: it.tokens }));
     const row = {
       key: view.key,
@@ -395438,7 +397650,6 @@ async function runHousekeeping(turns, user, chat, how) {
   const standing = await turns.harness.sessions.standing(user, chat);
   const namer = new ChatSessionNamer(turns.store, user, chat);
   const ctx = currentSceneContext(turns, user, chat);
-  const afterUpdate = ctx.preUpdateTurns.size > 0;
   const ordered = await Promise.all(standing.map(async (view) => {
     const name = namer.resolve(view);
     const held = await turns.harness.sessions.holding(user, chat, view.key).catch(() => {
@@ -395450,10 +397661,13 @@ async function runHousekeeping(turns, user, chat, how) {
   ordered.sort((a, b) => housekeepingRoleRank(a.name.role) - housekeepingRoleRank(b.name.role) || b.tokens - a.tokens || a.name.displayName.localeCompare(b.name.displayName));
   const totalTokens = ordered.reduce((sum, s) => sum + s.tokens, 0);
   const results = [];
+  let afterUpdate = false;
   for (const { view, name, held } of ordered) {
+    const plan = planHandForSession(turns, user, chat, view, name.role, held, ctx);
+    if (plan.hasPreUpdate)
+      afterUpdate = true;
     if (how === "hand") {
-      const plan = planHandForSession(turns, user, chat, view, name.role, held, ctx, afterUpdate);
-      const done = await executeHandOnSession(turns, user, chat, view, name.role, plan, afterUpdate);
+      const done = await executeHandOnSession(turns, user, chat, view, name.role, plan, plan.hasPreUpdate);
       results.push({
         key: view.key,
         displayName: name.displayName,
@@ -395490,10 +397704,9 @@ async function tidyOneSession(turns, user, chat, sessionRef, options) {
     return;
   });
   const ctx = currentSceneContext(turns, user, chat);
-  const afterUpdate = ctx.preUpdateTurns.size > 0;
   const tokens = standingTokens(held, view);
   const largest = (held?.items ?? []).filter((it) => it.state === "carried").slice(0, 5).map((it) => ({ name: it.name, what: it.what, tokens: it.tokens }));
-  const plan = planHandForSession(turns, user, chat, view, resolved.role, held, ctx, afterUpdate);
+  const plan = planHandForSession(turns, user, chat, view, resolved.role, held, ctx);
   if (options.preview) {
     return {
       preview: true,
@@ -395508,7 +397721,7 @@ async function tidyOneSession(turns, user, chat, sessionRef, options) {
     };
   }
   if (options.how === "hand") {
-    const done = await executeHandOnSession(turns, user, chat, view, resolved.role, plan, afterUpdate);
+    const done = await executeHandOnSession(turns, user, chat, view, resolved.role, plan, plan.hasPreUpdate);
     return {
       preview: false,
       how: "hand",
@@ -400888,6 +403101,10 @@ function promisesOwedAgain(preReply, postReply) {
 function countTables(carriedWindows) {
   const tables = new Set;
   for (const w of carriedWindows) {
+    if (w === "campfire" || w.startsWith("campfire/")) {
+      tables.add("campfire");
+      continue;
+    }
     if (!w.startsWith("play/"))
       continue;
     const parts = w.split("/");
@@ -400895,6 +403112,106 @@ function countTables(carriedWindows) {
       tables.add(`${parts[0]}/${parts[1]}`);
   }
   return tables.size;
+}
+function parseJsonlLines(text) {
+  const out = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const trimmed = raw.trim();
+    if (trimmed === "")
+      continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (isRecord5(parsed) && typeof parsed.n === "number" && typeof parsed.at === "number") {
+        out.push(parsed);
+      }
+    } catch {}
+  }
+  return out;
+}
+async function carrySceneWindows(treeFiles, fromScope, toScope, cutoff, alreadyCarried) {
+  const [fromPlaces, toPlaces] = await Promise.all([
+    treeFiles.places(fromScope).catch(() => {
+      return;
+    }),
+    treeFiles.places(toScope).catch(() => {
+      return;
+    })
+  ]);
+  const roots = [];
+  if (fromPlaces?.session !== undefined && toPlaces?.session !== undefined) {
+    roots.push({ fromBase: `${fromPlaces.session}windows/`, toBase: `${toPlaces.session}windows/` });
+  }
+  if (fromPlaces?.windows !== undefined && toPlaces?.windows !== undefined && fromPlaces.windows !== `${fromPlaces.session}windows/`) {
+    roots.push({ fromBase: fromPlaces.windows, toBase: toPlaces.windows });
+  }
+  if (roots.length === 0)
+    return [];
+  const carried = [];
+  const seen = new Set(alreadyCarried);
+  const fileNames = ["record.jsonl", "versions.jsonl", "said.jsonl"];
+  for (const { fromBase, toBase } of roots) {
+    const found = await treeFiles.find(fromScope, { by: "glob", pattern: "**/record.jsonl", path: fromBase, limit: 256 }).catch(() => {
+      return;
+    });
+    if (found?.status !== "found")
+      continue;
+    for (const hit of found.hits) {
+      if (!hit.path.startsWith(fromBase) || !hit.path.endsWith("/record.jsonl"))
+        continue;
+      const name = hit.path.slice(fromBase.length, -"/record.jsonl".length);
+      if (name === "" || name === "reply" || seen.has(name))
+        continue;
+      const fromFolder = `${fromBase}${name}/`;
+      const toFolder = `${toBase}${name}/`;
+      const sameFolder = fromFolder === toFolder;
+      const fromReads = await Promise.all(fileNames.map((f) => treeFiles.read(fromScope, `${fromFolder}${f}`).catch(() => {
+        return;
+      })));
+      const fromParsed = fromReads.map((r) => r?.status === "read" ? parseJsonlLines(r.text) : []);
+      const records = fromParsed[0];
+      const isSceneWindow = records.some((line) => line.op === "made" && line.life === "scene");
+      if (!isSceneWindow)
+        continue;
+      const toParsed = sameFolder ? fromParsed : (await Promise.all(fileNames.map((f) => treeFiles.read(toScope, `${toFolder}${f}`).catch(() => {
+        return;
+      })))).map((r) => r?.status === "read" ? parseJsonlLines(r.text) : []);
+      if (toParsed.flat().some((line) => line.turn === toScope.turn))
+        continue;
+      const matching = [];
+      let maxN = 0;
+      for (const line of toParsed.flat()) {
+        if (line.n > maxN)
+          maxN = line.n;
+      }
+      for (let fileIdx = 0;fileIdx < fromParsed.length; fileIdx += 1) {
+        for (const line of fromParsed[fileIdx]) {
+          if (line.turn === fromScope.turn && (cutoff === null || line.at <= cutoff)) {
+            matching.push({ fileIdx, line });
+          }
+        }
+      }
+      if (matching.length === 0)
+        continue;
+      matching.sort((a, b) => a.line.n - b.line.n);
+      const appended = [[], [], []];
+      let nextN = maxN + 1;
+      for (const item of matching) {
+        appended[item.fileIdx].push({ ...item.line, n: nextN++, turn: toScope.turn });
+      }
+      for (let fileIdx = 0;fileIdx < fileNames.length; fileIdx += 1) {
+        if (appended[fileIdx].length === 0)
+          continue;
+        const combined = [...toParsed[fileIdx], ...appended[fileIdx]];
+        const text = `${combined.map((line) => JSON.stringify(line)).join(`
+`)}
+`;
+        await treeFiles.write(toScope, `${toFolder}${fileNames[fileIdx]}`, { op: "write", text }, "harness");
+      }
+      seen.add(name);
+      carried.push(name);
+    }
+  }
+  return carried;
 }
 function answerText2(lines, name, fields, fallback) {
   const rendered = lines.line(name, fields);
@@ -400968,6 +403285,9 @@ async function playCarryTools(deps) {
         deps.ledger.turnReleasedAt(user, fromTurn),
         deps.sessions().stretches(user, chat, fromTurn)
       ]);
+      if (release === undefined && (watermark === null || stretches.length > 0)) {
+        return errResult(answerText2(lines, "play_carry_no_watermark", { from: fromTurn }, "Nothing was carried: the earlier attempt predates a pre-reply release watermark and cannot separate its play from post-reply writes. Run this turn afresh instead."));
+      }
       const releasedAt = release?.at ?? watermark?.at ?? ledgerReleasedAt;
       const fromChanges = u.changes(fromTurn);
       let maxPreReplyOrd = -1;
@@ -400976,11 +403296,6 @@ async function playCarryTools(deps) {
       } else if (releasedAt !== null) {
         for (const c of fromChanges) {
           if (c.job === null && c.created <= releasedAt && c.ord > maxPreReplyOrd)
-            maxPreReplyOrd = c.ord;
-        }
-      } else {
-        for (const c of fromChanges) {
-          if (c.job === null && c.ord > maxPreReplyOrd)
             maxPreReplyOrd = c.ord;
         }
       }
@@ -400998,7 +403313,8 @@ async function playCarryTools(deps) {
         }
       }
       const windowResult = await deps.windows().carry(fromScope, toScope, { asOf: "release" });
-      const carriedWindows = windowResult.carried;
+      const carriedSceneWindows = deps.treeFiles !== undefined ? await carrySceneWindows(deps.treeFiles, fromScope, toScope, releasedAt, new Set(windowResult.carried)) : [];
+      const carriedWindows = [...windowResult.carried, ...carriedSceneWindows];
       if (preReplyChanges.length === 0 && carriedWindows.length === 0 && carrySessionKeys.length === 0) {
         return okResult(answerText2(lines, "play_carried_none", {}, "Nothing was carried: the attempt this one replaces played nothing before its reply."), { carried: false, from: fromTurn, staged: 0, tables: 0, windows: [], sessions: [], owed_again: [] });
       }
@@ -401009,7 +403325,7 @@ async function playCarryTools(deps) {
         if (res.applied)
           carriedSessions.push(key);
       }
-      const carriedTableNames = carriedWindows.filter((w) => w.startsWith("play/"));
+      const carriedTableNames = carriedWindows.filter((w) => w.startsWith("play/") || w === "campfire" || w.startsWith("campfire/"));
       await deps.ledger.recordPlayCarry(user, toTurn, fromTurn, carriedTableNames);
       const owedAgainNames = promisesOwedAgain(preReplyChanges, postReplyChanges);
       const tables = countTables(carriedWindows);
@@ -401155,13 +403471,13 @@ class MeaningIndex {
     const query = asked.vectors[0];
     if (query === undefined)
       return [];
-    const rows = await this.#update(user, scopeOf3(place, chat), await docs(), asked);
+    const rows = await this.#update(user, scopeOf4(place, chat), await docs(), asked);
     const q = Float32Array.from(query);
     return rows.map((row) => ({ id: row.id, score: row.values.vector instanceof Uint8Array ? cosine(q, toVector(row.values.vector)) : 0 })).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, limit).map((r) => r.id);
   }
   async dropChat(user, chat) {
     for (const place of MEANING_PLACES) {
-      const ids = (await this.#d.index.rows(MEANING_TABLE, user, scopeOf3(place, chat))).map((r) => r.id);
+      const ids = (await this.#d.index.rows(MEANING_TABLE, user, scopeOf4(place, chat))).map((r) => r.id);
       if (ids.length > 0)
         await this.#d.index.dropRows(MEANING_TABLE, user, ids);
     }
@@ -401170,7 +403486,7 @@ class MeaningIndex {
     let rows = 0;
     let bytes = 0;
     for (const place of MEANING_PLACES) {
-      for (const row of await this.#d.index.rows(MEANING_TABLE, user, scopeOf3(place, chat))) {
+      for (const row of await this.#d.index.rows(MEANING_TABLE, user, scopeOf4(place, chat))) {
         rows++;
         if (row.values.vector instanceof Uint8Array)
           bytes += row.values.vector.byteLength;
@@ -401203,7 +403519,7 @@ class MeaningIndex {
     });
   }
 }
-var MEANING_PLACES, MEANING_TABLE, scopeOf3 = (place, chat) => `${place}:${chat}`, revisionOf3 = (doc, made) => `${doc.revision}@${made.connection}/${made.model}`, toBytes = (vector) => new Uint8Array(Float32Array.from(vector).buffer), toVector = (bytes) => new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+var MEANING_PLACES, MEANING_TABLE, scopeOf4 = (place, chat) => `${place}:${chat}`, revisionOf3 = (doc, made) => `${doc.revision}@${made.connection}/${made.model}`, toBytes = (vector) => new Uint8Array(Float32Array.from(vector).buffer), toVector = (bytes) => new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
 var init_meaning = __esm(() => {
   MEANING_PLACES = ["lore", "chat", "state", "story"];
   MEANING_TABLE = { name: "meaning", columns: { vector: "blob" } };
@@ -401610,6 +403926,43 @@ var init_searchers = __esm(() => {
 });
 
 // src/turn/near.ts
+function significantTokens(text) {
+  const raw = nearTokens(text);
+  const filtered = [...new Set(raw.filter((t) => t.length >= 3 && !NEAR_STOPWORDS2.has(t)))];
+  if (filtered.length > 0)
+    return filtered;
+  return [...new Set(raw.filter((t) => !NEAR_STOPWORDS2.has(t)))];
+}
+function rankLocalBearings(bears, ask, cap) {
+  const nameFold = foldText(ask.name);
+  const nameSig = significantTokens(ask.name);
+  const querySig = significantTokens([ask.name, ask.words ?? ""].join(" "));
+  const scored = [];
+  for (let idx = 0;idx < bears.length; idx += 1) {
+    const bear = bears[idx];
+    const text = bear.kind === "world" ? `${bear.name} ${bear.line}` : bear.kind === "story" ? bear.line : bear.kind === "lore" ? `${bear.title} ${bear.line}` : bear.words;
+    const textFold = foldText(text);
+    const haySet = new Set(significantTokens(text));
+    const exactName = nameFold.length >= 3 && textFold.includes(nameFold);
+    let nameHits = 0;
+    for (const t of nameSig)
+      if (haySet.has(t))
+        nameHits += 1;
+    let queryHits = 0;
+    for (const t of querySig)
+      if (haySet.has(t))
+        queryHits += 1;
+    if (bear.kind === "story" && querySig.length > 0) {
+      const needed = nameSig.length === 1 ? 1 : Math.min(2, querySig.length);
+      if (!exactName && nameHits === 0 && queryHits < needed)
+        continue;
+    }
+    const score = (exactName ? 12 : 0) + nameHits * 5 + queryHits * 2 + (bear.kind === "world" ? 1 : 0);
+    scored.push({ bear, score, idx });
+  }
+  scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  return scored.slice(0, cap).map((s) => s.bear);
+}
 function foldedStateOf(store, ask) {
   if (ask.state !== undefined)
     return ask.state;
@@ -401635,14 +403988,14 @@ function worldAtOf(store, user, state) {
 function createNearLook(deps) {
   const nearDistance = deps.nearDistance ?? 0.25;
   return async (ask) => {
-    const limit = ask.limit ?? DEFAULT_NEAR_BEAR_LIMIT;
+    const limit = Math.min(ask.limit ?? DEFAULT_NEAR_BEAR_LIMIT, MAX_NEAR_BEAR_CAP);
     const { scope, agent } = ask;
     const state = foldedStateOf(deps.store, ask);
     const env = deps.store.envOf(scope.user);
     const viewer = agent.plays === undefined ? null : deps.personPlayed?.({ user: scope.user, chat: scope.chat, ...scope.turn !== undefined ? { turn: scope.turn } : {} }, agent.plays) ?? null;
     const base = localNearSearch(state, env, { ...ask, limit: Number.MAX_SAFE_INTEGER }, { nearDistance, viewerEntityId: viewer?.id ?? null });
     const stands = [...base.stands];
-    const bears = [...base.bears];
+    const bears = rankLocalBearings(base.bears, ask, MAX_NEAR_BEAR_CAP);
     const seenStand = new Set(stands.map((s) => `${s.in}:${s.id}`));
     const seenBear = new Set(bears.map((b) => b.kind === "chat" ? `chat:${b.message}` : b.kind === "story" ? `story:${b.id ?? b.part}:${b.line}` : `${b.kind}:${b.id}`));
     const addStand = (s) => {
@@ -401775,8 +404128,9 @@ function createNearLook(deps) {
         else if (direct && !prev.direct)
           catalogCandidates.set(entry.id, { entry, direct: true, why });
       };
-      const scanTokens = nearTokens([ask.name, ask.kind, placeName ?? "", ask.words ?? ""].join(" "));
-      const nameToks = nearTokens(ask.name);
+      const scanTokens = significantTokens([ask.name, ask.kind, placeName ?? "", ask.words ?? ""].join(" "));
+      const nameToks = significantTokens(ask.name);
+      const unindexedMatches = [];
       for (const entry of catalog) {
         const titleHit = namesNear(ask.name, entry.title, nearDistance);
         const keyHit = entry.keys.some((k) => namesNear(ask.name, k, nearDistance));
@@ -401797,13 +404151,22 @@ function createNearLook(deps) {
           }
         }
         if (loreUnindexed && !catalogCandidates.has(entry.id) && scanTokens.length > 0) {
-          const hay = nearTokens([entry.title, ...entry.keys, entry.text].join(" "));
-          const haySet = new Set(hay);
+          const titleKeySet = new Set(significantTokens([entry.title, ...entry.keys].join(" ")));
+          const haySet = new Set(significantTokens([entry.title, ...entry.keys, entry.text].join(" ")));
           const hitName = nameToks.length > 0 && nameToks.every((t) => haySet.has(t));
-          const hitOverlap = scanTokens.filter((t) => haySet.has(t)).length >= Math.min(2, scanTokens.length);
+          const overlap = scanTokens.filter((t) => haySet.has(t)).length;
+          const titleOverlap = scanTokens.filter((t) => titleKeySet.has(t)).length;
+          const hitOverlap = overlap >= Math.min(2, scanTokens.length);
           if (hitName || hitOverlap) {
-            addCandidate(entry, false, "lore not indexed yet (lexical scan); ask Story for more");
+            const score = (hitName ? 10 : 0) + titleOverlap * 4 + overlap * 2;
+            unindexedMatches.push({ entry, score });
           }
+        }
+      }
+      if (unindexedMatches.length > 0) {
+        unindexedMatches.sort((a, b) => b.score - a.score);
+        for (const match of unindexedMatches.slice(0, MAX_NEAR_BEAR_CAP)) {
+          addCandidate(match.entry, false, "lore not indexed yet (lexical scan); ask Story for more");
         }
       }
       if (catalogCandidates.size > 0) {
@@ -401873,12 +404236,169 @@ function createNearLook(deps) {
     };
   };
 }
-var UNINDEXED_NOTE = "The lore is not indexed yet (semantic search unavailable); lexical search was used. Ask Story for more.";
+var UNINDEXED_NOTE = "The lore is not indexed yet (semantic search unavailable); lexical search was used. Ask Story for more.", MAX_NEAR_BEAR_CAP = 12, NEAR_STOPWORDS2;
 var init_near2 = __esm(() => {
   init_record2();
   init_scope();
   init_near();
   init_bindings();
+  NEAR_STOPWORDS2 = new Set([
+    "a",
+    "an",
+    "the",
+    "and",
+    "or",
+    "but",
+    "for",
+    "nor",
+    "so",
+    "yet",
+    "of",
+    "in",
+    "on",
+    "at",
+    "to",
+    "from",
+    "by",
+    "with",
+    "about",
+    "into",
+    "onto",
+    "over",
+    "under",
+    "through",
+    "between",
+    "after",
+    "before",
+    "during",
+    "without",
+    "within",
+    "along",
+    "around",
+    "across",
+    "near",
+    "is",
+    "am",
+    "are",
+    "was",
+    "were",
+    "be",
+    "been",
+    "being",
+    "have",
+    "has",
+    "had",
+    "do",
+    "does",
+    "did",
+    "will",
+    "would",
+    "shall",
+    "should",
+    "can",
+    "could",
+    "may",
+    "might",
+    "must",
+    "that",
+    "this",
+    "these",
+    "those",
+    "it",
+    "its",
+    "he",
+    "him",
+    "his",
+    "she",
+    "her",
+    "hers",
+    "they",
+    "them",
+    "their",
+    "theirs",
+    "we",
+    "us",
+    "our",
+    "ours",
+    "you",
+    "your",
+    "yours",
+    "me",
+    "my",
+    "mine",
+    "who",
+    "whom",
+    "whose",
+    "which",
+    "what",
+    "where",
+    "when",
+    "why",
+    "how",
+    "not",
+    "no",
+    "if",
+    "then",
+    "than",
+    "as",
+    "up",
+    "out",
+    "off",
+    "down",
+    "all",
+    "any",
+    "both",
+    "each",
+    "few",
+    "more",
+    "most",
+    "other",
+    "some",
+    "such",
+    "only",
+    "own",
+    "same",
+    "too",
+    "very",
+    "just",
+    "also",
+    "here",
+    "there",
+    "now",
+    "back",
+    "well",
+    "still",
+    "even",
+    "one",
+    "two",
+    "said",
+    "says",
+    "say",
+    "told",
+    "tell",
+    "asked",
+    "ask",
+    "made",
+    "make",
+    "went",
+    "go",
+    "came",
+    "come",
+    "saw",
+    "see",
+    "knew",
+    "know",
+    "took",
+    "take",
+    "got",
+    "get",
+    "like",
+    "time",
+    "turn",
+    "beat",
+    "scene",
+    "chapter"
+  ]);
 });
 
 // src/turn/forgotten.ts
@@ -403892,6 +406412,10 @@ function buildTurns(app, options) {
     async castCharacter(scope, plays) {
       return findCharacter(store.db, scope.user, chatLine(store.user(scope.user), scope.chat), plays)?.id ?? null;
     },
+    async castGroup(scope, plays) {
+      const turn = scope.turn !== undefined && store.user(scope.user).turn(scope.turn)?.chat === scope.chat ? scope.turn : null;
+      return await store.offThread(() => groupAt(store, scope.user, scope.chat, turn, plays)?.key ?? null);
+    },
     characterCalls,
     carried: (user, loc) => carriedKeysFor(app.db, user, loc),
     writes: app.writes,
@@ -403927,7 +406451,7 @@ function buildTurns(app, options) {
         const target = defs.some((d) => !d.off && d.name === "co-writer") ? "@co-writer" : defs.some((d) => !d.off && d.name === "author-assistant") ? "@author-assistant" : null;
         if (target === null)
           return;
-        await harness.live.tell(user, chat, target, `Revision requested (${objection.who}, turn ${turn}): ${objection.who} says that what was told of them is not what they would have done: ${objection.words}`, { wake: false });
+        await harness.live.tell(user, chat, target, `Revision requested (${objection.who}, turn ${turn}): ${objection.who} says that what was told of them is not what they would have done: ${objection.words}`, { wake: true });
       } catch (error) {
         app.log.warn("Could not notify Co-writer of requested objection revision.", { chat, turn, error: error instanceof Error ? error.message : String(error) });
       }
@@ -404321,7 +406845,7 @@ ${e.text}` })))
     },
     { specs: LORE_TOOLS, make: ({ scope }) => loreTools({ index: loreIndex, guidance: loadGuidance(files, scope), log: app.log }) },
     { specs: REVISE_TOOLS, make: ({ scope, settings }) => reviseTools({ store, writes: app.writes, guidance: loadGuidance(files, scope), lead: settings.lead }) },
-    { specs: PLAY_CARRY_TOOLS, make: ({ texts }) => playCarryTools({ store, writes: app.writes, runs, ledger, files: texts, windows: () => harness.windows, sessions: () => harness.sessions }) }
+    { specs: PLAY_CARRY_TOOLS, make: ({ texts }) => playCarryTools({ store, writes: app.writes, runs, ledger, files: texts, treeFiles: files, windows: () => harness.windows, sessions: () => harness.sessions }) }
   ];
   const hostTools = async (scope) => {
     const texts = guidanceTexts(files, scope, app.log);
@@ -404477,6 +407001,7 @@ ${e.text}` })))
       return lines.join(`
 `);
     },
+    loreMapSnapshot: (user, turn) => starts.get(user, turn)?.loreMap ?? null,
     log: app.log
   };
   const events = turnEvents(eventsDeps);
@@ -406149,17 +408674,18 @@ function idsOf5(value) {
 }
 function spent(runs, pieceCalls = []) {
   const sum = { ...NO_USAGE5 };
-  const ownRuns = new Set;
+  if (pieceCalls.length === 0) {
+    for (const { usage } of runs) {
+      if (usage !== null)
+        addUsage3(sum, usage);
+    }
+    return sum;
+  }
   for (const { traceRun, usage } of runs) {
-    if (traceRun !== null && usage !== null && usage.calls > 0)
-      ownRuns.add(traceRun);
-    if (usage === null)
-      continue;
-    addUsage3(sum, usage);
+    if (traceRun === null && usage !== null)
+      addUsage3(sum, usage);
   }
   for (const c of pieceCalls) {
-    if (ownRuns.has(c.run))
-      continue;
     addUsage3(sum, {
       calls: 1,
       input: c.input,
@@ -406289,8 +408815,7 @@ function turnOps(deps) {
     const under = playedUnder(r.turn, all);
     const kept = under.flatMap((each) => weighed.get(each) ?? []);
     const pieces = under.flatMap((each) => pieceCalls.get(each) ?? []);
-    const ownRuns = new Set(all.flatMap((run) => run.traceRun !== null && run.usage !== null && run.usage.calls > 0 ? [run.traceRun] : []));
-    const preBuildUsage = all.some((run) => run.usage !== null && run.usageCostKnown === false) || pieces.some((c) => !ownRuns.has(c.run) && !c.costKnown);
+    const preBuildUsage = pieces.length > 0 ? all.some((run) => run.traceRun === null && run.usage !== null && run.usageCostKnown === false) || pieces.some((c) => !c.costKnown) : all.some((run) => run.usage !== null && run.usageCostKnown === false);
     const byJob = new Map;
     for (const each of kept)
       for (const [job, weighs] of each.jobs)
@@ -416305,9 +418830,16 @@ async function dueFields(deps, scope, job) {
   const { user, chat } = scope;
   const turn = scope.turn ?? null;
   const u = store.user(user);
-  if (u.chat(chat) === null)
-    return { none: true };
   const s = await deps.settings(scope);
+  if (u.chat(chat) === null) {
+    if (!s.on)
+      return { off: true };
+    return {
+      shortest: s.shortestMinutes,
+      ...s.longestMinutes !== null ? { longest: s.longestMinutes } : {},
+      nobody: true
+    };
+  }
   const read = await store.offThread(() => {
     const clock = castClock(store, user, chat, turn);
     const head = { ...clock !== null && clock.text(clock.now) !== null ? { clock: clock.text(clock.now) } : {} };
@@ -421758,13 +424290,13 @@ var init_serve = __esm(() => {
   init_app();
   init_app_copy();
   init_auth();
+  init_config();
   init_up();
   init_update2();
   init_run_record();
   init_run_line();
   init_update_settings();
   init_writer2();
-  init_check3();
 });
 
 // src/app/commands/status.ts
@@ -422912,5 +425444,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "96a8ae20", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "a338a10a", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }

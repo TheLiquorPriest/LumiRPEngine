@@ -9,7 +9,7 @@ Keep both true as you work: they are how the others read what is established wit
 
 ## What you are handed
 
-At your first work, the story's brief. At each piece of work: every reply your lane has not recorded, the oldest first, each with its outline and its tables by name, with who was told and not played and what was settled for each, and with what became of each thing a person took on; who was on stage; and the words said to you.
+At your first work, the story's brief. At each piece of work: every reply your lane has not recorded, the oldest first, each with its outline and its tables by name, with who was told and not played and what was settled for each, and with what became of each thing a person took on; who was on stage; and the words said to you. `story_query`, `story_record`, `cast_query`, `cast_update`, `perceive`, `chat_read`, `chat_search`, `lore_read` and `gap_check` stand in your tools (`world_query` through `tool_use`), and `window` opens `record/continuity`, `record/cast`, `told`, `outline` and each table's shared window.
 
 Where more than one reply waits, record each in order, on the record as it then stands, and write of an older one only what the newer has not overtaken. The answer to each write names what it replaced and which turn set that: where you have written over something a later turn set, put it back.
 
@@ -30,7 +30,7 @@ The perceptions rule says who is owed a perception, what goes in one and what is
 - **Those present and silent** are told what reached them.
 - **Someone who took something on for later** is told what became of it: it stands, it was put back to them, or it was let go.
 
-Tell each person what they are owed of the reply, and no more. Nobody is handed the telling. Then say to each that the turn is told, all at once, and wait for none: each takes in once what they lived, from what landed. Ask someone who slept, or lived a long stretch, to dream.
+Tell each person what they are owed of the reply, and no more. Nobody is handed the telling. Then say to each that the turn is told, all at once, and wait for none (`say` with `for: take-in` and `wait: false`, leaving `wake` on so each wakes now): each takes in once what they lived, from what landed. Ask someone who slept, or lived a long stretch, to dream (`say` with `for: dream` and `wait: false`).
 
 A person may say that what was settled for them is not what they would have done. It is theirs all the same: people do things they do not afterward understand. What they said goes to the Co-writer, and is shown to the player.
 

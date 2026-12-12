@@ -12112,195 +12112,9 @@ function dropTouches(state) {
     delete state.packs[PACK4];
 }
 
-// src/packs/space/core/grid-play.ts
-var DOOR_EVENT = "space.door";
-var SHAPE_EVENT = "space.shape";
-var SQUARES_EVENT = "space.squares";
-var WHERE_EVENT = "space.where";
-var DOOR_STATES = ["open", "closed", "locked"];
-var MAP_SIDE_MAX = Math.min(lre_map_v1_schema_default.properties.layout.maxItems, lre_map_v1_schema_default.properties.layout.items.maxLength);
-var MAP_ID_PATTERN = new RegExp(lre_map_v1_schema_default.$defs.id.pattern);
-var MAP_ID_MAX = Number(/\{0,(\d+)\}\$$/.exec(lre_map_v1_schema_default.$defs.id.pattern)?.[1]) + 1;
-var reject4 = (code, reason) => ({ code, reason });
-function cellKey(x, y) {
-  return `${x},${y}`;
-}
-var fromZero = (n) => typeof n === "number" && Number.isInteger(n) && n >= 0;
-var oneSymbol = (s) => typeof s === "string" && [...s].length === 1;
-function record2(state, key) {
-  const v = sliceOf(state, "space")[key];
-  return isRecord(v) ? v : {};
-}
-function doorsAt(state, scope) {
-  const all = record2(state, "doors");
-  const mine = hasOwn(all, scope) ? all[scope] : undefined;
-  return isRecord(mine) ? mine : {};
-}
-function shapeOf(state, entity) {
-  const all = record2(state, "shapes");
-  const s = hasOwn(all, entity) ? all[entity] : undefined;
-  return isRecord(s) && Array.isArray(s.size) ? s : null;
-}
-function squareEditsOf(state, map) {
-  const all = record2(state, "squares");
-  const e = hasOwn(all, map) ? all[map] : undefined;
-  return isRecord(e) ? e : null;
-}
-function editedMap(map, edits) {
-  const rows = (map.layout ?? []).map((row) => [...row]);
-  const width = Math.max(0, ...rows.map((r) => r.length));
-  for (const [key, symbol] of Object.entries(edits.cells)) {
-    const [x = -1, y = -1] = key.split(",").map(Number);
-    const row = rows[y];
-    if (!row || !Number.isInteger(x) || x < 0 || x >= width)
-      continue;
-    while (row.length <= x)
-      row.push(" ");
-    row[x] = symbol;
-  }
-  const legend = { ...map.legend ?? {} };
-  for (const [symbol, cell] of Object.entries(edits.legend)) {
-    if (cell === null)
-      delete legend[symbol];
-    else
-      legend[symbol] = cell;
-  }
-  const out = { ...map, layout: rows.map((r) => r.join("")) };
-  if (Object.keys(legend).length > 0)
-    out.legend = legend;
-  else
-    delete out.legend;
-  return out;
-}
-function mapStepOf(map) {
-  const step = "step" in map && isRecord(map.step) ? map.step : null;
-  if (step === null)
-    return null;
-  if (step.per === "minute")
-    return { per: "minute" };
-  const { seconds, squares } = step;
-  return step.per === "round" && typeof seconds === "number" && seconds > 0 && typeof squares === "number" && Number.isInteger(squares) && squares >= 1 ? { per: "round", seconds, squares } : null;
-}
-function seesThrough(cell) {
-  return typeof cell === "object" && "terrain" in cell && cell.blocked === true && "seeThrough" in cell && cell.seeThrough === true;
-}
-var doorEventDef = {
-  type: DOOR_EVENT,
-  validate(e, ctx) {
-    const scope = strOf(e.data.scope);
-    if (!safeKey(scope) || !own(ctx.world.places, scope) && !own(ctx.state.entities, scope))
-      return reject4("missing_place", `no place ${labelOf(ctx, scope)}`);
-    if (!fromZero(e.data.x) || !fromZero(e.data.y))
-      return reject4("bad_cell", "a door's cell is x and y, whole numbers from 0");
-    return DOOR_STATES.includes(e.data.state) ? null : reject4("bad_state", "a door is open, closed or locked");
-  },
-  apply(e, state) {
-    const scope = strOf(e.data.scope);
-    const slice = mutableSlice(state, "space");
-    const all = { ...objOf(slice.doors) };
-    all[scope] = { ...objOf(all[scope]), [cellKey(Number(e.data.x), Number(e.data.y))]: strOf(e.data.state) };
-    slice.doors = all;
-  },
-  describe: () => ""
-};
-var shapeEventDef = {
-  type: SHAPE_EVENT,
-  validate(e, ctx) {
-    const entity = strOf(e.data.entity);
-    if (!safeKey(entity) || !own(ctx.state.entities, entity))
-      return reject4("missing_entity", `no entity ${labelOf(ctx, entity)}`);
-    const size = e.data.size;
-    if (!Array.isArray(size) || size.length !== 2 || !size.every((n) => fromZero(n) && n >= 1 && n <= MAP_SIDE_MAX))
-      return reject4("bad_size", `a footprint is [columns, rows], each from 1 to ${MAP_SIDE_MAX}`);
-    return typeof e.data.way === "boolean" && typeof e.data.view === "boolean" ? null : reject4("bad_blocks", "way and view are true or false");
-  },
-  apply(e, state) {
-    const entity = strOf(e.data.entity);
-    const slice = mutableSlice(state, "space");
-    const all = { ...objOf(slice.shapes) };
-    const [w = 1, h = 1] = Array.isArray(e.data.size) ? e.data.size.map(Number) : [];
-    if (w === 1 && h === 1 && e.data.way !== true && e.data.view !== true)
-      delete all[entity];
-    else
-      all[entity] = { size: [w, h], way: e.data.way === true, view: e.data.view === true };
-    slice.shapes = all;
-  },
-  describe: () => ""
-};
-var squaresEventDef = {
-  type: SQUARES_EVENT,
-  validate(e, ctx) {
-    const map = strOf(e.data.map);
-    const doc = safeKey(map) ? own(ctx.world.maps, map) : undefined;
-    const authored = doc === undefined && safeKey(map) ? own(ctx.world.grids, map) : undefined;
-    if (!doc?.layout && authored?.map !== undefined)
-      return reject4("missing_map", `no grid map ${map}`);
-    if (!doc?.layout && authored === undefined)
-      return reject4("missing_map", `no grid map ${map}`);
-    const squares = e.data.squares ?? [];
-    if (!Array.isArray(squares) || !squares.every((s) => isRecord(s) && fromZero(s.x) && fromZero(s.y) && oneSymbol(s.symbol)))
-      return reject4("bad_squares", "each square is x and y from 0 and one symbol");
-    const legend = e.data.legend ?? {};
-    if (!isRecord(legend) || !Object.keys(legend).every(oneSymbol))
-      return reject4("bad_legend", "a legend's symbols are one character each");
-    const given = Object.fromEntries(Object.entries(legend).filter(([, cell]) => cell !== null));
-    if (Object.keys(given).length > 0 && readMap({ id: map, scope: doc?.scope ?? map, layout: ["."], legend: given }).problems.length > 0)
-      return reject4("bad_legend", "that is not what a legend's symbol can stand for");
-    return squares.length > 0 || Object.keys(legend).length > 0 ? null : reject4("no_change", "no square and no symbol is changed");
-  },
-  apply(e, state) {
-    const map = strOf(e.data.map);
-    const slice = mutableSlice(state, "space");
-    const all = { ...objOf(slice.squares) };
-    const was = objOf(all[map]);
-    const cells = { ...objOf(was.cells) };
-    for (const s of Array.isArray(e.data.squares) ? e.data.squares : [])
-      if (isRecord(s))
-        cells[cellKey(Number(s.x), Number(s.y))] = strOf(s.symbol);
-    all[map] = { cells, legend: { ...objOf(was.legend), ...structuredClone(objOf(e.data.legend)) } };
-    slice.squares = all;
-  },
-  describe: () => ""
-};
-function whereOf(state, entity) {
-  const all = record2(state, "where");
-  const w = hasOwn(all, entity) ? all[entity] : undefined;
-  if (!isRecord(w))
-    return null;
-  const zone = typeof w.zone === "string" ? w.zone : undefined;
-  const words = typeof w.words === "string" ? w.words : undefined;
-  return zone !== undefined || words !== undefined ? { ...zone !== undefined ? { zone } : {}, ...words !== undefined ? { words } : {} } : null;
-}
-var whereEventDef = {
-  type: WHERE_EVENT,
-  validate(e, ctx) {
-    const entity = strOf(e.data.entity);
-    if (!safeKey(entity) || !own(ctx.state.entities, entity))
-      return reject4("missing_entity", `no entity ${labelOf(ctx, entity)}`);
-    const text = (v) => v === undefined || v === null || typeof v === "string" && v.trim() !== "";
-    return text(e.data.zone) && text(e.data.words) ? null : reject4("bad_where", "a zone or words are text");
-  },
-  apply(e, state) {
-    const entity = strOf(e.data.entity);
-    const slice = mutableSlice(state, "space");
-    const all = { ...objOf(slice.where) };
-    const zone = typeof e.data.zone === "string" ? e.data.zone.trim() : "";
-    const words = typeof e.data.words === "string" ? e.data.words.trim() : "";
-    if (zone === "" && words === "")
-      delete all[entity];
-    else
-      all[entity] = { ...zone !== "" ? { zone } : {}, ...words !== "" ? { words } : {} };
-    if (Object.keys(all).length > 0)
-      slice.where = all;
-    else
-      delete slice.where;
-  },
-  describe: () => ""
-};
-
 // src/engine/events.ts
 var EXTERNAL_ACCOUNT_PREFIX = "economy.external:";
-function reject5(code, reason) {
+function reject4(code, reason) {
   return { code, reason };
 }
 function hasEntity(state, id) {
@@ -12315,10 +12129,10 @@ var setDef = {
   type: "set",
   validate: (e, ctx) => {
     if (!hasEntity(ctx.state, e.entity))
-      return reject5("missing_entity", say("why_no_entity_who", { who: e.entity }));
+      return reject4("missing_entity", say("why_no_entity_who", { who: e.entity }));
     if (!safeKey(e.field))
-      return reject5("bad_field", say("why_not_a_field_name"));
-    return e.atMost && (typeof e.value !== "number" || !Number.isFinite(e.value)) ? reject5("bad_value", say("why_a_cap_is_a_finite_number")) : null;
+      return reject4("bad_field", say("why_not_a_field_name"));
+    return e.atMost && (typeof e.value !== "number" || !Number.isFinite(e.value)) ? reject4("bad_value", say("why_a_cap_is_a_finite_number")) : null;
   },
   apply: (e, state) => {
     const entity = hasEntity(state, e.entity) ? state.entities[e.entity] : undefined;
@@ -12340,10 +12154,10 @@ var addDef = {
   type: "add",
   validate: (e, ctx) => {
     if (!hasEntity(ctx.state, e.entity))
-      return reject5("missing_entity", say("why_no_entity_who", { who: e.entity }));
+      return reject4("missing_entity", say("why_no_entity_who", { who: e.entity }));
     if (!safeKey(e.field))
-      return reject5("bad_field", say("why_not_a_field_name"));
-    return Number.isFinite(e.delta) ? null : reject5("bad_delta", say("why_delta_must_be_finite"));
+      return reject4("bad_field", say("why_not_a_field_name"));
+    return Number.isFinite(e.delta) ? null : reject4("bad_delta", say("why_delta_must_be_finite"));
   },
   apply: (e, state) => {
     const entity = hasEntity(state, e.entity) ? state.entities[e.entity] : undefined;
@@ -12368,16 +12182,16 @@ var postDef = {
   type: "post",
   validate: (e, ctx) => {
     if (e.lines.length < 2)
-      return reject5("unbalanced", say("why_a_posting_needs_two_lines"));
+      return reject4("unbalanced", say("why_a_posting_needs_two_lines"));
     let sum = 0;
     for (const line of e.lines) {
       if (!Number.isSafeInteger(line.amount))
-        return reject5("bad_amount", say("why_amounts_are_integer_cents"));
+        return reject4("bad_amount", say("why_amounts_are_integer_cents"));
       if (!isAccount(ctx.state, line.account))
-        return reject5("missing_account", say("why_no_account_account", { account: line.account }));
+        return reject4("missing_account", say("why_no_account_account", { account: line.account }));
       sum += line.amount;
     }
-    return sum === 0 ? null : reject5("unbalanced", say("why_posting_sums_to_sum", { sum }));
+    return sum === 0 ? null : reject4("unbalanced", say("why_posting_sums_to_sum", { sum }));
   },
   apply: (e, state) => {
     for (const line of e.lines)
@@ -12389,7 +12203,7 @@ var postDef = {
 };
 var linkDef = {
   type: "link",
-  validate: (e, ctx) => hasEntity(ctx.state, e.from) && (hasEntity(ctx.state, e.to) || e.rel === "knows" && safeKey(e.to) && hasOwn(ctx.world.places, e.to)) ? null : reject5("missing_entity", say("why_link_from_to", { from: e.from, to: e.to })),
+  validate: (e, ctx) => hasEntity(ctx.state, e.from) && (hasEntity(ctx.state, e.to) || e.rel === "knows" && safeKey(e.to) && hasOwn(ctx.world.places, e.to)) ? null : reject4("missing_entity", say("why_link_from_to", { from: e.from, to: e.to })),
   apply: (e, state) => {
     const entity = hasEntity(state, e.from) ? state.entities[e.from] : undefined;
     if (!entity)
@@ -12404,7 +12218,7 @@ var unlinkDef = {
   type: "unlink",
   validate: (e, ctx) => {
     const entity = hasEntity(ctx.state, e.from) ? ctx.state.entities[e.from] : undefined;
-    return entity && entity.relations.some((r) => r.type === e.rel && r.to === e.to) ? null : reject5("missing_relation", say("why_no_rel_from_from_to_to", { rel: e.rel, from: e.from, to: e.to }));
+    return entity && entity.relations.some((r) => r.type === e.rel && r.to === e.to) ? null : reject4("missing_relation", say("why_no_rel_from_from_to_to", { rel: e.rel, from: e.from, to: e.to }));
   },
   apply: (e, state) => {
     const entity = hasEntity(state, e.from) ? state.entities[e.from] : undefined;
@@ -12416,7 +12230,7 @@ var unlinkDef = {
 };
 var spawnDef = {
   type: "spawn",
-  validate: (e, ctx) => !safeKey(e.entity.id) ? reject5("bad_id", say("why_not_an_entity_id")) : hasEntity(ctx.state, e.entity.id) ? reject5("exists", say("why_entity_id_exists", { id: e.entity.id })) : null,
+  validate: (e, ctx) => !safeKey(e.entity.id) ? reject4("bad_id", say("why_not_an_entity_id")) : hasEntity(ctx.state, e.entity.id) ? reject4("exists", say("why_entity_id_exists", { id: e.entity.id })) : null,
   apply: (e, state) => {
     const d = e.entity;
     if (!safeKey(d.id))
@@ -12441,16 +12255,16 @@ var stageDef = {
   validate: (e, ctx) => {
     const track = safeKey(e.track) && hasOwn(ctx.world.tracks, e.track) ? ctx.world.tracks[e.track] : undefined;
     if (!track)
-      return reject5("missing_track", say("why_no_track_track", { track: e.track }));
+      return reject4("missing_track", say("why_no_track_track", { track: e.track }));
     if (!safeKey(e.to) || !hasOwn(track.stages, e.to))
-      return reject5("missing_stage", say("why_no_stage_to_in_track", { to: e.to, track: e.track }));
+      return reject4("missing_stage", say("why_no_stage_to_in_track", { to: e.to, track: e.track }));
     if (e.from === undefined)
       return null;
     const at = (hasOwn(ctx.state.tracks, e.track) ? ctx.state.tracks[e.track]?.stage : undefined) ?? track.start;
     if (at === e.from)
       return null;
     const label = (stage) => (hasOwn(track.stages, stage) ? track.stages[stage]?.label : undefined) ?? stage;
-    return reject5("stage_moved", say("why_track_is_at_at_now_no_longer", { track: track.label, at: label(at), from: label(e.from) }));
+    return reject4("stage_moved", say("why_track_is_at_at_now_no_longer", { track: track.label, at: label(at), from: label(e.from) }));
   },
   apply: (e, state) => {
     if (safeKey(e.track))
@@ -12464,7 +12278,7 @@ var stageDef = {
 };
 var clockDef = {
   type: "clock",
-  validate: (e) => Number.isFinite(e.minutes) && e.minutes >= 0 ? null : reject5("bad_minutes", say("why_minutes_must_be_0")),
+  validate: (e) => Number.isFinite(e.minutes) && e.minutes >= 0 ? null : reject4("bad_minutes", say("why_minutes_must_be_0")),
   apply: (e, state) => {
     state.clock = clockPlus(state.clock, e.minutes);
   },
@@ -12475,7 +12289,7 @@ var clockDef = {
 };
 var timelapseDef = {
   type: "timelapse",
-  validate: (e) => e.to >= e.from ? null : reject5("bad_interval", say("why_timelapse_ends_before_it_starts")),
+  validate: (e) => e.to >= e.from ? null : reject4("bad_interval", say("why_timelapse_ends_before_it_starts")),
   apply: () => {
     return;
   },
@@ -12486,9 +12300,9 @@ function coreEventTypes(lookup) {
     type: "materialize",
     validate: (e, ctx) => {
       if (!hasEntity(ctx.state, e.entity))
-        return reject5("missing_entity", say("why_no_entity_who", { who: e.entity }));
+        return reject4("missing_entity", say("why_no_entity_who", { who: e.entity }));
       if (hasOwn(ctx.state.materialized, `${e.entity}:${e.domain}`))
-        return reject5("materialized", say("why_domain_detail_for_entity_is_already_recorded", { domain: e.domain, entity: nameOf2(ctx, e.entity) }));
+        return reject4("materialized", say("why_domain_detail_for_entity_is_already_recorded", { domain: e.domain, entity: nameOf2(ctx, e.entity) }));
       if (e.events.length <= 1)
         return e.events[0] ? validateEvent(lookup(), e.events[0], ctx) : null;
       const scratch = structuredClone(ctx.state);
@@ -12514,7 +12328,7 @@ function coreEventTypes(lookup) {
 function validateEvent(types, event, ctx) {
   const def = types.get(event.type);
   if (!def)
-    return reject5("unknown_event", say("why_unknown_event_type_type", { type: event.type }));
+    return reject4("unknown_event", say("why_unknown_event_type_type", { type: event.type }));
   return def.validate(event, ctx);
 }
 function adviseEvent(types, event, ctx) {
@@ -12569,7 +12383,7 @@ var SLICE5 = "space";
 var KEY = "places";
 var ALIASES_MAX = 8;
 var NONE2 = Object.freeze({});
-function reject6(code, reason) {
+function reject5(code, reason) {
   return { code, reason };
 }
 function madePlacesOf(state) {
@@ -12769,9 +12583,9 @@ function placeOp(ctx, op, opts) {
 function makePlace(ctx, op, opts) {
   const name = cleanName(op.name);
   if (name === null)
-    return reject6("bad_name", say("why_a_new_place_needs_a_name"));
+    return reject5("bad_name", say("why_a_new_place_needs_a_name"));
   if (!hasOwn(ctx.world.places, op.parent))
-    return { ...reject6("missing_place", say("why_no_place_place", { place: labelOf(ctx, op.parent) })), said: op.parent, choices: Object.keys(ctx.world.places) };
+    return { ...reject5("missing_place", say("why_no_place_place", { place: labelOf(ctx, op.parent) })), said: op.parent, choices: Object.keys(ctx.world.places) };
   const aliases = cleanAliases(name, op.aliases ?? []);
   const advising = opts.advise === true;
   const advice = [];
@@ -12779,7 +12593,7 @@ function makePlace(ctx, op, opts) {
   for (const said of [name, ...aliases]) {
     for (const found of findPlaces(ctx, said, { parent: op.parent })) {
       if (!advising)
-        return { ...reject6("exists", say("why_name_is_there_already", { name: found.name })), exists: found.id };
+        return { ...reject5("exists", say("why_name_is_there_already", { name: found.name })), exists: found.id };
       same.set(found.id, `${found.name} [${found.id}]`);
     }
   }
@@ -12790,7 +12604,7 @@ function makePlace(ctx, op, opts) {
     const made = placesMade(ctx.state);
     if (made >= cap) {
       if (!advising)
-        return reject6("place_cap", cap === 0 ? say("why_this_world_makes_no_places_in_play") : say("why_this_chat_has_made_cap_places_already", { cap }));
+        return reject5("place_cap", cap === 0 ? say("why_this_world_makes_no_places_in_play") : say("why_this_chat_has_made_cap_places_already", { cap }));
       advice.push({ code: "place_past_cap", values: { name, cap, made } });
     }
   }
@@ -12803,18 +12617,18 @@ function makePlace(ctx, op, opts) {
 function labelPlace(ctx, op) {
   const def = own(ctx.world.places, op.place);
   if (!def)
-    return reject6("missing_place", say("why_no_place_place", { place: labelOf(ctx, op.place) }));
+    return reject5("missing_place", say("why_no_place_place", { place: labelOf(ctx, op.place) }));
   if (madeOf2(def) === null)
-    return reject6("not_made", say("why_name_is_the_worlds_own_place_build", { name: def.name }));
+    return reject5("not_made", say("why_name_is_the_worlds_own_place_build", { name: def.name }));
   const made = def;
   const name = op.name === undefined ? made.name : cleanName(op.name);
   if (name === null)
-    return reject6("bad_name", say("why_a_place_needs_a_name"));
+    return reject5("bad_name", say("why_a_place_needs_a_name"));
   const aliases = op.aliases === undefined ? placeAliases(made) : cleanAliases(name, op.aliases);
   for (const said of [name, ...aliases]) {
     const found = findPlaces(ctx, said, { parent: made.parent }).find((h) => h.id !== op.place && h.matched !== "head");
     if (found)
-      return { ...reject6("exists", say("why_name_is_there_already", { name: found.name })), exists: found.id };
+      return { ...reject5("exists", say("why_name_is_there_already", { name: found.name })), exists: found.id };
   }
   const description = op.description === undefined ? made.fields.description : op.description.trim();
   const fields = { ...made.fields };
@@ -12826,20 +12640,20 @@ function labelPlace(ctx, op) {
     fields.aliases = aliases;
   const next = { ...made, name, fields };
   if (JSON.stringify(next) === JSON.stringify(made))
-    return reject6("no_change", say("why_name_is_so_already", { name: made.name }));
+    return reject5("no_change", say("why_name_is_so_already", { name: made.name }));
   return { events: [placeEvent(op.place, next)] };
 }
 function removePlace(ctx, place) {
   const def = own(ctx.world.places, place);
   if (!def)
-    return reject6("gone", say("why_no_place_place", { place: labelOf(ctx, place) }));
+    return reject5("gone", say("why_no_place_place", { place: labelOf(ctx, place) }));
   if (madeOf2(def) === null)
-    return reject6("not_made", say("why_name_is_the_worlds_own_place_build_2", { name: def.name }));
+    return reject5("not_made", say("why_name_is_the_worlds_own_place_build_2", { name: def.name }));
   if (Object.values(ctx.world.places).some((p) => p.parent === place))
-    return reject6("occupied", say("why_the_places_in_name_go_first", { name: def.name }));
+    return reject5("occupied", say("why_the_places_in_name_go_first", { name: def.name }));
   const there = Object.keys(ctx.state.entities).some((id) => placeWithin(ctx.world, placeOfEntity(ctx.state, id), place));
   if (there)
-    return reject6("occupied", say("why_someone_or_something_is_still_at_name", { name: def.name }));
+    return reject5("occupied", say("why_someone_or_something_is_still_at_name", { name: def.name }));
   return { events: [{ type: PLACE_EVENT, data: { place, gone: true } }] };
 }
 function placeEvent(place, def) {
@@ -12869,18 +12683,18 @@ function parentSaid(ctx, said) {
 function settlePlaceFact(ctx, p) {
   const said = typeof p.place === "string" ? p.place.trim() : "";
   if (said === "")
-    return { kind: "refused", rejection: reject6("bad_name", say("why_it_names_no_place")) };
+    return { kind: "refused", rejection: reject5("bad_name", say("why_it_names_no_place")) };
   if (hasOwn(ctx.world.places, said))
     return { kind: "found", place: said };
   const parent = parentSaid(ctx, typeof p.parent === "string" ? p.parent : "");
   if (parent === null)
-    return { kind: "refused", rejection: reject6("missing_place", say("why_it_names_no_place_it_is_in")) };
+    return { kind: "refused", rejection: reject5("missing_place", say("why_it_names_no_place_it_is_in")) };
   const found = findPlaces(ctx, said, { parent })[0];
   if (found)
     return { kind: "found", place: found.id };
   const name = cleanName(said);
   if (name === null)
-    return { kind: "refused", rejection: reject6("bad_name", say("why_a_new_place_needs_a_name")) };
+    return { kind: "refused", rejection: reject5("bad_name", say("why_a_new_place_needs_a_name")) };
   const as = PLACE_KINDS.includes(p.as) ? p.as : placeKindFor(ctx.world, parent, name);
   const aliases = Array.isArray(p.aliases) ? p.aliases.filter((a) => typeof a === "string") : [];
   const description = typeof p.description === "string" ? p.description : "";
@@ -14244,7 +14058,7 @@ function join(out, more) {
     (out.filled ??= []).push(...more.filled);
 }
 var NESTING_CAP = 8;
-function reject7(code, reason) {
+function reject6(code, reason) {
   return { code, reason };
 }
 function isRejection(v) {
@@ -14274,22 +14088,22 @@ function followsXp(reg, world, kind, field) {
   if (!prog)
     return null;
   const label = (id) => fieldDef(reg, world, kind, id)?.label ?? id.replace(/_/g, " ");
-  return reject7("follows_xp", say("why_levelfield_follows_xpfield_change_xpfield_instead", { levelField: label(prog.levelField), xpField: label(prog.xpField) }));
+  return reject6("follows_xp", say("why_levelfield_follows_xpfield_change_xpfield_instead", { levelField: label(prog.levelField), xpField: label(prog.xpField) }));
 }
 function change(reg, w, entity, field, delta) {
   const e = own(w.state.entities, entity);
   if (!e)
-    return reject7("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
+    return reject6("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
   const def = fieldDef(reg, w.world, e.kind, field);
   if (def?.derived !== undefined)
-    return reject7("derived", say("why_field_is_derived", { field }));
+    return reject6("derived", say("why_field_is_derived", { field }));
   const follows = followsXp(reg, w.world, e.kind, field);
   if (follows)
     return follows;
   const stored = own(e.fields, field);
   const cur = stored ?? def?.default ?? (def?.pool ? poolMax(reg, w.ctx, entity, def.pool) ?? 0 : 0);
   if (typeof cur !== "number")
-    return reject7("not_numeric", say("why_name_s_g_is_not_a_number", { name: e.name, g: field.replace(/_/g, " ") }));
+    return reject6("not_numeric", say("why_name_s_g_is_not_a_number", { name: e.name, g: field.replace(/_/g, " ") }));
   const b = fieldBounds(reg, w.ctx, entity, def);
   const next = clampNumber(cur + delta, b.min, b.max);
   if (next === cur)
@@ -14305,13 +14119,13 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
       const field = text2(args.field);
       const e = own(state.entities, entity);
       if (!e)
-        return reject7("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
+        return reject6("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
       if (field === "")
-        return reject7("bad_args", say("why_set_needs_a_field"));
+        return reject6("bad_args", say("why_set_needs_a_field"));
       const def = fieldDef(reg, world, e.kind, field);
       let value = args.value ?? null;
       if (def?.derived !== undefined)
-        return reject7("derived", say("why_field_is_derived", { field }));
+        return reject6("derived", say("why_field_is_derived", { field }));
       const follows = followsXp(reg, world, e.kind, field);
       if (follows)
         return follows;
@@ -14320,12 +14134,12 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
         value = clampNumber(value, b.min, b.max);
       }
       if (def?.type === "enum" && def.values && typeof value === "string" && !def.values.includes(value))
-        return reject7("bad_value", say("why_field_must_be_one_of_values", { field, values: def.values.join(", ") }));
+        return reject6("bad_value", say("why_field_must_be_one_of_values", { field, values: def.values.join(", ") }));
       return [{ type: "set", entity, field, value }];
     }
     case "add": {
       if (typeof args.delta !== "number" || !Number.isFinite(args.delta))
-        return reject7("bad_args", say("why_add_needs_a_numeric_delta"));
+        return reject6("bad_args", say("why_add_needs_a_numeric_delta"));
       return change(reg, w, text2(args.entity), text2(args.field), args.delta);
     }
     case "recover": {
@@ -14333,15 +14147,15 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
       const field = text2(args.field);
       const e = own(state.entities, entity);
       if (!e)
-        return reject7("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
+        return reject6("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
       const pool = fieldDef(reg, world, e.kind, field)?.pool;
       if (!pool)
-        return reject7("not_pool", say("why_name_s_g_isnt_a_pool", { name: e.name, g: field.replace(/_/g, " ") }));
+        return reject6("not_pool", say("why_name_s_g_isnt_a_pool", { name: e.name, g: field.replace(/_/g, " ") }));
       if (args.amount !== undefined && (typeof args.amount !== "number" || !Number.isFinite(args.amount)))
-        return reject7("bad_args", say("why_recover_needs_a_numeric_amount"));
+        return reject6("bad_args", say("why_recover_needs_a_numeric_amount"));
       const top = poolMax(reg, w.ctx, entity, pool);
       if (top === null)
-        return reject7("no_max", say("why_name_s_g_has_no_max_to", { name: e.name, g: field.replace(/_/g, " ") }));
+        return reject6("no_max", say("why_name_s_g_has_no_max_to", { name: e.name, g: field.replace(/_/g, " ") }));
       const read = scopeEnv({ reg, ctx: w.ctx, bindings: { self: entity } });
       const now = Number(read.lookup(["self", field])) || 0;
       const amount = typeof args.amount === "number" ? args.amount : args.full !== true && pool.recover !== undefined ? Number(evalExpr(pool.recover, read, 0)) || 0 : top - now;
@@ -14352,14 +14166,14 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
       const id = text2(args.progression);
       const prog = own(world.ruleset?.progression ?? {}, id);
       if (!prog)
-        return reject7("unknown_progression", say("why_no_progression_id", { id }));
+        return reject6("unknown_progression", say("why_no_progression_id", { id }));
       const e = own(state.entities, entity);
       if (!e)
-        return reject7("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
+        return reject6("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
       if (!progressionApplies(reg, world, prog, e.kind))
-        return reject7("not_applicable", say("why_name_has_no_prog", { name: e.name, prog: prog.label }));
+        return reject6("not_applicable", say("why_name_has_no_prog", { name: e.name, prog: prog.label }));
       if (typeof args.amount !== "number" || !Number.isFinite(args.amount))
-        return reject7("bad_args", say("why_award_needs_a_numeric_amount"));
+        return reject6("bad_args", say("why_award_needs_a_numeric_amount"));
       return change(reg, w, entity, prog.xpField, args.amount);
     }
     case "move": {
@@ -14367,9 +14181,9 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
       const to = text2(args.to);
       const e = own(state.entities, entity);
       if (!e)
-        return reject7("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
+        return reject6("missing_entity", say("why_no_entity_who", { who: labelOf(w, entity) }));
       if (!own(world.places, to))
-        return reject7("missing_place", say("why_no_place_place", { place: labelOf(w, to) }));
+        return reject6("missing_place", say("why_no_place_place", { place: labelOf(w, to) }));
       const here = placeOfEntity(state, entity);
       const stayed = entity === world.pov ? movedElsewhere(w.events, here) : undefined;
       const moved = relocate(w.ctx, entity, to, { party: true, ...stayed ? { stayed } : {}, ...typeof args.activity === "string" ? { activity: args.activity } : {}, ...args.told === true ? { told: true } : {} });
@@ -14389,7 +14203,7 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
     case "link": {
       const rel = text2(args.rel);
       if (rel === "")
-        return reject7("bad_args", say("why_link_needs_rel"));
+        return reject6("bad_args", say("why_link_needs_rel"));
       return linkEvents(reg, world, state, { rel, from: text2(args.from), to: text2(args.to), ...isRecord(args.fields) ? { fields: args.fields } : {}, ...typeof args.until === "number" ? { until: Math.round(args.until) } : {} });
     }
     case "unlink":
@@ -14397,11 +14211,11 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
     case "spawn": {
       const kind = text2(args.kind);
       if (kind === "" || !(own(world.kinds, kind) ?? reg.kinds.get(kind)))
-        return reject7("missing_kind", say("why_no_kind_kind", { kind }));
+        return reject6("missing_kind", say("why_no_kind_kind", { kind }));
       const id = text2(args.id) || `${kind}:${hashParts(rng.seed, "spawn", kind, text2(args.name)).slice(0, 10)}`;
       const said = text2(args.tier);
       if (asGiven && said !== "" && !tierOf(world, said))
-        return { ...reject7("bad_tier", say("why_no_tier_tier", { tier: said })), said, choices: tiersInOrder(world).map(([tier]) => tier) };
+        return { ...reject6("bad_tier", say("why_no_tier_tier", { tier: said })), said, choices: tiersInOrder(world).map(([tier]) => tier) };
       const tier = tierOf(world, said) ? said : spawnTierOf(world);
       const filledTier = asGiven && said === "";
       const fields = isRecord(args.fields) ? { ...args.fields } : {};
@@ -14418,7 +14232,7 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
         const classes = classOf(args.class);
         const problem = classes ? classProblems(world, classes, entity.name)[0] : { code: "bad_args", message: say("why_a_spawns_class_is_facet_values") };
         if (problem)
-          return reject7(problem.code, problem.message);
+          return reject6(problem.code, problem.message);
         if (classes && Object.keys(classes).length > 0)
           entity.class = classes;
       }
@@ -14439,14 +14253,14 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
       return [{ type: "stage", track: text2(args.track), to: text2(args.to) }];
     case "post": {
       if (!Array.isArray(args.lines))
-        return reject7("bad_args", say("why_post_needs_lines"));
+        return reject6("bad_args", say("why_post_needs_lines"));
       const lines = objects(args.lines).map((l) => ({ account: text2(l.account), amount: typeof l.amount === "number" ? Math.round(l.amount) : NaN }));
       return [{ type: "post", lines, memo: text2(args.memo) }];
     }
     case "signal": {
       const cls = text2(args.class);
       if (!INTERRUPT_CLASSES.includes(cls))
-        return reject7("bad_args", say("why_unknown_interrupt_class_cls", { cls }));
+        return reject6("bad_args", say("why_unknown_interrupt_class_cls", { cls }));
       const data = { class: cls, text: text2(args.text) };
       if (typeof args.entity === "string")
         data.entity = args.entity;
@@ -14468,14 +14282,14 @@ function coreEffect(reg, w, type, args, rng, asGiven) {
 }
 function resolveEffect(reg, w, spec, scope) {
   if (spec.type === "check")
-    return reject7("bad_effect", say("why_a_check_applies_its_outcomes_run_it"));
+    return reject6("bad_effect", say("why_a_check_applies_its_outcomes_run_it"));
   const args = scope.literal ? { ...spec.args } : evalArgs(spec.args ?? {}, scopeEnv({ reg, ctx: w.ctx, bindings: scope.bindings, vars: scope.vars, rng: scope.rng.fork("args") }), { self: w.world.pov, ...scope.bindings });
   const core = coreEffect(reg, w, spec.type, args, scope.rng, scope.asGiven === true);
   if (core)
     return core;
   const def = reg.effects.get(spec.type);
   if (!def)
-    return reject7("unknown_effect", say("why_unknown_effect_type", { type: spec.type }));
+    return reject6("unknown_effect", say("why_unknown_effect_type", { type: spec.type }));
   return def.resolve(args, { ...w.ctx, rng: scope.rng, params: scope.params ?? {}, effect: { type: spec.type, args }, ...scope.ruled === true ? { ruled: true } : {} });
 }
 function effectList(v) {
@@ -14484,7 +14298,7 @@ function effectList(v) {
 function applyCheck(reg, w, spec, scope) {
   const depth = scope.depth ?? 0;
   if (depth >= NESTING_CAP)
-    return reject7("too_deep", say("why_effects_nested_past_nesting_cap_levels", { nestingCap: NESTING_CAP }));
+    return reject6("too_deep", say("why_effects_nested_past_nesting_cap_levels", { nestingCap: NESTING_CAP }));
   const a = spec.args ?? {};
   const bindings = { self: w.world.pov, ...scope.bindings };
   const env = scopeEnv({ reg, ctx: w.ctx, bindings: scope.bindings, vars: scope.vars });
@@ -14492,11 +14306,11 @@ function applyCheck(reg, w, spec, scope) {
   const target = a.target === undefined ? null : text2(evalArg(a.target, env, bindings));
   const def = checkOf(w.world, typeof a.check === "string" ? evalArg(a.check, env, bindings) : a.check);
   if (!def)
-    return reject7("unknown_check", say("why_no_check_check_given", { check: a.check, string: typeof a.check === "string" }));
+    return reject6("unknown_check", say("why_no_check_check_given", { check: a.check, string: typeof a.check === "string" }));
   if (!own(w.state.entities, actor))
-    return reject7("missing_entity", say("why_no_entity_who", { who: labelOf(w, actor) }));
+    return reject6("missing_entity", say("why_no_entity_who", { who: labelOf(w, actor) }));
   if (target !== null && !own(w.state.entities, target))
-    return reject7("missing_entity", say("why_no_entity_who", { who: labelOf(w, target) }));
+    return reject6("missing_entity", say("why_no_entity_who", { who: labelOf(w, target) }));
   const rolling = { ...scope.bindings, self: actor, actor, ...target !== null ? { target } : {} };
   const ready = readyCheck(reg, w.ctx, def, rolling, scope.vars);
   if ("code" in ready)
@@ -16730,6 +16544,266 @@ var MAP_DEFAULTS = Object.freeze({
   lightUnset: "lit",
   display: "world"
 });
+
+// src/packs/space/core/grid-play.ts
+var DOOR_EVENT = "space.door";
+var SHAPE_EVENT = "space.shape";
+var SQUARES_EVENT = "space.squares";
+var WHERE_EVENT = "space.where";
+var DOOR_STATES = ["open", "closed", "locked"];
+var MAP_SIDE_MAX = Math.min(lre_map_v1_schema_default.properties.layout.maxItems, lre_map_v1_schema_default.properties.layout.items.maxLength);
+var MAP_ID_PATTERN = new RegExp(lre_map_v1_schema_default.$defs.id.pattern);
+var MAP_ID_MAX = Number(/\{0,(\d+)\}\$$/.exec(lre_map_v1_schema_default.$defs.id.pattern)?.[1]) + 1;
+var reject7 = (code, reason) => ({ code, reason });
+function cellKey(x, y) {
+  return `${x},${y}`;
+}
+var fromZero = (n) => typeof n === "number" && Number.isInteger(n) && n >= 0;
+var oneSymbol = (s) => typeof s === "string" && [...s].length === 1;
+function record2(state, key) {
+  const v = sliceOf(state, "space")[key];
+  return isRecord(v) ? v : {};
+}
+function doorsAt(state, scope) {
+  const all = record2(state, "doors");
+  const mine = hasOwn(all, scope) ? all[scope] : undefined;
+  return isRecord(mine) ? mine : {};
+}
+function shapeOf(state, entity) {
+  const all = record2(state, "shapes");
+  const s = hasOwn(all, entity) ? all[entity] : undefined;
+  return isRecord(s) && Array.isArray(s.size) ? s : null;
+}
+function squareEditsOf(state, map) {
+  const all = record2(state, "squares");
+  const e = hasOwn(all, map) ? all[map] : undefined;
+  return isRecord(e) ? e : null;
+}
+function editedMap(map, edits) {
+  const rows = (map.layout ?? []).map((row) => [...row]);
+  const width = Math.max(0, ...rows.map((r) => r.length));
+  for (const [key, symbol] of Object.entries(edits.cells)) {
+    const [x = -1, y = -1] = key.split(",").map(Number);
+    const row = rows[y];
+    if (!row || !Number.isInteger(x) || x < 0 || x >= width)
+      continue;
+    while (row.length <= x)
+      row.push(" ");
+    row[x] = symbol;
+  }
+  const legend = { ...map.legend ?? {} };
+  for (const [symbol, cell] of Object.entries(edits.legend)) {
+    if (cell === null)
+      delete legend[symbol];
+    else
+      legend[symbol] = cell;
+  }
+  const out = { ...map, layout: rows.map((r) => r.join("")) };
+  if (Object.keys(legend).length > 0)
+    out.legend = legend;
+  else
+    delete out.legend;
+  return out;
+}
+function leftOver(doc, edits) {
+  const rows = (doc.layout ?? []).map((row) => [...row]);
+  const same = (a, b) => a === undefined || b === undefined ? a === b : hashJson(a) === hashJson(b);
+  const cells = {};
+  for (const [key, symbol] of Object.entries(edits.cells)) {
+    const [x = -1, y = -1] = key.split(",").map(Number);
+    const meant = hasOwn(edits.legend, symbol) ? edits.legend[symbol] : undefined;
+    const meansAsDrawn = meant === undefined || (meant === null ? doc.legend?.[symbol] === undefined : same(meant, doc.legend?.[symbol]));
+    if (rows[y]?.[x] === symbol && meansAsDrawn)
+      continue;
+    cells[key] = symbol;
+  }
+  const legend = {};
+  for (const [symbol, cell] of Object.entries(edits.legend)) {
+    const held = doc.legend?.[symbol];
+    if (!(cell === null ? held === undefined : held !== undefined && same(held, cell)))
+      legend[symbol] = cell;
+  }
+  const kept = Object.keys(cells).length + Object.keys(legend).length;
+  if (kept === 0)
+    return null;
+  return kept === Object.keys(edits.cells).length + Object.keys(edits.legend).length ? edits : { cells, legend };
+}
+function carrySpace(state, to) {
+  const squares = record2(state, "squares");
+  const doors = record2(state, "doors");
+  const shapes = record2(state, "shapes");
+  const where = record2(state, "where");
+  if (Object.keys(squares).length === 0 && Object.keys(doors).length === 0 && Object.keys(shapes).length === 0 && Object.keys(where).length === 0)
+    return [];
+  const played = draftedWorld(to, chatDraftOf(state));
+  const notes = [];
+  const kept = {};
+  let moved = false;
+  for (const [id, raw] of Object.entries(squares)) {
+    const doc = own(to.maps, id);
+    if (doc !== undefined && isRecord(raw)) {
+      const left = leftOver(doc, raw);
+      if (left !== raw)
+        moved = true;
+      if (left !== null)
+        kept[id] = left;
+      continue;
+    }
+    kept[id] = raw;
+    if (own(played.maps, id) === undefined && own(played.grids, id) === undefined)
+      notes.push(`the squares drawn on the map ${id} are kept: this revision has no such map, and they show again if a later one brings it back`);
+  }
+  if (moved) {
+    const slice = mutableSlice(state, "space");
+    if (Object.keys(kept).length > 0)
+      slice.squares = kept;
+    else
+      delete slice.squares;
+  }
+  const drawn = (place) => own(played.grids, place) !== undefined || Object.values(played.maps).some((m) => m.scope === place && m.layout !== undefined);
+  for (const place of Object.keys(doors)) {
+    if (!drawn(place))
+      notes.push(`the doors set at ${own(played.places, place)?.name ?? place} are kept: this revision draws no map there, and they show again if a later one does`);
+  }
+  const left = (id) => {
+    const e = own(state.entities, id);
+    return e === undefined || e.fields[GONE_FIELD] === true;
+  };
+  for (const id of Object.keys(shapes)) {
+    if (left(id))
+      notes.push(`the footprint set for ${id} is kept: that thing is gone from this chat's world, and it shows again if it comes back`);
+  }
+  for (const id of Object.keys(where)) {
+    if (left(id))
+      notes.push(`where ${id} was said to be is kept: that one is gone from this chat's world, and it shows again if it comes back`);
+  }
+  return notes;
+}
+function mapStepOf(map) {
+  const step = "step" in map && isRecord(map.step) ? map.step : null;
+  if (step === null)
+    return null;
+  if (step.per === "minute")
+    return { per: "minute" };
+  const { seconds, squares } = step;
+  return step.per === "round" && typeof seconds === "number" && seconds > 0 && typeof squares === "number" && Number.isInteger(squares) && squares >= 1 ? { per: "round", seconds, squares } : null;
+}
+function seesThrough(cell) {
+  return typeof cell === "object" && "terrain" in cell && cell.blocked === true && "seeThrough" in cell && cell.seeThrough === true;
+}
+var doorEventDef = {
+  type: DOOR_EVENT,
+  validate(e, ctx) {
+    const scope = strOf(e.data.scope);
+    if (!safeKey(scope) || !own(ctx.world.places, scope) && !own(ctx.state.entities, scope))
+      return reject7("missing_place", `no place ${labelOf(ctx, scope)}`);
+    if (!fromZero(e.data.x) || !fromZero(e.data.y))
+      return reject7("bad_cell", "a door's cell is x and y, whole numbers from 0");
+    return DOOR_STATES.includes(e.data.state) ? null : reject7("bad_state", "a door is open, closed or locked");
+  },
+  apply(e, state) {
+    const scope = strOf(e.data.scope);
+    const slice = mutableSlice(state, "space");
+    const all = { ...objOf(slice.doors) };
+    all[scope] = { ...objOf(all[scope]), [cellKey(Number(e.data.x), Number(e.data.y))]: strOf(e.data.state) };
+    slice.doors = all;
+  },
+  describe: () => ""
+};
+var shapeEventDef = {
+  type: SHAPE_EVENT,
+  validate(e, ctx) {
+    const entity = strOf(e.data.entity);
+    if (!safeKey(entity) || !own(ctx.state.entities, entity))
+      return reject7("missing_entity", `no entity ${labelOf(ctx, entity)}`);
+    const size = e.data.size;
+    if (!Array.isArray(size) || size.length !== 2 || !size.every((n) => fromZero(n) && n >= 1 && n <= MAP_SIDE_MAX))
+      return reject7("bad_size", `a footprint is [columns, rows], each from 1 to ${MAP_SIDE_MAX}`);
+    return typeof e.data.way === "boolean" && typeof e.data.view === "boolean" ? null : reject7("bad_blocks", "way and view are true or false");
+  },
+  apply(e, state) {
+    const entity = strOf(e.data.entity);
+    const slice = mutableSlice(state, "space");
+    const all = { ...objOf(slice.shapes) };
+    const [w = 1, h = 1] = Array.isArray(e.data.size) ? e.data.size.map(Number) : [];
+    if (w === 1 && h === 1 && e.data.way !== true && e.data.view !== true)
+      delete all[entity];
+    else
+      all[entity] = { size: [w, h], way: e.data.way === true, view: e.data.view === true };
+    slice.shapes = all;
+  },
+  describe: () => ""
+};
+var squaresEventDef = {
+  type: SQUARES_EVENT,
+  validate(e, ctx) {
+    const map = strOf(e.data.map);
+    const doc = safeKey(map) ? own(ctx.world.maps, map) : undefined;
+    const authored = doc === undefined && safeKey(map) ? own(ctx.world.grids, map) : undefined;
+    if (!doc?.layout && authored?.map !== undefined)
+      return reject7("missing_map", `no grid map ${map}`);
+    if (!doc?.layout && authored === undefined)
+      return reject7("missing_map", `no grid map ${map}`);
+    const squares = e.data.squares ?? [];
+    if (!Array.isArray(squares) || !squares.every((s) => isRecord(s) && fromZero(s.x) && fromZero(s.y) && oneSymbol(s.symbol)))
+      return reject7("bad_squares", "each square is x and y from 0 and one symbol");
+    const legend = e.data.legend ?? {};
+    if (!isRecord(legend) || !Object.keys(legend).every(oneSymbol))
+      return reject7("bad_legend", "a legend's symbols are one character each");
+    const given = Object.fromEntries(Object.entries(legend).filter(([, cell]) => cell !== null));
+    if (Object.keys(given).length > 0 && readMap({ id: map, scope: doc?.scope ?? map, layout: ["."], legend: given }).problems.length > 0)
+      return reject7("bad_legend", "that is not what a legend's symbol can stand for");
+    return squares.length > 0 || Object.keys(legend).length > 0 ? null : reject7("no_change", "no square and no symbol is changed");
+  },
+  apply(e, state) {
+    const map = strOf(e.data.map);
+    const slice = mutableSlice(state, "space");
+    const all = { ...objOf(slice.squares) };
+    const was = objOf(all[map]);
+    const cells = { ...objOf(was.cells) };
+    for (const s of Array.isArray(e.data.squares) ? e.data.squares : [])
+      if (isRecord(s))
+        cells[cellKey(Number(s.x), Number(s.y))] = strOf(s.symbol);
+    all[map] = { cells, legend: { ...objOf(was.legend), ...structuredClone(objOf(e.data.legend)) } };
+    slice.squares = all;
+  },
+  describe: () => ""
+};
+function whereOf(state, entity) {
+  const all = record2(state, "where");
+  const w = hasOwn(all, entity) ? all[entity] : undefined;
+  if (!isRecord(w))
+    return null;
+  const zone = typeof w.zone === "string" ? w.zone : undefined;
+  const words = typeof w.words === "string" ? w.words : undefined;
+  return zone !== undefined || words !== undefined ? { ...zone !== undefined ? { zone } : {}, ...words !== undefined ? { words } : {} } : null;
+}
+var whereEventDef = {
+  type: WHERE_EVENT,
+  validate(e, ctx) {
+    const entity = strOf(e.data.entity);
+    if (!safeKey(entity) || !own(ctx.state.entities, entity))
+      return reject7("missing_entity", `no entity ${labelOf(ctx, entity)}`);
+    const text = (v) => v === undefined || v === null || typeof v === "string" && v.trim() !== "";
+    return text(e.data.zone) && text(e.data.words) ? null : reject7("bad_where", "a zone or words are text");
+  },
+  apply(e, state) {
+    const entity = strOf(e.data.entity);
+    const slice = mutableSlice(state, "space");
+    const all = { ...objOf(slice.where) };
+    const zone = typeof e.data.zone === "string" ? e.data.zone.trim() : "";
+    const words = typeof e.data.words === "string" ? e.data.words.trim() : "";
+    if (zone === "" && words === "")
+      delete all[entity];
+    else
+      all[entity] = { ...zone !== "" ? { zone } : {}, ...words !== "" ? { words } : {} };
+    if (Object.keys(all).length > 0)
+      slice.where = all;
+    else
+      delete slice.where;
+  },
+  describe: () => ""
+};
 
 // src/packs/space/core/light.ts
 var LIGHT_FIELD = "light";
@@ -19180,6 +19254,7 @@ var spacePack = {
     r.service("space.arrival", arrivalEvents);
     r.service("space.lay", layEvents);
     r.service("space.sight", sightFor);
+    r.service("space.carry", carrySpace);
     r.query("space.route", routeAt);
     r.query("space.vehicle_trips", vehicleTrips);
     r.query("space.reachable", reachable);
@@ -51005,6 +51080,11 @@ var combatPack = {
       const enc = encounterOf(ctx.state);
       return enc ? `${enc.id}:${enc.round}` : null;
     });
+    r.query("combat.fighters", (ctx) => (encounterOf(ctx.state)?.order ?? []).map((f) => f.id));
+    r.query("combat.hp_seen", (ctx, id) => {
+      const combat = rulesOf(ctx.world);
+      return combat ? hpSeen(ctx, combat, id) : null;
+    });
     r.relation({ id: "hostile", label: "Hostile to", from: "*", to: "*", cardinality: "many_many", symmetric: true, fields: {}, pack: PACK5 });
     r.formula("can_fight", (ctx, e) => {
       const rules = rulesOf(ctx.world);
@@ -60263,8 +60343,8 @@ function sheetsView(ctx) {
     return null;
   const reg = ctx.registry;
   const here = placeOfEntity(ctx.state, pov);
-  const fighting = new Set((encounterOf(ctx.state)?.order ?? []).map((f) => f.id));
-  const combat = rulesOf(ctx.world);
+  const fighting = new Set(optionalQuery(ctx, "combat.fighters")?.(ctx) ?? []);
+  const hpSeen = optionalQuery(ctx, "combat.hp_seen");
   const people = [];
   for (const [id, e] of Object.entries(ctx.state.entities)) {
     if (id === pov || isGone(ctx.state, id) || !rules.kinds.some((k) => kindIs(reg, ctx.world, e.kind, k)))
@@ -60276,7 +60356,7 @@ function sheetsView(ctx) {
     const sheet = sheetOf(ctx, id, name);
     if (!sheet)
       continue;
-    const seen = combat ? hpSeen(ctx, combat, id) : null;
+    const seen = hpSeen?.(ctx, id) ?? null;
     people.push({ ...sheet, id, ...seen !== null && "wound" in seen ? { hp: { wound: seen.wound, ...sheet.hp.state !== undefined ? { state: sheet.hp.state } : {} } } : {} });
   }
   return { you, people };
@@ -104959,7 +105039,7 @@ var package_default = {
     "bun-types": "^1.4.2",
     "lumiverse-spindle-types": "0.6.81",
     preact: "11.0.1",
-    "rp-harness": "github:TheLiquorPriest/RPHarness#c6c667d4f792c5c4916645129c80759e6351cb91",
+    "rp-harness": "github:TheLiquorPriest/RPHarness#e15f058c3c78c4ebe57705ef161629c8ee2ee12d",
     typescript: "7.0.2"
   },
   exports: {
@@ -105001,7 +105081,7 @@ var package_default = {
 // src/cli/version.ts
 var CLI_NAME = "lumirpengine";
 var CLI_VERSION = package_default.version;
-var BUILD = "96a8ae20";
+var BUILD = "a338a10a";
 function runtimeCannotFollow(bun) {
   if (bun === undefined)
     return null;
