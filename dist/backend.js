@@ -1603,8 +1603,8 @@ async function startExtension(spindle2, options = {}) {
     spindle: spindle2,
     registrations,
     missing: lacking,
-    build: options.build ?? "bbac6491" ?? "dev",
-    statedHash: options.statedHash !== undefined ? options.statedHash : "287cc4f4b7bc92f9252c98c4f6d8e2eda7078225e84d3002082e98c89d89f1bb",
+    build: options.build ?? "2d284880" ?? "dev",
+    statedHash: options.statedHash !== undefined ? options.statedHash : "51be0dd47a498ff3a3c60e6cc2f3c850b708a002d45f74e6bd59c91f83ab4891",
     log,
     registered: () => notice(),
     refused: (user) => {

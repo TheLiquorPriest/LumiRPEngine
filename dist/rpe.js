@@ -8508,6 +8508,12 @@ var init_tools_words = __esm(() => {
     "tools.taskReceiptTokens": { name: "A piece's receipt", about: "Tokens of each piece's answer the task tool's answer holds; the whole is kept in a file the receipt names. Where the caller cannot read that file, or without it, each answer is given whole." },
     "tools.answerReceiptTokens": { name: "An agent's receipt", about: "Tokens of a longer answer of an agent to delegate or agent_message that the caller is given; the whole is kept in a file the receipt names. Where the caller cannot read that file, or without it, each answer is given whole." },
     "tools.reader": { name: "The reader", about: "The agent definition that answers a question a reading tool is asked with: it reads what the tool read, a source past the door a part at a time, answers once, and nothing of the reading is added to the asker's window. Without it, a question is answered with why it was not." },
+    "tools.readerMinTokens": { name: "Smallest source handed to a reader", about: "Total estimated tokens across what a reading tool read at or below which no reader is started and the text is returned directly to the caller instead. Zero starts a reader for any size." },
+    "tools.readerInTasks": { name: "Readers inside disposable task pieces", about: "Whether an unkept task piece may hand questions to a reader. Off: `question` is omitted from its reading tools and any question returns the source text directly." },
+    "tools.readerInlineTokens": { name: "Largest source read inline in one reader call", about: "Total estimated tokens across what a reader is handed up to which every source is laid whole in the reader's prompt and answered in a single tool-less call. Larger sources are kept past the door for the reader's tools. None: sources past the door are always kept in files for the reader's tools." },
+    "tools.readerMaxCalls": { name: "Model calls a reader may make", about: "The most model calls a reader running with tools may make before returning what it has. None: no separate ceiling beyond the reader's own limit." },
+    "tools.readersAtOnce": { name: "Readers running at once", about: "The most reader sub-agents that may run at the same time in a chat or team; more wait in line until one finishes. None: no separate reader ceiling." },
+    "tools.readersPerStretch": { name: "Readers one piece may start", about: "The most readers a single agent piece or stretch may start; further questions from that piece return the source text directly instead of starting another reader. None: no per-piece ceiling." },
     "tools.schemaShownChars": { name: "Schema shown with a call that does not fit", about: "Characters of a tool's schema shown whole in the answer to a call that does not fit it; a longer schema is left out of that answer." },
     "tools.fixedTokens": { name: "Size of an agent's tool list", about: "Tokens an agent's fixed list of tools, as its requests carry it, should stay under; a list over it is marked in the live view and on the Turn page, and still runs." },
     "tools.commandTimeoutSeconds": { name: "Time a command tool may take", about: "Seconds one of your command tools may run when its manifest names no timeout; past them it is stopped and the agent is told." },
@@ -8544,6 +8550,12 @@ var init_tools = __esm(() => {
     taskReceipt: { key: "tools.taskReceiptTokens", takes: { type: "whole", least: 0 }, default: 1500, orNone: true, none: "whole", perConnection: false, at: "taskReceiptTokens" },
     answerReceipt: { key: "tools.answerReceiptTokens", takes: { type: "whole", least: 0 }, default: 1500, orNone: true, none: "whole", perConnection: false, at: "answerReceiptTokens" },
     reader: { key: "tools.reader", takes: { type: "text" }, default: "reader", orNone: true, none: "no reader", perConnection: false, at: "reader" },
+    readerMinTokens: { key: "tools.readerMinTokens", takes: { type: "whole", least: 0 }, default: 0, perConnection: false, at: "readerMinTokens" },
+    readerInTasks: { key: "tools.readerInTasks", takes: { type: "yesNo" }, default: true, perConnection: false, at: "readerInTasks" },
+    readerInlineTokens: { key: "tools.readerInlineTokens", takes: { type: "whole", least: 0 }, default: null, orNone: true, none: "the door", perConnection: false, at: "readerInlineTokens" },
+    readerMaxCalls: { key: "tools.readerMaxCalls", takes: { type: "whole", least: 1 }, default: null, orNone: true, none: "no ceiling", perConnection: false, at: "readerMaxCalls" },
+    readersAtOnce: { key: "tools.readersAtOnce", takes: { type: "whole", least: 1 }, default: 3, orNone: true, none: "no ceiling", perConnection: false, at: "readersAtOnce" },
+    readersPerStretch: { key: "tools.readersPerStretch", takes: { type: "whole", least: 1 }, default: null, orNone: true, none: "no ceiling", perConnection: false, at: "readersPerStretch" },
     schemaShown: { key: "tools.schemaShownChars", takes: { type: "whole", least: 0 }, default: 600, perConnection: false, at: "schemaShown" },
     fixedTokens: { key: "tools.fixedTokens", takes: { type: "whole", least: 0 }, default: 8000, perConnection: false, at: "fixedTokens" },
     commandTimeout: { key: "tools.commandTimeoutSeconds", takes: { type: "whole", least: 1 }, default: 30, perConnection: false, at: "commandTimeout", ms: true },
@@ -11566,6 +11578,25 @@ function addressOf(baseUrl) {
 }
 
 // node_modules/rp-harness/src/files/pattern.ts
+function clearIdle() {
+  if (idleTimer !== undefined) {
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
+  }
+}
+function armIdle() {
+  clearIdle();
+  if (inFlight !== 0 || running === undefined)
+    return;
+  idleTimer = setTimeout(() => {
+    idleTimer = undefined;
+    if (inFlight === 0 && running !== undefined) {
+      running.worker.terminate();
+      running = undefined;
+    }
+  }, IDLE_MS);
+  idleTimer.unref?.();
+}
 function started() {
   url ??= URL.createObjectURL(new Blob([WORKER], { type: "application/javascript" }));
   const worker = new Worker(url);
@@ -11575,23 +11606,31 @@ function started() {
   return { worker, shared: new Int32Array(buffer) };
 }
 function runPattern(pattern, text, ms) {
-  const now = running ??= started();
-  if (Atomics.load(now.shared, READY) === 0)
-    Atomics.wait(now.shared, READY, 0, READY_MS);
-  runs += 1;
-  const seq = runs;
-  Atomics.store(now.shared, ANSWERED, 0);
-  now.worker.postMessage({ seq, source: pattern.source, flags: pattern.flags, text });
-  Atomics.wait(now.shared, ANSWERED, 0, ms);
-  if (Atomics.load(now.shared, ANSWERED) !== seq) {
-    now.worker.terminate();
-    running = undefined;
-    return { timedOut: true };
+  clearIdle();
+  inFlight += 1;
+  try {
+    const now = running ??= started();
+    if (Atomics.load(now.shared, READY) === 0)
+      Atomics.wait(now.shared, READY, 0, READY_MS);
+    runs += 1;
+    const seq = runs;
+    Atomics.store(now.shared, ANSWERED, 0);
+    now.worker.postMessage({ seq, source: pattern.source, flags: pattern.flags, text });
+    Atomics.wait(now.shared, ANSWERED, 0, ms);
+    if (Atomics.load(now.shared, ANSWERED) !== seq) {
+      now.worker.terminate();
+      running = undefined;
+      return { timedOut: true };
+    }
+    const index = Atomics.load(now.shared, INDEX);
+    return { match: index < 0 ? null : { index, text: text.slice(index, index + Atomics.load(now.shared, LENGTH)) } };
+  } finally {
+    inFlight -= 1;
+    armIdle();
   }
-  const index = Atomics.load(now.shared, INDEX);
-  return { match: index < 0 ? null : { index, text: text.slice(index, index + Atomics.load(now.shared, LENGTH)) } };
 }
 var WORKER = `
+const MAX_COMPILED = 256;
 const compiled = new Map();
 let shared;
 self.onmessage = (event) => {
@@ -11608,6 +11647,7 @@ self.onmessage = (event) => {
     const key = asked.flags + "/" + asked.source;
     let pattern = compiled.get(key);
     if (pattern === undefined) {
+      if (compiled.size >= MAX_COMPILED) compiled.delete(compiled.keys().next().value);
       pattern = new RegExp(asked.source, asked.flags);
       compiled.set(key, pattern);
     }
@@ -11625,7 +11665,7 @@ self.onmessage = (event) => {
   Atomics.store(shared, 0, asked.seq);
   Atomics.notify(shared, 0);
 };
-`, READY_MS = 5000, ANSWERED = 0, INDEX = 1, LENGTH = 2, READY = 3, url, running, runs = 0;
+`, READY_MS = 5000, IDLE_MS = 30000, ANSWERED = 0, INDEX = 1, LENGTH = 2, READY = 3, url, running, runs = 0, inFlight = 0, idleTimer;
 
 // node_modules/rp-harness/src/harness/shipped.ts
 import { fileURLToPath } from "url";
@@ -33200,6 +33240,7 @@ class AgentRunner {
       rights: new Map,
       refusals: new Map,
       reworded: new Map,
+      abortedCalls: new Set,
       argued: new Map,
       scriptNotes: new Map,
       ran: new Map,
@@ -33405,17 +33446,19 @@ class AgentRunner {
       this.#ended(stint, id, tool, made, true, ms);
     stint.reworded.clear();
     const last = stint.last;
-    const failed = stint.halt === undefined && (failure !== undefined || last === undefined || last.stopReason === "error" || stint.broke !== undefined);
-    if (stint.halt !== undefined || failed)
+    const aborted = stint.stopped.signal.aborted || this.#pi.aborted === true;
+    const stopped = stint.halt !== undefined || aborted && (last === undefined || last.stopReason === "aborted");
+    const failed = !stopped && (failure !== undefined || last === undefined || last.stopReason === "error" || stint.broke !== undefined);
+    if (stopped || failed)
       this.#settle(stint);
     if (this.#pi.state.messages.some(isEmptyAnswer))
       this.#pi.state.messages = this.#pi.state.messages.filter((message) => !isEmptyAnswer(message));
-    const base = { agent: this.agent, usage: stint.usage, text: last !== undefined && stint.halt === undefined && last.stopReason !== "error" ? textOf2(last) : "" };
+    const base = { agent: this.agent, usage: stint.usage, text: last !== undefined && !stopped && last.stopReason !== "error" ? textOf2(last) : "" };
     let outcome;
     const worked = { tools: stint.finished.size, wrote: last !== undefined && last.stopReason !== "error" ? textOf2(last) : "" };
     if (stint.halt?.status === "limit")
       outcome = { ...base, status: "limit", limit: stint.halt.hit, worked };
-    else if (stint.halt !== undefined)
+    else if (stopped)
       outcome = { ...base, status: "stopped", worked };
     else if (failed)
       outcome = { ...base, status: "failed", error: failure ?? last?.errorMessage ?? "", failure: failure !== undefined ? "harness" : "model", ...failure === undefined && stint.broke !== undefined ? { broke: stint.broke } : {}, ...stint.tooLarge !== undefined ? { tooLarge: stint.tooLarge } : {} };
@@ -34679,13 +34722,16 @@ ${this.#fixed}`;
         if (stint.halt !== undefined || stint.cut !== undefined)
           return;
         const id = event.toolCallId;
+        if (stint.finished.has(id))
+          return;
         stint.finished.add(id);
         const made = event.result;
         const read = stint.read.get(id);
         const ms = event.durationMs ?? 0;
+        const callAborted = stint.abortedCalls.has(id) || stint.stopped.signal.aborted || this.#pi.aborted === true;
         if (read !== undefined)
           made.content.splice(0, made.content.length, ...read);
-        else if (!stint.results.has(id) && !isCutOff(made.details)) {
+        else if (!stint.results.has(id) && !isCutOff(made.details) && !callAborted) {
           this.#reword(stint, id, event.toolName, made);
           if (this.#o.gate?.bound !== undefined) {
             stint.reworded.set(id, { tool: event.toolName, made, ms });
@@ -35347,16 +35393,22 @@ ${this.#fixed}`;
     }
     if (!this.#carriers.has(tool.name))
       await this.#inTurn(stint, callId, signal);
-    if (stint.halt !== undefined)
+    if (stint.halt !== undefined || signal?.aborted === true) {
+      stint.abortedCalls.add(callId);
       return { content: [], error: true };
+    }
     const free = own && tool.takesNoPlace !== true ? await this.#place(stint, callId, tool.name, signal) : () => {};
-    if (free === undefined)
+    if (free === undefined) {
+      stint.abortedCalls.add(callId);
       return { content: [], error: true };
+    }
     try {
       const done = await untilAborted(this.#run(tool, args, ctx), signal);
       answered = true;
-      if (done === undefined)
+      if (done === undefined) {
+        stint.abortedCalls.add(callId);
         return { content: [], error: true };
+      }
       if (done.parked !== undefined || done.park !== undefined)
         return done;
       if (readerPark !== undefined)
@@ -38215,6 +38267,9 @@ class SeatWork {
   get aborted() {
     return this.#aborted;
   }
+  markAborted() {
+    this.#aborted = true;
+  }
   get ended() {
     return this.#aborted || this.#terminated;
   }
@@ -40990,8 +41045,35 @@ class Seat {
     const call = CALLS2.getStore();
     return call?.seat === this && call.active && call.context.abortSignal?.aborted !== true ? call : undefined;
   }
+  evictLoop(conversation) {
+    if (this.#taken.has(conversation))
+      return;
+    this.#loops.delete(conversation);
+    this.#texts.delete(conversation);
+    this.#takenRun.delete(conversation);
+    this.#epochs.delete(conversation);
+    const entry = this.#entries.get(conversation);
+    if (entry === undefined || entry.wait?.on !== "taken-up") {
+      this.#entries.delete(conversation);
+      this.#missedAfterTools.delete(conversation);
+    }
+  }
   forget() {
     this.#loops.clear();
+    this.#texts.clear();
+    this.#wraps.clear();
+    this.#sections.clear();
+    this.#told.clear();
+    this.#takenDown.clear();
+    this.#settledRuns.clear();
+    for (const [conv, entry] of this.#entries) {
+      if (entry.wait?.on !== "taken-up")
+        this.#entries.delete(conv);
+    }
+    for (const conv of [...this.#missedAfterTools.keys()]) {
+      if (this.#entries.get(conv)?.wait?.on !== "taken-up")
+        this.#missedAfterTools.delete(conv);
+    }
   }
   abort(conversation, status) {
     (async () => {
@@ -41255,6 +41337,7 @@ class Seat {
   async run(loop, messages, submit) {
     const context = this.own;
     const conversation = loop.conversation;
+    this.#loops.set(conversation, loop);
     await this.#ready.get(loop);
     await loop.configured;
     if (loop.aborted) {
@@ -41348,6 +41431,8 @@ class Seat {
         submit?.onAdmitted?.();
         const runSub = claimedRun !== undefined ? await this.harness.submission(claimedRun, context) : undefined;
         const settled = runSub !== undefined ? await runSub.wait(context) : undefined;
+        if (settled?.status === "unanswered" && settled.reason === "aborted")
+          loop.markAborted();
         if (runSub === undefined)
           await handle.waitForIdle(context);
         const afterLive = await this.harness.snapshot(LiveDoc, conversation, context);
@@ -41365,9 +41450,14 @@ class Seat {
             submit.onAdmitted?.();
             if (existing.status === "queued" || existing.status === "placed") {
               const found = await this.harness.submission(existing.id, context);
-              if (found !== undefined)
-                await found.wait(context);
+              if (found !== undefined) {
+                const settled = await found.wait(context);
+                if (settled.status === "unanswered" && settled.reason === "aborted")
+                  loop.markAborted();
+              }
               await handle.waitForIdle(context);
+            } else if (existing.status === "unanswered" && existing.reason === "aborted") {
+              loop.markAborted();
             }
             await this.#keepWindow(loop);
             return;
@@ -41400,7 +41490,9 @@ class Seat {
         await this.#takeUp(conversation, context);
         loop.requeue(held);
         submit?.onAdmitted?.();
-        await submitted.wait(context);
+        const settled = await submitted.wait(context);
+        if (settled.status === "unanswered" && settled.reason === "aborted")
+          loop.markAborted();
       };
       const telemetry = this.telemetry?.context;
       if (telemetry !== undefined && loop.span !== undefined)
@@ -41418,8 +41510,11 @@ class Seat {
         else {
           this.#taken.delete(conversation);
           this.#takenRun.delete(conversation);
-          if (!this.#closing && this.own.abortSignal?.aborted !== true)
+          if (!this.#closing && this.own.abortSignal?.aborted !== true) {
             this.#ended(conversation);
+            if (loop.stamp?.operation === "reader")
+              this.evictLoop(conversation);
+          }
         }
       }
     }
@@ -41810,7 +41905,8 @@ class Seat {
       readOutcome: (conversation, requestId, settled) => this.readOutcome(conversation, requestId, settled),
       saveMember: (parentConversation, id, data) => this.saveMember(parentConversation, id, data),
       readMembers: (parentConversation) => this.readMembers(parentConversation),
-      abort: (conversation) => this.abort(conversation)
+      abort: (conversation) => this.abort(conversation),
+      evict: (conversation) => this.evictLoop(conversation)
     };
   }
   async#conversation(id, context) {
@@ -43972,6 +44068,9 @@ var init_telemetry_guard = __esm(() => {
 });
 
 // node_modules/rp-harness/src/durable/trace.ts
+function traceChunkKey(run, chunk) {
+  return `${run}:${chunk}`;
+}
 function plain(value) {
   return JSON.parse(JSON.stringify(value));
 }
@@ -44021,6 +44120,11 @@ function asStoredRunTrace(raw) {
     return;
   return raw;
 }
+function asStoredTraceChunk(raw) {
+  if (!isRecord4(raw) || raw["v"] !== 1 || !Array.isArray(raw["records"]))
+    return;
+  return raw;
+}
 function asStoredTurnTrace(raw) {
   if (!isRecord4(raw) || raw["v"] !== 1 || !Array.isArray(raw["runs"]))
     return;
@@ -44043,12 +44147,12 @@ function sortOrdered(items) {
     return a.record.seq - b.record.seq;
   }).map((item) => item.record);
 }
-function pushOrderedDoc(doc, runOrder, into, filter) {
-  for (let i = 0;i < doc.records.length; i++) {
-    const record = doc.records[i];
+function pushOrderedList(records, orders, runOrder, into, filter) {
+  for (let i = 0;i < records.length; i++) {
+    const record = records[i];
     if (filter !== undefined && !filter(record))
       continue;
-    const tag = doc.orders?.[i];
+    const tag = orders?.[i];
     into.push({
       record,
       runOrder,
@@ -44056,8 +44160,47 @@ function pushOrderedDoc(doc, runOrder, into, filter) {
     });
   }
 }
+async function readRunChunksInto(seat, run, doc, runOrder, into, options) {
+  const minSeq = options?.minSeq;
+  const afterSeq = options?.afterSeq;
+  const filter = options?.filter;
+  const matches = minSeq === undefined && afterSeq === undefined && filter === undefined ? undefined : (record) => {
+    if (minSeq !== undefined && record.seq < minSeq)
+      return false;
+    if (afterSeq !== undefined && record.seq <= afterSeq)
+      return false;
+    return filter === undefined || filter(record);
+  };
+  if (doc.records.length > 0) {
+    pushOrderedList(doc.records, doc.orders, runOrder, into, matches);
+  }
+  const chunks = doc.chunks;
+  if (chunks === undefined || chunks.length === 0)
+    return;
+  for (let i = 0;i < chunks.length; i++) {
+    const meta = chunks[i];
+    if (meta !== undefined) {
+      if (minSeq !== undefined && meta.maxSeq < minSeq)
+        continue;
+      if (afterSeq !== undefined && meta.maxSeq <= afterSeq)
+        continue;
+    }
+    const chunkDoc = asStoredTraceChunk(await seat.harness.snapshot(TRACE_CHUNK, traceChunkKey(run, i), seat.own));
+    if (chunkDoc === undefined || chunkDoc.records.length === 0)
+      continue;
+    pushOrderedList(chunkDoc.records, chunkDoc.orders, runOrder, into, matches);
+  }
+}
+async function readStoredRunRecords(seat, run, rawDoc) {
+  const doc = asStoredRunTrace(rawDoc);
+  if (doc === undefined)
+    return [];
+  const items = [];
+  await readRunChunksInto(seat, run, doc, 0, items);
+  return items.map((item) => item.record);
+}
 function applyTraffic(records, traffic) {
-  return traffic ? records.map((r) => plain(r)) : records.map((r) => withoutTrafficRecord(plain(r)));
+  return traffic ? records : records.map((r) => withoutTrafficRecord(r));
 }
 function matchesFilter(record, filter) {
   if (record.scope.user !== filter.user)
@@ -44135,7 +44278,10 @@ class TraceRecorder {
     if (this.#seats.readOnly)
       return;
     const queue = this.#queues.get(queueKey(owner));
-    if (queue === undefined || queue.pending.length === 0)
+    if (queue === undefined)
+      return;
+    this.#clearTimer(queue);
+    if (queue.pending.length === 0)
       return;
     const batch = queue.pending.splice(0);
     await this.#writeBatchOnSeat(seat, queue, batch);
@@ -44163,6 +44309,7 @@ class TraceRecorder {
     const queue = this.#queues.get(queueKey(owner));
     if (queue === undefined)
       return;
+    this.#clearTimer(queue);
     const batch = queue.pending.splice(0);
     if (batch.length > 0) {
       queue.chain = queue.chain.then(() => this.#commitBatch(queue, batch));
@@ -44171,6 +44318,7 @@ class TraceRecorder {
   }
   async settled() {
     for (const queue of [...this.#queues.values()]) {
+      this.#clearTimer(queue);
       const batch = queue.pending.splice(0);
       if (batch.length > 0) {
         queue.chain = queue.chain.then(() => this.#commitBatch(queue, batch));
@@ -44180,8 +44328,10 @@ class TraceRecorder {
   }
   close() {
     this.#closed = true;
-    for (const queue of this.#queues.values())
+    for (const queue of this.#queues.values()) {
+      this.#clearTimer(queue);
       queue.pending.length = 0;
+    }
   }
   async resolveConversation(user, target) {
     const owner = await this.#resolveOwner(user, target);
@@ -44229,7 +44379,9 @@ class TraceRecorder {
       const doc = asStoredRunTrace(await held.seat.harness.snapshot(TRACE_RUN, target.run, held.seat.own));
       if (doc === undefined || doc.scope?.user !== user)
         return [];
-      return applyTraffic(sortRecords([...doc.records]), options?.traffic !== false);
+      const items = [];
+      await readRunChunksInto(held.seat, target.run, doc, 0, items, options?.from !== undefined ? { minSeq: options.from } : undefined);
+      return applyTraffic(sortRecords(items.map((item) => item.record)), options?.traffic !== false);
     } finally {
       held.release();
     }
@@ -44333,7 +44485,10 @@ class TraceRecorder {
   }
   #stealPending(owner) {
     const queue = this.#queues.get(queueKey(owner));
-    if (queue === undefined || queue.pending.length === 0)
+    if (queue === undefined)
+      return [];
+    this.#clearTimer(queue);
+    if (queue.pending.length === 0)
       return [];
     return queue.pending.splice(0);
   }
@@ -44343,10 +44498,13 @@ class TraceRecorder {
       return [];
     const items = [];
     for (let i = 0;i < turnDoc.runs.length; i++) {
-      const runDoc = asStoredRunTrace(await seat.harness.snapshot(TRACE_RUN, turnDoc.runs[i], seat.own));
+      const runId = turnDoc.runs[i];
+      const runDoc = asStoredRunTrace(await seat.harness.snapshot(TRACE_RUN, runId, seat.own));
       if (runDoc === undefined)
         continue;
-      pushOrderedDoc(runDoc, i, items, (record) => record.scope.user === scope.user && record.scope.chat === scope.chat && record.scope.turn === scope.turn);
+      await readRunChunksInto(seat, runId, runDoc, i, items, {
+        filter: (record) => record.scope.user === scope.user && record.scope.chat === scope.chat && record.scope.turn === scope.turn
+      });
     }
     return sortOrdered(items);
   }
@@ -44367,9 +44525,12 @@ class TraceRecorder {
       if (doc === undefined)
         continue;
       const floor = filter.after?.[runId] ?? 0;
-      pushOrderedDoc(doc, i, items, (record) => record.seq > floor && matchesFilter(record, filter));
+      await readRunChunksInto(seat, runId, doc, i, items, {
+        afterSeq: floor,
+        filter: (record) => matchesFilter(record, filter)
+      });
     }
-    return sortOrdered(items).map((record) => plain(record));
+    return sortOrdered(items);
   }
   async#resolveOwner(user, target) {
     if (target.chat !== undefined)
@@ -44406,17 +44567,33 @@ class TraceRecorder {
     }
     return queue;
   }
+  #clearTimer(queue) {
+    if (queue.timer !== undefined) {
+      clearTimeout(queue.timer);
+      queue.timer = undefined;
+    }
+    queue.scheduled = false;
+  }
   #schedule(queue) {
+    if (queue.pending.length >= FLUSH_IMMEDIATE_COUNT) {
+      this.#clearTimer(queue);
+      const batch = queue.pending.splice(0);
+      if (batch.length > 0)
+        queue.chain = queue.chain.then(() => this.#commitBatch(queue, batch));
+      return;
+    }
     if (queue.scheduled)
       return;
     queue.scheduled = true;
-    queueMicrotask(() => {
+    queue.timer = setTimeout(() => {
+      queue.timer = undefined;
       queue.scheduled = false;
       const batch = queue.pending.splice(0);
       if (batch.length === 0)
         return;
       queue.chain = queue.chain.then(() => this.#commitBatch(queue, batch));
-    });
+    }, FLUSH_DEBOUNCE_MS);
+    queue.timer.unref?.();
   }
   async#commitBatch(queue, batch) {
     if (batch.length === 0 || this.#seats.readOnly || this.#seats.ended || this.#closed)
@@ -44522,11 +44699,46 @@ class TraceRecorder {
           }
           if (doc.records === undefined)
             doc.records = [];
-          if (doc.orders === undefined)
-            doc.orders = [];
-          for (const entry of group.records) {
-            doc.records.push(plain(entry.record));
-            doc.orders.push([this.#epoch, entry.order]);
+          if (group.records.length > 0) {
+            if (doc.chunks === undefined)
+              doc.chunks = [];
+            let chunkIdx = doc.chunks.length === 0 ? 0 : doc.chunks.length - 1;
+            if (doc.chunks[chunkIdx] !== undefined && doc.chunks[chunkIdx].count >= TRACE_CHUNK_SIZE) {
+              chunkIdx += 1;
+            }
+            let chunkDoc;
+            let meta = doc.chunks[chunkIdx];
+            for (const entry of group.records) {
+              if (meta !== undefined && meta.count >= TRACE_CHUNK_SIZE) {
+                chunkIdx += 1;
+                chunkDoc = undefined;
+                meta = doc.chunks[chunkIdx];
+              }
+              if (chunkDoc === undefined) {
+                chunkDoc = await tx.doc(TRACE_CHUNK, traceChunkKey(run, chunkIdx), null);
+                chunkDoc.v = 1;
+                chunkDoc.run = run;
+                chunkDoc.chunk = chunkIdx;
+                if (chunkDoc.records === undefined)
+                  chunkDoc.records = [];
+                if (chunkDoc.orders === undefined)
+                  chunkDoc.orders = [];
+              }
+              const seq = entry.record.seq;
+              if (meta === undefined) {
+                doc.chunks[chunkIdx] = { minSeq: seq, maxSeq: seq, count: chunkDoc.records.length };
+                meta = doc.chunks[chunkIdx];
+              }
+              chunkDoc.records.push(plain(entry.record));
+              if (chunkDoc.orders === undefined)
+                chunkDoc.orders = [];
+              chunkDoc.orders.push([this.#epoch, entry.order]);
+              if (seq < meta.minSeq)
+                meta.minSeq = seq;
+              if (seq > meta.maxSeq)
+                meta.maxSeq = seq;
+              meta.count = chunkDoc.records.length;
+            }
           }
         }
         for (const [turn, runs] of turns) {
@@ -44552,7 +44764,7 @@ class TraceRecorder {
     }
   }
 }
-var TRACE_RUN, TRACE_TURN;
+var TRACE_CHUNK_SIZE = 128, FLUSH_DEBOUNCE_MS = 20, FLUSH_IMMEDIATE_COUNT = 64, TRACE_RUN, TRACE_CHUNK, TRACE_TURN;
 var init_trace3 = __esm(() => {
   init_dist4();
   TRACE_RUN = defineDocFamily({
@@ -44561,7 +44773,15 @@ var init_trace3 = __esm(() => {
     scope: "session",
     family: true,
     initial: () => ({ v: 1, run: "", agents: {}, records: [] }),
-    checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 16
+    checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 64
+  });
+  TRACE_CHUNK = defineDocFamily({
+    kind: "rph.trace-chunk",
+    version: 1,
+    scope: "session",
+    family: true,
+    initial: () => ({ v: 1, run: "", chunk: 0, records: [] }),
+    checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 64
   });
   TRACE_TURN = defineDocFamily({
     kind: "rph.trace-turn",
@@ -44569,7 +44789,7 @@ var init_trace3 = __esm(() => {
     scope: "session",
     family: true,
     initial: () => ({ v: 1, runs: [] }),
-    checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 16
+    checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 64
   });
 });
 
@@ -44845,8 +45065,11 @@ async function recordsOf(seat, taken, keys, conversations, owners, carried) {
     const agents = doc?.["agents"];
     const convs = typeof agents === "object" && agents !== null && !Array.isArray(agents) ? Object.values(agents).filter((v) => typeof v === "number") : [];
     const scope = doc?.["scope"];
-    const records = Array.isArray(doc?.["records"]) ? doc["records"] : [];
-    const ownerSpokeToForgotten = standingKeys.size > 0 && records.length > 0 && records.every((r) => r.event?.kind === "spoke" && r.event.from === "owner" && r.event.window !== true && typeof r.event.to === "string" && standingKeys.has(r.event.to));
+    let ownerSpokeToForgotten = false;
+    if (convs.length === 0 && standingKeys.size > 0) {
+      const records = await readStoredRunRecords(seat, run, doc);
+      ownerSpokeToForgotten = records.length > 0 && records.every((r) => r.event?.kind === "spoke" && r.event.from === "owner" && r.event.window !== true && typeof r.event.to === "string" && standingKeys.has(r.event.to));
+    }
     const belongs = convs.length > 0 ? convs.every((c) => forgottenConvNums.has(c)) : ownerSpokeToForgotten || typeof scope?.session === "string" && ours(scope.session);
     if (belongs) {
       forgottenRuns.add(run);
@@ -44854,6 +45077,12 @@ async function recordsOf(seat, taken, keys, conversations, owners, carried) {
     }
   }
   if (forgottenRuns.size > 0) {
+    for (const chunkKey of await seat.keysOf(TRACE_CHUNK.definition.kind, true)) {
+      const sep = chunkKey.lastIndexOf(":");
+      const run = sep >= 0 ? chunkKey.slice(0, sep) : chunkKey;
+      if (forgottenRuns.has(run))
+        out.push({ kind: TRACE_CHUNK.definition.kind, key: chunkKey });
+    }
     for (const turn of await seat.keysOf(TRACE_TURN.definition.kind, true)) {
       const doc = await seat.harness.snapshot(TRACE_TURN, turn, seat.own);
       const runs = Array.isArray(doc?.["runs"]) ? doc["runs"].filter((r) => typeof r === "string") : [];
@@ -55556,9 +55785,19 @@ function grepLines(ask) {
   if (lines.at(-1) === "")
     lines.pop();
   const hits = [];
+  const onWorker = !Bun.isMainThread;
   for (const [i, whole] of lines.entries()) {
     if (hits.length >= ask.most)
       break;
+    const text = whole.slice(0, ask.lineChars);
+    if (onWorker) {
+      if (ask.until !== undefined && performance.now() >= ask.until)
+        return { hits, late: true };
+      pattern.lastIndex = 0;
+      if (pattern.exec(text) !== null)
+        hits.push({ line: i + 1, text, cut: whole.length > ask.lineChars });
+      continue;
+    }
     let ms = Number.POSITIVE_INFINITY;
     if (ask.until !== undefined) {
       const left = ask.until - performance.now();
@@ -55566,7 +55805,6 @@ function grepLines(ask) {
         return { hits, late: true };
       ms = Math.max(1, Math.ceil(left));
     }
-    const text = whole.slice(0, ask.lineChars);
     const run = runPattern(pattern, text, ms);
     if ("timedOut" in run)
       return { hits, late: true };
@@ -164752,8 +164990,11 @@ class UserStore {
     const every = this.store.snapshotEvery;
     const snaps = [];
     const began = performance.now();
+    const lastStep = steps.at(-1);
     const result = foldSteps(this.store.envOf(this.id), start, steps, (step, state, upto, notApplied, rebased) => {
-      if (step.n % every !== 0 || turns.get(step.turn)?.status === "open" || stored !== null && step.node === first.key || own.cacheSnap === 1 && step.node === node)
+      const periodic = step.n % every === 0;
+      const costly = !periodic && step === lastStep && steps.length >= COSTLY_FOLD_STEPS && performance.now() - began >= LONG_FOLD_MS;
+      if (!periodic && !costly || turns.get(step.turn)?.status === "open" || stored !== null && step.node === first.key || own.cacheSnap === 1 && step.node === node)
         return;
       const doc = { state, notApplied: [...start?.notApplied ?? [], ...notApplied], rebased: [...start?.rebased ?? [], ...rebased] };
       const of = at.get(step.node) ?? { chat: own.chat, mark };
@@ -164805,8 +165046,11 @@ class UserStore {
     const every = this.store.snapshotEvery;
     const snaps = [];
     const began = performance.now();
+    const lastStep = steps.at(-1);
     const result = foldSteps(this.store.envOf(this.id), { state: draft(base.folded.state), upto: base.upto }, steps, (step, state, upto, notApplied, rebased) => {
-      if (step.n % every !== 0 || turns.get(step.turn)?.status === "open")
+      const periodic = step.n % every === 0;
+      const costly = !periodic && step === lastStep && steps.length >= COSTLY_FOLD_STEPS && performance.now() - began >= LONG_FOLD_MS;
+      if (!periodic && !costly || turns.get(step.turn)?.status === "open")
         return;
       const doc = { state, notApplied: [...base.folded.notApplied, ...notApplied], rebased: [...base.folded.rebased, ...rebased] };
       const of = turns.get(step.turn)?.chat ?? chat;
@@ -165216,7 +165460,7 @@ class UserStore {
     return this.write(false, () => this.db.query("UPDATE chat SET world = NULL WHERE user = ? AND world = ? AND deleted IS NULL RETURNING id").all(this.id, world).map((row) => row.id));
   }
 }
-var STORE_DEFAULTS, FOLD_VERSION = 8, LONG_FOLD_MS = 1000, MARK_STEPS = 16, NODE_MARK = "node:", NODES_NAMED_MOST = 8192, FREEZE_CHECK = 4096;
+var STORE_DEFAULTS, FOLD_VERSION = 8, LONG_FOLD_MS = 1000, COSTLY_FOLD_STEPS = 6, MARK_STEPS = 16, NODE_MARK = "node:", NODES_NAMED_MOST = 8192, FREEZE_CHECK = 4096;
 var init_store2 = __esm(() => {
   init_json4();
   init_scope();
@@ -165239,7 +165483,7 @@ var init_store2 = __esm(() => {
     snapshotEvery: 25,
     turnStatesKept: 4,
     chatsHeld: null,
-    statesPerChat: 8,
+    statesPerChat: 24,
     snapshotsHeld: 32,
     branchHops: 32,
     placeDepth: 64,
@@ -165258,10 +165502,26 @@ __export(exports_away_thread, {
   foldAway: () => foldAway
 });
 import { Database as Database3 } from "bun:sqlite";
+function clearIdleTimer() {
+  if (idleTimer2 !== null) {
+    clearTimeout(idleTimer2);
+    idleTimer2 = null;
+  }
+}
+function scheduleIdleClose(ms) {
+  clearIdleTimer();
+  idleTimer2 = setTimeout(() => {
+    idleTimer2 = null;
+    open3?.db.close();
+    open3 = null;
+  }, ms);
+  idleTimer2.unref?.();
+}
 function storeFor(brief, areas) {
   const key = JSON.stringify(brief);
   if (open3 !== null && open3.key === key)
     return open3;
+  clearIdleTimer();
   open3?.db.close();
   open3 = null;
   const db = new Database3(brief.path, { readonly: true });
@@ -165287,7 +165547,8 @@ function storeFor(brief, areas) {
   open3 = { key, db, store, failures, logs };
   return open3;
 }
-function foldAway(input, areas) {
+function foldAway(input, areas, idleCloseMs = IDLE_CLOSE_MS) {
+  clearIdleTimer();
   const { db, store, failures, logs } = storeFor(input.brief, areas);
   failures.length = 0;
   logs.length = 0;
@@ -165298,9 +165559,10 @@ function foldAway(input, areas) {
   } finally {
     db.run("COMMIT");
     store.dropCaches();
+    scheduleIdleClose(idleCloseMs);
   }
 }
-var open3 = null;
+var IDLE_CLOSE_MS = 30000, open3 = null, idleTimer2 = null;
 var init_away_thread = __esm(() => {
   init_registry_impl();
   init_packs();
@@ -165848,13 +166110,41 @@ function lastUse(lines, keeper, scope, part) {
     }
   };
 }
-function rememberReaderSource(key, entry) {
+function deleteReaderSource(key) {
+  const existing = READER_SOURCE_CACHE.get(key);
+  if (existing === undefined)
+    return;
   READER_SOURCE_CACHE.delete(key);
-  READER_SOURCE_CACHE.set(key, entry);
+  readerSourceBytes = Math.max(0, readerSourceBytes - existing.bytes);
+}
+function pruneExpiredReaderSources(now) {
+  for (const [key, entry] of READER_SOURCE_CACHE) {
+    if (now - entry.at > READER_SOURCE_TTL_MS)
+      deleteReaderSource(key);
+  }
+}
+function readReaderSource(key, now = Date.now()) {
+  const entry = READER_SOURCE_CACHE.get(key);
+  if (entry === undefined)
+    return;
+  if (now - entry.at > READER_SOURCE_TTL_MS) {
+    deleteReaderSource(key);
+    return;
+  }
+  return entry;
+}
+function rememberReaderSource(key, sourceName, text, now = Date.now()) {
+  pruneExpiredReaderSources(now);
+  deleteReaderSource(key);
+  const bytes = Buffer.byteLength(text, "utf8") + Buffer.byteLength(sourceName, "utf8");
+  if (bytes > READER_SOURCE_SINGLE_MAX_BYTES)
+    return;
+  READER_SOURCE_CACHE.set(key, { sourceName, text, bytes, at: now });
+  readerSourceBytes += bytes;
   for (const oldest of READER_SOURCE_CACHE.keys()) {
-    if (READER_SOURCE_CACHE.size <= MAX_READER_SOURCE_CACHE)
+    if (READER_SOURCE_CACHE.size <= MAX_READER_SOURCE_CACHE && readerSourceBytes <= READER_SOURCE_MAX_BYTES)
       break;
-    READER_SOURCE_CACHE.delete(oldest);
+    deleteReaderSource(oldest);
   }
 }
 function isParkedResult(result) {
@@ -165918,20 +166208,20 @@ function hostTool(spec, text, area) {
       const call = area.call({ scope, agent: ctx.agent, run: ctx.run, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}, ...ctx.right !== undefined ? { right: ctx.right } : {}, ...ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}, reply: () => new Reply(lines) });
       try {
         const readerCacheKey = asks !== undefined && ctx.callId !== "" ? `${ctx.run ?? ""}\x00${ctx.callId}` : null;
-        const cachedSource = readerCacheKey !== null ? READER_SOURCE_CACHE.get(readerCacheKey) : undefined;
+        const cachedSource = readerCacheKey !== null ? readReaderSource(readerCacheKey) : undefined;
         if (asks !== undefined && cachedSource !== undefined) {
           if (ctx.reader === undefined) {
-            READER_SOURCE_CACHE.delete(readerCacheKey);
+            deleteReaderSource(readerCacheKey);
             return new Reply(lines).line("question_none", { tool: spec.name }).fail().result();
           }
           try {
             const answered = await ctx.reader(asks, [{ name: cachedSource.sourceName, text: cachedSource.text }]);
             if (isParkedResult(answered))
               return answered;
-            READER_SOURCE_CACHE.delete(readerCacheKey);
+            deleteReaderSource(readerCacheKey);
             return answered.error === true || answered.data !== undefined ? answered : { ...answered, data: { answer: answerText(answered) } };
           } catch (error) {
-            READER_SOURCE_CACHE.delete(readerCacheKey);
+            deleteReaderSource(readerCacheKey);
             if (ctx.signal.aborted)
               throw error;
             return faultAnswer(lines, spec.name, error, area.failed, ctx.scope.turn ?? "");
@@ -165957,17 +166247,17 @@ function hostTool(spec, text, area) {
           const sourceName = readerSourceName(spec.name, rest);
           const text = answerText(whole);
           if (readerCacheKey !== null)
-            rememberReaderSource(readerCacheKey, { sourceName, text, at: Date.now() });
+            rememberReaderSource(readerCacheKey, sourceName, text);
           try {
             const answered = await ctx.reader(asks, [{ name: sourceName, text }]);
             if (isParkedResult(answered))
               return answered;
             if (readerCacheKey !== null)
-              READER_SOURCE_CACHE.delete(readerCacheKey);
+              deleteReaderSource(readerCacheKey);
             return answered.error === true || answered.data !== undefined ? answered : { ...answered, data: { answer: answerText(answered) } };
           } catch (error) {
             if (readerCacheKey !== null)
-              READER_SOURCE_CACHE.delete(readerCacheKey);
+              deleteReaderSource(readerCacheKey);
             if (ctx.signal.aborted)
               throw error;
             return faultAnswer(lines, spec.name, error, area.failed, ctx.scope.turn ?? "");
@@ -165999,7 +166289,7 @@ async function areaTools(specs, files, area) {
 function oneOf4(values) {
   return { type: "string", enum: [...values] };
 }
-var IFACE_DEFAULTS, IFACE_SETTING_DEFS, IFACE_SETTINGS, SEARCH_KINDS, ANSWERS_PART = "engine-answers", QUESTION2, MAX_READER_SOURCE_NAME = 80, MAX_READER_SOURCE_CACHE = 256, READER_SOURCE_CACHE, TEXT3, NUMBER4, WHOLE, YES_NO2, TEXTS, OBJECT, TRIAL_WRITE_ARG;
+var IFACE_DEFAULTS, IFACE_SETTING_DEFS, IFACE_SETTINGS, SEARCH_KINDS, ANSWERS_PART = "engine-answers", QUESTION2, MAX_READER_SOURCE_NAME = 80, MAX_READER_SOURCE_CACHE = 256, READER_SOURCE_MAX_BYTES, READER_SOURCE_SINGLE_MAX_BYTES, READER_SOURCE_TTL_MS, READER_SOURCE_CACHE, readerSourceBytes = 0, TEXT3, NUMBER4, WHOLE, YES_NO2, TEXTS, OBJECT, TRIAL_WRITE_ARG;
 var init_kit = __esm(() => {
   init_texts();
   IFACE_DEFAULTS = Object.freeze({
@@ -166031,6 +166321,9 @@ var init_kit = __esm(() => {
   IFACE_SETTINGS = Object.values(IFACE_SETTING_DEFS);
   SEARCH_KINDS = ["person", "thing", "place", "group", "quest"];
   QUESTION2 = { question: { type: "string" } };
+  READER_SOURCE_MAX_BYTES = 16 * 1024 * 1024;
+  READER_SOURCE_SINGLE_MAX_BYTES = 4 * 1024 * 1024;
+  READER_SOURCE_TTL_MS = 5 * 60000;
   READER_SOURCE_CACHE = new Map;
   TEXT3 = { type: "string" };
   NUMBER4 = { type: "number" };
@@ -169569,7 +169862,7 @@ function datedAt(clock, at) {
   const text = at === null || clock === null ? null : clock.text(at);
   return text === null ? {} : { date: text };
 }
-function readingOr(call, reply) {
+async function readingOrOffThread(call, reply) {
   const user = call.deps.store.user(call.scope.user);
   if (user.chat(call.scope.chat) === null) {
     reply.line("no_chat", { id: call.scope.chat }).fail();
@@ -169580,13 +169873,12 @@ function readingOr(call, reply) {
     reply.line("no_turn", { id: turn }).fail();
     return null;
   }
-  return {
-    store: call.deps.store,
-    user,
-    chats: chatLine(user, call.scope.chat),
+  const chats = chatLine(user, call.scope.chat);
+  const { record, clock } = await call.deps.store.afar(() => ({
     record: CastRecord.read(call.deps.store, call.scope.user, castAt(user, call.scope.chat, turn), call.agent.job ?? null),
     clock: castClock(call.deps.store, call.scope.user, call.scope.chat, turn)
-  };
+  }));
+  return { store: call.deps.store, user, chats, record, clock };
 }
 function nearIds(said, ids, near) {
   return nearestOf(said, ids, near).slice(0, near.nearMatches);
@@ -172090,12 +172382,12 @@ async function update(args, call) {
   const list = args.operations;
   if (!Array.isArray(list) || list.length === 0)
     return reply.line("no_operations", {}).fail();
-  const cast = readingOr(call, reply);
+  const cast = await readingOrOffThread(call, reply);
   if (cast === null)
     return reply;
   const { store, writes } = call.deps;
   const scope = { user: call.scope.user, chat: call.scope.chat };
-  const preState = castPreState(call);
+  const preState = await store.afar(() => castPreState(call));
   const preChars = charactersOf(store.db, scope.user, cast.chats);
   const nearOnlyIdx = new Set;
   for (const [i, raw] of list.entries()) {
@@ -172198,7 +172490,7 @@ async function update(args, call) {
   for (const [key, name] of fresh)
     if (!castHere.has(`new:${key}`))
       reply.line("added", { who: name });
-  const after = readingOr(call, reply);
+  const after = await readingOrOffThread(call, reply);
   if (after === null)
     return reply;
   await reportCastOverwrites(call, reply, castOverwrites);
@@ -172443,8 +172735,8 @@ function ownCastTarget(call, cast, asked) {
   }
   return { id: own.id, name: own.name, person: own.person };
 }
-function selfOr(call, reply, who) {
-  const reading = readingOr(call, reply);
+async function selfOr(call, reply, who) {
+  const reading = await readingOrOffThread(call, reply);
   if (reading === null)
     return null;
   const plays = call.agent.plays;
@@ -172687,8 +172979,8 @@ function hasLineOfSight(layers, viewer, target) {
 function directContainer(state, id) {
   return own3(state.entities, id)?.relations.find((r) => r.type === "in")?.to ?? null;
 }
-function callerCharacter(call, reply, who) {
-  const reading = readingOr(call, reply);
+async function callerCharacter(call, reply, who) {
+  const reading = await readingOrOffThread(call, reply);
   if (reading === null)
     return null;
   const plays = call.agent.plays;
@@ -172750,11 +173042,11 @@ function findVisibleTarget(at, people, things) {
 }
 async function look(args, call) {
   const reply = call.reply();
-  const resolved = callerCharacter(call, reply, args.who);
+  const resolved = await callerCharacter(call, reply, args.who);
   if (resolved === null)
     return reply;
   topLeft(call, reply, args, ["at"]);
-  const storeState = stateForLook(call);
+  const storeState = await call.deps.store.afar(() => stateForLook(call));
   if (storeState === null)
     return reply.line("look_nowhere", {});
   const worldState = storeState.world;
@@ -173169,8 +173461,8 @@ function memoryView(m, clock) {
 function memoryKinds(s) {
   return { text: "text", gist: "text", weight: { min: 1, max: s.weightMax }, tone: "text", who: "texts", about: "texts" };
 }
-function after(call, reply, self2, named) {
-  const reading = readingOr(call, reply);
+async function after(call, reply, self2, named) {
+  const reading = await readingOrOffThread(call, reply);
   if (reading === null)
     return null;
   const now = new Map(memoriesNow(reading.record, self2.character.id, self2.now, call.settings).map((m) => [m.item.id, m]));
@@ -173209,7 +173501,7 @@ async function recall(args, call) {
   if (it.fatal.length > 0)
     return refused2(reply, [it], () => RECALL_READS);
   const cue = value.cue;
-  const self2 = selfOr(call, reply, args.who);
+  const self2 = await selfOr(call, reply, args.who);
   if (self2 === null)
     return reply;
   leftOut(reply, it, RECALL_READS.reads);
@@ -173236,7 +173528,7 @@ async function recall(args, call) {
     saidLeft(reply, call.settings, leaving);
   } else
     reply.line("recall_not_kept", { lane: CAST_LANE, top: value.top === true });
-  const shown = after(call, reply, self2, new Map(back.map((m) => [m.item.id, undefined])));
+  const shown = await after(call, reply, self2, new Map(back.map((m) => [m.item.id, undefined])));
   if (shown === null)
     return reply;
   reply.data({ cue, memories: shown });
@@ -173254,7 +173546,7 @@ async function remember(args, call) {
   const naming = listOf4(args.filed).filter((said) => !(typeof said === "string" && said.trim() === ""));
   if (!Array.isArray(list) || list.length === 0 && naming.length === 0)
     return reply.line("no_memories_sent", {}).fail();
-  const self2 = selfOr(call, reply, args.who);
+  const self2 = await selfOr(call, reply, args.who);
   if (self2 === null)
     return reply;
   const items = [];
@@ -173395,7 +173687,7 @@ async function remember(args, call) {
       });
     }
   }
-  const shown = after(call, reply, self2, new Map(written.map((r, i) => [r.item, writes[i]])));
+  const shown = await after(call, reply, self2, new Map(written.map((r, i) => [r.item, writes[i]])));
   if (shown === null)
     return reply;
   return reply.data({ memories: shown }).receipt({ memories: written.flatMap((r, i) => numbered.has(i) ? [{ n: numbered.get(i) ?? 0, id: r.item }] : []) });
@@ -173415,7 +173707,7 @@ async function reflect(args, call) {
   needed(it, REFLECT_READS.needs.filter((f) => value[f] === undefined));
   if (it.fatal.length > 0)
     return refused2(reply, [it], () => REFLECT_READS);
-  const self2 = selfOr(call, reply, group ? args.who : undefined);
+  const self2 = await selfOr(call, reply, group ? args.who : undefined);
   if (self2 === null)
     return reply;
   const { from: named, growth, top, ...fields } = value;
@@ -173435,7 +173727,7 @@ async function reflect(args, call) {
   saidLeft(reply, call.settings, leaving);
   leftOut(reply, it, REFLECT_READS.reads);
   sourceLines(reply, [it], call.agent.definition);
-  const shown = after(call, reply, self2, new Map([[written.id, stampOn(it.prov)]]));
+  const shown = await after(call, reply, self2, new Map([[written.id, stampOn(it.prov)]]));
   if (shown === null)
     return reply;
   const proposed = written.growth !== null ? { proposed_growth: written.growth } : {};
@@ -173470,7 +173762,7 @@ async function dream(args, call) {
   const readsOf = (op) => op === "dream" ? DREAM_READS : CONNECTION_READS;
   if (items.some((x) => x.fatal.length > 0))
     return refused2(reply, items, readsOf);
-  const self2 = selfOr(call, reply, args.who);
+  const self2 = await selfOr(call, reply, args.who);
   if (self2 === null)
     return reply;
   const keep = new Set(ownIds(self2, it, "memory", "keep", value.keep, false));
@@ -173514,7 +173806,7 @@ async function dream(args, call) {
     leftOut(reply, x, readsOf(x.op ?? "").reads);
   sourceLines(reply, dreamWrites > 0 ? items : items.filter((x) => x !== it), call.agent.definition);
   const made = rows.filter((r) => !byId.has(r.item)).map((r) => r.item);
-  const shown = after(call, reply, self2, new Map([...rows.filter((r) => byId.has(r.item)), ...rows.filter((r) => !byId.has(r.item))].map((r) => [r.item, writes[rows.indexOf(r)]])));
+  const shown = await after(call, reply, self2, new Map([...rows.filter((r) => byId.has(r.item)), ...rows.filter((r) => !byId.has(r.item))].map((r) => [r.item, writes[rows.indexOf(r)]])));
   if (shown === null)
     return reply;
   const settled = writes.filter((w) => w.value.settled !== undefined).map((w) => w.item);
@@ -173978,7 +174270,7 @@ async function perceiveTable(args, call, player) {
   if (rawTable === "")
     return reply.line("unreadable", { field: "table", value: JSON.stringify(args.table) }).fail();
   const playedToRaw = typeof args.played_to === "string" && args.played_to.trim() !== "" ? args.played_to.trim() : null;
-  const cast = readingOr(call, reply);
+  const cast = await readingOrOffThread(call, reply);
   if (cast === null)
     return reply;
   const turn = player ? null : call.scope.turn ?? null;
@@ -174171,7 +174463,7 @@ async function perceiveTable(args, call, player) {
     }
     return out;
   }, call.tool);
-  const after = readingOr(call, reply);
+  const after = await readingOrOffThread(call, reply);
   if (after === null)
     return reply;
   if (anyRetaken)
@@ -174262,7 +174554,7 @@ async function perceiveLanded(args, call, player) {
   const rawList = args.landed;
   if (!Array.isArray(rawList))
     return reply.line("unreadable", { field: "landed", value: JSON.stringify(rawList) }).fail();
-  const cast = readingOr(call, reply);
+  const cast = await readingOrOffThread(call, reply);
   if (cast === null)
     return reply;
   const turn = player ? null : call.scope.turn ?? null;
@@ -174500,7 +174792,7 @@ async function perceiveLanded(args, call, player) {
       at: now
     });
   }
-  const after = readingOr(call, reply);
+  const after = await readingOrOffThread(call, reply);
   if (after === null)
     return reply;
   const landedData = [...skippedOps];
@@ -174547,7 +174839,7 @@ async function perceiveAs(args, call, player) {
   const list = args.perceptions;
   if (!Array.isArray(list) || list.length === 0)
     return reply.line("no_perceptions", {}).fail();
-  const cast = readingOr(call, reply);
+  const cast = await readingOrOffThread(call, reply);
   if (cast === null)
     return reply;
   const turn = player ? null : call.scope.turn ?? null;
@@ -174600,7 +174892,7 @@ async function perceiveAs(args, call, player) {
   }, call.tool);
   for (const name of fresh.values())
     reply.line("added", { who: name });
-  const after = readingOr(call, reply);
+  const after = await readingOrOffThread(call, reply);
   if (after === null)
     return reply;
   await reportCastOverwrites(call, reply, castOverwrites);
@@ -175293,7 +175585,7 @@ async function writeOwn(call, reply, writer, items, writes, reads, key, then) {
     }
   }
   await reportCastOverwrites(call, reply, castOverwrites);
-  const after = readingOr(call, reply);
+  const after = await readingOrOffThread(call, reply);
   if (after === null)
     return reply;
   const sources = new Map(rows.map((r, i) => [r.item, sourceShown(writes[i])]));
@@ -175313,7 +175605,7 @@ async function mindSet(args, call) {
   const list = listOf4(args.entries);
   if (list.length === 0)
     return reply.line("no_entries_sent", {}).fail();
-  const self2 = selfOr(call, reply, args.who);
+  const self2 = await selfOr(call, reply, args.who);
   if (self2 === null)
     return reply;
   const items = [];
@@ -175376,7 +175668,7 @@ async function relate(args, call) {
   const list = listOf4(args.relationships);
   if (list.length === 0)
     return reply.line("no_relationships_sent", {}).fail();
-  const self2 = selfOr(call, reply, args.who);
+  const self2 = await selfOr(call, reply, args.who);
   if (self2 === null)
     return reply;
   const items = [];
@@ -175755,7 +176047,7 @@ async function query(args, call) {
     return reply.line("known_about_person", { tool: call.tool }).fail();
   if (playing && part === "notes")
     return reply.line("notes_kept", { tool: call.tool }).fail();
-  const reading = readingOr(call, reply);
+  const reading = await readingOrOffThread(call, reply);
   if (reading === null)
     return reply;
   if (knownAbout !== undefined) {
@@ -176579,7 +176871,7 @@ async function selfRead(args, call) {
     const value = args[field];
     return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
   };
-  const self2 = selfOr(call, reply, args.who);
+  const self2 = await selfOr(call, reply, args.who);
   if (self2 === null)
     return reply;
   topLeft(call, reply, args, Object.keys(READ_PROPERTIES).filter((key) => key !== "who"));
@@ -178440,7 +178732,13 @@ var init_setting_list = __esm(() => {
     }
   };
   HARNESS_DEFAULTS = {
-    "tools.fixedTokens": 1e4
+    "tools.fixedTokens": 1e4,
+    "tools.readerMinTokens": 2500,
+    "tools.readerInTasks": false,
+    "tools.readerInlineTokens": 32000,
+    "tools.readerMaxCalls": 6,
+    "tools.readersAtOnce": 3,
+    "tools.readersPerStretch": 8
   };
   SECTIONS2 = [
     { title: "Agents", about: "What each agent thinks at and may spend, its tools, and how its sessions are kept and compacted." },
@@ -193041,7 +193339,18 @@ class Workers {
     if (this.#closed)
       return Promise.reject(new Error(`RPE is stopping, so ${this.#name} ran no ${task}.`));
     const done = Promise.withResolvers();
-    this.#queue.push({ task, input, transfer, ...options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }, resolve: done.resolve, reject: done.reject });
+    const job = {
+      task,
+      input,
+      transfer,
+      ...options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs },
+      thread: null,
+      resolve: done.resolve,
+      reject: done.reject
+    };
+    if (job.timeoutMs !== undefined)
+      job.timer = setTimeout(() => this.#timedOut(job), job.timeoutMs);
+    this.#queue.push(job);
     this.#next();
     return done.promise;
   }
@@ -193052,8 +193361,10 @@ class Workers {
   }
   async close() {
     this.#closed = true;
-    for (const job of this.#queue.splice(0))
+    for (const job of this.#queue.splice(0)) {
+      clearTimeout(job.timer);
       job.reject(new Error(`RPE is stopping, so ${this.#name} ran no ${job.task}.`));
+    }
     const threads = [...this.#all];
     this.#all.clear();
     this.#idle.length = 0;
@@ -193061,17 +193372,28 @@ class Workers {
       clearTimeout(thread.idle);
       if (thread.job !== null) {
         clearTimeout(thread.job.timer);
+        thread.job.thread = null;
         thread.job.reject(new Error(`RPE is stopping, so ${this.#name} did not finish ${thread.job.task}.`));
       }
       thread.job = null;
     }
     await Promise.all(threads.map((thread) => thread.worker.terminate()));
   }
-  #timedOut(thread, job) {
+  #timedOut(job) {
+    const thread = job.thread;
+    if (thread === null) {
+      const at = this.#queue.indexOf(job);
+      if (at < 0)
+        return;
+      this.#queue.splice(at, 1);
+      job.reject(new TaskTimedOut(job.task, job.timeoutMs ?? 0));
+      return;
+    }
     if (thread.job !== job)
       return;
     this.#all.delete(thread);
     thread.job = null;
+    job.thread = null;
     thread.worker.terminate();
     job.reject(new TaskTimedOut(job.task, job.timeoutMs ?? 0));
     this.#next();
@@ -193097,13 +193419,14 @@ class Workers {
       clearTimeout(thread.idle);
       const job = this.#queue.shift();
       thread.job = job;
+      job.thread = thread;
       thread.worker.ref();
       try {
         thread.worker.postMessage({ task: job.task, input: job.input }, [...job.transfer]);
-        if (job.timeoutMs !== undefined)
-          job.timer = setTimeout(() => this.#timedOut(thread, job), job.timeoutMs);
       } catch (error) {
+        clearTimeout(job.timer);
         thread.job = null;
+        job.thread = null;
         thread.worker.unref();
         this.#rest(thread);
         this.#failed(job, error);
@@ -193124,6 +193447,7 @@ class Workers {
         this.#rest(thread);
       if (job !== null) {
         clearTimeout(job.timer);
+        job.thread = null;
         if (answer.ok)
           job.resolve(answer.output);
         else
@@ -193142,6 +193466,7 @@ class Workers {
       thread.job = null;
       if (job !== null) {
         clearTimeout(job.timer);
+        job.thread = null;
         this.#failed(job, new Error(`${this.#name} lost the thread running ${job.task}: ${why}`));
       } else
         this.#log.warn("a worker thread ended", { workers: this.#name, why });
@@ -194073,10 +194398,18 @@ function unitWord(word) {
   const escaped = word.replace(/%/g, "%%").replace(/\$/g, "$$$$");
   return /^[A-Za-z0-9_@%+=:,./$-]+$/.test(escaped) ? escaped : `"${escaped.replace(/\\/g, "\\\\").replace(/"/g, "\\\"")}"`;
 }
+function memoryHighOf(memory) {
+  const bytes = memoryBytes(memory);
+  if (bytes === null || bytes === undefined)
+    return null;
+  const highM = bytes * 4n / (5n * MIB);
+  return highM > 0n ? `${highM}M` : null;
+}
 function rpeUnitText(u) {
   const places = appCopyPlaces(u.data);
   const exec = [u.bun, copiedFile(u.data), "serve", "--data", u.data].map(unitWord).join(" ");
   const before = [u.bun, places.beforeStart, u.data, String(u.startLimit.tries)].map(unitWord).join(" ");
+  const high = memoryHighOf(u.memory);
   return [
     `# Written by \`rpe up --systemd\`: RPE's service. \`rpe down\` stops and removes it, and leaves RPE's data where it is.`,
     `${DATA_LINE}${u.data}`,
@@ -194091,6 +194424,7 @@ function rpeUnitText(u) {
     `ExecStart=${exec}`,
     "Restart=always",
     `RestartSec=${u.restartWait}`,
+    ...high === null ? [] : [`MemoryHigh=${high}`],
     `MemoryMax=${u.memory}`,
     "",
     "[Install]",
@@ -194130,10 +194464,12 @@ async function removeRpeService(service, systemctl) {
   await rm9(service.file, { force: true });
   await mustRun(systemctl, ["daemon-reload"]);
 }
-var DATA_LINE = "# RPE's data folder: ", UNIT_NAME_MOST = 255;
+var DATA_LINE = "# RPE's data folder: ", UNIT_NAME_MOST = 255, MIB;
 var init_up = __esm(() => {
   init_app_copy();
   init_disk2();
+  init_service_memory();
+  MIB = 1024n ** 2n;
 });
 
 // src/app/commands/running.ts
@@ -195516,6 +195852,7 @@ function createDbReader(deps) {
   const version = () => step("the file's version", (db) => String(row(db.query(Q.version).get()).data_version));
   const ofChat = async (chat, part, fill) => memo.get(KEEP.chat(chat), await version(), Infinity, part, fill);
   const stepsKept = new Map;
+  const markKey = (isUser, swipeId, revision, swipesBytes, datesBytes, extraBytes, content) => `${isUser}\x00${swipeId}\x00${revision}\x00${swipesBytes}\x00${datesBytes}\x00${extraBytes}\x00${Bun.hash(String(content))}`;
   const stepOf = (s) => ({
     id: String(s.id),
     chat: String(s.chat_id),
@@ -195540,43 +195877,65 @@ function createDbReader(deps) {
     async path(chat) {
       const steps = await ofChat(chat, "path", () => step(`chat ${chat}'s messages`, (db) => {
         return db.transaction(() => {
-          if (db.query(Q.chat).get(chat, user) === null)
+          if (db.query(Q.chatExists).get(chat, user) === null)
             return null;
           const had = stepsKept.get(chat);
-          const now = new Map;
-          let out;
+          let next;
           if (had === undefined) {
             const rows = db.query(Q.pathCold).all(chat, user).map(row);
-            out = rows.map((r) => {
+            const byId = new Map;
+            const out = rows.map((r) => {
               const s = stepOf(r);
-              const key = [r.is_user, r.swipe_id, r.revision, r.swipes_bytes, r.dates_bytes, r.extra_bytes, Bun.hash(String(r.raw_content))].join("\x00");
-              now.set(s.id, { key, step: s });
+              const key = markKey(r.is_user, r.swipe_id, r.revision, r.swipes_bytes, r.dates_bytes, r.extra_bytes, r.raw_content);
+              byId.set(s.id, { key, step: s });
               return s;
             });
+            next = { byId, steps: out };
           } else {
             const marks = db.query(Q.pathMarks).all(chat, user).map(row);
-            const keys = marks.map((m) => [m.is_user, m.swipe_id, m.revision, m.swipes_bytes, m.dates_bytes, m.extra_bytes, Bun.hash(String(m.content))].join("\x00"));
-            const moved = marks.flatMap((m, i) => had.get(String(m.id))?.key === keys[i] ? [] : [String(m.id)]);
-            const fresh = moved.length === 0 ? [] : db.query(Q.pathOf).all(chat, user, JSON.stringify(moved));
-            const read = new Map(fresh.map((r) => [String(row(r).id), stepOf(row(r))]));
-            out = marks.flatMap((m, i) => {
+            const keys = new Array(marks.length);
+            const moved = [];
+            let sameOrder = marks.length === had.steps.length;
+            for (let i = 0;i < marks.length; i++) {
+              const m = marks[i];
               const id = String(m.id);
-              const kept = had.get(id)?.step;
-              const s = read.get(id) ?? (kept === undefined ? undefined : { ...kept, index: Number(m.index_in_chat) });
-              if (s === undefined)
-                return [];
-              now.set(id, { key: keys[i], step: s });
-              return [s];
-            });
+              const key = markKey(m.is_user, m.swipe_id, m.revision, m.swipes_bytes, m.dates_bytes, m.extra_bytes, m.content);
+              keys[i] = key;
+              if (had.byId.get(id)?.key !== key) {
+                moved.push(id);
+                sameOrder = false;
+              } else if (sameOrder) {
+                const prev = had.steps[i];
+                if (prev === undefined || prev.id !== id || prev.index !== Number(m.index_in_chat))
+                  sameOrder = false;
+              }
+            }
+            if (moved.length === 0 && sameOrder) {
+              next = had;
+            } else {
+              const fresh = moved.length === 0 ? [] : db.query(Q.pathOf).all(chat, user, JSON.stringify(moved));
+              const read = new Map(fresh.map((r) => [String(row(r).id), stepOf(row(r))]));
+              const byId = new Map;
+              const out = marks.flatMap((m, i) => {
+                const id = String(m.id);
+                const kept = had.byId.get(id)?.step;
+                const s = read.get(id) ?? (kept === undefined ? undefined : { ...kept, index: Number(m.index_in_chat) });
+                if (s === undefined)
+                  return [];
+                byId.set(id, { key: keys[i], step: s });
+                return [s];
+              });
+              next = { byId, steps: out };
+            }
           }
           stepsKept.delete(chat);
-          stepsKept.set(chat, now);
+          stepsKept.set(chat, next);
           for (const oldest of stepsKept.keys()) {
             if (stepsKept.size <= Math.max(1, deps.settings?.().kept ?? KEPT3))
               break;
             stepsKept.delete(oldest);
           }
-          return out;
+          return next.steps;
         })();
       }));
       return steps === null ? null : [...steps];
@@ -195751,6 +196110,7 @@ var init_db = __esm(() => {
     END AS shown_date`;
   Q = {
     chat: "SELECT id, user_id, character_id, name, metadata, updated_at FROM chats WHERE id = ? AND user_id = ?",
+    chatExists: "SELECT 1 FROM chats WHERE id = ? AND user_id = ?",
     chats: "SELECT id, user_id, character_id, name, metadata, updated_at FROM chats WHERE user_id = ? ORDER BY updated_at DESC, rowid",
     pathCold: `SELECT ${STEP}, m.content AS raw_content, octet_length(m.swipes) AS swipes_bytes, octet_length(m.swipe_dates) AS dates_bytes, octet_length(m.extra) AS extra_bytes ${OF_CHAT} ${ORDER2}`,
     pathMarks: `SELECT m.id, m.index_in_chat, m.is_user, m.swipe_id, m.revision, m.content, octet_length(m.swipes) AS swipes_bytes, octet_length(m.swipe_dates) AS dates_bytes, octet_length(m.extra) AS extra_bytes ${OF_CHAT} ${ORDER2}`,
@@ -217521,14 +217881,14 @@ var init_writing = __esm(() => {
 function runOffThread(deps, read) {
   return deps.offThread !== undefined ? deps.offThread(read) : Promise.resolve(read());
 }
-function readingOr2(call, reply) {
+function readingOr(call, reply) {
   const r = Reading2.of(call);
   if (r instanceof Reading2)
     return r;
   saysUnreadable(reply, r);
   return null;
 }
-async function readingOrOffThread(call, reply) {
+async function readingOrOffThread2(call, reply) {
   const r = await runOffThread(call.deps, () => Reading2.of(call));
   if (r instanceof Reading2)
     return r;
@@ -217552,6 +217912,78 @@ function foundOr(reading, reply, field, said, want) {
     reply.line("unknown", missed(reading.lines, field, r, want)).refusedWith({ field, ...missedData(r) });
   reply.fail();
   return null;
+}
+function capWorldBulletLine(line) {
+  const trimmed = line.trimStart();
+  if (!trimmed.startsWith("\xB7 ") || line.length <= WORLD_ROOT_VALUE_MAX_CHARS)
+    return line;
+  return `${line.slice(0, WORLD_ROOT_VALUE_MAX_CHARS).trimEnd()}\u2026 [${trimmed.length} chars]`;
+}
+function isNestedBulletLine(line) {
+  const indent = line.length - line.trimStart().length;
+  return indent >= 4 && line.slice(indent).startsWith("\xB7 ");
+}
+async function compactWorldRootFull(printed, originalBytes, renderAt) {
+  const lines = printed.split(`
+`);
+  const pass1 = lines.map(capWorldBulletLine).join(`
+`);
+  const pass1Bytes = Buffer.byteLength(pass1, "utf8");
+  if (pass1Bytes <= WORLD_ROOT_FULL_TREE_BUDGET) {
+    return { text: pass1, originalBytes, shownBytes: pass1Bytes, omittedLines: 0 };
+  }
+  const keptPass2 = [];
+  let omittedPass2 = 0;
+  for (const line of lines) {
+    if (isNestedBulletLine(line)) {
+      omittedPass2++;
+    } else {
+      keptPass2.push(capWorldBulletLine(line));
+    }
+  }
+  const pass2 = keptPass2.join(`
+`);
+  const pass2Bytes = Buffer.byteLength(pass2, "utf8");
+  if (pass2Bytes <= WORLD_ROOT_FULL_TREE_BUDGET) {
+    return { text: pass2, originalBytes, shownBytes: pass2Bytes, omittedLines: omittedPass2 };
+  }
+  let smallestLines = keptPass2;
+  for (const d of [3, 2, 1]) {
+    const shallow = await renderAt(d);
+    if (shallow === null)
+      continue;
+    const sLines = shallow.split(`
+`);
+    const capped = sLines.map(capWorldBulletLine).join(`
+`);
+    const cappedBytes = Buffer.byteLength(capped, "utf8");
+    if (cappedBytes <= WORLD_ROOT_FULL_TREE_BUDGET) {
+      return { text: capped, originalBytes, shownBytes: cappedBytes, omittedLines: Math.max(0, lines.length - sLines.length) };
+    }
+    const stripped = sLines.filter((l) => !isNestedBulletLine(l)).map(capWorldBulletLine);
+    const strippedText = stripped.join(`
+`);
+    const strippedBytes = Buffer.byteLength(strippedText, "utf8");
+    if (strippedBytes <= WORLD_ROOT_FULL_TREE_BUDGET) {
+      return { text: strippedText, originalBytes, shownBytes: strippedBytes, omittedLines: Math.max(0, lines.length - stripped.length) };
+    }
+    smallestLines = stripped;
+  }
+  const hardLimit = WORLD_ROOT_FULL_TREE_BUDGET - 160;
+  const out = [];
+  let used = 0;
+  for (const line of smallestLines) {
+    const add = Buffer.byteLength(line, "utf8") + (out.length > 0 ? 1 : 0);
+    if (used + add > hardLimit)
+      break;
+    out.push(line);
+    used += add;
+  }
+  const omittedLines = Math.max(1, lines.length - out.length);
+  out.push(`\u2026 (${omittedLines} lines omitted; query a specific place or entity id with depth "full" for complete detail)`);
+  const text = out.join(`
+`);
+  return { text, originalBytes, shownBytes: Buffer.byteLength(text, "utf8"), omittedLines };
 }
 function queryVehicle(reading, reply, at, tier, fullPrinted) {
   const ctx = reading.ctx;
@@ -217791,7 +218223,7 @@ function sumOf2(text) {
   const total = expression();
   return total !== null && at === src.length && Number.isFinite(total) ? Number(total.toPrecision(12)) : null;
 }
-var RULESET_POINT = "ruleset", WORLD_HOWS, VEHICLE_TIERS, WORLD_QUERY, WORLD_SEARCH, ROLL;
+var RULESET_POINT = "ruleset", WORLD_HOWS, VEHICLE_TIERS, WORLD_ROOT_FULL_MAX_BYTES, WORLD_ROOT_FULL_TREE_BUDGET, WORLD_ROOT_VALUE_MAX_CHARS = 200, WORLD_ROOT_BOUNDED_NOTE = 'Whole-world root world_query with depth "full" exceeded 96 KB and was compacted to preserve the world hierarchy and IDs. Query a specific place or entity id with depth "full" for its complete detail.', WORLD_QUERY, WORLD_SEARCH, ROLL;
 var init_fixed = __esm(() => {
   init_helpers2();
   init_json4();
@@ -217821,6 +218253,8 @@ var init_fixed = __esm(() => {
   init_writing();
   WORLD_HOWS = ["gist", "whole"];
   VEHICLE_TIERS = ["details", "full"];
+  WORLD_ROOT_FULL_MAX_BYTES = 96 * 1024;
+  WORLD_ROOT_FULL_TREE_BUDGET = 92 * 1024;
   WORLD_QUERY = {
     name: "world_query",
     family: "state",
@@ -217832,7 +218266,7 @@ var init_fixed = __esm(() => {
     async run(args, call) {
       const reply = call.reply();
       const trial = typeof args.trial === "string" && args.trial.trim() !== "" ? args.trial.trim() : undefined;
-      const reading = await readingOrOffThread(trial !== undefined ? { ...call, trial } : call, reply);
+      const reading = await readingOrOffThread2(trial !== undefined ? { ...call, trial } : call, reply);
       if (reading === null)
         return reply;
       if (args.spot !== undefined && args.spot !== null && args.spot !== "") {
@@ -217948,8 +218382,22 @@ var init_fixed = __esm(() => {
         queryVehicle(reading, reply, at, tier, fullPrinted);
       } else {
         const printed = await runOffThread(call.deps, () => view.print(at.ref, depth, call.tree, horizon, placeRecord));
-        if (printed !== null)
-          reply.tree(printed);
+        if (printed !== null) {
+          const originalBytes = at.ref === "world" && depth === "full" ? Buffer.byteLength(printed, "utf8") : 0;
+          if (at.ref === "world" && depth === "full" && originalBytes > WORLD_ROOT_FULL_MAX_BYTES) {
+            const bounded = await compactWorldRootFull(printed, originalBytes, (d) => runOffThread(call.deps, () => view.print(at.ref, d, call.tree, horizon, placeRecord)));
+            reply.tree(bounded.text);
+            reply.data({
+              _truncated: true,
+              originalBytes: bounded.originalBytes,
+              shownBytes: bounded.shownBytes,
+              omittedLines: bounded.omittedLines,
+              note: WORLD_ROOT_BOUNDED_NOTE
+            });
+          } else {
+            reply.tree(printed);
+          }
+        }
         if (entity !== undefined && reading.isPerson(at.id)) {
           const accCount = accountsOf(reading.ctx, at.id, "sees").length;
           if (accCount > 0)
@@ -218028,7 +218476,7 @@ var init_fixed = __esm(() => {
     example: { words: "cider cask", kind: "thing" },
     async run(args, call) {
       const reply = call.reply();
-      const reading = await readingOrOffThread(call, reply);
+      const reading = await readingOrOffThread2(call, reply);
       if (reading === null)
         return reply;
       const words = typeof args.words === "string" ? args.words.trim() : "";
@@ -218085,7 +218533,7 @@ var init_fixed = __esm(() => {
       const sum = expression !== undefined && total !== null ? { expression, total } : null;
       if (sum !== null && args.dice === undefined && args.check === undefined)
         return reply.data({ sum });
-      const reading = await readingOrOffThread(call, reply);
+      const reading = await readingOrOffThread2(call, reply);
       if (reading === null)
         return reply;
       const who = foundOr(reading, reply, "who", args.who, "entity");
@@ -218107,7 +218555,7 @@ var init_fixed = __esm(() => {
           return reply;
         const done = await commit(call, () => {
           const missing = call.reply();
-          const now = readingOr2(call, missing);
+          const now = readingOr(call, missing);
           return now === null ? { out: missing, draft: null } : layerRoll(call, now, who, purpose, layered, checkId, against, t);
         });
         if (done.gone)
@@ -218130,7 +218578,7 @@ var init_fixed = __esm(() => {
         return reply.line("check_needs_against", { check: by.check }).fail();
       const worked = await commit(call, () => {
         const missing = call.reply();
-        const now = readingOr2(call, missing);
+        const now = readingOr(call, missing);
         return now === null ? { out: missing, draft: null } : drawRoll(call, now, who, purpose, by, against, sum, target);
       });
       if (worked.gone)
@@ -219660,7 +220108,7 @@ function readTool(def) {
     example: def.example,
     async run(args, call) {
       const reply = call.reply();
-      const r = readingOr2(call, reply);
+      const r = await readingOrOffThread2(call, reply);
       if (r === null)
         return reply;
       const unread = await def.read(r, args, reply, call);
@@ -221926,7 +222374,7 @@ var init_ops_promise = __esm(() => {
     async run(args, call) {
       const reply = call.reply();
       const trial = typeof args.trial === "string" && args.trial.trim() !== "" ? args.trial.trim() : undefined;
-      const reading = await readingOrOffThread(trial !== undefined ? { ...call, trial } : call, reply);
+      const reading = await readingOrOffThread2(trial !== undefined ? { ...call, trial } : call, reply);
       if (reading === null)
         return reply;
       const view = reading.view();
@@ -222154,7 +222602,7 @@ function syntheticRows(inputs, outcomes, turnId, chat) {
 async function runInTrial(call, asked, rawTool, rawArgs, explain) {
   if (call.trial === true) {
     const first = call.reply();
-    const base = readingOr2({ ...call, trial: undefined, wakingWindow: undefined }, first);
+    const base = await readingOrOffThread2({ ...call, trial: undefined, wakingWindow: undefined }, first);
     if (base === null)
       return first;
     await prepareBases(call, asked);
@@ -222181,7 +222629,7 @@ async function runInTrial(call, asked, rawTool, rawArgs, explain) {
   }
   const trialName = typeof call.trial === "string" ? call.trial.trim() : "";
   const first = call.reply();
-  const baseCheck = readingOr2({ ...call, trial: undefined, wakingWindow: undefined }, first);
+  const baseCheck = await readingOrOffThread2({ ...call, trial: undefined, wakingWindow: undefined }, first);
   if (baseCheck === null)
     return first;
   const turn = baseCheck.turn;
@@ -222558,7 +223006,7 @@ var init_trials = __esm(() => {
       const actions = [openName !== undefined, keepName !== undefined, dropName !== undefined, listFlag].filter(Boolean).length;
       if (actions !== 1)
         return reply.line("needs_one_field", { fields: ["open", "keep", "drop", "list"] }).fail();
-      const stagedReading = readingOr2({ ...call, trial: undefined, wakingWindow: undefined }, reply);
+      const stagedReading = await readingOrOffThread2({ ...call, trial: undefined, wakingWindow: undefined }, reply);
       if (stagedReading === null)
         return reply;
       const turn = stagedReading.turn;
@@ -223089,7 +223537,7 @@ async function runOperations(call, asked, explain) {
   const writeOps = asked.filter((a) => !isWorldNearLook(a.def.name, a.args));
   if (nearOps.length > 0 && writeOps.length === 0) {
     const reply = call.reply();
-    const base = readingOr2(call, reply);
+    const base = await readingOrOffThread2(call, reply);
     if (base === null)
       return reply;
     const operations = [];
@@ -223108,7 +223556,7 @@ async function runOperations(call, asked, explain) {
   }
   let stagedCall = call.wakingWindow !== undefined ? { ...call, wakingWindow: undefined } : call;
   const first = stagedCall.reply();
-  const base = readingOr2(stagedCall, first);
+  const base = await readingOrOffThread2(stagedCall, first);
   if (base === null)
     return first;
   await prepareBases(stagedCall, writeOps);
@@ -223146,7 +223594,7 @@ async function runOperations(call, asked, explain) {
   let worldOverwrites = [];
   const worked = await commit(stagedCall, () => {
     const missing = stagedCall.reply();
-    const now = readingOr2(stagedCall, missing);
+    const now = readingOr(stagedCall, missing);
     if (now === null)
       return { out: missing, draft: null };
     const run = attempt(stagedCall, now, writeOps, skip);
@@ -223259,7 +223707,7 @@ async function applyLanes(args, call) {
   const writing = asked.filter((a) => !isWorldNearLook(a.def.name, a.args));
   if (writing.length === 0)
     return [];
-  const base = readingOr2(stagedCall, first);
+  const base = await readingOrOffThread2(stagedCall, first);
   if (base === null)
     return [];
   await prepareBases(stagedCall, writing);
@@ -223855,7 +224303,7 @@ var init_today2 = __esm(() => {
     example: { maps: ["The Far Road"], settings: true },
     async run(args, call) {
       const reply = call.reply();
-      const r = readingOr2(call, reply);
+      const r = await readingOrOffThread2(call, reply);
       if (r === null)
         return reply;
       const maps = namedList(args, "maps");
@@ -227430,7 +227878,7 @@ var init_realities3 = __esm(() => {
       const prov = provenanceOf(args, call.agent);
       if ("field" in prov)
         return reply.line("unreadable", { field: prov.field, value: JSON.stringify(prov.value), choices: textOf4(prov.choices) }).fail();
-      const r = readingOr2(call, reply);
+      const r = await readingOrOffThread2(call, reply);
       if (r === null)
         return reply;
       const opening = await openingOf(call, r, args, name);
@@ -227475,7 +227923,7 @@ var init_realities3 = __esm(() => {
       const prov = provenanceOf(args, call.agent);
       if ("field" in prov)
         return reply.line("unreadable", { field: prov.field, value: JSON.stringify(prov.value), choices: textOf4(prov.choices) }).fail();
-      const r = readingOr2(call, reply);
+      const r = await readingOrOffThread2(call, reply);
       if (r === null)
         return reply;
       const listed = reached3(r, call).find((x) => x.id === r.reality);
@@ -233197,6 +233645,25 @@ function treeFiles(deps) {
   const d = deps.disk ?? hostDisk(deps.env ?? machineEnv({ cwd: deps.files }), { flushFolders: deps.flushFolders ?? false });
   const running = new RunningFiles(deps.hashStatesKept ?? TREE_DEFAULTS.hashStates, d);
   const readCache = new Map;
+  const maxReadCacheBytes = deps.readCacheMaxBytes ?? READ_CACHE_MAX_BYTES;
+  const maxReadCacheEntryBytes = deps.readCacheMaxEntryBytes ?? READ_CACHE_MAX_ENTRY_BYTES;
+  let readCacheBytes = 0;
+  const cachedReadBytes = (entry) => entry.kind === "read" ? entry.result.bytes : 0;
+  const deleteReadCache = (key) => {
+    const prev = readCache.get(key);
+    if (prev === undefined)
+      return;
+    readCache.delete(key);
+    readCacheBytes = Math.max(0, readCacheBytes - cachedReadBytes(prev));
+  };
+  const clearReadCache = () => {
+    readCache.clear();
+    readCacheBytes = 0;
+  };
+  const touchReadCache = (key, entry) => {
+    readCache.delete(key);
+    readCache.set(key, entry);
+  };
   const listCache = new Map;
   const settingsCache = new Map;
   let movedCache = null;
@@ -233241,7 +233708,7 @@ function treeFiles(deps) {
   const movesFolder = join40(deps.files, SHIPPED_FOLDER, MOVES_FOLDER);
   const invalidateCaches = () => {
     cacheGen += 1;
-    readCache.clear();
+    clearReadCache();
     listCache.clear();
     settingsCache.clear();
     movedCache = null;
@@ -233251,10 +233718,10 @@ function treeFiles(deps) {
     for (const [k, entry] of readCache) {
       if (entry.kind === "read") {
         if (isAtOrBelow(entry.disk, diskPath) || isAtOrBelow(diskPath, entry.disk))
-          readCache.delete(k);
+          deleteReadCache(k);
       } else if (entry.missingAt !== null) {
         if (isAtOrBelow(diskPath, entry.missingAt) || isAtOrBelow(entry.missingAt, diskPath))
-          readCache.delete(k);
+          deleteReadCache(k);
       }
     }
     for (const [k, entry] of listCache) {
@@ -233272,12 +233739,20 @@ function treeFiles(deps) {
   const rememberRead = (gen, key, entry) => {
     if (cacheGen !== gen)
       return;
-    if (readCache.size >= MAX_READ_CACHE) {
+    const bytes = cachedReadBytes(entry);
+    if (bytes > maxReadCacheEntryBytes || bytes > maxReadCacheBytes) {
+      deleteReadCache(key);
+      return;
+    }
+    deleteReadCache(key);
+    while (readCache.size >= MAX_READ_CACHE || readCache.size > 0 && readCacheBytes + bytes > maxReadCacheBytes) {
       const oldest = readCache.keys().next().value;
-      if (oldest !== undefined)
-        readCache.delete(oldest);
+      if (oldest === undefined)
+        break;
+      deleteReadCache(oldest);
     }
     readCache.set(key, entry);
+    readCacheBytes += bytes;
   };
   const rememberList = (gen, key, entry) => {
     if (cacheGen !== gen)
@@ -233930,24 +234405,31 @@ function treeFiles(deps) {
         const cached = readCache.get(cacheKey);
         if (cached !== undefined) {
           if (cached.kind === "missing") {
-            if (cached.missingAt === null)
+            if (cached.missingAt === null) {
+              touchReadCache(cacheKey, cached);
               return cached.result;
+            }
             const now = await d.info(cached.missingAt).catch(() => {
               return;
             });
-            if (now === undefined)
+            if (now === undefined) {
+              touchReadCache(cacheKey, cached);
               return cached.result;
+            }
           } else {
-            if (cached.result.level === "shipped" && isShippedPathCovered(cached.disk, false))
+            if (cached.result.level === "shipped" && isShippedPathCovered(cached.disk, false)) {
+              touchReadCache(cacheKey, cached);
               return cached.result;
+            }
             const now = await d.info(cached.disk).catch(() => {
               return;
             });
             if (now !== undefined && now.kind === "file" && sameFile(cached.info, now) && cached.info.size === now.size && cached.info.mtimeMs === now.mtimeMs) {
+              touchReadCache(cacheKey, cached);
               return cached.result;
             }
           }
-          readCache.delete(cacheKey);
+          deleteReadCache(cacheKey);
         }
       }
       const lookup = await lookupIn(scope, loc, path);
@@ -234092,7 +234574,7 @@ function treeFiles(deps) {
     }
   };
 }
-var OWN_CACHE = "cache/", STRICT_UTF8, SHARED5, MAX_READ_CACHE = 2048, MAX_LIST_CACHE = 512;
+var OWN_CACHE = "cache/", STRICT_UTF8, SHARED5, MAX_READ_CACHE = 2048, READ_CACHE_MAX_BYTES, READ_CACHE_MAX_ENTRY_BYTES, MAX_LIST_CACHE = 512;
 var init_files3 = __esm(() => {
   init_helpers2();
   init_app2();
@@ -234107,6 +234589,8 @@ var init_files3 = __esm(() => {
   init_view12();
   STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
   SHARED5 = ["shipped", "global"];
+  READ_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+  READ_CACHE_MAX_ENTRY_BYTES = 4 * 1024 * 1024;
 });
 
 // src/tree/catalog.ts
@@ -262704,13 +263188,14 @@ function attachedPathFor(agent, name) {
   return ATTACHED_PATHS.get(agent)?.get(name);
 }
 function gateToolSchemas(tools, options) {
-  if (options.reachesWindow && !options.isReader)
+  const stripQuestion = options.isReader || options.noReader === true;
+  if (options.reachesWindow && !stripQuestion)
     return [...tools];
   return tools.map((tool) => {
     const strip = [];
     if (!options.reachesWindow && (tool.added ?? []).includes("into"))
       strip.push("into");
-    if (options.isReader)
+    if (stripQuestion)
       strip.push("question");
     if (strip.length === 0)
       return tool;
@@ -358526,6 +359011,27 @@ var init_opening = __esm(() => {
 
 // node_modules/rp-harness/src/agents/team.ts
 import { createHash as createHash31 } from "crypto";
+function readerSettingsOf(settings) {
+  return {
+    minTokens: settings.readerMinTokens,
+    inTasks: settings.readerInTasks,
+    ...settings.readerInlineTokens !== undefined ? { inlineTokens: settings.readerInlineTokens } : {},
+    ...settings.readerMaxCalls !== undefined ? { maxCalls: settings.readerMaxCalls } : {},
+    ...settings.readersAtOnce !== undefined ? { atOnce: settings.readersAtOnce } : {},
+    ...settings.readersPerStretch !== undefined ? { perStretch: settings.readersPerStretch } : {}
+  };
+}
+function inlineSourcesText(sources) {
+  if (sources.length === 0)
+    return "";
+  if (sources.length === 1)
+    return sources[0].text;
+  return sources.map((source) => `### ${source.name}
+
+${source.text}`).join(`
+
+`);
+}
 function isParkedCheckpoint(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) && value.rphHelper === 1 && Array.isArray(value.helpers);
 }
@@ -358665,6 +359171,9 @@ class Team {
   #resolved = new Map;
   #loaded = new Map;
   #line;
+  #readerLine;
+  #unkeptTasks = new Set;
+  #readersSpawned = new Map;
   #going = new Set;
   #asyncGoing = new Set;
   #outcomes = new Map;
@@ -359208,16 +359717,36 @@ class Team {
       this.#working(started);
       const begun = this.#begin(member, one.made.start ?? { messages: [] }, { parent, given: one.made.given, sent: one.made.sent, ...one.piece.for !== undefined ? { for: one.piece.for } : {} }, ctx.signal, free);
       const outcome = await this.#ended(member, begun, ctx.signal);
+      if (one.piece.keep !== true && outcome.status !== "asked" && member.conversation !== undefined)
+        this.#loopsOf(ctx.agent.id).evict?.(member.conversation);
       const result = this.#result(member.ref, outcome, one.made.reports, loaded);
       return { ...one, outcome, result };
     })).finally(back));
     return this.#receipts(ended, ctx, folder, loaded, alone);
+  }
+  #readerSemaphore(size) {
+    if (this.#d.readerPlaces !== undefined)
+      return this.#d.readerPlaces(size);
+    if (this.#readerLine === undefined)
+      this.#readerLine = new PlaceLine(size);
+    else if (this.#readerLine.size !== size)
+      this.#readerLine.resize(size);
+    return this.#readerLine;
   }
   async reader(question, sources, ctx) {
     const pi = ctx.pi;
     if (pi !== undefined && isParkedCheckpoint(pi.api.checkpoint))
       return this.#wakeParked(pi.api.checkpoint, ctx, pi);
     const d = this.#d;
+    const rs = d.readerSettings?.() ?? DEFAULT_READER_SETTINGS;
+    if (rs.inTasks === false && this.#unkeptTasks.has(ctx.agent.id))
+      return said10(inlineSourcesText(sources));
+    if (rs.minTokens > 0) {
+      const ratio = this.#ratioOf(ctx.agent);
+      const totalTokens = sources.reduce((sum, source) => sum + tokensOf(source.text, ratio), 0);
+      if (totalTokens <= rs.minTokens)
+        return said10(inlineSourcesText(sources));
+    }
     const loaded = await this.#load(ctx.agent.definition);
     const { words } = loaded;
     const name = d.reader?.();
@@ -359227,74 +359756,116 @@ class Team {
     const per = d.job !== undefined ? "job" : "turn";
     if (agents !== undefined && this.#started >= agents)
       return this.#limited(ctx, { limit: "agents", per, max: agents, value: this.#started }, words("agents", { agent: name, max: agents, value: this.#started }));
+    const stretchKey = `${ctx.run}:${ctx.agent.id}`;
+    const spawnedSoFar = this.#readersSpawned.get(stretchKey) ?? 0;
+    if (rs.perStretch !== undefined && spawnedSoFar >= rs.perStretch)
+      return said10(inlineSourcesText(sources));
     this.#started += 1;
-    const parent = { agent: ctx.agent.id, run: ctx.run, call: ctx.callId };
-    const sourcePath = fileReadSource(ctx);
-    let made;
+    this.#readersSpawned.set(stretchKey, spawnedSoFar + 1);
+    let countersHeld = true;
+    const releaseCounters = () => {
+      if (!countersHeld)
+        return;
+      countersHeld = false;
+      this.#started -= 1;
+      const cur = this.#readersSpawned.get(stretchKey) ?? 0;
+      if (cur <= 1)
+        this.#readersSpawned.delete(stretchKey);
+      else
+        this.#readersSpawned.set(stretchKey, cur - 1);
+    };
+    let freeReader;
+    if (rs.atOnce !== undefined) {
+      const sem = this.#readerSemaphore(rs.atOnce);
+      freeReader = await sem.take(ctx.signal, () => {
+        return;
+      });
+      if (freeReader === undefined || ctx.signal.aborted) {
+        freeReader?.();
+        releaseCounters();
+        return said10("");
+      }
+    }
+    let readerSlotTransferred = false;
     try {
-      made = await this.#make({ agent: name, brief: question, attach: [], sources, ...sourcePath !== undefined ? { sourcePaths: [sourcePath] } : {}, ...ctx.agent.plays !== undefined ? { plays: ctx.agent.plays } : {} }, { agent: ctx.agent.id, parent, startedBy: ctx.agent, operation: "reader", ...pi !== undefined ? { slot: 0 } : {} }, loaded);
-    } catch (error) {
-      this.#started -= 1;
-      throw error;
-    }
-    if (!("runner" in made)) {
-      this.#started -= 1;
-      return made;
-    }
-    const conversation = made.runner.conversation;
-    const level = (this.#members.get(ctx.agent.id)?.level ?? 0) + 1;
-    if (pi !== undefined && conversation !== undefined) {
-      if (ctx.signal.aborted) {
-        this.#started -= 1;
+      const parent = { agent: ctx.agent.id, run: ctx.run, call: ctx.callId };
+      const sourcePath = fileReadSource(ctx);
+      let made;
+      try {
+        made = await this.#make({ agent: name, brief: question, attach: [], sources, ...sourcePath !== undefined ? { sourcePaths: [sourcePath] } : {}, ...ctx.agent.plays !== undefined ? { plays: ctx.agent.plays } : {} }, { agent: ctx.agent.id, parent, startedBy: ctx.agent, operation: "reader", ...pi !== undefined ? { slot: 0 } : {} }, loaded);
+      } catch (error) {
+        releaseCounters();
+        throw error;
+      }
+      if (!("runner" in made)) {
+        releaseCounters();
+        return made;
+      }
+      const conversation = made.runner.conversation;
+      const level = (this.#members.get(ctx.agent.id)?.level ?? 0) + 1;
+      if (pi !== undefined && conversation !== undefined) {
+        if (ctx.signal.aborted) {
+          releaseCounters();
+          return said10("");
+        }
+        const member = this.#member(made, level, parent, question, false, undefined);
+        this.#parkAway(pi.api.taskId, ctx, "reader");
+        this.#working(1);
+        const key = "helper:0";
+        const requestId = `reader:${pi.api.taskId}:${ctx.callId}:0`;
+        const launched = this.#beginParked(member, { messages: [] }, { parent, given: made.given, sent: made.sent }, requestId, { taskId: pi.api.taskId, key }, ctx, "reader");
+        readerSlotTransferred = true;
+        launched.done.finally(() => freeReader?.());
+        const early = await launched.admitted;
+        if (early !== undefined) {
+          await this.#unparkAway(pi.api.taskId);
+          this.#finish(member);
+          this.#members.delete(member.ref.id);
+          return this.#readerResult(member.ref, early, sources.length, made.reports, loaded);
+        }
+        const helper = {
+          key,
+          requestId,
+          conversation,
+          agent: member.ref,
+          session: made.session,
+          level,
+          kept: false,
+          task: question,
+          operation: "reader",
+          reports: [...made.reports],
+          sources: sources.length,
+          ...made.allowedPaths !== undefined ? { allowedPaths: made.allowedPaths } : {},
+          ...made.singleShot === true ? { singleShot: true } : {}
+        };
+        const checkpoint = { rphHelper: 1, kind: "reader", tool: "reader", callId: ctx.callId, parent, caller: ctx.agent, helpers: [helper] };
+        return { content: [], park: { kind: "sleep", signals: [SubmissionSettled.key(key)], checkpoint } };
+      }
+      const back = this.#away(ctx, "reader");
+      const free = await this.#place(ctx, "reader");
+      if (free === undefined || ctx.signal.aborted) {
+        free?.();
+        releaseCounters();
+        await back();
         return said10("");
       }
       const member = this.#member(made, level, parent, question, false, undefined);
-      this.#parkAway(pi.api.taskId, ctx, "reader");
       this.#working(1);
-      const key = "helper:0";
-      const requestId = `reader:${pi.api.taskId}:${ctx.callId}:0`;
-      const launched = this.#beginParked(member, { messages: [] }, { parent, given: made.given, sent: made.sent }, requestId, { taskId: pi.api.taskId, key }, ctx, "reader");
-      const early = await launched.admitted;
-      if (early !== undefined) {
-        await this.#unparkAway(pi.api.taskId);
+      const work = this.#begin(member, { messages: [] }, { parent, given: made.given, sent: made.sent }, ctx.signal, free);
+      const { reports } = made;
+      readerSlotTransferred = true;
+      return this.#hold(this.#ended(member, work, ctx.signal).then((outcome) => {
         this.#finish(member);
         this.#members.delete(member.ref.id);
-        return this.#readerResult(member.ref, early, sources.length, made.reports, loaded);
-      }
-      const helper = {
-        key,
-        requestId,
-        conversation,
-        agent: member.ref,
-        session: made.session,
-        level,
-        kept: false,
-        task: question,
-        operation: "reader",
-        reports: [...made.reports],
-        sources: sources.length,
-        ...made.allowedPaths !== undefined ? { allowedPaths: made.allowedPaths } : {}
-      };
-      const checkpoint = { rphHelper: 1, kind: "reader", tool: "reader", callId: ctx.callId, parent, caller: ctx.agent, helpers: [helper] };
-      return { content: [], park: { kind: "sleep", signals: [SubmissionSettled.key(key)], checkpoint } };
+        return this.#readerResult(member.ref, outcome, sources.length, reports, loaded);
+      }).finally(() => {
+        freeReader?.();
+        return back();
+      }));
+    } finally {
+      if (!readerSlotTransferred)
+        freeReader?.();
     }
-    const back = this.#away(ctx, "reader");
-    const free = await this.#place(ctx, "reader");
-    if (free === undefined || ctx.signal.aborted) {
-      free?.();
-      this.#started -= 1;
-      await back();
-      return said10("");
-    }
-    const member = this.#member(made, level, parent, question, false, undefined);
-    this.#working(1);
-    const work = this.#begin(member, { messages: [] }, { parent, given: made.given, sent: made.sent }, ctx.signal, free);
-    const { reports } = made;
-    return this.#hold(this.#ended(member, work, ctx.signal).then((outcome) => {
-      this.#finish(member);
-      this.#members.delete(member.ref.id);
-      return this.#readerResult(member.ref, outcome, sources.length, reports, loaded);
-    }).finally(back));
   }
   #readerResult(ref, outcome, sources, reports, loaded) {
     if (outcome.status === "done")
@@ -359471,7 +360042,16 @@ class Team {
     const reachable = reachableName(rawTools, definition.outOfReach, (name) => d.hold([name]).tools[0], definition.toolStates, canUse);
     const reachesWindow = rawTools.some((tool) => tool.name === "window") || reachable("window");
     const isReader = origin.operation === "reader" || run.ways?.includes("reader") === true;
-    const tools = gateToolSchemas(rawTools, { reachesWindow, isReader });
+    const rs = d.readerSettings?.() ?? DEFAULT_READER_SETTINGS;
+    const isDisposableTask = origin.operation === "task" && call.keep !== true;
+    if (isDisposableTask)
+      this.#unkeptTasks.add(ref.id);
+    const noReader = isDisposableTask && rs.inTasks === false;
+    const laidAt = (origin.session !== undefined ? await d.laidAt?.(origin.session, stand !== undefined) : undefined) ?? ratio();
+    const totalSourceTokens = isReader ? (call.sources ?? []).reduce((sum, source) => sum + tokensOf(source.text, laidAt), 0) : 0;
+    const singleShotReader = isReader && rs.inlineTokens !== undefined && rs.inlineTokens > 0 && totalSourceTokens <= rs.inlineTokens;
+    const tools = singleShotReader ? [] : gateToolSchemas(rawTools, { reachesWindow, isReader, noReader });
+    const effectiveLimits = singleShotReader ? { ...limits, calls: 1 } : isReader && rs.maxCalls !== undefined ? { ...limits, calls: limits?.calls !== undefined ? Math.min(limits.calls, rs.maxCalls) : rs.maxCalls } : limits;
     const gate = d.gate(ref, origin.parent, tools, ownOf2(ratio, tools, reachable, (name) => d.hold([name]).tools[0], (name) => leavesOf(d.guidance.as(definition.name), name)));
     const ownFolder = await ownFolderOf(d.env.files, d.trace.scope, ref, tools);
     const opened = definition.opening.length === 0 ? undefined : await this.#opened(definition, ref, moment, own);
@@ -359501,10 +360081,9 @@ class Team {
     const hashed = given.blocks.map((block) => ({ block, thing: thingOf(block), hash: textHash4(block.text) }));
     const fresh = holding === undefined ? undefined : hashed.filter(({ block, thing, hash }) => holding[thing] !== hash && stand?.held?.[block.name] !== hash);
     const handedTexts = (fresh ?? hashed).map(({ block, thing, hash }) => handedText(block, holding === undefined ? undefined : { hash, changed: holding[thing] !== undefined }));
-    const laidAt = (origin.session !== undefined ? await d.laidAt?.(origin.session, stand !== undefined) : undefined) ?? ratio();
     const blocks = await doored(gate, handedTexts, holds, laidAt);
     const readerPaths = new Set(call.sourcePaths ?? []);
-    const sources = await Promise.all((call.sources ?? []).map(async ({ name, text }) => {
+    const sources = singleShotReader ? (call.sources ?? []).map(({ name, text }) => ({ name, text })) : await Promise.all((call.sources ?? []).map(async ({ name, text }) => {
       const laid = await gate.attached?.(name, text, false, laidAt);
       if (laid !== undefined) {
         const kept = attachedPathFor(ref, name);
@@ -359627,7 +360206,7 @@ class Team {
       tools,
       reachable,
       texts: await d.texts(definition.name),
-      limits,
+      limits: effectiveLimits,
       turn: d.budget(),
       stream: rules.stream(ref),
       runEnd: rules.runEnd,
@@ -359772,7 +360351,7 @@ class Team {
       agentWindow.place(homes, givenThings(message, allWindowItems, homes, "brief"));
       return { message: await agentWindow.lay(message), ...shownClosedScenes !== undefined ? { shownClosedScenes } : {} };
     };
-    return { ref, runner, given: [...promptSent.map((item) => item.name), ...attachments.map((block) => block.name)], missing: given.missing, reports, sent: [...openedSent, ...promptSent, ...sentOf2(asLaid, chosen, ratio())], found, limits: model.limits, again, texts: new Map(given.blocks.map((block) => [block.name, block.text])), holds: holds && agentWindow !== undefined, door: { gate, ratio }, session, ...sized ? { laidAt } : {}, model: model.model, ...limits?.messages !== undefined ? { most: limits.messages } : {}, ...anchor !== undefined ? { anchor } : {}, ...reporterTaskId !== undefined ? { reporterTaskId } : {}, ...allowedPaths !== undefined ? { allowedPaths } : {}, placeHolder, ...handed, ...stand !== undefined ? { input } : {}, ...compactAtClose !== undefined ? { compactAtClose } : {} };
+    return { ref, runner, given: [...promptSent.map((item) => item.name), ...attachments.map((block) => block.name)], missing: given.missing, reports, sent: [...openedSent, ...promptSent, ...sentOf2(asLaid, chosen, ratio())], found, limits: model.limits, again, texts: new Map(given.blocks.map((block) => [block.name, block.text])), holds: holds && agentWindow !== undefined, door: { gate, ratio }, session, ...sized ? { laidAt } : {}, model: model.model, ...limits?.messages !== undefined ? { most: limits.messages } : {}, ...anchor !== undefined ? { anchor } : {}, ...reporterTaskId !== undefined ? { reporterTaskId } : {}, ...allowedPaths !== undefined ? { allowedPaths } : {}, ...singleShotReader ? { singleShot: true } : {}, placeHolder, ...handed, ...stand !== undefined ? { input } : {}, ...compactAtClose !== undefined ? { compactAtClose } : {} };
   }
   async#laidTexts(items, ratio) {
     const laid = new Map;
@@ -359881,7 +360460,13 @@ class Team {
     const fields = this.#fields(ref);
     const callerTools = source.options.tools ?? [];
     const permittedNames = new Set(filterPermittedTools(d.hold(callerTools.map((t) => t.name)).tools, definition, { ...d.registry !== undefined ? { registry: d.registry } : {}, played: ref.plays !== undefined }).map((t) => t.name));
-    const tools = callerTools.filter((t) => permittedNames.has(t.name));
+    const rs = d.readerSettings?.() ?? DEFAULT_READER_SETTINGS;
+    const isDisposableTask = start.keep !== true;
+    if (isDisposableTask)
+      this.#unkeptTasks.add(ref.id);
+    const noReader = isDisposableTask && rs.inTasks === false;
+    const filteredTools = callerTools.filter((t) => permittedNames.has(t.name));
+    const tools = noReader ? gateToolSchemas(filteredTools, { reachesWindow: true, isReader: false, noReader: true }) : filteredTools;
     const ratio = () => d.trace.ratioOf(ref.id) ?? ratioOn(source.options.terms, source.options.connection);
     const canUse = (tool) => canUseTool(definition, tool, { ...d.registry !== undefined ? { registry: d.registry } : {}, played: ref.plays !== undefined });
     const reachable = reachableName(tools, definition.outOfReach, (name) => d.hold([name]).tools[0], definition.toolStates, canUse);
@@ -361379,6 +361964,9 @@ class Team {
       return;
     member.over = true;
     member.ending = false;
+    this.#unkeptTasks.delete(member.ref.id);
+    if (member.conversation !== undefined)
+      this.#loopsOf(member.parent.agent).evict?.(member.conversation);
     this.#d.end?.(member.ref);
     if (member.session !== undefined)
       this.#d.models.ended?.(this.#d.trace.scope.user, member.session);
@@ -361839,6 +362427,8 @@ class Team {
       if (p.helper !== undefined) {
         const h = cp.helpers[p.helper];
         const outcome = outcomes.get(h.key);
+        if (!h.kept && outcome.status !== "asked")
+          this.#loopsOf(ctx.agent.id).evict?.(h.conversation);
         return { piece: { ...base, brief: h.task }, agent: p.agent, ...h.notice !== undefined ? { notice: h.notice } : {}, handle: h.agent.id, outcome, result: this.#result(h.agent, outcome, h.reports, loaded) };
       }
       return { piece: base, agent: p.agent, ...p.why !== undefined ? { why: p.why } : {} };
@@ -361940,7 +362530,14 @@ class Team {
     const reachable = reachableName(rawTools, definition.outOfReach, (name) => d.hold([name]).tools[0], definition.toolStates, canUse);
     const reachesWindow = rawTools.some((tool) => tool.name === "window") || reachable("window");
     const isReader = h.operation === "reader" || run.ways?.includes("reader") === true;
-    const tools = gateToolSchemas(rawTools, { reachesWindow, isReader });
+    const rs = d.readerSettings?.() ?? DEFAULT_READER_SETTINGS;
+    const isDisposableTask = h.operation === "task" && !h.kept;
+    if (isDisposableTask)
+      this.#unkeptTasks.add(ref.id);
+    const noReader = isDisposableTask && rs.inTasks === false;
+    const singleShotReader = isReader && h.singleShot === true;
+    const tools = singleShotReader ? [] : gateToolSchemas(rawTools, { reachesWindow, isReader, noReader });
+    const effectiveLimits = singleShotReader ? { ...limits, calls: 1 } : isReader && rs.maxCalls !== undefined ? { ...limits, calls: limits?.calls !== undefined ? Math.min(limits.calls, rs.maxCalls) : rs.maxCalls } : limits;
     const gate = d.gate(ref, cp.parent, tools, ownOf2(ratio, tools, reachable, (name) => d.hold([name]).tools[0], (name) => leavesOf(d.guidance.as(definition.name), name)));
     const fields = this.#fields(ref);
     const own = await this.#load(definition.name);
@@ -361974,7 +362571,7 @@ class Team {
       tools,
       reachable,
       texts: await d.texts(definition.name),
-      limits,
+      limits: effectiveLimits,
       turn: d.budget(),
       stream: rules.stream(ref),
       runEnd: rules.runEnd,
@@ -362237,7 +362834,7 @@ class Team {
     }
   }
 }
-var BRIEF_PART = "delegate-brief", JOB_BRIEF_PART = "job-brief", QUESTION_PART = "question", LINES_PART2 = "delegation", GIVEN_PART2 = "given", QUESTION_MARK = "question", FILE_READ = "file_read", FILES_FAMILY2 = "files";
+var BRIEF_PART = "delegate-brief", JOB_BRIEF_PART = "job-brief", QUESTION_PART = "question", LINES_PART2 = "delegation", GIVEN_PART2 = "given", QUESTION_MARK = "question", DEFAULT_READER_SETTINGS, FILE_READ = "file_read", FILES_FAMILY2 = "files";
 var init_team = __esm(() => {
   init_dist4();
   init_said();
@@ -362263,6 +362860,7 @@ var init_team = __esm(() => {
   init_attachments();
   init_window3();
   init_inbox2();
+  DEFAULT_READER_SETTINGS = { minTokens: 0, inTasks: true, atOnce: 3 };
 });
 
 // node_modules/rp-harness/src/agents/index.ts
@@ -367603,6 +368201,7 @@ async function prepareJob(core, asked) {
     receiptTokens: () => settings.taskReceiptTokens,
     answerReceiptTokens: () => settings.answerReceiptTokens,
     reader: () => settings.reader ?? undefined,
+    readerSettings: () => readerSettingsOf(settings),
     loops: {
       child: (slot) => onCall((one) => one.child(slot)),
       fork: (callId, slot) => onCall((one) => one.fork(callId, slot)),
@@ -367621,11 +368220,13 @@ async function prepareJob(core, asked) {
       readOutcome: (conversation, requestId, settled) => loops().readOutcome(conversation, requestId, settled),
       saveMember: (parentConversation, id, data) => loops().saveMember(parentConversation, id, data),
       readMembers: (parentConversation) => loops().readMembers(parentConversation),
-      abort: (conversation) => loops().abort?.(conversation)
+      abort: (conversation) => loops().abort?.(conversation),
+      evict: (conversation) => loops().evict?.(conversation)
     },
     ...standing !== undefined && chat !== undefined ? {
       standing,
       chatPlaces: () => standing.chatPlaces(scope.user, chat, settings.chat.agentsAtOnce),
+      ...standing.readerPlaces !== undefined ? { readerPlaces: (size) => standing.readerPlaces(scope.user, chat, size) } : {},
       shared: teamShared,
       cause: () => cause ?? piece?.cause?.(),
       away: (agent) => agent.id === firstAt.id ? firstPlace?.away() : standing.away(scope.user, chat, agent)
@@ -367662,7 +368263,8 @@ async function prepareJob(core, asked) {
       readOutcome: (conversation, requestId, settled) => on().readOutcome(conversation, requestId, settled),
       saveMember: (parentConversation, id, data) => on().saveMember(parentConversation, id, data),
       readMembers: (parentConversation) => on().readMembers(parentConversation),
-      abort: (conversation) => on().abort?.(conversation)
+      abort: (conversation) => on().abort?.(conversation),
+      evict: (conversation) => on().evict?.(conversation)
     };
     const made = new Team({ ...teamDeps, key, loops: stretchTeamLoops, means: (name, run) => means(name, run.session !== undefined && run.session === firstAt.key && !run.ways?.includes("job") ? { ...run, ways: [...run.ways ?? [], "job"] } : run), stretchWindows: { open: (agent, opened) => windows.open(agent, opened) } });
     stretchTeams.push(made);
@@ -382269,6 +382871,14 @@ class Standing {
       state.places.resize(size);
     return state.places;
   }
+  readerPlaces(user, chat, size) {
+    const state = this.#chat(user, chat);
+    if (state.readerPlaces === undefined)
+      state.readerPlaces = new PlaceLine(size);
+    else if (state.readerPlaces.size !== size)
+      state.readerPlaces.resize(size);
+    return state.readerPlaces;
+  }
   async views(user, chat) {
     if (this.#d.records === undefined)
       return [];
@@ -384272,11 +384882,12 @@ class LiveHub2 {
   }
   subscribe(filter, listener) {
     const fields = { user: filter.user, ...filter.chat !== undefined ? { chat: filter.chat } : {}, ...filter.run !== undefined ? { run: filter.run } : {} };
-    const subscriber = { filter, listener, fields, queue: [], behind: new Map, sending: false, threw: false };
+    const subscriber = { filter, listener, fields, queue: [], head: 0, behind: new Map, sending: false, threw: false };
     this.#subscribers.add(subscriber);
     return () => {
       this.#subscribers.delete(subscriber);
       subscriber.queue.length = 0;
+      subscriber.head = 0;
       subscriber.behind.clear();
     };
   }
@@ -384306,8 +384917,12 @@ class LiveHub2 {
     }
   }
   async#sendOn(subscriber) {
-    while (subscriber.queue.length > 0 && this.#subscribers.has(subscriber)) {
-      const { item, run } = subscriber.queue.shift();
+    while (subscriber.head < subscriber.queue.length && this.#subscribers.has(subscriber)) {
+      const { item, run } = subscriber.queue[subscriber.head++];
+      if (subscriber.head >= 64 && subscriber.head * 2 >= subscriber.queue.length) {
+        subscriber.queue.splice(0, subscriber.head);
+        subscriber.head = 0;
+      }
       const left = subscriber.behind.get(run) - 1;
       if (left === 0)
         subscriber.behind.delete(run);
@@ -384317,12 +384932,17 @@ class LiveHub2 {
       if (taking !== undefined)
         await taking;
     }
+    if (subscriber.head >= subscriber.queue.length) {
+      subscriber.queue.length = 0;
+      subscriber.head = 0;
+    }
     subscriber.sending = false;
   }
   #cut(subscriber, run, most) {
-    const behind = subscriber.queue.length + 1;
+    const behind = subscriber.queue.length - subscriber.head + 1;
     this.#subscribers.delete(subscriber);
     subscriber.queue.length = 0;
+    subscriber.head = 0;
     subscriber.behind.clear();
     this.#log?.warn("A live listener fell behind and was cut off: more of a run's items were left untaken than live.backlog allows.", { ...subscriber.fields, cutAt: run, behind, backlog: most });
     queueMicrotask(() => void this.#hand(subscriber, { type: "cut", behind }));
@@ -387256,6 +387876,8 @@ class Turn {
       receiptTokens: () => this.#settings.taskReceiptTokens,
       answerReceiptTokens: () => this.#settings.answerReceiptTokens,
       reader: () => this.#settings.reader ?? undefined,
+      readerSettings: () => readerSettingsOf(this.#settings),
+      ...standing2.readerPlaces !== undefined ? { readerPlaces: (size) => standing2.readerPlaces(scope.user, scope.chat, size) } : {},
       cache: () => ({ inPlay: this.#inPlay }),
       loops: this.#held().seat.teamLoops(this.scope.session),
       standing: standingView,
@@ -410027,20 +410649,57 @@ function turnOps(deps) {
     const settled = corrected !== undefined ? isRecord5(corrected.body) && corrected.body.was === null ? "completed" : "corrected" : told.some((t) => t.kind === FEEDBACK_CONFIRMED) ? "confirmed" : "start";
     return [{ id: `feedback-${turn}`, chat, kind: "feedback", asked: { feedback: { text: body.text, at: kept.at, settled } }, played: false, message: null, turn, at: kept.at }];
   };
-  const turnRead = async (user, chat, turn, run, from) => {
+  const turnRead = async (user, chat, turn, run, from, traceMode = "all") => {
     const r = turnOf(user, chat, turn);
-    const folders = playedUnder(r.turn, turns.runs.ofTurn(user, r.turn));
-    const records = r.session === CARRIED_SESSION ? [] : (await Promise.all(folders.map((each) => turns.trace.records({ user, chat: r.chat, session: r.session, turn: each })))).flat().sort((a, b) => a.at - b.at || a.seq - b.seq);
+    const turnRuns = turns.runs.ofTurn(user, r.turn);
+    const folders = playedUnder(r.turn, turnRuns);
+    let records = [];
+    if (r.session !== CARRIED_SESSION && traceMode !== "none") {
+      if (traceMode === "line") {
+        const ownRunIds = turnRuns.length > 0 && turnRuns.every((each) => each.traceRun !== null) ? [...new Set(turnRuns.map((each) => each.traceRun))] : null;
+        if (ownRunIds !== null) {
+          const perRun = await Promise.all(ownRunIds.map(async (runId) => {
+            for (const each of folders) {
+              const got = await turns.trace.kept({ user, chat: r.chat, session: r.session, turn: each }, runId);
+              if (got.length > 0)
+                return got;
+            }
+            return [];
+          }));
+          records = perRun.flat().filter((rec) => LINE_TRACE_KINDS.has(rec.event.kind)).sort((a, b) => a.at - b.at || a.seq - b.seq);
+        } else {
+          records = (await Promise.all(folders.map((each) => turns.trace.kept({ user, chat: r.chat, session: r.session, turn: each })))).flat().filter((rec) => LINE_TRACE_KINDS.has(rec.event.kind)).sort((a, b) => a.at - b.at || a.seq - b.seq);
+        }
+      } else {
+        records = (await Promise.all(folders.map((each) => turns.trace.records({ user, chat: r.chat, session: r.session, turn: each })))).flat().sort((a, b) => a.at - b.at || a.seq - b.seq);
+      }
+    }
     const runs = byRun(records);
-    const within = readFrom(r.turn, runs, run, turns.runs.ofTurn(user, r.turn).find((each) => each.traceRun !== null)?.traceRun ?? undefined, from);
+    let within;
+    if (run !== undefined && traceMode !== "all") {
+      const matched = turnRuns.find((tr) => tr.traceRun === run || tr.id === run);
+      if (matched === undefined && !runs.has(run))
+        throw new RouteError(404, `Turn ${r.turn} has no run ${run}.`);
+      const targetRun = matched?.traceRun ?? run;
+      within = (record) => record.run === targetRun && record.seq >= from;
+    } else {
+      within = readFrom(r.turn, runs, run, turnRuns.find((each) => each.traceRun !== null)?.traceRun ?? undefined, from);
+    }
     const said = turns.runs.reply(user, r.turn) ?? r;
     const weighed = await weighedUnder(user, folders);
     const { scope, folder } = await folderOf(r);
     const toldRows = toldOf3(turns.store.db, user, r.turn);
-    const inventory = await collectTurnPictures({ chat: r.chat, turn: r.turn, primaryScope: scope, primaryFolder: folder, records, toldRows, files: turns.files, verifyFiles: true });
+    const inventory = await collectTurnPictures({ chat: r.chat, turn: r.turn, primaryScope: scope, primaryFolder: folder, records, toldRows, files: turns.files, verifyFiles: traceMode === "all" });
     const ledgerSnap = await turns.ledger.read(user, r.chat, r.turn).catch(() => null);
     const enginePermission = ledgerSnap?.enginePermission ?? await turnSettings(turns.files, { user, chat: r.chat, session: r.session, turn: r.turn }, turns.env.log).then((s) => s.permissions.engine).catch(() => {
       return;
+    });
+    const { quests, threads } = await turns.store.afar(() => {
+      const record = StoryRecord.read(turns.store, user, storyAt(turns.store.user(user), r.chat, r.turn));
+      return {
+        quests: questsTouchedOf(record, r.turn),
+        threads: threadsTouchedOf(record, r.turn)
+      };
     });
     return {
       ...summary(user, chat, r, jobsUnder(user, folders), weighed, callsByTurn(user, folders)),
@@ -410062,8 +410721,8 @@ function turnOps(deps) {
       told: toldTo(user, { turn: r.turn }),
       carried: carriedOf(user, r.turn),
       card: `/api/v1/chats/${encodeURIComponent(r.chat)}/turns/${encodeURIComponent(r.turn)}/card`,
-      quests: questsTouched(user, r.chat, r.turn),
-      threads: threadsTouched(user, r.chat, r.turn),
+      quests,
+      threads,
       pictures: {
         kept: inventory.kept.map(({ path, route, mimeType, bytes, width, height, connection, model, prompt, said: pictureSaid, by, forReply, missing }) => ({
           path,
@@ -410087,16 +410746,15 @@ function turnOps(deps) {
       promises: ledgerSnap?.promises ?? []
     };
   };
-  const questsTouched = (user, chat, turn) => {
-    const { quests: slice } = StoryRecord.read(turns.store, user, storyAt(turns.store.user(user), chat, turn));
+  const questsTouchedOf = (record, turn) => {
+    const { quests: slice } = record;
     return Object.values(slice.quests).flatMap((q) => {
       const marks = marksOf(slice, q.id);
       const touched = q.opened === turn || q.touched === turn || marks.touched === turn || q.rows.some((row) => row.turn === turn);
       return marks.closed === null && touched ? [{ id: q.id, name: q.name, kind: q.kind }] : [];
     });
   };
-  const threadsTouched = (user, chat, turn) => {
-    const record = StoryRecord.read(turns.store, user, storyAt(turns.store.user(user), chat, turn));
+  const threadsTouchedOf = (record, turn) => {
     const said = (value) => typeof value === "string" ? value : null;
     return record.of("thread").filter((t) => t.closedBy === null && (t.opened === turn || t.touched === turn || t.rows.some((row) => row.turn === turn))).map((t) => ({ id: t.id, text: said(t.fields.text), state: said(t.fields.state), stakes: said(t.fields.stakes) }));
   };
@@ -410189,7 +410847,15 @@ function turnOps(deps) {
       if (piece === null)
         throw new RouteError(404, `Turn ${turn} has no piece ${pieceId}.`);
       const folders = playedUnder(r.turn, turns.runs.ofTurn(user, r.turn));
-      const records = r.session === CARRIED_SESSION ? [] : (await Promise.all(folders.map((each) => turns.trace.records({ user, chat: r.chat, session: r.session, turn: each })))).flat().filter((rec) => rec.run === piece.run && rec.agent?.id === piece.agent).sort((a, b) => a.at - b.at || a.seq - b.seq);
+      let raw = [];
+      if (r.session !== CARRIED_SESSION) {
+        for (const each of folders) {
+          raw = await turns.trace.records({ user, chat: r.chat, session: r.session, turn: each }, piece.run);
+          if (raw.length > 0)
+            break;
+        }
+      }
+      const records = raw.filter((rec) => rec.run === piece.run && rec.agent?.id === piece.agent).sort((a, b) => a.at - b.at || a.seq - b.seq);
       return { piece: piece.id, run: piece.run, agent: piece.agent, trace: records };
     },
     async picture(user, chat, turn, path) {
@@ -410228,7 +410894,8 @@ function turnRoutes(deps) {
   const { notJoined, turnOf, read: turnRead } = ops;
   const runQuery = {
     run: shape.optional(shape.text(), "One of the turn's runs, by RPH's own id for it (its records' `run`), that `from` counts in; the turn's first when left out. Every record of each run that began after it is given whole."),
-    from: shape.optional(shape.whole({ least: 1 }), "The named run's records are given from the one with this number; 1 when left out.")
+    from: shape.optional(shape.whole({ least: 1 }), "The named run's records are given from the one with this number; 1 when left out."),
+    trace: shape.optional(shape.oneOf("all", "line", "none"), 'Which trace records to include: "all" (default) returns the full trace; "line" returns only run/agent lifecycle records needed for the chat activity line without model traffic; "none" omits trace records.')
   };
   return [
     route({
@@ -410263,7 +410930,7 @@ function turnRoutes(deps) {
       query: runQuery,
       reply: turnReply,
       joined: true,
-      handle: ({ user, params, query }) => turnRead(user, params.chat, params.turn, query.run, query.from ?? 1)
+      handle: ({ user, params, query }) => turnRead(user, params.chat, params.turn, query.run, query.from ?? 1, query.trace ?? "all")
     }),
     route({
       method: "GET",
@@ -410370,7 +411037,7 @@ function turnRoutes(deps) {
         const newest = going?.turn ?? store.line(params.chat).findLast((l) => store.turn(l.turn)?.chat === params.chat)?.turn;
         if (newest === undefined)
           throw new RouteError(404, `Chat ${params.chat} has no turn of its own on its path.`);
-        return turnRead(user, params.chat, newest, query.run, query.from ?? 1);
+        return turnRead(user, params.chat, newest, query.run, query.from ?? 1, query.trace ?? "all");
       }
     }),
     route({
@@ -410590,7 +411257,7 @@ function turnRoutes(deps) {
     ...replyRoutes(turns)
   ];
 }
-var WORLD_VIEW, NO_USAGE5;
+var WORLD_VIEW, NO_USAGE5, LINE_TRACE_KINDS;
 var init_routes8 = __esm(() => {
   init_app2();
   init_record();
@@ -410621,6 +411288,7 @@ var init_routes8 = __esm(() => {
   init_turns2();
   WORLD_VIEW = { at: "world", depth: 1, values: "own" };
   NO_USAGE5 = { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+  LINE_TRACE_KINDS = new Set(["run_started", "agent_started", "paused", "resumed", "run_ended"]);
 });
 
 // src/turn/tables.ts
@@ -423882,7 +424550,7 @@ function turnArea(takes) {
         hiddenReadable: async (chat) => (await chatSettings(chat)).hiddenReadable,
         rpeHidden: async (chat) => made().hide.rpeHidden(owner(), chat),
         storyFrom: async (chat) => (await chatSettings(chat)).storyFrom,
-        ranges: async (chat, turn) => namedStretches(made().store, owner(), chat, turn, made().prompts.keptAt(owner(), chat, turn)),
+        ranges: async (chat, turn) => await made().store.afar(() => namedStretches(made().store, owner(), chat, turn, made().prompts.keptAt(owner(), chat, turn))),
         summarized: async (chat) => made().prompts.summarized(owner(), chat),
         meaning: (chat, text, limit, docs) => made().meaning.nearest(owner(), chat, "chat", text, limit, docs),
         replaced: async (tag) => {
@@ -426558,5 +427226,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "bbac6491", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "2d284880", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }
