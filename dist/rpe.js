@@ -6695,7 +6695,7 @@ function askedWait(headers, now) {
   const at = Date.parse(after);
   return Number.isNaN(at) ? undefined : Math.max(0, at - now);
 }
-function byStatus(status, words, within) {
+function byStatus(status, words, within, longAsked = false, unmade = false) {
   if (status === 401 || status === 403)
     return "key";
   if (status === 402)
@@ -6705,7 +6705,7 @@ function byStatus(status, words, within) {
   if (status === 413)
     return "too-long";
   if (status === 429)
-    return CREDIT.test(words) && !within ? "credit" : "overloaded";
+    return CREDIT.test(words) && !within || longAsked || unmade ? "credit" : "overloaded";
   if (status === 503 || status === 529)
     return "overloaded";
   if (status >= 500)
@@ -6718,8 +6718,9 @@ function failureOf(words, facts = {}, terms) {
   const asked = facts.asked ?? askedIn(words);
   const refused = facts.stop !== undefined && Object.hasOwn(REFUSING_STOPS, facts.stop) || (status === undefined || status === 400) && REFUSED.test(words);
   const within = asked !== undefined && terms?.asked === true && asked <= terms.most;
+  const longAsked = status === 429 && asked !== undefined && terms?.asked === true && asked > terms.most;
   const named = (status === undefined || status < 500) && isProviderLimitError(words.replace(GENERIC_LIMIT_WORDS, ""));
-  const kind = refused ? "refused" : facts.overflow === true ? "too-long" : named ? within && (status === undefined || status === 429) ? "overloaded" : "credit" : status !== undefined ? byStatus(status, words, within) : facts.unmade === true ? "unmade" : facts.silent === true ? "timeout" : CREDIT.test(words) ? "credit" : KEY.test(words) ? "key" : OVERLOADED.test(words) ? "overloaded" : facts.unreached === true || CONNECTION.test(words) ? "connection" : TIMEOUT.test(words) ? "timeout" : SERVER.test(words) ? "server" : "other";
+  const kind = refused ? "refused" : facts.overflow === true ? "too-long" : named ? within && (status === undefined || status === 429) ? "overloaded" : "credit" : status !== undefined ? byStatus(status, words, within, longAsked, facts.unmade === true) : facts.unmade === true ? "unmade" : facts.silent === true ? "timeout" : CREDIT.test(words) ? "credit" : KEY.test(words) ? "key" : OVERLOADED.test(words) ? "overloaded" : facts.unreached === true || CONNECTION.test(words) ? "connection" : TIMEOUT.test(words) ? "timeout" : SERVER.test(words) ? "server" : "other";
   return { kind, ...status !== undefined ? { status } : {}, ...asked !== undefined ? { asked } : {}, ...refused && facts.category !== undefined ? { category: facts.category } : {} };
 }
 function retryTermsOf(settings) {
@@ -33033,6 +33034,7 @@ class AgentRunner {
           this.#opening = opening;
       },
       kept: () => this.#o.point?.kept?.(),
+      restoreLoadedTools: (names) => this.#restoreLoadedTools(names),
       restarted: (partial) => this.#restarted(partial),
       streamFn: (model, context, streamOptions) => this.#call(model, context, streamOptions),
       sessionId: options.cacheSession ?? options.session,
@@ -33488,6 +33490,47 @@ class AgentRunner {
         this.#loaded.set(declared.name, { declared, since: this.#calls });
     if (fresh.length > 0 || back.length > 0)
       await this.#pi.offer(this.#offered());
+  }
+  async#restoreLoadedTools(names) {
+    if (!this.#loads || names.length === 0)
+      return [];
+    const finds = [...this.#own.values()].find((tool) => tool.finds !== undefined)?.finds;
+    if (finds === undefined)
+      return [];
+    const declaredInWork = this.#declaredInWork();
+    const declarationFor = (held) => {
+      const existing = declaredInWork.get(held.name);
+      if (existing !== undefined && existing.description === held.description && JSON.stringify(existing.parameters) === JSON.stringify(held.parameters))
+        return existing;
+      return { name: held.name, description: held.description, parameters: held.parameters };
+    };
+    const out = [];
+    const missing = [];
+    for (const name of new Set(names)) {
+      if (this.#letGo.has(name))
+        continue;
+      const existing = this.#tools.get(name);
+      if (existing !== undefined && this.#own.has(name)) {
+        if (!this.#loaded.has(name))
+          this.#loaded.set(name, { declared: declarationFor(existing), since: this.#calls });
+        out.push(existing);
+      } else {
+        missing.push(name);
+      }
+    }
+    if (missing.length > 0) {
+      const found = await Promise.all(missing.map((name) => finds(name, this.agent, this.#o.trace.scope)));
+      const tools = found.flatMap((tool) => tool === undefined ? [] : [tool]);
+      if (tools.length > 0) {
+        const held = this.#holdLoaded(tools);
+        for (const one of held) {
+          if (!this.#loaded.has(one.name))
+            this.#loaded.set(one.name, { declared: declarationFor(one), since: this.#calls });
+          out.push(one);
+        }
+      }
+    }
+    return out;
   }
   async#reload() {
     if (this.#reloaded)
@@ -35248,7 +35291,7 @@ ${this.#fixed}`;
     const own = found === undefined || found.tool.name !== name;
     const tool = own ? this.#own.get(name) : found.tool;
     if (stint === undefined || tool === undefined)
-      return { content: [] };
+      return { content: [], error: true };
     let answered = false;
     const telemetry = this.#pi.callTelemetry?.();
     const pi = this.#pi.piCall?.();
@@ -35305,15 +35348,15 @@ ${this.#fixed}`;
     if (!this.#carriers.has(tool.name))
       await this.#inTurn(stint, callId, signal);
     if (stint.halt !== undefined)
-      return { content: [] };
+      return { content: [], error: true };
     const free = own && tool.takesNoPlace !== true ? await this.#place(stint, callId, tool.name, signal) : () => {};
     if (free === undefined)
-      return { content: [] };
+      return { content: [], error: true };
     try {
       const done = await untilAborted(this.#run(tool, args, ctx), signal);
       answered = true;
       if (done === undefined)
-        return { content: [] };
+        return { content: [], error: true };
       if (done.parked !== undefined || done.park !== undefined)
         return done;
       if (readerPark !== undefined)
@@ -37573,6 +37616,12 @@ class SeatWork {
   }
   get tools() {
     return this.#tools;
+  }
+  get hasRestoreLoadedTools() {
+    return this.#o.restoreLoadedTools !== undefined;
+  }
+  restoreLoadedTools(names) {
+    return this.#o.restoreLoadedTools?.(names) ?? Promise.resolve([]);
   }
   declared() {
     return this.#seat.declared(this);
@@ -41783,7 +41832,6 @@ class Seat {
     if (added)
       this.#install();
     await this.#keepOffered(loop.conversation, loop.tools);
-    const wraps = this.#wrapsOf(loop.tools);
     const handle = await this.#conversation(loop.conversation, context);
     const own = loop.tools.flatMap((tool) => {
       const registered = this.#tools.get(tool.name);
@@ -41796,12 +41844,47 @@ class Seat {
         loop.seedOpeningKeys(savedKeys.keys);
     }
     const agent = fresh ? undefined : await this.harness.snapshot(AgentDoc, loop.conversation, context);
-    const enabled = agent?.tools;
-    const found = (Array.isArray(enabled) ? enabled : []).filter((name) => !loop.tools.some((tool) => tool.name === name) && this.#tools.has(name));
+    const enabled = Array.isArray(agent?.tools) ? agent.tools : [];
+    const offered = Array.isArray(agent?.modelTools) ? agent.modelTools : [];
+    const ownNames = new Set(loop.tools.map((tool) => tool.name));
+    const candidateLoaded = offered.filter((name) => !ownNames.has(name) && enabled.includes(name));
+    let clearedByReset = false;
+    if (!fresh && candidateLoaded.length > 0) {
+      const ctxNow = await handle.context(context);
+      const activeLoaded = new Set(ctxNow.entries.flatMap((entry) => entry.kind === "pi.system" && entry.model !== undefined ? entry.model.flatMap((m) => m.role === "system" ? (m.toolsAdded ?? []).map((t) => t.name) : []) : []));
+      if (ctxNow.head?.kind === ResetEntry.kind && activeLoaded.size === 0)
+        clearedByReset = true;
+    }
+    let restored = [];
+    if (!fresh && !clearedByReset && candidateLoaded.length > 0 && loop.hasRestoreLoadedTools) {
+      restored = await loop.restoreLoadedTools(candidateLoaded);
+      let restoredAdded = false;
+      for (const tool of restored) {
+        const registered = this.#tools.get(tool.name);
+        if (registered !== undefined && registered.description === tool.general.description && JSON.stringify(registered.parameters) === JSON.stringify(tool.general.parameters))
+          continue;
+        this.#tools.set(tool.name, this.#tool(tool));
+        restoredAdded = true;
+      }
+      if (restoredAdded)
+        this.#install();
+      if (restored.length > 0)
+        await this.#keepOffered(loop.conversation, restored);
+    }
+    const restoredNames = new Set(restored.map((tool) => tool.name));
+    const loaded = clearedByReset ? [] : loop.hasRestoreLoadedTools ? candidateLoaded.filter((name) => restoredNames.has(name) && this.#tools.has(name)) : candidateLoaded.filter((name) => this.#tools.has(name));
+    const found = enabled.filter((name) => {
+      if (ownNames.has(name) || !this.#tools.has(name))
+        return false;
+      if (offered.includes(name))
+        return loaded.includes(name);
+      return !clearedByReset;
+    });
     if (found.length > 0)
       this.#enabled.set(loop, found);
-    const offered = agent?.modelTools;
-    const loaded = (Array.isArray(offered) ? offered : []).filter((name) => found.includes(name));
+    else
+      this.#enabled.delete(loop);
+    const wraps = this.#wrapsOf([...loop.tools, ...restored]);
     const tools = [...own, ...found.flatMap((name) => this.#tools.get(name) ?? [])];
     const sectionsExt = this.#sectionsOf(loop.openingKeys());
     this.#wrapExt.set(loop, wraps);
@@ -46997,6 +47080,12 @@ class StandingRecords {
       const lastView = lastEarlierViewIndex(allEntries);
       const activeView = activeContextView(view, allEntries, lastView);
       const collected = collectHeld(activeView, kept, options.ratio);
+      if (options.line !== undefined) {
+        const offFilter = await this.#offPathFilter(seat, idxSnap, conversation, allEntries, options.line, kept, [...collected.keys()], options.activeTurns);
+        for (const name of [...collected.keys()])
+          if (offFilter.isOffPath(name))
+            collected.delete(name);
+      }
       const items = [...collected.values()].map((item) => ({
         name: item.name,
         kind: item.kind,
@@ -47216,7 +47305,13 @@ class StandingRecords {
       const kept = latestKeptOf(allEntries, texts) ?? (tipStretch !== undefined ? await readEarlierStretchKept(seat, tipStretch.id, this.#log, this.sessionOf(key)) : undefined) ?? { things: [] };
       const activeView = activeContextView(view, allEntries, lastEarlierViewIndex(allEntries));
       const collected = collectHeld(activeView, kept, options.ratio);
-      const goneByName = new Map(kept.things.filter((t) => t.state === "gone" && t.text !== undefined).map((t) => [t.name, t]));
+      const offFilter = options.line !== undefined ? await this.#offPathFilter(seat, idxSnap, conversation, allEntries, options.line, kept, [...collected.keys()], options.activeTurns) : undefined;
+      if (offFilter !== undefined) {
+        for (const name of [...collected.keys()])
+          if (offFilter.isOffPath(name))
+            collected.delete(name);
+      }
+      const goneByName = new Map(kept.things.filter((t) => t.state === "gone" && t.text !== undefined && offFilter?.isOffPath(t.name) !== true).map((t) => [t.name, t]));
       const keptList = [];
       for (const name of keepNames) {
         const found = collected.get(name);
@@ -47271,7 +47366,7 @@ class StandingRecords {
       }
       const seen = new Set(nextThings.map((t) => t.name));
       for (const old of kept.things) {
-        if (seen.has(old.name) || old.text === undefined)
+        if (seen.has(old.name) || old.text === undefined || offFilter?.isOffPath(old.name) === true)
           continue;
         seen.add(old.name);
         nextThings.push({
@@ -47350,6 +47445,50 @@ class StandingRecords {
     } finally {
       held.release();
     }
+  }
+  async#offPathFilter(seat, idxSnap, conversation, allEntries, line, kept, extraNames, activeTurns) {
+    const stretchIds = Array.isArray(idxSnap?.["stretches"]) ? idxSnap["stretches"].filter((id) => typeof id === "string") : [];
+    const indexConvs = Array.isArray(idxSnap?.["conversations"]) ? idxSnap["conversations"].filter((cid) => typeof cid === "number") : [];
+    const stretches = [];
+    for (const id of stretchIds) {
+      const snap = await seat.harness.snapshot(STRETCH, id, seat.own);
+      if (snap !== undefined && whyNotStretch(id, snap) === undefined)
+        stretches.push(JSON.parse(JSON.stringify(snap)));
+    }
+    const entriesByConv = new Map([[conversation, [...allEntries]]]);
+    const loadEntries = async (convId) => {
+      const cached = entriesByConv.get(convId);
+      if (cached !== undefined)
+        return cached;
+      const h = await seat.harness.conversation(convId, seat.own);
+      if (h === undefined)
+        return [];
+      const list = await entriesOf(h, seat.own);
+      entriesByConv.set(convId, list);
+      return list;
+    };
+    const convOf = (s) => {
+      if (s.conversation !== undefined)
+        return s.conversation;
+      return indexConvs[0] ?? conversation;
+    };
+    const pinnedTurns = new Set((activeTurns ?? []).filter((t) => t !== ""));
+    for (const s of stretches) {
+      if (s.status === "working" && s.turn !== "")
+        pinnedTurns.add(s.turn);
+    }
+    const ended = stretches.filter((s) => s.status !== "working");
+    const turns = [...new Set(ended.map((s) => s.turn).filter((t) => t !== ""))];
+    const placed = turns.length > 0 ? await line(turns) : [];
+    const places = new Map;
+    turns.forEach((turn, at) => {
+      const place = placed[at];
+      if (place !== null && place !== undefined)
+        places.set(turn, place);
+    });
+    for (const turn of pinnedTurns)
+      pinTurnPlace(places, turn);
+    return buildOffPathWindowFilter({ all: stretches, places, queriedTurns: new Set(turns), activeTurns: pinnedTurns, line, kept, extraNames, loadEntries, convOfStretch: convOf });
   }
   async#tipEndedStretch(seat, _key, conversation, allEntries, idxSnap) {
     const stretchIds = Array.isArray(idxSnap?.["stretches"]) ? idxSnap["stretches"].filter((id) => typeof id === "string") : [];
@@ -47663,6 +47802,50 @@ class StandingRecord {
         const workingHandle = await this.#conversation(seat, workingConv);
         const workingEntries = await entriesOf(workingHandle, seat.own);
         const workingCtx = await workingHandle.context(seat.own);
+        const resumeEnded = all.filter((one) => one.status !== "working");
+        const resumeTurns = [...new Set(resumeEnded.map((one) => one.turn))];
+        const resumePlaced = resumeTurns.length > 0 ? await start.line(resumeTurns) : [];
+        const resumePlaces = new Map;
+        resumeTurns.forEach((turn, at) => {
+          const place = resumePlaced[at];
+          if (place !== null && place !== undefined)
+            resumePlaces.set(turn, place);
+        });
+        const resumeActiveTurns = new Set;
+        if (start.turn !== "")
+          resumeActiveTurns.add(start.turn);
+        if (existingWorking.turn !== "")
+          resumeActiveTurns.add(existingWorking.turn);
+        for (const one of all) {
+          if (one.status === "working" && one.turn !== "")
+            resumeActiveTurns.add(one.turn);
+        }
+        for (const turn of resumeActiveTurns)
+          pinTurnPlace(resumePlaces, turn);
+        const resumeConvs = Array.isArray(indexSnapResume?.["conversations"]) ? indexSnapResume["conversations"].filter((cid) => typeof cid === "number") : [];
+        const resumeEntriesByConv = new Map([[workingConv, workingEntries]]);
+        const loadResumeEntries = async (convId) => {
+          const cached = resumeEntriesByConv.get(convId);
+          if (cached !== undefined)
+            return cached;
+          const h = await seat.harness.conversation(convId, seat.own);
+          if (h === undefined)
+            return [];
+          const list = await entriesOf(h, seat.own);
+          resumeEntriesByConv.set(convId, list);
+          return list;
+        };
+        const resumeFilter = await buildOffPathWindowFilter({
+          all,
+          places: resumePlaces,
+          queriedTurns: new Set(resumeTurns),
+          activeTurns: resumeActiveTurns,
+          line: start.line,
+          kept: loop.window,
+          loadEntries: loadResumeEntries,
+          convOfStretch: (s) => s.conversation ?? resumeConvs[0] ?? workingConv
+        });
+        const filteredResumeWindow = resumeFilter.filterKept(loop.window);
         const pieces = await buildPastPieces({
           handle: workingHandle,
           seat,
@@ -47672,13 +47855,14 @@ class StandingRecord {
           inbox: start.inbox,
           base,
           replayed,
-          byId
+          byId,
+          places: resumePlaces
         });
         return {
           record: stretchRecord(existingWorking),
           loop,
           loops: seat.teamLoops(this.session),
-          ...loop.window !== undefined ? { window: loop.window } : {},
+          ...filteredResumeWindow !== undefined ? { window: filteredResumeWindow } : {},
           ...base !== undefined ? { since: base.turn, sinceAt: base.began } : {},
           first: base === undefined && replayed.length === 0,
           held: heldOf2(base, replayed, byId, () => true),
@@ -47700,6 +47884,15 @@ class StandingRecord {
         if (place !== null && place !== undefined)
           places.set(turn, place);
       });
+      const activeTurns = new Set;
+      if (start.turn !== "")
+        activeTurns.add(start.turn);
+      for (const one of all) {
+        if (one.status === "working" && one.turn !== "")
+          activeTurns.add(one.turn);
+      }
+      for (const turn of activeTurns)
+        pinTurnPlace(places, turn);
       const byId = new Map(all.map((one) => [one.id, one]));
       const entriesByConv = new Map;
       const loadEntries = async (convId) => {
@@ -47747,7 +47940,19 @@ class StandingRecord {
         recorded = true;
         const cutCtx = await targetHandle.context(seat.own, { at: pendingBeginAt.entry });
         const view = laidWork(cutCtx, await seat.callsUnderWay(targetConv, seat.own), start.inbox);
-        const window2 = await seat.windowKept(targetConv, undefined, seat.own);
+        const rawBeginAtWindow = await seat.windowKept(targetConv, undefined, seat.own);
+        const beginAtConvs = Array.isArray(indexSnap?.["conversations"]) ? indexSnap["conversations"].filter((cid) => typeof cid === "number") : [];
+        const beginAtFilter = await buildOffPathWindowFilter({
+          all,
+          places,
+          queriedTurns: new Set(turns),
+          activeTurns,
+          line: start.line,
+          kept: rawBeginAtWindow,
+          loadEntries,
+          convOfStretch: (s) => s.conversation ?? beginAtConvs[0] ?? targetConv
+        });
+        const window2 = beginAtFilter.filterKept(rawBeginAtWindow);
         const loop = liveNow !== undefined ? await seat.loop(targetConv, { fresh: true, view }, seat.own, start.about, start.inbox) : await seat.loop(targetConv, { fresh: false }, seat.own, start.about, start.inbox);
         this.#held.set(id, held);
         this.#conversations.set(id, targetConv);
@@ -47763,7 +47968,8 @@ class StandingRecord {
           inbox: start.inbox,
           base,
           replayed: [],
-          byId
+          byId,
+          places
         });
         const pendingHand = this.#index(await seat.harness.snapshot(INDEX2, this.key, seat.own)).hand;
         return {
@@ -47898,7 +48104,18 @@ class StandingRecord {
         break;
       }
       const work = new Work(this.session, entriesOfStretch, byId, takenAtWork, laidAt);
-      const window2 = base !== undefined ? await this.#kept(seat, base, baseEntries) : undefined;
+      const rawWindow = base !== undefined ? await this.#kept(seat, base, baseEntries) : undefined;
+      const offFilter = await buildOffPathWindowFilter({
+        all,
+        places,
+        queriedTurns: new Set(turns),
+        activeTurns,
+        line: start.line,
+        kept: rawWindow,
+        loadEntries,
+        convOfStretch
+      });
+      const window2 = offFilter.filterKept(rawWindow);
       const liveNow = await seat.liveGeneration(conversation, seat.own);
       const beforeLive = liveNow?.first !== undefined ? entries.filter((e) => e.id < liveNow.first) : entries;
       const latestOnCurrentBeforeLive = beforeLive.at(-1)?.id ?? 0;
@@ -48078,7 +48295,8 @@ class StandingRecord {
         inbox: start.inbox,
         base,
         replayed,
-        byId
+        byId,
+        places
       }) : [];
       this.#held.set(id, held);
       this.#conversations.set(id, targetConv);
@@ -48542,7 +48760,7 @@ function stretchRecord(stored) {
   return record;
 }
 async function buildPastPieces(input) {
-  const { handle, seat, entries, view, under, inbox, base, replayed, byId } = input;
+  const { handle, seat, entries, view, under, inbox, base, replayed, byId, places } = input;
   const chain = [];
   const seen = new Set;
   const walk = (stretch) => {
@@ -48595,6 +48813,8 @@ async function buildPastPieces(input) {
   const segments = [];
   for (const stretch of ended) {
     if (stretch.handoff === true)
+      continue;
+    if (places !== undefined && stretch.turn !== "" && !places.has(stretch.turn))
       continue;
     const relaidEntry = relaidByStretch.get(stretch.id);
     let ownEntryIds;
@@ -48856,6 +49076,168 @@ function firedOf(base, replayed, byId) {
   for (const stretch of replayed)
     add(stretch);
   return { fired: [...fired], ...older ? { older: true } : {} };
+}
+function turnNamedInThing(name) {
+  const match = /^(?:piece|thinking):(.+?)(?:#\d+)?$/.exec(name);
+  const turn = match?.[1];
+  return turn !== undefined && turn !== "" ? turn : undefined;
+}
+function workCallIdsInThing(name) {
+  const match = /^work:(.+?)\.\.(.+)$/.exec(name);
+  return match !== null && match[1] !== undefined && match[2] !== undefined ? [match[1], match[2]] : undefined;
+}
+function callIdsInRange(entries, from, upper) {
+  const ids = [];
+  for (const entry of entries) {
+    const eid = entry.id;
+    if (eid <= from || upper !== undefined && eid > upper)
+      continue;
+    if (entry.kind === "pi.assistant" && entry.model !== undefined) {
+      for (const msg of entry.model) {
+        if (msg.role !== "assistant")
+          continue;
+        for (const part of msg.content)
+          if (part.type === "toolCall")
+            ids.push(part.id);
+      }
+    } else if (entry.kind === "pi.tool-result" && entry.model !== undefined) {
+      for (const msg of entry.model) {
+        if (msg.role === "toolResult")
+          ids.push(msg.toolCallId);
+      }
+    }
+  }
+  return ids;
+}
+function pinTurnPlace(places, turn) {
+  if (turn === "" || places.has(turn))
+    return;
+  let tip = -1;
+  for (const place of places.values())
+    if (place > tip)
+      tip = place;
+  places.set(turn, tip + 1);
+}
+async function buildOffPathWindowFilter(input) {
+  const pinnedTurns = new Set;
+  for (const turn of input.activeTurns ?? []) {
+    if (turn !== "")
+      pinnedTurns.add(turn);
+  }
+  for (const s of input.all) {
+    if (s.status === "working" && s.turn !== "")
+      pinnedTurns.add(s.turn);
+  }
+  const resolvedPlaces = new Map(input.places);
+  const queried = new Set(input.queriedTurns);
+  for (const turn of pinnedTurns) {
+    queried.add(turn);
+    pinTurnPlace(resolvedPlaces, turn);
+  }
+  const endedStretches = input.all.filter((s) => s.status !== "working");
+  const candidateNames = [...input.kept?.things.map((t) => t.name) ?? [], ...input.extraNames ?? []];
+  if (input.line !== undefined) {
+    const extraTurnsSet = new Set;
+    for (const s of endedStretches) {
+      if (s.turn !== "" && !queried.has(s.turn))
+        extraTurnsSet.add(s.turn);
+    }
+    for (const name of candidateNames) {
+      const turn = turnNamedInThing(name);
+      if (turn !== undefined && !queried.has(turn))
+        extraTurnsSet.add(turn);
+    }
+    const extraTurns = [...extraTurnsSet];
+    if (extraTurns.length > 0) {
+      const placed = await input.line(extraTurns);
+      extraTurns.forEach((turn, at) => {
+        queried.add(turn);
+        const place = placed[at];
+        if (place !== null && place !== undefined)
+          resolvedPlaces.set(turn, place);
+      });
+    }
+  }
+  const offStretches = endedStretches.filter((s) => s.turn !== "" && !pinnedTurns.has(s.turn) && !resolvedPlaces.has(s.turn));
+  const offPathCallIds = new Set;
+  if (offStretches.length > 0) {
+    const onStretches = input.all.filter((s) => s.status === "working" || s.turn === "" || pinnedTurns.has(s.turn) || resolvedPlaces.has(s.turn));
+    const byConv = new Map;
+    for (const s of input.all) {
+      const cid = input.convOfStretch(s);
+      const list = byConv.get(cid);
+      if (list !== undefined)
+        list.push(s);
+      else
+        byConv.set(cid, [s]);
+    }
+    for (const list of byConv.values())
+      list.sort((a, b) => a.from - b.from || a.began - b.began);
+    const upperOf = (s) => {
+      if (s.last !== undefined)
+        return s.last;
+      const list = byConv.get(input.convOfStretch(s)) ?? [];
+      const next = list.find((other) => other.id !== s.id && other.from > s.from);
+      return next?.from;
+    };
+    const onPathCallIds = new Set;
+    for (const s of onStretches) {
+      const entries = await input.loadEntries(input.convOfStretch(s));
+      for (const cid of callIdsInRange(entries, s.from, upperOf(s)))
+        onPathCallIds.add(cid);
+    }
+    for (const s of offStretches) {
+      const entries = await input.loadEntries(input.convOfStretch(s));
+      for (const cid of callIdsInRange(entries, s.from, upperOf(s))) {
+        if (!onPathCallIds.has(cid))
+          offPathCallIds.add(cid);
+      }
+    }
+  }
+  const isOffPath = (name) => {
+    if (name.startsWith("call:"))
+      return offPathCallIds.has(name.slice("call:".length));
+    const namedTurn = turnNamedInThing(name);
+    if (namedTurn !== undefined)
+      return !pinnedTurns.has(namedTurn) && queried.has(namedTurn) && !resolvedPlaces.has(namedTurn);
+    const workIds = workCallIdsInThing(name);
+    if (workIds !== undefined)
+      return offPathCallIds.has(workIds[0]) || offPathCallIds.has(workIds[1]);
+    return false;
+  };
+  const filterKept = (kept) => {
+    if (kept === undefined)
+      return;
+    const things = kept.things.filter((t) => !isOffPath(t.name));
+    const droppedThings = things.length !== kept.things.length;
+    let sizes = kept.sizes;
+    let droppedSizes = false;
+    if (sizes !== undefined) {
+      const entries = Object.entries(sizes).filter(([name]) => !isOffPath(name));
+      if (entries.length !== Object.keys(sizes).length) {
+        sizes = Object.fromEntries(entries);
+        droppedSizes = true;
+      }
+    }
+    let handoff = kept.handoff;
+    let droppedHandoff = false;
+    if (handoff !== undefined) {
+      const keep = handoff.keep.filter((name) => !isOffPath(name));
+      if (keep.length !== handoff.keep.length) {
+        handoff = { ...handoff, keep };
+        droppedHandoff = true;
+      }
+    }
+    if (!droppedThings && !droppedSizes && !droppedHandoff)
+      return kept;
+    return {
+      ...kept,
+      things,
+      ...sizes !== undefined ? { sizes } : {},
+      ...handoff !== undefined ? { handoff } : {}
+    };
+  };
+  return { isOffPath, filterKept };
 }
 
 class Work {
@@ -165466,6 +165848,19 @@ function lastUse(lines, keeper, scope, part) {
     }
   };
 }
+function rememberReaderSource(key, entry) {
+  READER_SOURCE_CACHE.delete(key);
+  READER_SOURCE_CACHE.set(key, entry);
+  for (const oldest of READER_SOURCE_CACHE.keys()) {
+    if (READER_SOURCE_CACHE.size <= MAX_READER_SOURCE_CACHE)
+      break;
+    READER_SOURCE_CACHE.delete(oldest);
+  }
+}
+function isParkedResult(result) {
+  const rec = result;
+  return rec.park !== undefined || rec.parked !== undefined;
+}
 function readerSourceName(tool, rest) {
   const full = `${tool} ${JSON.stringify(rest)}`;
   if (full.length <= MAX_READER_SOURCE_NAME)
@@ -165478,13 +165873,15 @@ function answerText(result) {
 `);
 }
 function hostTool(spec, text, area) {
+  const isReading = spec.reading ?? spec.tier === "read";
   return {
     name: spec.name,
     family: spec.family,
     tier: spec.tier,
     ...spec.lane !== undefined ? { lane: spec.lane } : {},
     ...spec.right !== undefined ? { right: spec.right } : {},
-    ...spec.reading ?? spec.tier === "read" ? { reading: true } : {},
+    ...isReading ? { reading: true } : {},
+    ...spec.tier === "read" && isReading && spec.replay === "safe" ? { parallel: true } : {},
     ...spec.lanes !== undefined ? {
       async lanes(args, ctx) {
         const all = typeof args === "object" && args !== null && !Array.isArray(args) ? args : {};
@@ -165520,6 +165917,26 @@ function hostTool(spec, text, area) {
       const lines = use.lines;
       const call = area.call({ scope, agent: ctx.agent, run: ctx.run, callId: ctx.callId, signal: ctx.signal, tool: spec.name, lines, ...ctx.permissions !== undefined ? { permissions: ctx.permissions } : {}, ...ctx.right !== undefined ? { right: ctx.right } : {}, ...ctx.wakingWindow !== undefined ? { wakingWindow: ctx.wakingWindow } : {}, reply: () => new Reply(lines) });
       try {
+        const readerCacheKey = asks !== undefined && ctx.callId !== "" ? `${ctx.run ?? ""}\x00${ctx.callId}` : null;
+        const cachedSource = readerCacheKey !== null ? READER_SOURCE_CACHE.get(readerCacheKey) : undefined;
+        if (asks !== undefined && cachedSource !== undefined) {
+          if (ctx.reader === undefined) {
+            READER_SOURCE_CACHE.delete(readerCacheKey);
+            return new Reply(lines).line("question_none", { tool: spec.name }).fail().result();
+          }
+          try {
+            const answered = await ctx.reader(asks, [{ name: cachedSource.sourceName, text: cachedSource.text }]);
+            if (isParkedResult(answered))
+              return answered;
+            READER_SOURCE_CACHE.delete(readerCacheKey);
+            return answered.error === true || answered.data !== undefined ? answered : { ...answered, data: { answer: answerText(answered) } };
+          } catch (error) {
+            READER_SOURCE_CACHE.delete(readerCacheKey);
+            if (ctx.signal.aborted)
+              throw error;
+            return faultAnswer(lines, spec.name, error, area.failed, ctx.scope.turn ?? "");
+          }
+        }
         let reply;
         try {
           reply = await spec.run(given, call);
@@ -165538,10 +165955,19 @@ function hostTool(spec, text, area) {
           if (ctx.reader === undefined)
             return new Reply(lines).line("question_none", { tool: spec.name }).fail().result();
           const sourceName = readerSourceName(spec.name, rest);
+          const text = answerText(whole);
+          if (readerCacheKey !== null)
+            rememberReaderSource(readerCacheKey, { sourceName, text, at: Date.now() });
           try {
-            const answered = await ctx.reader(asks, [{ name: sourceName, text: answerText(whole) }]);
+            const answered = await ctx.reader(asks, [{ name: sourceName, text }]);
+            if (isParkedResult(answered))
+              return answered;
+            if (readerCacheKey !== null)
+              READER_SOURCE_CACHE.delete(readerCacheKey);
             return answered.error === true || answered.data !== undefined ? answered : { ...answered, data: { answer: answerText(answered) } };
           } catch (error) {
+            if (readerCacheKey !== null)
+              READER_SOURCE_CACHE.delete(readerCacheKey);
             if (ctx.signal.aborted)
               throw error;
             return faultAnswer(lines, spec.name, error, area.failed, ctx.scope.turn ?? "");
@@ -165573,7 +165999,7 @@ async function areaTools(specs, files, area) {
 function oneOf4(values) {
   return { type: "string", enum: [...values] };
 }
-var IFACE_DEFAULTS, IFACE_SETTING_DEFS, IFACE_SETTINGS, SEARCH_KINDS, ANSWERS_PART = "engine-answers", QUESTION2, MAX_READER_SOURCE_NAME = 80, TEXT3, NUMBER4, WHOLE, YES_NO2, TEXTS, OBJECT, TRIAL_WRITE_ARG;
+var IFACE_DEFAULTS, IFACE_SETTING_DEFS, IFACE_SETTINGS, SEARCH_KINDS, ANSWERS_PART = "engine-answers", QUESTION2, MAX_READER_SOURCE_NAME = 80, MAX_READER_SOURCE_CACHE = 256, READER_SOURCE_CACHE, TEXT3, NUMBER4, WHOLE, YES_NO2, TEXTS, OBJECT, TRIAL_WRITE_ARG;
 var init_kit = __esm(() => {
   init_texts();
   IFACE_DEFAULTS = Object.freeze({
@@ -165605,6 +166031,7 @@ var init_kit = __esm(() => {
   IFACE_SETTINGS = Object.values(IFACE_SETTING_DEFS);
   SEARCH_KINDS = ["person", "thing", "place", "group", "quest"];
   QUESTION2 = { question: { type: "string" } };
+  READER_SOURCE_CACHE = new Map;
   TEXT3 = { type: "string" };
   NUMBER4 = { type: "number" };
   WHOLE = { type: "integer" };
@@ -175208,6 +175635,91 @@ async function knownAboutPerson(call, reading, character, tokens) {
   }
   return hits.sort((a, b) => b.score - a.score || a.order - b.order);
 }
+function capText(text, max) {
+  if (text.length <= max)
+    return null;
+  return { text: `${text.slice(0, max).trimEnd()}\u2026`, chars: text.length };
+}
+function boundMultiRow(rowPart, view) {
+  let out = view;
+  let bounded = false;
+  if (rowPart === "mind" && view.kind === IMPORTED_KIND) {
+    if (isRecord5(view.minds)) {
+      const m = view.minds;
+      const summary = {};
+      if (typeof m.summary === "string" && m.summary.trim() !== "") {
+        const capped = capText(m.summary, MULTI_TEXT_CHARS);
+        summary.summary = capped === null ? m.summary : capped.text;
+      }
+      for (const k of ["notes", "commitments", "witness"]) {
+        if (Array.isArray(m[k]) && m[k].length > 0)
+          summary[`${k}Count`] = m[k].length;
+      }
+      if (isRecord5(m.mind))
+        summary.hasMind = true;
+      summary.truncated = true;
+      out = { ...out, minds: summary, truncated: true };
+      bounded = true;
+    }
+    if (typeof out.text === "string") {
+      const capped = capText(out.text, MULTI_TEXT_CHARS);
+      if (capped !== null) {
+        out = { ...out, text: capped.text, textChars: capped.chars, truncated: true };
+        bounded = true;
+      }
+    }
+    return { view: out, bounded };
+  }
+  if (rowPart === "perception") {
+    if (typeof out.content === "string") {
+      const capped = capText(out.content, MULTI_TEXT_CHARS);
+      if (capped !== null) {
+        out = { ...out, content: capped.text, contentChars: capped.chars, truncated: true };
+        bounded = true;
+      }
+    }
+    if (typeof out.missed === "string") {
+      const capped = capText(out.missed, MULTI_TEXT_CHARS);
+      if (capped !== null) {
+        out = { ...out, missed: capped.text, missedChars: capped.chars, truncated: true };
+        bounded = true;
+      }
+    }
+    return { view: out, bounded };
+  }
+  if (typeof out.text === "string") {
+    const capped = capText(out.text, MULTI_TEXT_CHARS);
+    if (capped !== null) {
+      out = { ...out, text: capped.text, textChars: capped.chars, truncated: true };
+      bounded = true;
+    }
+  }
+  return { view: out, bounded };
+}
+function boundBaseValue(value) {
+  if (Array.isArray(value)) {
+    let any = false;
+    const mapped = value.map((one) => {
+      const r = boundBaseValue(one);
+      any ||= r.bounded;
+      return r.value;
+    });
+    return { value: mapped, bounded: any };
+  }
+  if (isRecord5(value) && typeof value.text === "string") {
+    const capped = capText(value.text, MULTI_BASE_CHARS);
+    if (capped !== null)
+      return { value: { ...value, text: capped.text, textChars: capped.chars, truncated: true }, bounded: true };
+  }
+  return { value, bounded: false };
+}
+function multiPartCap(rowPart) {
+  if (rowPart === "perception")
+    return MULTI_PERCEPTION_CAP;
+  if (rowPart === "history")
+    return MULTI_HISTORY_CAP;
+  return MULTI_LIST_CAP;
+}
 function says2(item, words) {
   const text = Object.values(item.fields).flatMap((v) => typeof v === "string" ? [v] : Array.isArray(v) ? v.filter((x) => typeof x === "string") : []).join(`
 `).toLowerCase();
@@ -175333,7 +175845,7 @@ async function query(args, call) {
   const towardThem = (item) => toward === null || item.fields.toward === toward.ref || nameKey2(String(item.fields.with ?? "")) === nameKey2(toward.name);
   const skip = typeof args.skip === "number" ? args.skip : 0;
   const more = [];
-  const readRows = (character, into, across, omitEmpty = across !== null) => {
+  const readRows = (character, into, across, omitEmpty = across !== null, multiAll = false, omitted, onBound) => {
     let held = false;
     for (const name of parts) {
       const rowPart = ROWS[name];
@@ -175348,8 +175860,41 @@ async function query(args, call) {
       if (omitEmpty && matches.length === 0)
         continue;
       held ||= matches.length > 0;
-      const shown = matches.slice(skip, skip + call.settings.queryItems);
       const view = (item) => rowPart === "perception" ? { ...perceptionView(reading, item), ...history ? { history: itemView(reading, item, true).history ?? [] } : {} } : itemView(reading, item, history);
+      if (multiAll) {
+        const cap = Math.min(call.settings.queryItems, multiPartCap(rowPart));
+        let shownItems;
+        let omittedCount = 0;
+        if (rowPart === "mind" && skip === 0 && matches.length > cap) {
+          const live = matches.filter((m) => m.fields.kind !== IMPORTED_KIND);
+          const carried = matches.filter((m) => m.fields.kind === IMPORTED_KIND);
+          const keptLive = live.length > cap ? live.slice(-cap) : live;
+          const roomForCarried = Math.max(0, cap - keptLive.length);
+          const keptCarried = carried.slice(0, roomForCarried);
+          const keptSet = new Set([...keptLive, ...keptCarried]);
+          shownItems = matches.filter((m) => keptSet.has(m));
+          omittedCount = matches.length - shownItems.length;
+        } else if (skip === 0 && matches.length > cap) {
+          shownItems = matches.slice(-cap);
+          omittedCount = matches.length - shownItems.length;
+        } else {
+          shownItems = matches.slice(skip, skip + cap);
+          omittedCount = Math.max(0, matches.length - (skip + shownItems.length));
+        }
+        into[name] = shownItems.map((item) => {
+          const b = boundMultiRow(rowPart, view(item));
+          if (b.bounded)
+            onBound?.();
+          return b.view;
+        });
+        if (omittedCount > 0) {
+          if (omitted !== undefined)
+            omitted[name] = omittedCount;
+          onBound?.();
+        }
+        continue;
+      }
+      const shown = matches.slice(skip, skip + call.settings.queryItems);
       const spec = gists ? ROW_GISTS[rowPart] : undefined;
       into[name] = shown.map((item) => spec === undefined ? view(item) : gist(spec, view(item)));
       const rest = matches.slice(skip + shown.length);
@@ -175368,10 +175913,11 @@ async function query(args, call) {
       reply.line("more", m);
     return reply;
   };
-  const queryOne = async (character, across) => {
+  const queryOne = async (character, across, multiAll = false, onBound) => {
     const casting = castingInForce(reading.record, character);
     const castingNow = casting === null ? null : { as: casting.as, ...casting.pinned ? { pinned: true } : {}, ...casting.line !== null ? { line: casting.line } : {} };
     const data = { character: { ...whoView(character), casting: castingNow } };
+    const omitted = {};
     if (casting === null)
       reply.line("not_cast", { who: character.name });
     if (parts.includes("sources") || parts.includes("base")) {
@@ -175383,8 +175929,26 @@ async function query(args, call) {
         const older = states.filter((s) => s.newer);
         const growth = growthOver(reading, character.id);
         const versions = baseView(base, history ? baseHistory(db, user, character.id, call.scope.chat) : null);
-        const shown = gists ? Object.fromEntries(Object.entries(versions).map(([name, v]) => [name, Array.isArray(v) ? v.map((one) => gist(GISTS.base, one)) : gist(GISTS.base, v)])) : versions;
-        data.base = { ...shown, ...growth.length > 0 ? { growth: gists ? growth.map((g) => gist(GISTS.growth, g)) : growth } : {}, ...older.length > 0 ? { older_than: older.map(sourceView2) } : {} };
+        let shown;
+        if (gists) {
+          shown = Object.fromEntries(Object.entries(versions).map(([name, v]) => [name, Array.isArray(v) ? v.map((one) => gist(GISTS.base, one)) : gist(GISTS.base, v)]));
+        } else if (multiAll) {
+          shown = Object.fromEntries(Object.entries(versions).map(([name, v]) => {
+            const b = boundBaseValue(v);
+            if (b.bounded)
+              onBound?.();
+            return [name, b.value];
+          }));
+        } else {
+          shown = versions;
+        }
+        const shownGrowth = gists ? growth.map((g) => gist(GISTS.growth, g)) : multiAll ? growth.map((g) => {
+          const b = boundMultiRow("growth", g);
+          if (b.bounded)
+            onBound?.();
+          return b.view;
+        }) : growth;
+        data.base = { ...shown, ...shownGrowth.length > 0 ? { growth: shownGrowth } : {}, ...older.length > 0 ? { older_than: older.map(sourceView2) } : {} };
       }
     }
     if (parts.includes("casting") && (history || turn !== null)) {
@@ -175392,7 +175956,7 @@ async function query(args, call) {
       if (item !== undefined)
         data.casting = itemView(reading, item, true);
     }
-    readRows(character, data, across, false);
+    readRows(character, data, across, false, multiAll, omitted, onBound);
     if (part === undefined && turn === null) {
       const { tokens: count, start } = call.deps;
       const size = count === undefined ? null : { tokens: count, mindTokens: start?.mindTokens === undefined ? CAST_START_DEFAULTS.mindTokens : start.mindTokens, clock: reading.clock };
@@ -175406,13 +175970,43 @@ async function query(args, call) {
     if (parts.includes("knowledge") && wrote === null) {
       const ctx = minds(call);
       const known = await secretsShown(call, ctx, knownOf(reading, ctx, character, ask, { struck: history, secrets: true, row: (item) => itemView(reading, item, history) }));
-      const shown = known.slice(skip, skip + call.settings.queryItems);
-      data.knowledge = gists ? shown.map((k) => gist(GISTS.knowledge, k)) : shown;
-      const rest = known.slice(skip + shown.length);
-      const left = rest.length > 0 ? sizeOf4(rest, tokens) : undefined;
-      if (rest.length > 0)
-        more.push({ count: rest.length, part: "knowledge", ...across !== null ? { who: across } : {}, skip: skip + shown.length, ...left !== undefined ? { tokens: left } : {} });
+      if (multiAll) {
+        const cap = Math.min(call.settings.queryItems, MULTI_KNOWLEDGE_CAP);
+        const isSecret = (k) => k.held === true || typeof k.secret === "string";
+        let kept;
+        let omittedCount = 0;
+        if (skip === 0 && known.length > cap) {
+          const secrets = known.filter(isSecret);
+          const plain = known.filter((k) => !isSecret(k));
+          const keptPlain = plain.length > cap ? plain.slice(-cap) : plain;
+          const keptSet = new Set([...secrets, ...keptPlain]);
+          kept = known.filter((k) => keptSet.has(k));
+          omittedCount = known.length - kept.length;
+        } else {
+          kept = known.slice(skip, skip + cap);
+          omittedCount = Math.max(0, known.length - (skip + kept.length));
+        }
+        data.knowledge = kept.map((k) => {
+          const b = boundMultiRow("knowledge", k);
+          if (b.bounded)
+            onBound?.();
+          return b.view;
+        });
+        if (omittedCount > 0) {
+          omitted.knowledge = omittedCount;
+          onBound?.();
+        }
+      } else {
+        const shown = known.slice(skip, skip + call.settings.queryItems);
+        data.knowledge = gists ? shown.map((k) => gist(GISTS.knowledge, k)) : shown;
+        const rest = known.slice(skip + shown.length);
+        const left = rest.length > 0 ? sizeOf4(rest, tokens) : undefined;
+        if (rest.length > 0)
+          more.push({ count: rest.length, part: "knowledge", ...across !== null ? { who: across } : {}, skip: skip + shown.length, ...left !== undefined ? { tokens: left } : {} });
+      }
     }
+    if (Object.keys(omitted).length > 0)
+      data.omitted = omitted;
     return data;
   };
   if (multiWho !== null) {
@@ -175430,12 +176024,16 @@ async function query(args, call) {
         targets.push(found);
       }
     }
+    const multiAll = targets.length > 1 && part === undefined && !gists;
+    let anyBounded = false;
     const characters = {};
     for (const c of targets) {
       const key = characters[c.name] === undefined ? c.name : `${c.name} (${c.id})`;
-      characters[key] = await queryOne(c, c.name);
+      characters[key] = await queryOne(c, c.name, multiAll, () => {
+        anyBounded = true;
+      });
     }
-    return answered({ characters });
+    return answered({ characters, ...anyBounded ? { boundedHint: MULTI_BOUNDED_HINT } : {} });
   }
   if (typeof args.who !== "string" || args.who.trim() === "") {
     if (turn !== null) {
@@ -175464,11 +176062,13 @@ async function query(args, call) {
   }
   return answered(await queryOne(character, null));
 }
-var QUERY_PARTS, ROWS, ROW_GISTS, HOWS, QUERY_PROPERTIES, MATTER_STOPS, CAST_QUERY;
+var QUERY_PARTS, ROWS, ROW_GISTS, HOWS, QUERY_PROPERTIES, MATTER_STOPS, MULTI_PERCEPTION_CAP = 5, MULTI_HISTORY_CAP = 5, MULTI_KNOWLEDGE_CAP = 10, MULTI_LIST_CAP = 15, MULTI_TEXT_CHARS = 240, MULTI_BASE_CHARS = 800, MULTI_BOUNDED_HINT = "Multi-character cast_query bounded large carried files, base texts, or older/verbose records. Call cast_query for a single person or with an explicit part to read all verbatim texts.", CAST_QUERY;
 var init_query = __esm(() => {
   init_kit();
   init_reading();
   init_texts();
+  init_json4();
+  init_carried2();
   init_knowledge2();
   init_kit2();
   init_perceive();
@@ -178251,6 +178851,14 @@ var init_yaml = __esm(() => {
 
 // src/app/config-read.ts
 import { readFileSync } from "fs";
+function loggedFor(log) {
+  let seen = LOGGED_BY_SINK.get(log);
+  if (seen === undefined) {
+    seen = new Set;
+    LOGGED_BY_SINK.set(log, seen);
+  }
+  return seen;
+}
 function words10(value) {
   return typeof value === "number" && !Number.isFinite(value) ? String(value) : JSON.stringify(value);
 }
@@ -178409,6 +179017,11 @@ ${l.file}`, "A config file sets a key RPE reads no longer; the value there is pa
     if (this.#log === null || this.#logged.has(once))
       return;
     this.#logged.add(once);
+    const seen = loggedFor(this.#log);
+    const dedupeKey = `${once}\x00${message}\x00${JSON.stringify(fields)}`;
+    if (seen.has(dedupeKey))
+      return;
+    seen.add(dedupeKey);
     this.#log.warn(message, fields);
   }
 }
@@ -178431,7 +179044,17 @@ function readConfig(texts, log, known = []) {
       return { level: t.level, file: t.file, config: yamlMapping(t.text, t.file), problem: null };
     } catch (error) {
       const problem = error instanceof Error ? error.message : String(error);
-      log?.warn("A config file is not a mapping of keys that RPE can read; the settings in it are passed over.", { file: t.file, why: problem });
+      const message = "A config file is not a mapping of keys that RPE can read; the settings in it are passed over.";
+      const fields = { file: t.file, why: problem };
+      if (log !== null) {
+        const seen = loggedFor(log);
+        const dedupeKey = `file
+${t.file}\x00${message}\x00${JSON.stringify(fields)}`;
+        if (!seen.has(dedupeKey)) {
+          seen.add(dedupeKey);
+          log.warn(message, fields);
+        }
+      }
       return { level: t.level, file: t.file, config: {}, problem };
     }
   });
@@ -178462,10 +179085,12 @@ async function portTexts(files, scope) {
   }
   return out;
 }
+var LOGGED_BY_SINK;
 var init_config_read = __esm(() => {
   init_disk2();
   init_setting_list();
   init_yaml();
+  LOGGED_BY_SINK = new WeakMap;
 });
 
 // src/app/data-folder.ts
@@ -194918,21 +195543,32 @@ function createDbReader(deps) {
           if (db.query(Q.chat).get(chat, user) === null)
             return null;
           const had = stepsKept.get(chat);
-          const marks = db.query(Q.pathMarks).all(chat, user).map(row);
-          const keys = marks.map((m) => [m.is_user, m.swipe_id, m.revision, m.swipes_bytes, m.dates_bytes, m.extra_bytes, Bun.hash(String(m.content))].join("\x00"));
-          const moved = had === undefined ? null : marks.flatMap((m, i) => had.get(String(m.id))?.key === keys[i] ? [] : [String(m.id)]);
-          const fresh = moved === null ? db.query(Q.path).all(chat, user) : moved.length === 0 ? [] : db.query(Q.pathOf).all(chat, user, JSON.stringify(moved));
-          const read = new Map(fresh.map((r) => [String(row(r).id), stepOf(row(r))]));
           const now = new Map;
-          const out = marks.flatMap((m, i) => {
-            const id = String(m.id);
-            const kept = had?.get(id)?.step;
-            const s = read.get(id) ?? (kept === undefined ? undefined : { ...kept, index: Number(m.index_in_chat) });
-            if (s === undefined)
-              return [];
-            now.set(id, { key: keys[i], step: s });
-            return [s];
-          });
+          let out;
+          if (had === undefined) {
+            const rows = db.query(Q.pathCold).all(chat, user).map(row);
+            out = rows.map((r) => {
+              const s = stepOf(r);
+              const key = [r.is_user, r.swipe_id, r.revision, r.swipes_bytes, r.dates_bytes, r.extra_bytes, Bun.hash(String(r.raw_content))].join("\x00");
+              now.set(s.id, { key, step: s });
+              return s;
+            });
+          } else {
+            const marks = db.query(Q.pathMarks).all(chat, user).map(row);
+            const keys = marks.map((m) => [m.is_user, m.swipe_id, m.revision, m.swipes_bytes, m.dates_bytes, m.extra_bytes, Bun.hash(String(m.content))].join("\x00"));
+            const moved = marks.flatMap((m, i) => had.get(String(m.id))?.key === keys[i] ? [] : [String(m.id)]);
+            const fresh = moved.length === 0 ? [] : db.query(Q.pathOf).all(chat, user, JSON.stringify(moved));
+            const read = new Map(fresh.map((r) => [String(row(r).id), stepOf(row(r))]));
+            out = marks.flatMap((m, i) => {
+              const id = String(m.id);
+              const kept = had.get(id)?.step;
+              const s = read.get(id) ?? (kept === undefined ? undefined : { ...kept, index: Number(m.index_in_chat) });
+              if (s === undefined)
+                return [];
+              now.set(id, { key: keys[i], step: s });
+              return [s];
+            });
+          }
           stepsKept.delete(chat);
           stepsKept.set(chat, now);
           for (const oldest of stepsKept.keys()) {
@@ -195019,14 +195655,16 @@ function createDbReader(deps) {
       return r === null ? null : mapped(`setting ${key}`, () => settingFrom(row(r)));
     },
     async breakdown(chat) {
-      const r = await step(`chat ${chat}'s breakdown`, (db) => db.query(Q.breakdown).get(user, chat, user));
-      if (r === null)
-        return null;
-      try {
-        return JSON.parse(String(row(r).data));
-      } catch {
-        return null;
-      }
+      return ofChat(chat, "breakdown", async () => {
+        const r = await step(`chat ${chat}'s breakdown`, (db) => db.query(Q.breakdown).get(chat, user, user));
+        if (r === null)
+          return null;
+        try {
+          return JSON.parse(String(row(r).data));
+        } catch {
+          return null;
+        }
+      });
     },
     dropChat: (chat) => {
       memo.drop(KEEP.chat(chat));
@@ -195044,7 +195682,7 @@ function createDbReader(deps) {
   };
   return reader;
 }
-var READ_COLUMNS, TABLES5, COLUMNS, SCHEMA = "SELECT schema_version AS schema FROM pragma_schema_version", HIDDEN3 = "CASE WHEN json_valid(m.extra) THEN coalesce(json_type(m.extra, '$.hidden') = 'true', 0) ELSE 0 END AS hidden", SYSTEM = "CASE WHEN json_valid(m.extra) THEN coalesce(json_extract(m.extra, '$.spindle_role') = 'system', 0) ELSE 0 END AS system", MESSAGE, OF_CHAT = "FROM messages m JOIN chats c ON c.id = m.chat_id WHERE m.chat_id = ? AND c.user_id = ?", ORDER2 = "ORDER BY m.index_in_chat, m.rowid", STEP, ENTRY2 = "e.id, e.world_book_id, e.uid, e.key, e.keysecondary, e.content, e.comment, e.position, e.depth, e.role, e.order_value, e.constant, e.disabled, e.selective, e.vectorized, e.sticky, e.extensions, e.revision, e.updated_at", CHARACTER = "id, name, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, tags, alternate_greetings, extensions, updated_at", Q, TRIES = 4, RETRY_MS = 25, SLOW_MS = 1000, MAGIC, code = (error) => error instanceof Error && ("code" in error) && typeof error.code === "string" ? error.code : "", words11 = (error) => error instanceof Error ? error.message : String(error);
+var READ_COLUMNS, TABLES5, COLUMNS, SCHEMA = "SELECT schema_version AS schema FROM pragma_schema_version", HAS_EXTRA = "m.extra IS NOT NULL AND octet_length(m.extra) > 2 AND m.extra != '' AND m.extra != '{}' AND json_valid(m.extra)", HIDDEN3, SYSTEM, MESSAGE, OF_CHAT = "FROM messages m JOIN chats c ON c.id = m.chat_id WHERE m.chat_id = ? AND c.user_id = ?", ORDER2 = "ORDER BY m.index_in_chat, m.rowid", STEP, ENTRY2 = "e.id, e.world_book_id, e.uid, e.key, e.keysecondary, e.content, e.comment, e.position, e.depth, e.role, e.order_value, e.constant, e.disabled, e.selective, e.vectorized, e.sticky, e.extensions, e.revision, e.updated_at", CHARACTER = "id, name, description, personality, scenario, first_mes, mes_example, system_prompt, post_history_instructions, tags, alternate_greetings, extensions, updated_at", Q, TRIES = 4, RETRY_MS = 25, SLOW_MS = 1000, MAGIC, code = (error) => error instanceof Error && ("code" in error) && typeof error.code === "string" ? error.code : "", words11 = (error) => error instanceof Error ? error.message : String(error);
 var init_db = __esm(() => {
   init_reads();
   init_rows();
@@ -195098,6 +195736,8 @@ var init_db = __esm(() => {
   };
   TABLES5 = Object.keys(READ_COLUMNS);
   COLUMNS = `WITH t(name) AS (VALUES ${TABLES5.map(() => "(?)").join(", ")}) SELECT t.name AS tbl, c.name AS col, c.type AS type FROM t LEFT JOIN pragma_table_info(t.name) AS c`;
+  HIDDEN3 = `CASE WHEN ${HAS_EXTRA} THEN coalesce(json_type(m.extra, '$.hidden') = 'true', 0) ELSE 0 END AS hidden`;
+  SYSTEM = `CASE WHEN ${HAS_EXTRA} THEN coalesce(json_extract(m.extra, '$.spindle_role') = 'system', 0) ELSE 0 END AS system`;
   MESSAGE = `m.id, m.chat_id, m.index_in_chat, m.is_user, m.name, m.content, m.send_date, m.swipe_id, m.swipes, m.swipe_dates, m.revision, ${HIDDEN3}, ${SYSTEM}`;
   STEP = `m.id, m.chat_id, m.index_in_chat, m.is_user, m.swipe_id, m.revision,
   CASE WHEN json_valid(m.swipes) AND json_type(m.swipes) = 'array' THEN json_array_length(m.swipes) ELSE 1 END AS swipe_count,
@@ -195112,7 +195752,7 @@ var init_db = __esm(() => {
   Q = {
     chat: "SELECT id, user_id, character_id, name, metadata, updated_at FROM chats WHERE id = ? AND user_id = ?",
     chats: "SELECT id, user_id, character_id, name, metadata, updated_at FROM chats WHERE user_id = ? ORDER BY updated_at DESC, rowid",
-    path: `SELECT ${STEP} ${OF_CHAT} ${ORDER2}`,
+    pathCold: `SELECT ${STEP}, m.content AS raw_content, octet_length(m.swipes) AS swipes_bytes, octet_length(m.swipe_dates) AS dates_bytes, octet_length(m.extra) AS extra_bytes ${OF_CHAT} ${ORDER2}`,
     pathMarks: `SELECT m.id, m.index_in_chat, m.is_user, m.swipe_id, m.revision, m.content, octet_length(m.swipes) AS swipes_bytes, octet_length(m.swipe_dates) AS dates_bytes, octet_length(m.extra) AS extra_bytes ${OF_CHAT} ${ORDER2}`,
     pathOf: `SELECT ${STEP} ${OF_CHAT} AND m.id IN (SELECT value FROM json_each(?)) ${ORDER2}`,
     messages: `SELECT ${MESSAGE} ${OF_CHAT} ${ORDER2} LIMIT ? OFFSET ?`,
@@ -195127,7 +195767,7 @@ var init_db = __esm(() => {
     defaultPersona: "SELECT id, name, title, description, metadata, attached_world_book_id, is_default, is_narrator, updated_at FROM personas WHERE is_default = 1 AND user_id = ? LIMIT 1",
     preset: "SELECT id, name, provider, engine, parameters, prompt_order, prompts, metadata, cache_revision, updated_at FROM presets WHERE id = ? AND user_id = ?",
     setting: "SELECT key, value, updated_at FROM settings WHERE key = ? AND user_id = ?",
-    breakdown: "SELECT b.data FROM message_breakdowns b WHERE b.user_id = ? AND b.message_id = (SELECT n.message_id FROM message_breakdowns n JOIN messages m ON m.id = n.message_id WHERE n.chat_id = ? AND n.user_id = ? ORDER BY m.index_in_chat DESC, m.rowid DESC LIMIT 1)",
+    breakdown: "SELECT b.data FROM messages m JOIN chats c ON c.id = m.chat_id JOIN message_breakdowns b ON b.message_id = m.id WHERE m.chat_id = ? AND c.user_id = ? AND b.user_id = ? ORDER BY m.index_in_chat DESC, m.rowid DESC LIMIT 1",
     bookStamp: "SELECT w.updated_at AS book, COUNT(e.id) AS count, COALESCE(MAX(e.updated_at), 0) AS latest, COALESCE(SUM(e.revision), 0) AS revisions FROM world_books w LEFT JOIN world_book_entries e ON e.world_book_id = w.id WHERE w.id = ? AND w.user_id = ?",
     presetStamp: "SELECT updated_at, cache_revision FROM presets WHERE id = ? AND user_id = ?",
     version: "PRAGMA data_version"
@@ -230765,7 +231405,7 @@ function placesOf5(scope, turnFolder, agent) {
     return { ...places, writable: [castOwn], own: castOwn, reads: [castOwn, ...ownFiles, ...answers] };
   }
   const own = `${WORKSPACE_FOLDER}/${AGENTS_WORKSPACE}/${agent.definition.replace(/[^A-Za-z0-9_-]/g, "-")}/`;
-  const unreached = [...new Set([`${WINDOWS_FOLDER}/`, `${session}${WINDOWS_FOLDER}/`, ...turn === undefined ? [] : [`${turn}${WINDOWS_FOLDER}/`], ...agent.windows ?? []])];
+  const unreached = [...new Set([`${WINDOWS_FOLDER}/`, `${session}${WINDOWS_FOLDER}/`, ...turn === undefined ? [] : [`${turn}${WINDOWS_FOLDER}/`], ...agent.windows ?? [], ...agent.unreached ?? []])];
   return { ...places, writable: [...lasting, own, `${WORKSPACE_FOLDER}/${CAST_WORKSPACE}/`, `${WORKSPACE_FOLDER}/${ENSEMBLES_WORKSPACE}/`, ...working], own, unreached };
 }
 
@@ -232486,20 +233126,25 @@ async function apply4(d, at, op, running, keepOld) {
   };
   return { result, oldBytes, afterBytes };
 }
-async function windowFoldersOnDisk(d, chatDisk) {
-  const out = [];
+async function sessionFoldersOnDisk(d, chatDisk) {
+  const windows = new Set;
+  const turns = new Map;
   const folderNames = async (dir) => (await d.list(dir) ?? []).filter((e) => e.kind === "directory").map((e) => e.name);
   const isDir = async (dir) => (await d.info(dir))?.kind === "directory";
   const sessions = join40(chatDisk, SESSIONS_FOLDER);
   for (const id of await folderNames(sessions)) {
     if (await isDir(join40(sessions, id, WINDOWS_FOLDER)))
-      out.push(`${SESSIONS_FOLDER}/${id}/${WINDOWS_FOLDER}/`);
+      windows.add(`${SESSIONS_FOLDER}/${id}/${WINDOWS_FOLDER}/`);
     for (const turn of await folderNames(join40(sessions, id, TURNS_FOLDER))) {
+      let set = turns.get(turn);
+      if (set === undefined)
+        turns.set(turn, set = new Set);
+      set.add(`${SESSIONS_FOLDER}/${id}/${TURNS_FOLDER}/${turn}/`);
       if (await isDir(join40(sessions, id, TURNS_FOLDER, turn, WINDOWS_FOLDER)))
-        out.push(`${SESSIONS_FOLDER}/${id}/${TURNS_FOLDER}/${turn}/${WINDOWS_FOLDER}/`);
+        windows.add(`${SESSIONS_FOLDER}/${id}/${TURNS_FOLDER}/${turn}/${WINDOWS_FOLDER}/`);
     }
   }
-  return out;
+  return { windows, turns };
 }
 async function readMovedTable(d, files) {
   const folder = join40(files, SHIPPED_FOLDER, MOVES_FOLDER);
@@ -232700,23 +233345,70 @@ function treeFiles(deps) {
       settingsCache.set(key, { stamps, settings });
     return settings;
   }
-  const windowsKept = new Map;
+  const sessionIndexKept = new Map;
+  const sessionRefreshInFlight = new Map;
   const chatDiskOf = (loc) => loc.character === null || loc.chat === null || loc.jobs === true ? null : join40(deps.files, CHATS_FOLDER, loc.character, loc.chat);
-  async function windowsOf(loc) {
+  async function sessionIndexOf(loc) {
     const disk = chatDiskOf(loc);
     if (disk === null)
-      return [];
-    let kept = windowsKept.get(disk);
-    if (kept === undefined)
-      windowsKept.set(disk, kept = windowFoldersOnDisk(d, disk).then((found) => new Set(found)));
-    return [...await kept];
+      return null;
+    let kept = sessionIndexKept.get(disk);
+    let fresh = false;
+    if (kept === undefined) {
+      fresh = true;
+      kept = sessionFoldersOnDisk(d, disk).then(({ windows, turns }) => ({
+        windows,
+        turns,
+        seenTurnNames: new Set(turns.keys())
+      }));
+      sessionIndexKept.set(disk, kept);
+    }
+    return { index: await kept, fresh };
+  }
+  async function refreshSessionIndex(disk, current) {
+    let inFlight = sessionRefreshInFlight.get(disk);
+    if (inFlight === undefined) {
+      inFlight = sessionFoldersOnDisk(d, disk).then(({ windows, turns }) => {
+        for (const w of windows)
+          current.windows.add(w);
+        for (const [name, paths] of turns) {
+          let set = current.turns.get(name);
+          if (set === undefined)
+            current.turns.set(name, set = new Set);
+          for (const p of paths)
+            set.add(p);
+          current.seenTurnNames.add(name);
+        }
+        return current;
+      }).finally(() => {
+        sessionRefreshInFlight.delete(disk);
+      });
+      sessionRefreshInFlight.set(disk, inFlight);
+    }
+    return await inFlight;
   }
   async function wroteAt(loc, rest) {
-    const folder = windowsFolderOf(rest);
     const disk = chatDiskOf(loc);
-    if (folder === null || disk === null)
+    if (disk === null)
       return;
-    (await windowsKept.get(disk))?.add(folder);
+    const keptPromise = sessionIndexKept.get(disk);
+    if (keptPromise === undefined)
+      return;
+    const winFolder = windowsFolderOf(rest);
+    const turnName = rest[0] === SESSIONS_FOLDER && rest[1] !== undefined && rest[2] === TURNS_FOLDER && rest[3] !== undefined ? rest[3] : null;
+    if (winFolder === null && turnName === null)
+      return;
+    const index = await keptPromise;
+    if (winFolder !== null)
+      index.windows.add(winFolder);
+    if (turnName !== null) {
+      const turnPath = `${SESSIONS_FOLDER}/${rest[1]}/${TURNS_FOLDER}/${turnName}/`;
+      let set = index.turns.get(turnName);
+      if (set === undefined)
+        index.turns.set(turnName, set = new Set);
+      set.add(turnPath);
+      index.seenTurnNames.add(turnName);
+    }
   }
   function check(scope) {
     if (scope.user !== deps.user)
@@ -232760,7 +233452,46 @@ function treeFiles(deps) {
     if (agent === undefined || !namesChat(scope))
       return placesOf5(scope, turnFolder);
     const loc = location(scope);
-    const windows = await windowsOf(loc);
+    const [sessionInfo, rawUnreachedTurns] = await Promise.all([
+      sessionIndexOf(loc),
+      deps.unreachedTurns !== undefined ? Promise.resolve(deps.unreachedTurns(scope)) : Promise.resolve([])
+    ]);
+    const activeTurnPath = scope.turn !== undefined && turnFolder !== null ? `${SESSIONS_FOLDER}/${safeId("session", scope.session)}/${TURNS_FOLDER}/${turnFolder}/` : undefined;
+    const directUnreached = [];
+    const bareTurnNames = [];
+    for (const raw of rawUnreachedTurns) {
+      const trimmed = raw.trim();
+      if (trimmed === "")
+        continue;
+      if (trimmed.includes("/")) {
+        const normalized = trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
+        if (normalized !== activeTurnPath)
+          directUnreached.push(normalized);
+      } else if (trimmed !== turnFolder) {
+        bareTurnNames.push(trimmed);
+      }
+    }
+    const expandedTurnPaths = [];
+    if (bareTurnNames.length > 0 && sessionInfo !== null) {
+      const { index, fresh } = sessionInfo;
+      const unseen = bareTurnNames.filter((name) => !index.seenTurnNames.has(name));
+      if (unseen.length > 0) {
+        const disk = chatDiskOf(loc);
+        if (!fresh && disk !== null) {
+          await refreshSessionIndex(disk, index);
+        }
+        for (const name of unseen)
+          index.seenTurnNames.add(name);
+      }
+      for (const name of bareTurnNames) {
+        for (const path of index.turns.get(name) ?? []) {
+          if (path !== activeTurnPath)
+            expandedTurnPaths.push(path);
+        }
+      }
+    }
+    const windows = sessionInfo === null ? [] : [...sessionInfo.index.windows];
+    const unreached = [...directUnreached, ...expandedTurnPaths];
     const moves = movesOf(await cachedMovedTable());
     const defName = moves.definition(agent.definition);
     const ownDefinition = async () => {
@@ -232780,28 +233511,28 @@ function treeFiles(deps) {
     if (defName === ENSEMBLE_DEFINITION) {
       const resolved = agent.plays === undefined ? null : deps.castGroup !== undefined ? await deps.castGroup(scope, agent.plays) : ensembleKeyOf(agent.plays);
       const key = resolved === null ? null : ensembleKeyOf(resolved);
-      return placesOf5(scope, turnFolder, { id: agent.id, definition: defName, windows, ensemble: key, calls });
+      return placesOf5(scope, turnFolder, { id: agent.id, definition: defName, windows, unreached, ensemble: key, calls });
     }
     if (agent.plays === undefined) {
-      return placesOf5(scope, turnFolder, { id: agent.id, definition: await ownDefinition(), windows, ...defName === CHARACTER_DEFINITION ? { character: null } : {} });
+      return placesOf5(scope, turnFolder, { id: agent.id, definition: await ownDefinition(), windows, unreached, ...defName === CHARACTER_DEFINITION ? { character: null } : {} });
     }
     const explicitEnsemble = agent.plays.trim().toLowerCase().startsWith(ENSEMBLE_PREFIX) || isEnsembleParent(agent);
     if (explicitEnsemble && defName !== CHARACTER_DEFINITION) {
       const resolved = deps.castGroup !== undefined ? await deps.castGroup(scope, agent.plays) : ensembleKeyOf(agent.plays);
       const key = resolved === null ? null : ensembleKeyOf(resolved);
-      return placesOf5(scope, turnFolder, { id: agent.id, definition: defName, windows, ensemble: key, calls });
+      return placesOf5(scope, turnFolder, { id: agent.id, definition: defName, windows, unreached, ensemble: key, calls });
     }
     const character = deps.castCharacter === undefined ? null : await deps.castCharacter(scope, agent.plays);
     if (character !== null) {
-      return placesOf5(scope, turnFolder, { id: agent.id, definition: defName, windows, character: id8(character), calls });
+      return placesOf5(scope, turnFolder, { id: agent.id, definition: defName, windows, unreached, character: id8(character), calls });
     }
     if (defName !== CHARACTER_DEFINITION) {
       const resolved = deps.castGroup !== undefined ? await deps.castGroup(scope, agent.plays) : ensembleKeyOf(agent.plays);
       const key = resolved === null ? null : ensembleKeyOf(resolved);
       if (key !== null)
-        return placesOf5(scope, turnFolder, { id: agent.id, definition: defName, windows, ensemble: key, calls });
+        return placesOf5(scope, turnFolder, { id: agent.id, definition: defName, windows, unreached, ensemble: key, calls });
     }
-    return placesOf5(scope, turnFolder, { id: agent.id, definition: defName, windows, character: null, calls });
+    return placesOf5(scope, turnFolder, { id: agent.id, definition: defName, windows, unreached, character: null, calls });
   }
   async function refusal(scope, path, reason, writer) {
     const run = runOf4(scope);
@@ -246033,6 +246764,60 @@ function boundEndedReport(report) {
     return { text: flat, truncated: false };
   return { text: `${flat.slice(0, MAX_ENDED_REPORT_CHARS - 1).trimEnd()}\u2026`, truncated: true };
 }
+function baseEndedAgent(what) {
+  const trimmed = what.trim();
+  const paren = trimmed.indexOf(" (");
+  const base = (paren > 0 && trimmed.endsWith(")") ? trimmed.slice(0, paren) : trimmed).trim();
+  return base !== "" ? base : "background";
+}
+function boundEndedWork(ended) {
+  if (ended.length <= MAX_INLINE_ENDED_JOBS)
+    return [...ended];
+  const nonDoneIndices = [];
+  const doneIndices = [];
+  for (let i = 0;i < ended.length; i += 1) {
+    if (ended[i].state === "done")
+      doneIndices.push(i);
+    else
+      nonDoneIndices.push(i);
+  }
+  const keptNonDone = nonDoneIndices.slice(-MAX_INLINE_ENDED_JOBS);
+  const remainingSlots = Math.max(0, MAX_INLINE_ENDED_JOBS - keptNonDone.length);
+  const keptDone = remainingSlots > 0 ? doneIndices.slice(-remainingSlots) : [];
+  const keptSet = new Set([...keptNonDone, ...keptDone]);
+  const omittedGroups = new Map;
+  for (let i = 0;i < ended.length; i += 1) {
+    if (keptSet.has(i))
+      continue;
+    const item = ended[i];
+    const agentKind = baseEndedAgent(item.what);
+    const key = `${item.state}\x00${agentKind}`;
+    const existing = omittedGroups.get(key);
+    if (existing !== undefined)
+      existing.count += 1;
+    else
+      omittedGroups.set(key, { agentKind, state: item.state, count: 1 });
+  }
+  const summaries = [...omittedGroups.values()].map((g) => ({
+    what: `${g.count} earlier ${g.agentKind} ${g.count === 1 ? "job" : "jobs"}`,
+    state: g.state
+  }));
+  const kept = ended.filter((_, i) => keptSet.has(i));
+  return [...summaries, ...kept];
+}
+function loreLinePreview(text) {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (flat === "")
+    return;
+  if (flat.length <= MAX_LORE_LINE_PREVIEW_CHARS)
+    return flat;
+  const head = flat.slice(0, MAX_LORE_LINE_PREVIEW_CHARS);
+  const sentence = /[.!?](?:\s|$)/.exec(head);
+  if (sentence !== null && sentence.index + 1 >= 20) {
+    return head.slice(0, sentence.index + 1).trim();
+  }
+  return `${flat.slice(0, MAX_LORE_LINE_PREVIEW_CHARS - 1).trimEnd()}\u2026`;
+}
 function closingLine(words) {
   const lines = words.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
   const picked = lines.at(-1) ?? "";
@@ -246210,7 +246995,7 @@ async function renderTurnStart(deps, scope, agent, moment, guidanceInput) {
     what: o.person !== null ? `${o.item} (${o.person})` : o.item,
     ...o.behind > 0 ? { behind: o.behind, ...o.behind === 1 ? { one: true } : {} } : {}
   }));
-  const endedLines = (snap?.ended ?? []).map((e) => {
+  const endedLines = boundEndedWork(snap?.ended ?? []).map((e) => {
     const rawReport = e.report !== undefined && e.report.trim() !== "" ? e.report : undefined;
     const bounded = rawReport !== undefined ? boundEndedReport(rawReport) : undefined;
     const baseRead = e.read !== undefined && e.read !== "" ? e.read : e.by !== undefined && e.by !== "" ? `\`job_read\` with ${e.by}` : undefined;
@@ -246223,7 +247008,30 @@ async function renderTurnStart(deps, scope, agent, moment, guidanceInput) {
       ...read !== undefined && read !== "" ? { read } : {}
     };
   });
-  const otherSinceLines = sinceItems.filter((item) => item.kind !== "job" && item.text.trim() !== "").map((item) => item.text.trim());
+  const nonJobSince = sinceItems.filter((item) => item.kind !== "job" && item.text.trim() !== "");
+  const playerEditItems = nonJobSince.filter((item) => item.kind === "player-edit");
+  const otherSinceLines = [];
+  if (playerEditItems.length > MAX_INLINE_PLAYER_EDITS) {
+    const nonPlayerEditLines = nonJobSince.filter((item) => item.kind !== "player-edit").map((item) => item.text.trim());
+    const playerEditTexts = playerEditItems.map((item) => item.text.trim());
+    const playerEditsPath = places.turn !== undefined ? `${places.turn}player-edits.md` : undefined;
+    let wroteFile = false;
+    if (!isPreview && playerEditsPath !== undefined) {
+      const fullText = `${playerEditTexts.map((line) => `- ${line}`).join(`
+`)}
+`;
+      const written = await deps.files.write(scope, playerEditsPath, { op: "write", text: fullText }, "harness").catch(() => {
+        return;
+      });
+      wroteFile = written?.status === "written";
+    }
+    const keptEdits = playerEditTexts.slice(-KEPT_INLINE_PLAYER_EDITS);
+    const omittedCount = playerEditTexts.length - keptEdits.length;
+    const summaryLine = `${omittedCount} earlier player edits before this turn (${playerEditTexts.length} in all)${wroteFile && playerEditsPath !== undefined ? `: \`${playerEditsPath}\`` : ""}.`;
+    otherSinceLines.push(...nonPlayerEditLines, summaryLine, ...keptEdits);
+  } else {
+    otherSinceLines.push(...nonJobSince.map((item) => item.text.trim()));
+  }
   const handedWorkflows = new Set(stackParts.filter((p) => p.kind === "workflow" && p.where === "briefing" && p.left === undefined && p.text !== undefined).map((p) => p.part.includes("/") ? p.part.slice(p.part.indexOf("/") + 1) : p.part));
   const situationLines = [];
   const seenSitPair = new Set;
@@ -246320,10 +247128,39 @@ async function renderTurnStart(deps, scope, agent, moment, guidanceInput) {
   const loreLineEntries = [];
   if (snap?.loreMap !== null && snap?.loreMap !== undefined) {
     const activatedById = new Map(snap.loreMap.activated.map((e, idx) => [e.id, { entry: e, heldText: snap.heldLoreTexts[idx] }]));
-    const sameIds = new Set(snap.loreMap.inPrompt.filter((l) => l.status === "same").map((l) => l.id));
-    const windowNotes = await collectWindowLoreNotes(deps, scope, sameIds);
+    const classified = [];
+    const lineIds = new Set;
+    let inlineNewLoreTokens = 0;
     for (const line of snap.loreMap.inPrompt) {
       if (line.status === "same") {
+        classified.push({ mode: "line", line, ...line.tokens !== undefined ? { tokens: line.tokens } : {} });
+        lineIds.add(line.id);
+      } else {
+        const found = activatedById.get(line.id);
+        const text = (found?.entry.whole ?? found?.entry.text ?? found?.heldText ?? "").trim();
+        const entryTokens = line.tokens ?? (text !== "" ? count(text) : 0);
+        const reportedTokens = line.tokens ?? (text !== "" ? count(text) : undefined);
+        if (entryTokens <= MAX_SINGLE_NEW_LORE_TOKENS && inlineNewLoreTokens + entryTokens <= MAX_INLINE_NEW_LORE_TOKENS) {
+          inlineNewLoreTokens += entryTokens;
+          classified.push({ mode: "new", line, text, ...reportedTokens !== undefined ? { tokens: reportedTokens } : {} });
+        } else {
+          classified.push({ mode: "line", line, text, tokens: entryTokens });
+          lineIds.add(line.id);
+        }
+      }
+    }
+    const windowNotes = await collectWindowLoreNotes(deps, scope, lineIds);
+    for (const item of classified) {
+      if (item.mode === "new") {
+        loreNewEntries.push({
+          id: item.line.id,
+          title: item.line.title,
+          ...item.line.status === "changed" ? { changed: true } : {},
+          ...item.tokens !== undefined ? { tokens: item.tokens } : {},
+          text: item.text
+        });
+      } else {
+        const { line } = item;
         const mergedNotes = [];
         for (const n of line.notes ?? [])
           mergedNotes.push({ turn: n.turn, note: n.note });
@@ -246335,24 +247172,14 @@ async function renderTurnStart(deps, scope, agent, moment, guidanceInput) {
           id: s.id,
           ...s.holders.length > 0 ? { holders: s.holders.join(", ") } : {}
         }));
+        const indexText = line.line !== undefined && line.line.trim() !== "" ? line.line.trim() : item.text !== undefined ? loreLinePreview(item.text) : undefined;
         loreLineEntries.push({
           id: line.id,
           title: line.title,
-          ...line.tokens !== undefined ? { tokens: line.tokens } : {},
-          ...line.line !== undefined && line.line.trim() !== "" ? { index: line.line.trim() } : {},
+          ...item.tokens !== undefined ? { tokens: item.tokens } : {},
+          ...indexText !== undefined && indexText !== "" ? { index: indexText } : {},
           ...secrets !== undefined && secrets.length > 0 ? { secrets } : {},
           ...mergedNotes.length > 0 ? { notes: mergedNotes } : {}
-        });
-      } else {
-        const found = activatedById.get(line.id);
-        const text = (found?.entry.whole ?? found?.entry.text ?? found?.heldText ?? "").trim();
-        const tokens = line.tokens ?? (text !== "" ? count(text) : undefined);
-        loreNewEntries.push({
-          id: line.id,
-          title: line.title,
-          ...line.status === "changed" ? { changed: true } : {},
-          ...tokens !== undefined ? { tokens } : {},
-          text
         });
       }
     }
@@ -246492,7 +247319,7 @@ async function renderTurnStart(deps, scope, agent, moment, guidanceInput) {
     snap.delivered = true;
   return rendered;
 }
-var TURN_START_VIEW = "turn:start", TURN_START_PART = "start", MAX_ENDED_REPORT_CHARS = 360, REPLY_CHANGED_SINCE;
+var TURN_START_VIEW = "turn:start", TURN_START_PART = "start", MAX_ENDED_REPORT_CHARS = 360, MAX_INLINE_PLAYER_EDITS = 12, KEPT_INLINE_PLAYER_EDITS = 10, MAX_INLINE_ENDED_JOBS = 10, MAX_INLINE_NEW_LORE_TOKENS = 3000, MAX_SINGLE_NEW_LORE_TOKENS = 1500, MAX_LORE_LINE_PREVIEW_CHARS = 180, REPLY_CHANGED_SINCE;
 var init_turn_start = __esm(() => {
   init_config_read();
   init_guidance();
@@ -260512,6 +261339,50 @@ import { posix as posix2 } from "path";
 function confineReader(agent, allowedPaths) {
   const unique = [...new Set(allowedPaths.map(viewPath2).filter((p) => p !== ""))];
   READER_ALLOWED.set(agent, unique);
+  READER_SPILLED.delete(agent);
+}
+function allowReaderPath(agent, path) {
+  const existing = READER_ALLOWED.get(agent);
+  if (existing === undefined)
+    return;
+  const clean = viewPath2(path);
+  if (clean === "")
+    return;
+  if (!existing.includes(clean))
+    READER_ALLOWED.set(agent, [...existing, clean]);
+  let spilled = READER_SPILLED.get(agent);
+  if (spilled === undefined) {
+    spilled = new Set;
+    READER_SPILLED.set(agent, spilled);
+  }
+  spilled.add(clean);
+}
+function isReaderOwnSpill(agent, rawPath, clean) {
+  if (agent.id === "" || clean === "" || clean.startsWith("@") || clean === ".." || clean.startsWith("../"))
+    return false;
+  if (rawPath.split(/[\\/]/).includes(".."))
+    return false;
+  const parts = clean.split("/");
+  if (parts.length < 2)
+    return false;
+  const dirs = parts.slice(0, -1);
+  const base = parts.at(-1) ?? "";
+  if (base === "" || !(dirs.includes("queries") || dirs.includes("cache")))
+    return false;
+  const safeIdFile = agent.id.replace(/[^A-Za-z0-9._-]/g, "_");
+  const safeIdDash = agent.id.replace(/[^A-Za-z0-9_-]/g, "-");
+  const safeDefDash = agent.definition.replace(/[^A-Za-z0-9_-]/g, "-");
+  const prefixes = new Set([`${safeDefDash}-${safeIdDash}.`, `reader-${safeIdFile}.`, `reader-${safeIdDash}.`, `${safeIdFile}.`, `${safeIdDash}.`]);
+  for (const prefix of prefixes)
+    if (base.startsWith(prefix))
+      return true;
+  return false;
+}
+function readerMayRead(ctx, rawPath, allowed) {
+  const clean = viewPath2(rawPath);
+  if (clean === "")
+    return false;
+  return allowed.includes(clean) || isReaderOwnSpill(ctx.agent, rawPath, clean);
 }
 function fileReadSource(ctx) {
   return FILE_READ_SOURCES.get(ctx);
@@ -260599,8 +261470,7 @@ function fileRead(deps) {
       const limit = ranged && end !== undefined ? Math.max(0, end - from + 1) : undefined;
       const allowed = readerAllowedPaths(ctx);
       if (allowed !== undefined) {
-        const clean = viewPath2(path);
-        if (clean === "" || !allowed.includes(clean))
+        if (!readerMayRead(ctx, path, allowed))
           return readerRefusal(deps.words, path, allowed);
       }
       const reach = await reachOf2(deps.files, ctx);
@@ -260755,8 +261625,7 @@ function fileFind(deps) {
       const allowedSet = allowed !== undefined ? new Set(allowed) : undefined;
       if (allowed !== undefined && allowedSet !== undefined) {
         if (path !== undefined && path.trim() !== "") {
-          const clean = viewPath2(path);
-          if (clean === "" || !allowedSet.has(clean))
+          if (!readerMayRead(ctx, path, allowed))
             return readerRefusal(deps.words, path, allowed);
         }
       }
@@ -260780,7 +261649,9 @@ function fileFind(deps) {
             if (next.time !== undefined && stopped.time === undefined)
               stopped = { ...stopped, time: next.time };
           };
-          for (const allowedPath of allowed) {
+          const spilled = READER_SPILLED.get(ctx.agent);
+          const searchRoots = spilled !== undefined ? allowed.filter((p) => !spilled.has(p)) : allowed;
+          for (const allowedPath of searchRoots) {
             if (reach !== undefined && !reach.reaches(allowedPath))
               continue;
             const remaining = limit === undefined ? undefined : limit - mergedHits.length;
@@ -260792,7 +261663,7 @@ function fileFind(deps) {
             if (one.status === "refused")
               continue;
             for (const hit of one.hits)
-              if (allowedSet.has(viewPath2(hit.path)))
+              if (allowedSet.has(viewPath2(hit.path)) || isReaderOwnSpill(ctx.agent, hit.path, viewPath2(hit.path)))
                 mergedHits.push(hit);
             mergeStopped(one.stopped);
           }
@@ -260808,7 +261679,7 @@ function fileFind(deps) {
       if (found.status === "refused")
         return refusal8(deps.words, found);
       if (allowedSet !== undefined) {
-        found = { ...found, hits: found.hits.filter((hit) => allowedSet.has(viewPath2(hit.path))) };
+        found = { ...found, hits: found.hits.filter((hit) => allowedSet.has(viewPath2(hit.path)) || isReaderOwnSpill(ctx.agent, hit.path, viewPath2(hit.path))) };
       }
       if (reach !== undefined) {
         const atOf = (hit) => hit.type === "folder" ? `${hit.path.replace(/\/$/, "")}/` : hit.path;
@@ -260893,8 +261764,7 @@ function fileWrite(deps) {
         change = { op: "delete" };
       const allowed = readerAllowedPaths(ctx);
       if (allowed !== undefined) {
-        const clean = viewPath2(path);
-        if (clean === "" || !allowed.includes(clean))
+        if (!readerMayRead(ctx, path, allowed))
           return readerRefusal(deps.words, path, allowed);
       }
       const reach = await reachOf2(deps.files, ctx);
@@ -261050,7 +261920,7 @@ async function nowReads(deps, scope, done, changed) {
   return [...said9(deps.words("now_text", fields)), now.text.endsWith(`
 `) ? now.text.slice(0, -1) : now.text];
 }
-var AS_IT_IS, READER_ALLOWED, FILE_READ_SOURCES, ENDINGS, HEAD2 = 16, FIND_DATA, DONE, UNAPPLIED;
+var AS_IT_IS, READER_ALLOWED, READER_SPILLED, FILE_READ_SOURCES, ENDINGS, HEAD2 = 16, FIND_DATA, DONE, UNAPPLIED;
 var init_files5 = __esm(() => {
   init_context();
   init_tools2();
@@ -261060,6 +261930,7 @@ var init_files5 = __esm(() => {
   init_pull();
   AS_IT_IS = { prepare: async (bytes, mimeType) => ({ data: Buffer.from(bytes).toString("base64"), mimeType }) };
   READER_ALLOWED = new WeakMap;
+  READER_SPILLED = new WeakMap;
   FILE_READ_SOURCES = new WeakMap;
   ENDINGS = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
   FIND_DATA = DATA2.object({
@@ -261839,20 +262710,31 @@ function gateToolSchemas(tools, options) {
     const strip = [];
     if (!options.reachesWindow && (tool.added ?? []).includes("into"))
       strip.push("into");
-    if (options.isReader && tool.name === "file_read")
+    if (options.isReader)
       strip.push("question");
     if (strip.length === 0)
       return tool;
     const properties = tool.parameters["properties"];
     if (typeof properties !== "object" || properties === null || Array.isArray(properties))
       return tool;
-    if (!strip.some((name) => Object.hasOwn(properties, name)))
+    const rawRequired = tool.parameters["required"];
+    const hasProp = strip.some((name) => Object.hasOwn(properties, name));
+    const hasReq = Array.isArray(rawRequired) && rawRequired.some((name) => typeof name === "string" && strip.includes(name));
+    if (!hasProp && !hasReq)
       return tool;
     const kept = {};
     for (const [name, schema] of Object.entries(properties))
       if (!strip.includes(name))
         kept[name] = schema;
-    return { ...tool, parameters: { ...tool.parameters, properties: kept } };
+    const nextParams = { ...tool.parameters, properties: kept };
+    if (Array.isArray(rawRequired)) {
+      const keptReq = rawRequired.filter((name) => typeof name !== "string" || !strip.includes(name));
+      if (keptReq.length > 0)
+        nextParams["required"] = keptReq;
+      else
+        delete nextParams["required"];
+    }
+    return { ...tool, parameters: nextParams };
   });
 }
 function errorText(error) {
@@ -262231,6 +263113,7 @@ class TurnGate {
       const written = await d.files.write(d.scope, at, { op: "write", text }, "harness");
       if (written.status === "written") {
         this.#failing.landed(folder, "Reads' results are saved in queries/ again; those that failed before are not there.", { agent: d.agent.id, folder });
+        allowReaderPath(d.agent, written.path);
         await this.#keepPictures(call, written.path, result.content.flatMap((part) => part.type === "image" ? [part] : []));
         return written.path;
       }
@@ -262256,6 +263139,7 @@ class TurnGate {
           this.#failing.failed(at, failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: at, status: written.status, reason: written.reason });
           return;
         }
+        allowReaderPath(d.agent, written.path);
         paths.push(written.path);
       } catch (error) {
         this.#failing.failed(at, failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: at, error: errorText(error) });
@@ -262347,6 +263231,7 @@ class TurnGate {
       const written = await d.files.write(d.scope, at, { op: "write", text }, by);
       if (written.status === "written") {
         this.#failing.landed(folder, "Clipped tool answers' wholes are kept again; those that failed before are not.", { agent: d.agent.id, folder });
+        allowReaderPath(d.agent, written.path);
         return written.path;
       }
       this.#failing.failed(folder, failed, { agent: d.agent.id, tool: call.tool, callId: call.callId, path: at, status: written.status, reason: written.reason });
@@ -354710,6 +355595,47 @@ var init_limits3 = __esm(() => {
   REPLY_FIELDS = ["max_completion_tokens", "max_output_tokens"];
 });
 
+// node_modules/rp-harness/src/model/cooldown.ts
+import { createHash as createHash28 } from "crypto";
+function credentialFingerprint(signed) {
+  const parts = [signed.apiKey ?? ""];
+  if (signed.headers !== undefined) {
+    const authHeaders = Object.entries(signed.headers).filter(([name]) => /^(?:authorization|x-api-key)$/i.test(name)).sort(([a], [b]) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    for (const [name, value] of authHeaders)
+      parts.push(`${name.toLowerCase()}:${value}`);
+  }
+  return createHash28("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16);
+}
+function cooldownKeyOf(user, connectionId, signed) {
+  return JSON.stringify([user, connectionId, credentialFingerprint(signed)]);
+}
+
+class QuotaCooldowns {
+  #active = new Map;
+  note(key, now, askedMs, words) {
+    const duration = Math.min(Math.max(0, askedMs), MAX_COOLDOWN_MS);
+    if (duration <= 0)
+      return;
+    const until = now + duration;
+    const prev = this.#active.get(key);
+    if (prev !== undefined && prev.until >= until)
+      return;
+    this.#active.set(key, { until, words });
+  }
+  active(key, now) {
+    const entry = this.#active.get(key);
+    if (entry === undefined)
+      return;
+    if (now >= entry.until) {
+      this.#active.delete(key);
+      return;
+    }
+    return entry;
+  }
+}
+var MAX_COOLDOWN_MS = 3600000;
+var init_cooldown = () => {};
+
 // node_modules/rp-harness/src/model/empty-stop.ts
 function emptyStopFailure(answer) {
   if (answer.api !== "openai-completions" || answer.stopReason !== "stop")
@@ -354783,6 +355709,13 @@ function drawsOn(deps, connection, kind, given) {
     const { unmade, env } = unmadeIn(options?.env);
     if (unmade !== undefined)
       return fail({ code: unmade.code, connection: connection.name });
+    const cooldownKey = cooldownKeyOf(deps.user, connection.id, { ...options?.apiKey !== undefined ? { apiKey: options.apiKey } : {}, ...options?.headers !== undefined ? { headers: options.headers } : {} });
+    const cooled = deps.cooldowns?.active(cooldownKey, deps.now());
+    if (cooled !== undefined) {
+      const remaining = Math.max(1, cooled.until - deps.now());
+      record.told({ kind: "try_failed", connection: connection.name, model: model.id, failure: "credit", status: 429, ...cooled.words !== "" ? { said: cooled.words } : {}, tries: 0, retries: 0, retried: false, asked: remaining });
+      return fail({ code: "failed", connection: connection.name, model: model.id, kind: "credit", status: 429, ...cooled.words !== "" ? { said: cooled.words } : {}, tries: 0 });
+    }
     const own = deps.pi.getProvider(kind.id);
     const generateImages = own?.generateImages;
     if (own === undefined || generateImages === undefined)
@@ -354897,6 +355830,9 @@ function drawsOn(deps, connection, kind, given) {
       const { failure, said } = failed;
       if (failure === undefined)
         return fail({ code: "redirected", connection: connection.name });
+      if (failure.status === 429 && failure.kind === "credit" && failure.asked !== undefined && failure.asked > terms.most) {
+        deps.cooldowns?.note(cooldownKey, deps.now(), failure.asked, said ?? "");
+      }
       return fail({ code: "failed", connection: connection.name, model: model.id, kind: failure.kind, tries: record.tries, ...failure.status !== undefined ? { status: failure.status } : {}, ...said !== undefined ? { said } : {} });
     } finally {
       taken.hold.settle(spentTokens);
@@ -354966,6 +355902,7 @@ var init_draw = __esm(() => {
   init_dist4();
   init_book();
   init_call();
+  init_cooldown();
   init_failure();
   init_kinds3();
   init_tokens();
@@ -355755,7 +356692,7 @@ var init_effort = __esm(() => {
 });
 
 // node_modules/rp-harness/src/model/call.ts
-import { createHash as createHash28 } from "crypto";
+import { createHash as createHash29 } from "crypto";
 function sleepOn(deps) {
   return (ms, signal) => {
     if (signal?.aborted === true)
@@ -355778,7 +356715,7 @@ async function termsOf2(deps, scope) {
   return { settings, texts };
 }
 function sessionKey2(user, session) {
-  return createHash28("sha256").update(JSON.stringify([user, session])).digest("hex");
+  return createHash29("sha256").update(JSON.stringify([user, session])).digest("hex");
 }
 function throttleOf(settings, connection) {
   const set = settings.throttles.connections;
@@ -356212,6 +357149,16 @@ async function makeCall(deps, shape, context, ask, terms, signal, out, signed) {
     if (signed.unmade !== undefined)
       throw new UnmadeCall(signed.unmade);
     const { apiKey, headers } = signed;
+    const cooldownKey = cooldownKeyOf(deps.user, connection.id, signed);
+    const cooled = deps.cooldowns?.active(cooldownKey, deps.now());
+    if (cooled !== undefined) {
+      const now = deps.now();
+      const remaining = Math.max(1, cooled.until - now);
+      const words = cooled.words !== "" ? cooled.words : "429: Rate limit exceeded.";
+      ask.tried?.({ connection: connection.name, model: model.id, failure: "credit", status: 429, tries: 0, retries: 0, retried: false, asked: remaining });
+      const answer = withFacts(emptyAnswer2(model, "error", words, now), { status: 429, asked: remaining, unmade: true, ...connection.retries !== undefined ? { retries: connection.retries } : {} }, now);
+      return endWith(out, answer);
+    }
     const ratio = ask.ratio ?? deps.ratioOf(connection.name) ?? settings.charsPerToken;
     const most = limits.maxTokens?.tokens;
     const room = ask.maxTokens !== undefined ? Math.min(ask.maxTokens, most ?? Number.POSITIVE_INFINITY) : most;
@@ -356366,6 +357313,8 @@ async function makeCall(deps, shape, context, ask, terms, signal, out, signed) {
         size: () => reported !== undefined ? { tokens: reported, counted: "reported" } : { tokens: promptTokens(messages, ratio, settings.pictureTokens), counted: "estimated" },
         heard,
         read: async (reading) => {
+          if (deps.cooldowns?.active(cooldownKey, deps.now()) !== undefined)
+            return emptyAnswer2(model, "aborted", `The warm read was not made: the connection "${connection.name}" is cooling down after a quota limit.`, deps.now());
           const taken = await deps.throttles.take(connection.id, throttleOf(settings, connection), promptTokens(messages, ratio, settings.pictureTokens) + 1, reading.signal ?? new AbortController().signal, () => () => {
             return;
           });
@@ -356559,11 +357508,14 @@ async function makeCall(deps, shape, context, ask, terms, signal, out, signed) {
       return;
     if (settled.stopReason === "aborted" || last === undefined)
       return endWith(out, await failure(emptyAnswer2(model, "aborted", stopWords(signal), deps.now())));
-    if (!told && !ended.aborted) {
-      const { broke, retries } = brokeOf(last);
+    const { broke, retries } = brokeOf(last);
+    if (!told && !ended.aborted)
       tell(broke, retries, undefined);
+    const endedAnswer = await failure(last);
+    if (!ended.aborted && broke.status === 429 && broke.kind === "credit" && broke.asked !== undefined && broke.asked > again.most) {
+      deps.cooldowns?.note(cooldownKey, deps.now(), broke.asked, endedAnswer.errorMessage ?? "");
     }
-    return endWith(out, withItsFacts(await failure(last)));
+    return endWith(out, withItsFacts(endedAnswer));
   } catch (error) {
     if (signal?.aborted === true)
       return endWith(out, emptyAnswer2(model, "aborted", stopWords(signal), deps.now()));
@@ -356707,6 +357659,7 @@ var init_call = __esm(() => {
   init_kinds3();
   init_carried6();
   init_limits3();
+  init_cooldown();
   init_failure();
   init_empty_stop();
   init_provider3();
@@ -357236,7 +358189,7 @@ var init_codemode4 = __esm(() => {
 });
 
 // node_modules/rp-harness/src/harness/opening.ts
-import { createHash as createHash29 } from "crypto";
+import { createHash as createHash30 } from "crypto";
 function canLoadSkills(tools, outOfReach, states) {
   const holds = (name) => tools.some((tool) => tool.name === name);
   const out = states !== undefined ? toolState(states, { name: SKILL_LOAD, family: SKILLS_FAMILY }) === "off" : outOfReach.includes(SKILLS_FAMILY);
@@ -357272,7 +358225,7 @@ function filePart(kind, part, source, text) {
 }
 function sectionKey(prefix, raw) {
   const slug = raw.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 24);
-  const hash = createHash29("sha256").update(raw).digest("hex").slice(0, 8);
+  const hash = createHash30("sha256").update(raw).digest("hex").slice(0, 8);
   return `${prefix}_${slug !== "" ? `${slug}_` : ""}${hash}`;
 }
 async function openingOf2(o) {
@@ -357376,7 +358329,7 @@ ${part.part}` : part.part);
       continue;
     }
     const text = o.items.layout === undefined ? found.text : joined([o.items.layout.render({ attachments: [{ name: found.name, text: found.text }] }).text]);
-    parts.push({ ...at, hash: createHash29("sha256").update(text).digest("hex"), text });
+    parts.push({ ...at, hash: createHash30("sha256").update(text).digest("hex"), text });
     addSection(sectionKey("given", ref), text);
   }
   for (const entry of stack.entries)
@@ -357572,7 +358525,7 @@ var init_opening = __esm(() => {
 });
 
 // node_modules/rp-harness/src/agents/team.ts
-import { createHash as createHash30 } from "crypto";
+import { createHash as createHash31 } from "crypto";
 function isParkedCheckpoint(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value) && value.rphHelper === 1 && Array.isArray(value.helpers);
 }
@@ -357617,7 +358570,7 @@ function fieldsOf10(ref) {
   return { ...fields };
 }
 function textHash4(text) {
-  return createHash30("sha256").update(text).digest("hex");
+  return createHash31("sha256").update(text).digest("hex");
 }
 function heldBy4(kept) {
   const held = {};
@@ -363586,7 +364539,9 @@ function chatRead(deps) {
         return answer3(words("chat_empty"));
       const given = fieldsOf8(args);
       const pull = pullOf(given);
-      const asked = await askedOf2(given, length, most, (id) => chat.position(scope, id));
+      const question = questionOf2(given);
+      const limit = question !== undefined ? Math.max(most, 50) : most;
+      const asked = await askedOf2(given, length, limit, (id) => chat.position(scope, id));
       if ("unknown" in asked)
         return answer3(words("no_message", { id: asked.unknown }), true);
       const messages = await chat.read(scope, { from: asked.from, to: asked.stop + 1 });
@@ -363596,8 +364551,7 @@ function chatRead(deps) {
         return answer3(words("chat_outside", { length, last: length - 1, from: asked.from, to: asked.to }), true);
       const shown = given["story"] === true ? messages.filter((message) => message.story !== false) : messages;
       const leftOut = messages.length - shown.length;
-      const range = words("chat_range", { from: first.index, to: end.index, length, ...asked.cut ? { most } : {}, ...leftOut > 0 ? { left_out: leftOut } : {} });
-      const question = questionOf2(given);
+      const range = words("chat_range", { from: first.index, to: end.index, length, ...asked.cut ? { most: limit } : {}, ...leftOut > 0 ? { left_out: leftOut } : {} });
       if (question !== undefined)
         return readerAnswer(ctx, notices, "chat_read", question, [{ name: `chat:${first.index}-${end.index}`, text: shown6(shown.map((message) => laid2(words, notices, message, {}, deps.sizes(ctx.agent, "chat_read")))).join(`
 
@@ -371008,6 +371962,7 @@ function createModelLayer(deps) {
     return;
   }) : undefined;
   const desks = new Map;
+  const cooldowns = new QuotaCooldowns;
   const deskOf = (user) => {
     const known = desks.get(user);
     if (known !== undefined)
@@ -371051,7 +372006,7 @@ function createModelLayer(deps) {
       unsteer();
       return provider.streamSimple(model, normalizeContext(context), options);
     };
-    const calls = { pi, request, book, user, fetch: fetch2, now: deps.now, id: deps.id, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout, log: deps.log, warn: deps.warn, dropped: new Set, unsteer, settings: deps.settings, texts: deps.texts, refusals: new Refusals, throttles: new Throttles({ now: deps.now, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout }), warmer: new Warmer({ now: deps.now, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout, warn: deps.warn }), ratioOf: (connection) => deps.ratios?.of(user, connection), ...deps.embedded !== undefined ? { embedded: (usage) => deps.embedded?.(user, usage) } : {}, ...telemetry !== undefined ? { telemetry } : {} };
+    const calls = { pi, request, book, user, fetch: fetch2, now: deps.now, id: deps.id, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout, log: deps.log, warn: deps.warn, dropped: new Set, unsteer, settings: deps.settings, texts: deps.texts, refusals: new Refusals, cooldowns, throttles: new Throttles({ now: deps.now, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout }), warmer: new Warmer({ now: deps.now, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout, warn: deps.warn }), ratioOf: (connection) => deps.ratios?.of(user, connection), ...deps.embedded !== undefined ? { embedded: (usage) => deps.embedded?.(user, usage) } : {}, ...telemetry !== undefined ? { telemetry } : {} };
     const signIn = createSignIn({ pi, book, id: deps.id, uuid: deps.uuid, now: deps.now, log: deps.log, unsteer, setTimeout: deps.setTimeout, clearTimeout: deps.clearTimeout, settings: () => deps.settings({ user }), appName: deps.appName });
     const desk = { book, calls, signIn };
     desks.set(user, desk);
@@ -371301,6 +372256,7 @@ var init_model5 = __esm(() => {
   init_limits3();
   init_warm();
   init_pass();
+  init_cooldown();
   init_signin();
   init_tokens();
   init_words();
@@ -373601,7 +374557,7 @@ class McpOAuthProvider {
 }
 
 // node_modules/@earendil-works/pi-mcp/dist/oauth/client-settings.js
-import { createHash as createHash31 } from "crypto";
+import { createHash as createHash32 } from "crypto";
 function createOAuthClientProvider(options, redirectUrl, onRedirect = () => {}) {
   const { serverUrl, settings, clientMetadataDocuments: documents } = options;
   return new McpOAuthProvider({
@@ -373646,7 +374602,7 @@ function serverSpecificPath(path, serverUrl) {
 function callbackId(serverUrl) {
   const url = new URL(serverUrl);
   url.hash = "";
-  return createHash31("sha256").update(url.href).digest().subarray(0, 9).toString("base64url");
+  return createHash32("sha256").update(url.href).digest().subarray(0, 9).toString("base64url");
 }
 function registeredRedirectUrls(client) {
   return client && "redirect_uris" in client ? client.redirect_uris : [];
@@ -376140,12 +377096,12 @@ function normalizeMcpInputSchema(schema) {
 }
 
 // node_modules/@earendil-works/pi-mcp/dist/naming.js
-import { createHash as createHash32 } from "crypto";
+import { createHash as createHash33 } from "crypto";
 function createMcpToolName(server, tool, isTaken = () => false) {
   const name = `mcp__${server}__${tool}`.replace(/[^A-Za-z0-9_]/g, "_");
   if (name.length <= MAX_TOOL_NAME_LENGTH && !isTaken(name))
     return name;
-  const hash = createHash32("sha256").update(`${server}\x00${tool}`).digest("hex").slice(0, 8);
+  const hash = createHash33("sha256").update(`${server}\x00${tool}`).digest("hex").slice(0, 8);
   return `${name.slice(0, MAX_TOOL_NAME_LENGTH - hash.length - 1)}_${hash}`;
 }
 function mcpNamespace(server) {
@@ -377989,9 +378945,9 @@ var init_external = __esm(() => {
 });
 
 // node_modules/rp-harness/src/sessions/listing.ts
-import { createHash as createHash33 } from "crypto";
+import { createHash as createHash34 } from "crypto";
 function indexKey(chat) {
-  return `sessions/index/${createHash33("sha256").update(chat).digest("hex").slice(0, 32)}`;
+  return `sessions/index/${createHash34("sha256").update(chat).digest("hex").slice(0, 32)}`;
 }
 function indexOf4(value) {
   return isMapping(value) ? value : undefined;
@@ -379969,6 +380925,15 @@ class Standing {
       const turns = [...new Set(placed.map((one) => one.data.turn))];
       const places = await line(turns);
       const on = new Set(turns.filter((_, at) => places[at] !== null && places[at] !== undefined));
+      if (turn !== BEFORE_ANY && !on.has(turn) && chat.knownOnLineTurns.size === 0 && this.#d.chat.line !== undefined) {
+        const past = await record.stretches();
+        const priorTurns = [...new Set(past.map((s) => s.turn).filter((t) => t !== BEFORE_ANY && t !== turn))];
+        if (priorTurns.length > 0) {
+          const priorPlaces = await line(priorTurns);
+          if (priorPlaces.some((p) => p !== null && p !== undefined))
+            on.add(turn);
+        }
+      }
       const kept = placed.filter((one) => on.has(one.data.turn));
       const off = placed.filter((one) => !on.has(one.data.turn));
       if (off.length > 0) {
@@ -380113,7 +381078,7 @@ class Standing {
   async#stretch(chat, session, pick, piRun) {
     const record = await session.record;
     const { turn } = pick;
-    const line = this.#lineOf(chat, record.session, turn);
+    const line = this.#lineOf(chat, record.session, turn, { pinTurn: true });
     const items = piRun !== undefined ? [...piRun.items] : await record.waiting(line);
     if (piRun === undefined) {
       const onLine = new Set(items.map((item) => item.id));
@@ -381589,13 +382554,52 @@ class Standing {
     const scope = scopeOf3(user, chat, session, head?.turn);
     return { key, scope };
   }
+  #activeWindowTurns(chat, key) {
+    const turns = new Set;
+    const add = (turn) => {
+      if (turn !== undefined && turn !== BEFORE_ANY)
+        turns.add(turn);
+    };
+    const ownTurn = chat.sessions.get(key)?.stretch?.turn;
+    const preferredOwn = ownTurn !== undefined && ownTurn !== BEFORE_ANY ? ownTurn : undefined;
+    add(preferredOwn);
+    let leadTurn;
+    for (const lead of chat.leads.values()) {
+      add(lead.scope.turn);
+      if (lead.scope.turn !== BEFORE_ANY)
+        leadTurn = lead.scope.turn;
+    }
+    let otherStretchTurn;
+    for (const session of chat.sessions.values()) {
+      const t = session.stretch?.turn;
+      add(t);
+      if (t !== undefined && t !== BEFORE_ANY)
+        otherStretchTurn = t;
+    }
+    let causeTurn;
+    for (const cause of this.#causes.values()) {
+      if (cause.stopped || cause.ended)
+        continue;
+      if (cause.run.scope.user !== chat.user || cause.run.scope.chat !== chat.chat)
+        continue;
+      const t = cause.run.ids.turn;
+      add(t);
+      if (t !== undefined && t !== BEFORE_ANY)
+        causeTurn = t;
+    }
+    const activeTurn = preferredOwn ?? leadTurn ?? otherStretchTurn ?? causeTurn;
+    return { ...activeTurn !== undefined ? { activeTurn } : {}, activeTurns: [...turns] };
+  }
   async holding(user, chat, named) {
     const { key, scope } = await this.#windowKey(user, chat, named);
+    const chatState = this.#chat(user, chat);
+    const { activeTurn, activeTurns } = this.#activeWindowTurns(chatState, key);
+    const effectiveScope = activeTurn !== undefined ? scopeOf3(user, chat, scope.session, activeTurn) : scope;
     const live = this.doing(user, chat, key);
     if (this.#d.records?.holding === undefined)
       return { key, tokens: 0, count: 0, ...live, items: [] };
-    const guidance = this.#d.guidance(scope);
-    const [windowPart, ratio] = await Promise.all([guidance.part("window"), this.#d.windowRatio?.(scope) ?? Promise.resolve(DEFAULT_SETTINGS.tokens.charsPerToken)]);
+    const guidance = this.#d.guidance(effectiveScope);
+    const [windowPart, ratio] = await Promise.all([guidance.part("window"), this.#d.windowRatio?.(effectiveScope) ?? Promise.resolve(DEFAULT_SETTINGS.tokens.charsPerToken)]);
     const windowLines = lines3(windowPart);
     const whatOf = (kind, what) => {
       const rendered = windowLines?.line("item", { name: "", [kind]: true, ...what, tokens: 0, age: 0, carried: true }) ?? "";
@@ -381605,7 +382609,8 @@ class Standing {
       const end = rendered.indexOf(marker);
       return start >= 0 && end > start + prefix.length ? rendered.slice(start + prefix.length, end) : kind;
     };
-    const view = await this.#d.records.holding(user, chat, key, { ratio, whatOf });
+    const line = this.#lineOf(chatState, effectiveScope.session, effectiveScope.turn, activeTurn !== undefined ? { pinTurn: true } : undefined);
+    const view = await this.#d.records.holding(user, chat, key, { ratio, whatOf, line, ...activeTurns.length > 0 ? { activeTurns } : {} });
     return { ...view, ...live };
   }
   async letGoWindow(user, chat, named, items, actor, why) {
@@ -381623,15 +382628,21 @@ class Standing {
   }
   async handoffWindow(user, chat, named, handoff, actor, why) {
     const { key, scope } = await this.#windowKey(user, chat, named);
+    const chatState = this.#chat(user, chat);
+    const { activeTurn, activeTurns } = this.#activeWindowTurns(chatState, key);
+    const effectiveScope = activeTurn !== undefined ? scopeOf3(user, chat, scope.session, activeTurn) : scope;
     if (this.#d.records?.handoffWindow === undefined)
       return { ok: false, why: "not_held", name: handoff.keep?.[0] ?? "" };
-    const guidance = this.#d.guidance(scope);
-    const [keptPart, ratio] = await Promise.all([guidance.part("window-kept"), this.#d.windowRatio?.(scope) ?? Promise.resolve(DEFAULT_SETTINGS.tokens.charsPerToken)]);
+    const guidance = this.#d.guidance(effectiveScope);
+    const [keptPart, ratio] = await Promise.all([guidance.part("window-kept"), this.#d.windowRatio?.(effectiveScope) ?? Promise.resolve(DEFAULT_SETTINGS.tokens.charsPerToken)]);
     const keptTemplate = template2(keptPart);
+    const line = this.#lineOf(chatState, effectiveScope.session, effectiveScope.turn, activeTurn !== undefined ? { pinTurn: true } : undefined);
     return await this.#d.records.handoffWindow(user, chat, key, handoff, actor, {
       ratio,
       renderKept: (fields) => keptTemplate?.render(fields).text.trim() ?? fields.note,
-      ...why !== undefined && why !== "" ? { why } : {}
+      ...why !== undefined && why !== "" ? { why } : {},
+      line,
+      ...activeTurns.length > 0 ? { activeTurns } : {}
     });
   }
   trackAsyncHelper(entry) {
@@ -381714,6 +382725,7 @@ class Standing {
         this.#stopCause(cause);
     }
     const chat = this.#chats.get(chatKey2(scope.user, scope.chat));
+    chat?.knownOnLineTurns.delete(turn);
     for (const helper of chat?.asyncHelpers ?? [])
       if (helper.turn === turn)
         helper.stop();
@@ -381775,7 +382787,7 @@ class Standing {
     const key = chatKey2(user, chat);
     let state = this.#chats.get(key);
     if (state === undefined) {
-      state = { user, chat, sessions: new Map, leads: new Map, turnLead: new Map, helperConversations: new Map, asyncHelpers: new Set, resumedHelpers: new Set, waiters: new Set, windows: new Map, named: new Map, untold: new Map, met: new Map, known: new Set, over: new Map };
+      state = { user, chat, sessions: new Map, leads: new Map, turnLead: new Map, helperConversations: new Map, asyncHelpers: new Set, resumedHelpers: new Set, waiters: new Set, windows: new Map, named: new Map, untold: new Map, met: new Map, knownOnLineTurns: new Set, known: new Set, over: new Map };
       this.#chats.set(key, state);
     }
     return state;
@@ -381832,14 +382844,58 @@ class Standing {
   line(scope) {
     return this.#lineOf(this.#chat(scope.user, scope.chat), scope.session, scope.turn);
   }
-  #lineOf(chat, session, turn) {
+  #lineOf(chat, session, turn, options) {
     const port = this.#d.chat.line;
+    const recordKnown = (t) => {
+      if (t === BEFORE_ANY)
+        return;
+      chat.knownOnLineTurns.delete(t);
+      chat.knownOnLineTurns.add(t);
+      while (chat.knownOnLineTurns.size > 16) {
+        const oldest = chat.knownOnLineTurns.values().next().value;
+        if (oldest === undefined)
+          break;
+        chat.knownOnLineTurns.delete(oldest);
+      }
+    };
     return async (turns) => {
       const asked = turns.filter((one) => one !== BEFORE_ANY);
       let places;
-      if (port !== undefined)
+      if (port !== undefined) {
         places = asked.length > 0 ? await port.call(this.#d.chat, scopeOf3(chat.user, chat.chat, session, turn), asked) : [];
-      else {
+        let maxPlace = -1;
+        let missingSelf = false;
+        for (let i = 0;i < asked.length; i += 1) {
+          const p = places[i];
+          if (typeof p === "number") {
+            recordKnown(asked[i]);
+            if (p > maxPlace)
+              maxPlace = p;
+          } else if (turn !== undefined && turn !== BEFORE_ANY && asked[i] === turn) {
+            missingSelf = true;
+          }
+        }
+        if (missingSelf && turn !== undefined && turn !== BEFORE_ANY) {
+          let tip = maxPlace;
+          let alive = options?.pinTurn === true || maxPlace >= 0;
+          if (!alive && chat.knownOnLineTurns.size > 0) {
+            const probes = [...chat.knownOnLineTurns].filter((t) => t !== turn);
+            if (probes.length > 0) {
+              const probed = await port.call(this.#d.chat, scopeOf3(chat.user, chat.chat, session, turn), probes);
+              for (const p of probed) {
+                if (typeof p === "number") {
+                  alive = true;
+                  if (p > tip)
+                    tip = p;
+                }
+              }
+            }
+          }
+          if (alive) {
+            places = places.map((p, i) => asked[i] === turn && (p === null || p === undefined) ? tip + 1 : p);
+          }
+        }
+      } else {
         if (turn !== undefined && turn !== BEFORE_ANY && !chat.met.has(turn))
           chat.met.set(turn, chat.met.size);
         places = asked.map((one) => {
@@ -392422,7 +393478,7 @@ var init_docs_sources = __esm(() => {
 });
 
 // src/assistant/tools/yourfiles-support.ts
-import { createHash as createHash34 } from "crypto";
+import { createHash as createHash35 } from "crypto";
 function textOf15(args, name) {
   const value = args[name];
   return typeof value === "string" ? value : undefined;
@@ -392476,7 +393532,7 @@ function slimEntry(entry) {
   };
 }
 function hashOfText(text) {
-  return createHash34("sha256").update(text).digest("hex");
+  return createHash35("sha256").update(text).digest("hex");
 }
 function changesOf(lines) {
   const changes = [];
@@ -397315,6 +398371,21 @@ var init_service3 = __esm(() => {
 });
 
 // src/turn/housekeeping.ts
+function isKeptCastIdentityView(name) {
+  const baseName = name.replace(/#\d+$/, "");
+  const match = /^given:cast:(?:self|members)(?:\(([^)]*)\))?$/.exec(baseName);
+  if (match === null)
+    return false;
+  const inner = match[1];
+  if (inner === undefined)
+    return true;
+  const parts = inner.split(",").map((p) => p.trim()).filter((p) => p !== "");
+  return parts.length > 0 && parts.every((part) => CORE_CAST_IDENTITY_PARTS.has(part));
+}
+function effectiveLastTidyAt(held) {
+  const effective = Math.max(held?.lastTidyAt ?? 0, held?.lastHandAt ?? 0);
+  return effective > 0 ? effective : null;
+}
 function updateTimestampOf(turns, user, chat) {
   const { db } = turns.store;
   let latest = null;
@@ -397326,22 +398397,26 @@ function updateTimestampOf(turns, user, chat) {
         latest = parsed;
     }
   } catch {}
-  try {
-    const hasCarried = db.query("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'tree_carried'").get()?.n === 1;
-    if (hasCarried) {
-      const row = db.query("SELECT MAX(at) AS at FROM tree_carried WHERE user = ?").get(user);
-      if (row !== null && typeof row.at === "number" && row.at > 0 && (latest === null || row.at > latest)) {
-        latest = row.at;
+  for (const table of ["tree_carried", "tree_default"]) {
+    try {
+      const hasTable = db.query("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)?.n === 1;
+      if (hasTable) {
+        const row = db.query(`SELECT MAX(at) AS at FROM ${table} WHERE user = ?`).get(user);
+        if (row !== null && typeof row.at === "number" && row.at > 0 && (latest === null || row.at > latest)) {
+          latest = row.at;
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  }
   return latest;
 }
 function currentSceneContext(turns, user, chat) {
   const u = turns.store.user(user);
   const updateAt = updateTimestampOf(turns, user, chat);
   const preUpdateTurns = new Set;
-  const openSceneTurns = new Set;
+  const pathTurnList = u.chat(chat) !== null ? u.path(chat).flatMap((e) => e.turn === null ? [] : [e.turn]) : [];
+  const pathTurns = new Set(pathTurnList);
+  const openSceneTurnList = [];
   let sceneId = null;
   let openSceneOpened = null;
   if (u.chat(chat) !== null) {
@@ -397351,16 +398426,17 @@ function currentSceneContext(turns, user, chat) {
       if (current !== null && current.closedBy === null) {
         sceneId = current.id;
         openSceneOpened = current.opened ?? null;
-        const pathTurns = u.path(chat).flatMap((e) => e.turn === null ? [] : [e.turn]);
-        const openAt = current.opened !== null ? pathTurns.indexOf(current.opened) : -1;
+        const openAt = current.opened !== null ? pathTurnList.indexOf(current.opened) : -1;
         if (openAt >= 0) {
-          for (let i = openAt;i < pathTurns.length; i += 1) {
-            openSceneTurns.add(pathTurns[i]);
+          for (let i = openAt;i < pathTurnList.length; i += 1) {
+            openSceneTurnList.push(pathTurnList[i]);
           }
         }
       }
     } catch {}
   }
+  const openSceneTurns = new Set(openSceneTurnList);
+  const recentOpenSceneTurns = new Set(openSceneTurnList.slice(-PROTECTED_OPEN_SCENE_TURNS));
   if (updateAt !== null) {
     try {
       const rows = turns.store.db.query("SELECT turn, MIN(received) AS received FROM turn_run WHERE user = ? AND chat = ? GROUP BY turn").all(user, chat);
@@ -397371,16 +398447,16 @@ function currentSceneContext(turns, user, chat) {
     } catch {}
   }
   const openSceneIsPreUpdate = sceneId !== null && (openSceneOpened !== null ? preUpdateTurns.has(openSceneOpened) : openSceneTurns.size > 0 && [...openSceneTurns].every((t) => preUpdateTurns.has(t)));
-  return { sceneId, openSceneOpened, openSceneIsPreUpdate, openSceneTurns, preUpdateTurns, updateAt };
+  return { sceneId, openSceneOpened, openSceneIsPreUpdate, pathTurns, openSceneTurns, recentOpenSceneTurns, preUpdateTurns, updateAt };
 }
-function isKeptStandingItem(item, role, openSceneId, openSceneIsPreUpdate, openSceneTurns, preUpdateTurns) {
+function isKeptStandingItem(item, role, openSceneId, openSceneIsPreUpdate, pathTurns, protectedOpenSceneTurns, preUpdateTurns) {
   if (item.state !== "carried")
     return false;
   const name = item.name;
   if (name.startsWith("window:") || name.startsWith("given:window:"))
     return true;
   if (role === "person") {
-    if (name.startsWith("given:cast:self") || name.startsWith("given:cast:members") || name.startsWith("prompt:"))
+    if (name.startsWith("prompt:") || isKeptCastIdentityView(name))
       return true;
     if (name.startsWith("scene:")) {
       const sid = name.slice("scene:".length);
@@ -397390,9 +398466,11 @@ function isKeptStandingItem(item, role, openSceneId, openSceneIsPreUpdate, openS
     }
     if (name.startsWith("piece:")) {
       const turnId = name.slice("piece:".length).split("#")[0] ?? "";
+      if (!pathTurns.has(turnId))
+        return false;
       if (preUpdateTurns.has(turnId))
         return false;
-      if (openSceneTurns.has(turnId))
+      if (protectedOpenSceneTurns.has(turnId))
         return true;
       return false;
     }
@@ -397402,10 +398480,10 @@ function isKeptStandingItem(item, role, openSceneId, openSceneIsPreUpdate, openS
     return true;
   return false;
 }
-function isLetGoCandidate(item, role, openSceneId, openSceneIsPreUpdate, openSceneTurns, preUpdateTurns) {
+function isLetGoCandidate(item, role, openSceneId, openSceneIsPreUpdate, pathTurns, protectedOpenSceneTurns, preUpdateTurns) {
   if (item.state !== "carried")
     return false;
-  if (isKeptStandingItem(item, role, openSceneId, openSceneIsPreUpdate, openSceneTurns, preUpdateTurns))
+  if (isKeptStandingItem(item, role, openSceneId, openSceneIsPreUpdate, pathTurns, protectedOpenSceneTurns, preUpdateTurns))
     return false;
   const name = item.name;
   if (name.startsWith("piece:") || name.startsWith("scene:") || name.startsWith("call:") || name.startsWith("briefing:") || name.startsWith("lore:") || name.startsWith("given:")) {
@@ -397416,14 +398494,14 @@ function isLetGoCandidate(item, role, openSceneId, openSceneIsPreUpdate, openSce
 function standingTokens(held, view) {
   return held !== undefined && (held.tokens > 0 || held.items.length > 0 || held.lastHandAt !== undefined) ? held.tokens : view.window?.tokens ?? 0;
 }
-function earlierPiecesOf(turns, user, chat, standing, role, openSceneTurns, preUpdateTurns, lastHandAt) {
+function earlierPiecesOf(turns, user, chat, standing, role, pathTurns, protectedOpenSceneTurns, preUpdateTurns, lastHandAt) {
   const seen = new Set;
   const out = [];
   const addTurn = (turnId) => {
     if (turnId === "" || seen.has(turnId))
       return;
     if (role === "person") {
-      if (!preUpdateTurns.has(turnId) && openSceneTurns.has(turnId))
+      if (pathTurns.has(turnId) && !preUpdateTurns.has(turnId) && protectedOpenSceneTurns.has(turnId))
         return;
     }
     seen.add(turnId);
@@ -397510,7 +398588,7 @@ async function listStandingSessions(turns, user, chat) {
       tokens,
       tellTokens: held?.tellTokens ?? null,
       largest,
-      lastTidyAt: held?.lastTidyAt ?? null,
+      lastTidyAt: effectiveLastTidyAt(held),
       stretches: view.stretches,
       waiting: view.waiting
     };
@@ -397528,16 +398606,18 @@ async function housekeepingBrief(turns, user, chat, role) {
 }
 function planHandForSession(turns, user, chat, view, role, held, ctx) {
   const items = held?.items ?? [];
+  const sessionTokens = standingTokens(held, view);
+  const protectedOpenSceneTurns = ctx.openSceneTurns.size > PROTECTED_OPEN_SCENE_TURNS || sessionTokens > HEAVY_PERSON_SESSION_TOKENS ? ctx.recentOpenSceneTurns : ctx.openSceneTurns;
   const toLetGo = [];
   const toKeep = [];
   for (const item of items) {
-    if (isKeptStandingItem(item, role, ctx.sceneId, ctx.openSceneIsPreUpdate, ctx.openSceneTurns, ctx.preUpdateTurns)) {
+    if (isKeptStandingItem(item, role, ctx.sceneId, ctx.openSceneIsPreUpdate, ctx.pathTurns, protectedOpenSceneTurns, ctx.preUpdateTurns)) {
       toKeep.push(item.name);
-    } else if (isLetGoCandidate(item, role, ctx.sceneId, ctx.openSceneIsPreUpdate, ctx.openSceneTurns, ctx.preUpdateTurns)) {
+    } else if (isLetGoCandidate(item, role, ctx.sceneId, ctx.openSceneIsPreUpdate, ctx.pathTurns, protectedOpenSceneTurns, ctx.preUpdateTurns)) {
       toLetGo.push({ name: item.name, tokens: item.tokens });
     }
   }
-  const earlierPieces = earlierPiecesOf(turns, user, chat, view, role, ctx.openSceneTurns, ctx.preUpdateTurns, held?.lastHandAt);
+  const earlierPieces = earlierPiecesOf(turns, user, chat, view, role, ctx.pathTurns, protectedOpenSceneTurns, ctx.preUpdateTurns, held?.lastHandAt);
   const hasPreUpdate = toLetGo.some((i) => {
     if (i.name.startsWith("piece:"))
       return ctx.preUpdateTurns.has(i.name.slice("piece:".length).split("#")[0] ?? "");
@@ -397746,7 +398826,7 @@ async function tidyOneSession(turns, user, chat, sessionRef, options) {
     purpose: "tidy"
   };
 }
-var ASK_CALLS_PER_SESSION = 4;
+var ASK_CALLS_PER_SESSION = 4, PROTECTED_OPEN_SCENE_TURNS = 2, HEAVY_PERSON_SESSION_TOKENS = 20000, CORE_CAST_IDENTITY_PARTS;
 var init_housekeeping = __esm(() => {
   init_guidance();
   init_app2();
@@ -397754,6 +398834,7 @@ var init_housekeeping = __esm(() => {
   init_record4();
   init_session_names();
   init_turns2();
+  CORE_CAST_IDENTITY_PARTS = new Set(["base", "growth", "role", "mind", "carried"]);
 });
 
 // src/turn/session-routes.ts
@@ -397808,6 +398889,7 @@ function sessionOps(deps) {
     async holding(user, chat, sessionRef) {
       const { view, resolved } = await resolveStandingSession(turns, user, chat, sessionRef);
       const held = await sessions.holding(user, chat, view.key);
+      const lastTidyAt = effectiveLastTidyAt(held);
       return {
         key: view.key,
         displayName: resolved.displayName,
@@ -397818,7 +398900,7 @@ function sessionOps(deps) {
         ...held?.tellTokens !== undefined ? { tellTokens: held.tellTokens } : {},
         atWork: held?.atWork ?? false,
         ...held?.on !== undefined ? { on: held.on } : {},
-        ...held?.lastTidyAt !== undefined ? { lastTidyAt: held.lastTidyAt } : {},
+        ...lastTidyAt !== null ? { lastTidyAt } : {},
         items: held?.items ?? []
       };
     },
@@ -406398,6 +407480,7 @@ function buildTurns(app, options) {
   const notes = new TreeNotes({ files: app.paths.files, db: app.db, writes: app.writes, chats });
   const suggestions = new TreeSuggestions({ db: app.db, writes: app.writes, now: () => clock.now(), limits: (user, chat) => chats.suggestionLimits(user, chat) });
   const characterCalls = new CharacterCalls;
+  const runs = new Runs(app.db, app.writes);
   const files = servedFiles(owner, (user) => treeFiles({
     files: app.paths.files,
     user,
@@ -406408,6 +407491,38 @@ function buildTurns(app, options) {
     async turnFolder(scope) {
       const turn = scope.turn === undefined ? null : store.user(scope.user).turn(scope.turn);
       return turn === null || turn.chat !== scope.chat ? null : turnFolderName(turn.depth + 1, turn.id);
+    },
+    unreachedTurns(scope) {
+      const u = store.user(scope.user);
+      if (u.chat(scope.chat) === null)
+        return [];
+      const reachable = new Set(u.path(scope.chat).flatMap((e) => e.turn === null ? [] : [e.turn]));
+      if (scope.turn !== undefined)
+        reachable.add(scope.turn);
+      for (const live of runs.ofChat(scope.user, scope.chat))
+        reachable.add(live.turn);
+      const rows = store.db.query("SELECT id, depth FROM turn WHERE user = ? AND chat = ?").all(scope.user, scope.chat);
+      const offPathById = new Map;
+      const hidden = new Set;
+      for (const row of rows) {
+        if (reachable.has(row.id))
+          continue;
+        const folder = turnFolderName(row.depth + 1, row.id);
+        offPathById.set(row.id, folder);
+        hidden.add(folder);
+      }
+      if (offPathById.size === 0)
+        return [];
+      try {
+        const runRows = app.db.query("SELECT DISTINCT session, turn FROM turn_run WHERE user = ? AND chat = ?").all(scope.user, scope.chat);
+        for (const r of runRows) {
+          const folder = offPathById.get(r.turn);
+          if (folder !== undefined && r.session !== "") {
+            hidden.add(`${SESSIONS_FOLDER}/${r.session}/${TURNS_FOLDER}/${folder}/`);
+          }
+        }
+      } catch {}
+      return [...hidden];
     },
     async castCharacter(scope, plays) {
       return findCharacter(store.db, scope.user, chatLine(store.user(scope.user), scope.chat), plays)?.id ?? null;
@@ -406432,7 +407547,6 @@ function buildTurns(app, options) {
     await generated.write(user, chat, PROMPT_MAP_FILENAME, `${part.render(promptMapFields(map, layout)).text.trim()}
 `);
   }, app.log, (chat, layout, prompt) => options.lumiverse()?.hints?.named(chat, layout, prompt) ?? layout);
-  const runs = new Runs(app.db, app.writes);
   const calls = new CallRows(app.db, app.writes, app.log);
   const ledger = new TurnLedgerStore({
     db: app.db,
@@ -425444,5 +426558,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "a338a10a", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "bbac6491", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }
