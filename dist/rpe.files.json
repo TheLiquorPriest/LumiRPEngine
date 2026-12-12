@@ -1,5 +1,5 @@
 {
-  "build": "2d284880",
+  "build": "b177e50b",
   "files": {
     "guidance-harness/.hooks/examples/hooks.yml": "5d130fc022a93676a65a4a196d1a52a8a2dda96a7aaf30f0c71caa3ad1cf976b",
     "guidance-harness/.prompts/base-tools.md": "2d00121191d2823e90cc5380a037271cc6055567a33f030cb0e7e3cff652090f",
@@ -1014,7 +1014,7 @@
     "guidance/chat-defaults/workflows/swipe.md": "510e0cef1ea9c573b2361dde50164d73d8d6cd851794e4dfe0bf098c438d6cb5",
     "guidance/chat-defaults/workflows/unplayed.md": "8623e751d32e888dbf038bf8f5695b7ede7b456784390a08e07057a117f2c893",
     "guidance/moves/rpe.yml": "0a731f6a2c40f5b1364f7f3add3e942ffb80cfb3af3679b022c2867115c63990",
-    "rpe.js": "95e2b0043c325dc09d1ae6851182aa4475397cb68248faf7b7b9beb8fbf0cd03",
+    "rpe.js": "c0f4fe1ca8efcadd567cb40269aaf98d6d50afc86ddca56dccc2769a8a085e8a",
     "ui/_docs/rpe/AGENT-GUIDE.md": "0acc56992bf85adbe160114e974424210a13757f6ff13afe6ccb69b98c01d3af",
     "ui/_docs/rpe/DESIGN.md": "db95dbc2f544f77b1d9bbee16981c7a17b566d4d87a304f5239d52f04d943827",
     "ui/_docs/rpe/EXPRESSIONS.md": "f42c432a0c00de84701dfacf348bb2181a4bd7d67055357a2083e6f0f0cfe708",
@@ -1035,9 +1035,9 @@
     "ui/_docs/rph/folder-host.md": "7bcbde759132d7a4eae142f96d637a45b9dcdba1d59a639c892e3de5a1ecf705",
     "ui/_docs/rph/hosts.md": "a6bc6966b9d9cd630289af70387dd7688e103a01a3fea26735d18282349de224",
     "ui/_docs/rph/settings.md": "cf07c4c23fa90cb0cec5e2aabd8c5525568bdea07c5856bb119576b73570cd30",
-    "ui/chunk-djp57xhq.js": "039fc1214d2552f6833b23c0b61e21911a8939b447f97894bad55137d27f480f",
-    "ui/chunk-gaw3ryr7.js": "7e473c0bf75badbe2fedb47cbfe758771170c927222ad718ef9458671752d4dd",
-    "ui/index.html": "171e8f9c57cd0829ebc36cc35d3cc96ed08a4aff07a54e25363ad0744c78d7b2",
+    "ui/chunk-7p32619w.js": "1cf46cec200e928bfdec4b76fa07794ffb504fce9a0aad7200a8144a1106eae2",
+    "ui/chunk-tzwm17zy.js": "993bfc2f82d9ce2f3b405bea8b0ffff2500f3b798f443763a421f13e46e5ec62",
+    "ui/index.html": "0f75a590ee08707283cc7bc419db7ed6721ee71d7fbff2028d7bbac658854e7b",
     "workers/codemode-worker.js": "48ec63f21dc47be32d0f4f8e5fc9d47e415b93b149aaca3a37f8a2f6f16efa5d",
     "workers/pi-images-worker.js": "f88863d6537613960cf87fdc7b8bc0c1a31684831f7c71dcb7604118392494da",
     "workers/pi-images.wasm": "6c11f3c933d8888b09388d7ab1e5255bdcf2b3b834f662f2a4abb375b94bab70",

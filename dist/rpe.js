@@ -40215,6 +40215,8 @@ class Seat {
       const toolState = task.record.state.checkpoint;
       if (toolState?.phase !== "parked" || !isParkedListenCheckpoint(toolState.checkpoint))
         continue;
+      if (options?.onlyOpenBusy === true && (toolState.checkpoint.until.length > 0 || (toolState.checkpoint.untilHelpers?.length ?? 0) > 0))
+        continue;
       await this.harness.signal(task.record.id, HEARD_SIGNAL, `heard:${toolState.checkpoint.seq}`, {}, this.own);
     }
   }
@@ -360955,9 +360957,11 @@ class Team {
         this.#parkAway(pi.api.taskId, ctx, "listen");
         if (standing.enterParkedListen !== undefined) {
           const tid = pi.api.taskId;
-          const who = this.#speaker(ctx.agent);
-          standing.enterParkedListen(scope, who, tid);
-          this.#parkedListens.set(tid, () => standing.leaveParkedListen?.(scope, who, tid));
+          if (!this.#parkedListens.has(tid)) {
+            const who = this.#speaker(ctx.agent);
+            this.#parkedListens.set(tid, () => standing.leaveParkedListen?.(scope, who, tid));
+            standing.enterParkedListen(scope, who, tid);
+          }
         }
         const checkpoint = {
           rphListen: 1,
@@ -362450,9 +362454,11 @@ class Team {
         const standing = this.#d.standing;
         if (scope !== undefined && standing?.enterParkedListen !== undefined) {
           const tid = task.taskId;
-          const who = this.#speaker(cp.caller);
-          standing.enterParkedListen(scope, who, tid);
-          this.#parkedListens.set(tid, () => standing.leaveParkedListen?.(scope, who, tid));
+          if (!this.#parkedListens.has(tid)) {
+            const who = this.#speaker(cp.caller);
+            this.#parkedListens.set(tid, () => standing.leaveParkedListen?.(scope, who, tid));
+            standing.enterParkedListen(scope, who, tid, { notify: false });
+          }
         }
         continue;
       }
@@ -380795,24 +380801,32 @@ class Standing {
       return;
     }));
   }
-  enterParkedListen(scope, who, taskId) {
+  enterParkedListen(scope, who, taskId, options) {
     const chat = this.#chat(scope.user, scope.chat);
+    if (chat.parkedListens.has(taskId))
+      return;
+    chat.parkedListens.add(taskId);
     if ("key" in who) {
       const session = chat.sessions.get(who.key);
       if (session !== undefined)
         session.parkedListens.add(taskId);
     }
     this.#pulse();
-    NO_RUN(() => this.#notifyHeard(chat, { waitForTask: taskId, excludeTaskId: taskId }));
+    if (options?.notify !== false) {
+      NO_RUN(() => this.#notifyHeard(chat, { waitForTask: taskId, excludeTaskId: taskId, onlyOpenBusy: true }));
+    }
   }
   leaveParkedListen(scope, who, taskId) {
     const chat = this.#chats.get(chatKey2(scope.user, scope.chat));
     if (chat === undefined)
       return;
+    let removed = chat.parkedListens.delete(taskId);
     if ("key" in who) {
-      chat.sessions.get(who.key)?.parkedListens.delete(taskId);
+      if (chat.sessions.get(who.key)?.parkedListens.delete(taskId) === true)
+        removed = true;
     }
-    this.#pulse();
+    if (removed)
+      this.#pulse();
   }
   async pollListen(listen) {
     const chat = this.#chat(listen.scope.user, listen.scope.chat);
@@ -382007,6 +382021,8 @@ class Standing {
       stretch.place?.end();
       stretch.halt.abort();
       session.stretch = undefined;
+      for (const id of session.parkedListens)
+        chat.parkedListens.delete(id);
       session.parkedListens.clear();
       for (const one of stretch.causes) {
         one.stretches.delete(stretch);
@@ -383387,6 +383403,8 @@ class Standing {
     for (const [key, one] of state.sessions) {
       if (!sessions.has(one.session))
         continue;
+      for (const id of one.parkedListens)
+        state.parkedListens.delete(id);
       state.sessions.delete(key);
       state.leads.delete(key);
       state.named.delete(key);
@@ -383397,7 +383415,7 @@ class Standing {
     const key = chatKey2(user, chat);
     let state = this.#chats.get(key);
     if (state === undefined) {
-      state = { user, chat, sessions: new Map, leads: new Map, turnLead: new Map, helperConversations: new Map, asyncHelpers: new Set, resumedHelpers: new Set, waiters: new Set, windows: new Map, named: new Map, untold: new Map, met: new Map, knownOnLineTurns: new Set, known: new Set, over: new Map };
+      state = { user, chat, sessions: new Map, leads: new Map, turnLead: new Map, helperConversations: new Map, asyncHelpers: new Set, resumedHelpers: new Set, parkedListens: new Set, waiters: new Set, windows: new Map, named: new Map, untold: new Map, met: new Map, knownOnLineTurns: new Set, known: new Set, over: new Map };
       this.#chats.set(key, state);
     }
     return state;
@@ -427226,5 +427244,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "2d284880", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "b177e50b", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }
