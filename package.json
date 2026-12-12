@@ -1,6 +1,6 @@
 {
   "name": "lumi-rp-engine",
-  "version": "3.2.2+4.06",
+  "version": "3.2.2+4.07",
   "private": true,
   "type": "module",
   "engines": {

@@ -359288,9 +359288,13 @@ class Team {
     if (pi !== undefined && isParkedSayCheckpoint(pi.api.checkpoint))
       return this.#wakeParkedSay(pi.api.checkpoint, ctx, pi);
     const d = this.#d;
-    const movedCall = { ...asked, agent: (await d.guidance.moved()).definition(asked.agent) };
+    const movedCall = { ...asked, agent: (await d.guidance.moved()).definition(stripAt(asked.agent)) };
     const loaded = await this.#load(ctx.agent.definition);
     const { words } = loaded;
+    const rs = d.readerSettings?.() ?? DEFAULT_READER_SETTINGS;
+    if (rs.inTasks === false && this.#unkeptTasks.has(ctx.agent.id)) {
+      return answer3(words("not_allowed", { agent: movedCall.agent, starts: [] }), true);
+    }
     const person = this.#personOwn(ctx, movedCall.agent, movedCall.plays, words);
     if ("refused" in person)
       return answer3(person.refused, true);
@@ -359434,11 +359438,15 @@ class Team {
       return this.#wakeParked(pi.api.checkpoint, ctx, pi);
     const d = this.#d;
     const moves = await d.guidance.moved();
-    const call = { ...asked, ...asked.agent !== undefined ? { agent: moves.definition(asked.agent) } : {}, pieces: asked.pieces.map((piece) => piece.agent !== undefined ? { ...piece, agent: moves.definition(piece.agent) } : piece) };
+    const call = { ...asked, ...asked.agent !== undefined ? { agent: moves.definition(stripAt(asked.agent)) } : {}, pieces: asked.pieces.map((piece) => piece.agent !== undefined ? { ...piece, agent: moves.definition(stripAt(piece.agent)) } : piece) };
     const loaded = await this.#load(ctx.agent.definition);
     const { words } = loaded;
     if (call.pieces.length === 0)
       return answer3(words("task_none"), true);
+    const rs = d.readerSettings?.() ?? DEFAULT_READER_SETTINGS;
+    if (rs.inTasks === false && this.#unkeptTasks.has(ctx.agent.id)) {
+      return answer3(words("not_allowed", { agent: call.agent ?? call.pieces[0]?.agent ?? ctx.agent.definition, starts: [] }), true);
+    }
     const level = (this.#members.get(ctx.agent.id)?.level ?? 0) + 1;
     const { depth, agents } = d.settings();
     const per = d.job !== undefined ? "job" : "turn";
@@ -359452,7 +359460,7 @@ class Team {
     const notes = call.together === true && scratch !== undefined ? `${scratch}task-${fileName2(ctx.callId)}-notes.md` : undefined;
     const alone = call.together === true && scratch === undefined;
     const resolvedPieces = call.pieces.map((piece) => {
-      const askedAgent = piece.agent ?? profile;
+      const askedAgent = stripAt(piece.agent ?? profile);
       const person = this.#personOwn(ctx, askedAgent, piece.plays, words);
       return { piece, askedAgent, person };
     });
@@ -360040,21 +360048,23 @@ class Team {
     const terms = d.terms(means.sampling);
     const ratio = () => d.trace.ratioOf(ref.id) ?? ratioOn(terms, connection.label);
     const opensAt = ratio();
-    const canUse = (tool) => canUseTool(definition, tool, { ...d.registry !== undefined ? { registry: d.registry } : {}, played: ref.plays !== undefined });
-    const reachable = reachableName(rawTools, definition.outOfReach, (name) => d.hold([name]).tools[0], definition.toolStates, canUse);
-    const reachesWindow = rawTools.some((tool) => tool.name === "window") || reachable("window");
     const isReader = origin.operation === "reader" || run.ways?.includes("reader") === true;
     const rs = d.readerSettings?.() ?? DEFAULT_READER_SETTINGS;
     const isDisposableTask = origin.operation === "task" && call.keep !== true;
     if (isDisposableTask)
       this.#unkeptTasks.add(ref.id);
     const noReader = isDisposableTask && rs.inTasks === false;
+    const leafTools = noReader ? rawTools.filter((tool) => tool.name !== "task" && tool.name !== "delegate") : rawTools;
+    const canUse = (tool) => (!noReader || tool.name !== "task" && tool.name !== "delegate") && canUseTool(definition, tool, { ...d.registry !== undefined ? { registry: d.registry } : {}, played: ref.plays !== undefined });
+    const reachable = reachableName(leafTools, definition.outOfReach, (name) => d.hold([name]).tools[0], definition.toolStates, canUse);
+    const reachesWindow = leafTools.some((tool) => tool.name === "window") || reachable("window");
     const laidAt = (origin.session !== undefined ? await d.laidAt?.(origin.session, stand !== undefined) : undefined) ?? ratio();
     const totalSourceTokens = isReader ? (call.sources ?? []).reduce((sum, source) => sum + tokensOf(source.text, laidAt), 0) : 0;
     const singleShotReader = isReader && rs.inlineTokens !== undefined && rs.inlineTokens > 0 && totalSourceTokens <= rs.inlineTokens;
-    const tools = singleShotReader ? [] : gateToolSchemas(rawTools, { reachesWindow, isReader, noReader });
+    const tools = singleShotReader ? [] : gateToolSchemas(leafTools, { reachesWindow, isReader, noReader });
     const effectiveLimits = singleShotReader ? { ...limits, calls: 1 } : isReader && rs.maxCalls !== undefined ? { ...limits, calls: limits?.calls !== undefined ? Math.min(limits.calls, rs.maxCalls) : rs.maxCalls } : limits;
-    const gate = d.gate(ref, origin.parent, tools, ownOf2(ratio, tools, reachable, (name) => d.hold([name]).tools[0], (name) => leavesOf(d.guidance.as(definition.name), name)));
+    const doorFloor = noReader && rs.inlineTokens !== undefined && rs.inlineTokens > 0 ? rs.inlineTokens : undefined;
+    const gate = d.gate(ref, origin.parent, tools, ownOf2(ratio, tools, reachable, (name) => d.hold([name]).tools[0], (name) => leavesOf(d.guidance.as(definition.name), name)), doorFloor !== undefined ? { doorFloor } : undefined);
     const ownFolder = await ownFolderOf(d.env.files, d.trace.scope, ref, tools);
     const opened = definition.opening.length === 0 ? undefined : await this.#opened(definition, ref, moment, own);
     const fixed = stand?.fixed;
@@ -360467,12 +360477,13 @@ class Team {
     if (isDisposableTask)
       this.#unkeptTasks.add(ref.id);
     const noReader = isDisposableTask && rs.inTasks === false;
-    const filteredTools = callerTools.filter((t) => permittedNames.has(t.name));
+    const filteredTools = callerTools.filter((t) => permittedNames.has(t.name) && (!noReader || t.name !== "task" && t.name !== "delegate"));
     const tools = noReader ? gateToolSchemas(filteredTools, { reachesWindow: true, isReader: false, noReader: true }) : filteredTools;
     const ratio = () => d.trace.ratioOf(ref.id) ?? ratioOn(source.options.terms, source.options.connection);
-    const canUse = (tool) => canUseTool(definition, tool, { ...d.registry !== undefined ? { registry: d.registry } : {}, played: ref.plays !== undefined });
+    const canUse = (tool) => (!noReader || tool.name !== "task" && tool.name !== "delegate") && canUseTool(definition, tool, { ...d.registry !== undefined ? { registry: d.registry } : {}, played: ref.plays !== undefined });
     const reachable = reachableName(tools, definition.outOfReach, (name) => d.hold([name]).tools[0], definition.toolStates, canUse);
-    const gate = d.gate(ref, parent, d.hold(tools.map((tool) => tool.name)).tools, ownOf2(ratio, tools, reachable, (name) => d.hold([name]).tools[0], (name) => leavesOf(d.guidance.as(ctx.agent.definition), name)));
+    const doorFloor = noReader && rs.inlineTokens !== undefined && rs.inlineTokens > 0 ? rs.inlineTokens : undefined;
+    const gate = d.gate(ref, parent, d.hold(tools.map((tool) => tool.name)).tools, ownOf2(ratio, tools, reachable, (name) => d.hold([name]).tools[0], (name) => leavesOf(d.guidance.as(ctx.agent.definition), name)), doorFloor !== undefined ? { doorFloor } : undefined);
     const wanted = start.attach.map((name) => ({ ref: name, from: "delegate" }));
     const slice = d.slice?.bind(d);
     const callers = d.windows?.of({ id: ctx.agent.id });
@@ -360860,21 +360871,25 @@ class Team {
     if (!speakCheck.allowed)
       return refused(call.to, speakCheck.closed);
     const to = { key, ...resolved?.plays !== undefined ? { plays: resolved.plays } : {} };
+    const ancestorKey = this.#ancestorStandingKey(ctx.agent);
+    const downgradeWait = wait && ancestorKey !== undefined && key === ancestorKey;
+    const effectiveWait = downgradeWait ? false : wait;
+    const effectiveWake = downgradeWait ? false : call.wake !== false;
     if (call.for === "owed" && call.wake !== false && d.oweFor !== undefined) {
       const reader = await this.#sessionRef(to);
       const { allowedRefs, notLaid } = await this.#checkPlayedAttachments(call.attach, reader, to.plays?.name ?? reader.plays ?? "", ctx.agent, scope);
       const notLaidNotices = notLaid.length > 0 ? [words("said_not_laid", { to: addressOf6(key), refs: listOnce(notLaid), one: notLaid.length === 1 }) ?? ""].filter((l) => l !== "") : [];
-      d.trace.event(ctx.agent, undefined, { kind: "spoke", to: key, text: call.text, ...call.attach.length > 0 ? { attach: [...call.attach] } : {}, wait, wake: true, urgent, callId: ctx.callId });
-      const owed = await d.oweFor({ to: key, ...resolved?.plays !== undefined ? { plays: resolved.plays.name } : {}, text: call.text, attach: allowedRefs, ...call.leave !== undefined ? { leave: call.leave } : {}, ...wait ? { wait: true } : {} }, ctx);
+      d.trace.event(ctx.agent, undefined, { kind: "spoke", to: key, text: call.text, ...call.attach.length > 0 ? { attach: [...call.attach] } : {}, wait: effectiveWait, wake: true, urgent, callId: ctx.callId });
+      const owed = await d.oweFor({ to: key, ...resolved?.plays !== undefined ? { plays: resolved.plays.name } : {}, text: call.text, attach: allowedRefs, ...call.leave !== undefined ? { leave: call.leave } : {}, ...effectiveWait ? { wait: true } : {} }, ctx);
       if ("error" in owed)
         return answer3(owed.error, true);
       const meta = notLaidNotices.length > 0 ? { notices: notLaidNotices } : undefined;
-      if (wait && owed.waitDone !== undefined)
+      if (effectiveWait && owed.waitDone !== undefined)
         return this.#sayAnswer(await owed.waitDone, addressOf6(key), [], loaded, meta);
       return this.#sayAnswer({ kind: "given", item: owed.item, became: owed.became }, addressOf6(key), [], loaded, meta);
     }
-    const spoken = { text: call.text, attach: call.attach, wait, wake: call.wake !== false, urgent, ...onBehalfOf !== undefined ? { onBehalfOf } : {}, ...purpose };
-    if (wait && pi !== undefined && standing.prepareParkedSay !== undefined) {
+    const spoken = { text: call.text, attach: call.attach, wait: effectiveWait, wake: effectiveWake, urgent, ...onBehalfOf !== undefined ? { onBehalfOf } : {}, ...purpose };
+    if (effectiveWait && pi !== undefined && standing.prepareParkedSay !== undefined) {
       return this.#tellParked(to, await this.#sessionRef(to), spoken, ctx, scope, standing, loaded, pi, "say");
     }
     const { answer: back, reports, notices } = await this.#tell(to, await this.#sessionRef(to), spoken, ctx, scope, standing, loaded);
@@ -360891,6 +360906,7 @@ class Team {
     const pi = ctx.pi;
     const first = !this.#members.has(ctx.agent.id) && !this.#stretches.has(ctx.agent.id);
     const cause = first ? d.cause?.() : undefined;
+    const ancestorKey = this.#ancestorStandingKey(ctx.agent);
     if (pi !== undefined && standing.pollListen !== undefined) {
       let from;
       let until;
@@ -360898,6 +360914,7 @@ class Team {
       let windows;
       let unfound;
       let seq;
+      let explicitUntilFiltered = false;
       if (isParkedListenCheckpoint(pi.api.checkpoint)) {
         const cp = pi.api.checkpoint;
         const woke = await pi.api.readSignal(HEARD_SIGNAL, `heard:${cp.seq}`, pi.context);
@@ -360908,7 +360925,7 @@ class Team {
           return said10(joined([words("said_asked", { agent: who, ...asked.window !== undefined ? { window: asked.window } : {} }) ?? "", asked.words]), { marks: [QUESTION_MARK] });
         }
         from = cp.from;
-        until = cp.until;
+        until = ancestorKey !== undefined ? cp.until.filter((k) => k !== ancestorKey) : cp.until;
         untilHelpers = cp.untilHelpers ?? [];
         windows = cp.windows;
         unfound = cp.unfound;
@@ -360927,6 +360944,12 @@ class Team {
           return [resolved?.key ?? target.session.written];
         }))).flat();
         [from, until] = await Promise.all([sessions(call.from), sessions(call.until)]);
+        if (ancestorKey !== undefined) {
+          const before = until.length;
+          until = until.filter((k) => k !== ancestorKey);
+          if (before > 0 && until.length === 0)
+            explicitUntilFiltered = true;
+        }
         const helperHandlesOf = await this.#helperLookup(pi.api.conversationId, ctx.agent.id);
         const namedFrom = call.from.filter((name) => !name.startsWith("@"));
         const fromHelpers = [];
@@ -360953,6 +360976,7 @@ class Team {
       }
       const active = await this.#loopsOf(ctx.agent.id).activeHelpers?.(pi.api.conversationId) ?? [];
       const helpersPending = untilHelpers.some((u) => active.some((h) => h.input.agent.id === u || h.input.name === u));
+      const hasExplicitHelperUntil = untilHelpers.length > 0 && until.length === 0;
       const parkListen = () => {
         this.#parkAway(pi.api.taskId, ctx, "listen");
         if (standing.enterParkedListen !== undefined) {
@@ -360984,12 +361008,17 @@ class Team {
           }
         };
       };
+      if (hasExplicitHelperUntil && helpersPending)
+        return parkListen();
+      const onlyUnheard = hasExplicitHelperUntil || explicitUntilFiltered && until.length === 0 && untilHelpers.length === 0;
       const polled = await standing.pollListen({
         scope,
         who: this.#speaker(ctx.agent),
         ...cause !== undefined ? { cause } : {},
         ...from.length > 0 ? { from } : {},
         ...until.length > 0 ? { until } : {},
+        ...onlyUnheard ? { onlyUnheard: true } : {},
+        ...ancestorKey !== undefined ? { ignoreBusy: ancestorKey } : {},
         ...windows.length > 0 ? { windows } : {},
         conversation: pi.api.conversationId
       });
@@ -360997,7 +361026,7 @@ class Team {
         return parkListen();
       if (polled.steered !== true && helpersPending)
         return parkListen();
-      if (polled.steered !== true && polled.heard.length === 0 && until.length === 0 && untilHelpers.length === 0 && active.length > 0)
+      if (polled.steered !== true && !onlyUnheard && polled.heard.length === 0 && until.length === 0 && untilHelpers.length === 0 && active.length > 0)
         return parkListen();
       await this.#unparkAway(pi.api.taskId);
       const heard = polled.heard;
@@ -361018,14 +361047,16 @@ class Team {
       }
       return [resolved?.key ?? target.session.written];
     }))).flat();
-    const [from, until] = await Promise.all([sessions(call.from), sessions(call.until)]);
+    const [from, rawUntil] = await Promise.all([sessions(call.from), sessions(call.until)]);
+    const until = ancestorKey !== undefined ? rawUntil.filter((k) => k !== ancestorKey) : rawUntil;
+    const onlyUnheard = rawUntil.length > 0 && until.length === 0;
     const unfound = nobody.map((one) => words("listen_nobody", { who: one.who, ...one.near !== undefined ? { near: listOnce(one.near) } : {} }) ?? "").filter((line) => line !== "");
     const named = call.from.filter((name) => !name.startsWith("@"));
     if (call.from.length > 0 && from.length === 0 && named.length === 0)
       return answer3(joined(unfound), true);
     const shared = d.sharedWindows;
     const windows = shared === undefined ? [] : call.from.length === 0 ? await shared.writes(ctx.agent) : named.filter((name) => ["owner", "writer"].includes(shared.role(ctx.agent, name) ?? ""));
-    const heard = await this.#waited(ctx, "listen", standing.listen({ scope, who: this.#speaker(ctx.agent), ...cause !== undefined ? { cause } : {}, ...from.length > 0 ? { from } : {}, ...until.length > 0 ? { until } : {}, ...windows.length > 0 ? { windows } : {}, signal: ctx.signal }));
+    const heard = await this.#waited(ctx, "listen", standing.listen({ scope, who: this.#speaker(ctx.agent), ...cause !== undefined ? { cause } : {}, ...from.length > 0 ? { from } : {}, ...until.length > 0 ? { until } : {}, ...onlyUnheard ? { onlyUnheard: true } : {}, ...ancestorKey !== undefined ? { ignoreBusy: ancestorKey } : {}, ...windows.length > 0 ? { windows } : {}, signal: ctx.signal }));
     if (heard.length === 0)
       return answer3(joined([...unfound, words("listen_none") ?? ""].filter((line) => line !== "")));
     const text = joined([...unfound, ...heard.map((one) => words("heard", { ...speakerFields(one.from), text: one.text, ...one.window !== undefined ? { window: one.window } : {}, ...one.urgent ? { urgent: true } : {} }) ?? one.text)]);
@@ -361133,6 +361164,13 @@ class Team {
     }
     return this.#d.key;
   }
+  #ancestorStandingKey(agent) {
+    if (agent.key !== undefined || this.#d.standing === undefined || this.#chat() === undefined)
+      return;
+    if (!this.#members.has(agent.id) && agent.parent === undefined)
+      return;
+    return this.#starterKey(agent);
+  }
   #chat() {
     const scope = this.#d.trace.scope;
     return scope.chat === undefined ? undefined : scope;
@@ -361145,7 +361183,8 @@ class Team {
     const scope = this.#chat();
     if (d.standing === undefined || scope === undefined)
       return;
-    const as = caller.key === undefined && d.key !== undefined && this.#members.has(caller.id) ? { ...caller, key: d.key } : caller;
+    const starter = caller.key === undefined ? this.#members.has(caller.id) || caller.parent !== undefined ? this.#starterKey(caller) : d.key : undefined;
+    const as = starter !== undefined ? { ...caller, key: starter } : caller;
     return d.standing.route(scope, definition, plays, as);
   }
   async#speaks(speaker, to, key, scope, standing) {
@@ -361217,8 +361256,12 @@ class Team {
     const standing = this.#d.standing;
     if (scope === undefined || standing === undefined)
       return answer3(loaded.words("said_off", { to: addressOf6(to.key), no_session: true }), true);
+    const ancestorKey = this.#ancestorStandingKey(ctx.agent);
+    const downgradeWait = wait && ancestorKey !== undefined && to.key === ancestorKey;
+    const effectiveWait = downgradeWait ? false : wait;
+    const effectiveWake = downgradeWait ? false : true;
     const pi = ctx.pi;
-    if (wait && away && pi !== undefined && standing.prepareParkedSay !== undefined) {
+    if (effectiveWait && away && pi !== undefined && standing.prepareParkedSay !== undefined) {
       const reader = await this.#sessionRef(to);
       const own = await this.#load(reader.definition);
       const fields = { ...fieldsOf10(reader), ...to.plays !== undefined ? { plays: to.plays.name } : {} };
@@ -361226,7 +361269,7 @@ class Team {
       const words = { text, attach: start.attach, wait: true, wake: true, urgent: false, ...start.for !== undefined ? { purpose: start.for } : {}, ...start.leave !== undefined ? { leave: start.leave } : {} };
       return this.#tellParked(to, reader, words, ctx, scope, standing, loaded, pi, tool);
     }
-    const { answer: back, reports, notices } = await this.#said(to, start, ctx, scope, standing, loaded, away, framed, wait);
+    const { answer: back, reports, notices } = await this.#said(to, start, ctx, scope, standing, loaded, away, framed, effectiveWait, effectiveWake);
     return this.#sayAnswer(back, addressOf6(to.key), reports, loaded, notices.length > 0 ? { notices } : undefined);
   }
   async startSession(to, start, ctx) {
@@ -361245,12 +361288,12 @@ class Team {
     const res = scope === undefined || standing === undefined ? { answer: { kind: "off", why: "no-session" }, reports: [], notices: [] } : await this.#tell(to, await this.#sessionRef(to), { text: words.text, attach: words.attach, wait: true, wake: true, urgent: false }, ctx, scope, standing, loaded);
     return { answer: res.answer, reports: res.reports, said: this.#sayAnswer(res.answer, addressOf6(key), res.reports, loaded, res.notices.length > 0 ? { notices: res.notices } : undefined) };
   }
-  async#said(to, start, ctx, scope, standing, loaded, away, framed, wait = true) {
+  async#said(to, start, ctx, scope, standing, loaded, away, framed, wait = true, wake = true) {
     const reader = await this.#sessionRef(to);
     const own = await this.#load(reader.definition);
     const fields = { ...fieldsOf10(reader), ...to.plays !== undefined ? { plays: to.plays.name } : {} };
     const text = framed ? own.brief?.render({ ...fields, task: start.brief, attachments: [], ...briefFields(start) }).text ?? joined([start.shared ?? "", start.brief]) : start.brief;
-    const words = { text, attach: start.attach, wait, wake: true, urgent: false, ...start.for !== undefined ? { purpose: start.for } : {}, ...start.leave !== undefined ? { leave: start.leave } : {} };
+    const words = { text, attach: start.attach, wait, wake, urgent: false, ...start.for !== undefined ? { purpose: start.for } : {}, ...start.leave !== undefined ? { leave: start.leave } : {} };
     return this.#tell(to, reader, words, ctx, scope, standing, loaded, away);
   }
   async#tell(to, reader, words, ctx, scope, standing, loaded, away = true) {
@@ -362532,19 +362575,21 @@ class Team {
     const terms = d.terms(means.sampling);
     const ratio = () => d.trace.ratioOf(ref.id) ?? ratioOn(terms, connection.label);
     const opensAt = ratio();
-    const canUse = (tool) => canUseTool(definition, tool, { ...d.registry !== undefined ? { registry: d.registry } : {}, played: ref.plays !== undefined });
-    const reachable = reachableName(rawTools, definition.outOfReach, (name) => d.hold([name]).tools[0], definition.toolStates, canUse);
-    const reachesWindow = rawTools.some((tool) => tool.name === "window") || reachable("window");
     const isReader = h.operation === "reader" || run.ways?.includes("reader") === true;
     const rs = d.readerSettings?.() ?? DEFAULT_READER_SETTINGS;
     const isDisposableTask = h.operation === "task" && !h.kept;
     if (isDisposableTask)
       this.#unkeptTasks.add(ref.id);
     const noReader = isDisposableTask && rs.inTasks === false;
+    const leafTools = noReader ? rawTools.filter((tool) => tool.name !== "task" && tool.name !== "delegate") : rawTools;
+    const canUse = (tool) => (!noReader || tool.name !== "task" && tool.name !== "delegate") && canUseTool(definition, tool, { ...d.registry !== undefined ? { registry: d.registry } : {}, played: ref.plays !== undefined });
+    const reachable = reachableName(leafTools, definition.outOfReach, (name) => d.hold([name]).tools[0], definition.toolStates, canUse);
+    const reachesWindow = leafTools.some((tool) => tool.name === "window") || reachable("window");
     const singleShotReader = isReader && h.singleShot === true;
-    const tools = singleShotReader ? [] : gateToolSchemas(rawTools, { reachesWindow, isReader, noReader });
+    const tools = singleShotReader ? [] : gateToolSchemas(leafTools, { reachesWindow, isReader, noReader });
     const effectiveLimits = singleShotReader ? { ...limits, calls: 1 } : isReader && rs.maxCalls !== undefined ? { ...limits, calls: limits?.calls !== undefined ? Math.min(limits.calls, rs.maxCalls) : rs.maxCalls } : limits;
-    const gate = d.gate(ref, cp.parent, tools, ownOf2(ratio, tools, reachable, (name) => d.hold([name]).tools[0], (name) => leavesOf(d.guidance.as(definition.name), name)));
+    const doorFloor = noReader && rs.inlineTokens !== undefined && rs.inlineTokens > 0 ? rs.inlineTokens : undefined;
+    const gate = d.gate(ref, cp.parent, tools, ownOf2(ratio, tools, reachable, (name) => d.hold([name]).tools[0], (name) => leavesOf(d.guidance.as(definition.name), name)), doorFloor !== undefined ? { doorFloor } : undefined);
     const fields = this.#fields(ref);
     const own = await this.#load(definition.name);
     const ownFolder = await ownFolderOf(d.env.files, d.trace.scope, ref, tools);
@@ -362840,7 +362885,7 @@ class Team {
     }
   }
 }
-var BRIEF_PART = "delegate-brief", JOB_BRIEF_PART = "job-brief", QUESTION_PART = "question", LINES_PART2 = "delegation", GIVEN_PART2 = "given", QUESTION_MARK = "question", DEFAULT_READER_SETTINGS, FILE_READ = "file_read", FILES_FAMILY2 = "files";
+var BRIEF_PART = "delegate-brief", JOB_BRIEF_PART = "job-brief", QUESTION_PART = "question", LINES_PART2 = "delegation", GIVEN_PART2 = "given", QUESTION_MARK = "question", DEFAULT_READER_SETTINGS, stripAt = (name) => name.startsWith("@") && !name.includes(":") ? name.slice(1) : name, FILE_READ = "file_read", FILES_FAMILY2 = "files";
 var init_team = __esm(() => {
   init_dist4();
   init_said();
@@ -363141,13 +363186,14 @@ class AgentRuns {
   async close() {
     await this.#sessions?.close();
   }
-  gate(agent, parent, own) {
+  gate(agent, parent, own, options) {
     const d = this.#d;
     const { env } = d;
     const tools = new Map(d.tools().map((tool) => [tool.name, tool]));
     const settings = d.settings();
     const clip = settings.clipChars;
     const shared = d.shared?.();
+    const floor = options?.doorFloor !== undefined && options.doorFloor > 0 ? options.doorFloor : undefined;
     const gate = new TurnGate({
       scope: d.scope,
       agent,
@@ -363166,8 +363212,16 @@ class AgentRuns {
       ...clip !== undefined ? { clipChars: clip } : {},
       ...d.hooks !== undefined ? { hooks: d.hooks } : {},
       door: {
-        tokens: (tool) => doorOf(settings, tool),
-        every: settings.doorTokens,
+        tokens: (tool) => {
+          const base = doorOf(settings, tool);
+          if (floor === undefined || base === undefined)
+            return base;
+          const explicit = Object.hasOwn(settings.doors, tool) ? settings.doors[tool] : undefined;
+          if (explicit !== undefined && Object.hasOwn(explicit, "tokens"))
+            return base;
+          return Math.max(base, floor);
+        },
+        every: floor !== undefined && settings.doorTokens !== null && settings.doorTokens !== undefined ? Math.max(settings.doorTokens, floor) : settings.doorTokens,
         outlineLines: settings.doorOutlineLines ?? null,
         outlineLineChars: settings.doorOutlineLineChars ?? null
       },
@@ -368160,7 +368214,7 @@ async function prepareJob(core, asked) {
       if (absent.length > 0)
         env.log.debug(ABSENT_TOOLS, { agent: name, tools: absent });
     }),
-    gate: (agent, parent, _tools, own) => runs.gate(agent, parent, own),
+    gate: (agent, parent, _tools, own, options) => runs.gate(agent, parent, own, options),
     texts: (definition) => {
       if (definition === undefined)
         return texts;
@@ -380841,6 +380895,9 @@ class Standing {
     const { items: found, steered } = await this.#unheard(chat, listen.who, whoId, listen.from, listen.windows ?? [], listen.conversation);
     if (steered)
       return { ready: true, heard: await this.#hear(chat, listen.who, whoId, found, cause, listen.conversation), steered: true };
+    if (listen.onlyUnheard === true) {
+      return { ready: true, heard: await this.#hear(chat, listen.who, whoId, found, cause, listen.conversation) };
+    }
     if (listen.until !== undefined && listen.until.length > 0) {
       let allIdle = true;
       for (const key of listen.until) {
@@ -380860,7 +380917,7 @@ class Standing {
     if (found.length > 0)
       return { ready: true, heard: await this.#hear(chat, listen.who, whoId, found, cause, listen.conversation) };
     const parked = await this.#d.records?.parkedStates?.(chat.user, chat.chat);
-    if (!this.#busyFor(chat, whoId, cause, parked))
+    if (!this.#busyFor(chat, whoId, cause, parked, listen.ignoreBusy))
       return { ready: true, heard: [] };
     return { ready: false };
   }
@@ -380886,12 +380943,14 @@ class Standing {
           return [];
         const changed = this.#changed.promise;
         const { items: found } = await this.#unheard(chat, listen.who, whoId, listen.from, listen.windows ?? [], listen.conversation);
-        if (listen.until !== undefined && listen.until.length > 0) {
+        if (listen.onlyUnheard === true) {
+          return await this.#hear(chat, listen.who, whoId, found, cause);
+        } else if (listen.until !== undefined && listen.until.length > 0) {
           if (listen.until.every((key) => this.#idle(chat, key)))
             return await this.#hear(chat, listen.who, whoId, found, cause);
         } else if (found.length > 0) {
           return await this.#hear(chat, listen.who, whoId, found, cause);
-        } else if (!this.#busyFor(chat, whoId, cause)) {
+        } else if (!this.#busyFor(chat, whoId, cause, undefined, listen.ignoreBusy)) {
           return [];
         }
         await this.#until(changed, listen.signal);
@@ -381013,7 +381072,7 @@ class Standing {
     const session = chat.sessions.get(key);
     return session === undefined || session.stretch === undefined && session.activeGenerations === 0 && !session.drivingFake && session.waking.size === 0 && session.answering === 0;
   }
-  #busyFor(chat, whoId, cause, parked) {
+  #busyFor(chat, whoId, cause, parked, ignoreBusy) {
     const found = new Set([whoId]);
     const marked = new Set;
     for (let grew = true;grew; ) {
@@ -381030,10 +381089,10 @@ class Standing {
         grew = true;
       }
     }
-    return [...marked].some((session) => !this.#resting(chat, session, new Set, parked, whoId));
+    return [...marked].some((session) => !this.#resting(chat, session, new Set, parked, whoId, ignoreBusy));
   }
-  #resting(chat, session, seen, parked, listener) {
-    if (session.key === listener || session.listening > 0 || session.parkedListens.size > 0 || parked?.listening.has(session.key) === true)
+  #resting(chat, session, seen, parked, listener, ignoreBusy) {
+    if (session.key === listener || ignoreBusy !== undefined && session.key === ignoreBusy || session.listening > 0 || session.parkedListens.size > 0 || parked?.listening.has(session.key) === true)
       return true;
     const parkedOn = parked?.waitingOn.get(session.key);
     const hasWaits = session.waits > 0 || parkedOn !== undefined && parkedOn.size > 0;
@@ -381045,11 +381104,11 @@ class Standing {
       for (const key of parkedOn)
         on.add(key);
     return on.size > 0 && [...on].every((key) => {
-      if (key === listener)
+      if (key === listener || ignoreBusy !== undefined && key === ignoreBusy)
         return true;
       const other = chat.sessions.get(key);
       if (other !== undefined && other.stretch !== undefined)
-        return this.#resting(chat, other, seen, parked, listener);
+        return this.#resting(chat, other, seen, parked, listener, ignoreBusy);
       if (parked?.listening.has(key) === true)
         return true;
       return false;
@@ -387861,7 +387920,7 @@ class Turn {
       fallback: (definition) => this.#fallbackOf(guidance, definition).fallback,
       hold: (names) => this.#registry?.hold(names) ?? { tools: [], missing: [...names] },
       unregistered: (name, tools) => void this.#unregistered(name, tools, "Tools a sub-agent's definition lists are registered by nobody; it holds the rest."),
-      gate: (agent, parent, _tools, own) => this.#agentRuns().gate(agent, parent, own),
+      gate: (agent, parent, _tools, own, options) => this.#agentRuns().gate(agent, parent, own, options),
       texts: (definition) => definition === undefined ? this.#texts : this.#textsOf(definition),
       rules: () => this.#rulesRun(),
       questions: () => this.#judges,
@@ -427244,5 +427303,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "b177e50b", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "27b06ebf", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }
