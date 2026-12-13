@@ -164283,6 +164283,7 @@ class UserStore {
     const outcomes = inputs.map((_, i) => refused?.has(i) === true ? { applied: false, reports: [refused.get(i)] } : landed.get(i) ?? { applied: false, reports: [] });
     const now = this.store.now();
     let ord = (existing.at(-1)?.ord ?? -1) + 1;
+    const allJob = given.length > 0 && given.every((c) => Boolean(c.job));
     const through = this.foldsThrough(turn);
     const ids = this.write(through, () => {
       const put = this.db.query("INSERT INTO change (user, turn, ord, lane, op, value, by, handle, standing, precision, source, cite, job, applied, reports, told, created, reality) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
@@ -164297,6 +164298,8 @@ class UserStore {
     }, this.nodesThrough(turnId));
     if (jobs.length === 0)
       this.store.keep(this.cacheKey(turn.node), { ...inside.folded, state }, Math.max(inside.upto, ...ids), this.id, turn.chat, this.store.nodeMark(this.id, turn.chat, turn.node));
+    else if (allJob)
+      this.store.keep(this.cacheKey(turn.node), inside.folded, inside.upto, this.id, turn.chat, this.store.nodeMark(this.id, turn.chat, turn.node));
     const rows = this.db.query("SELECT * FROM change WHERE user = ?1 AND id IN (SELECT value FROM json_each(?2)) ORDER BY ord").all(this.id, JSON.stringify(ids)).map(changeOf2);
     return { changes: rows, state };
   }
@@ -170740,14 +170743,20 @@ function unprefixed(words) {
   const said = words.trim();
   return said.toLowerCase().startsWith(ENSEMBLE_PREFIX) ? said.slice(ENSEMBLE_PREFIX.length).trim() : said;
 }
-function isUserCharacter(store, user, chat, character, turn = null) {
+function isUserCharacter(store, user, chat, character, turn = null, preReadCtx) {
   if (bindingsOf(store.db, user, character.id).some((b) => b.kind === "persona"))
     return true;
   const u = store.user(user);
-  if (u.chat(chat) === null)
+  const chatRow = u.chat(chat);
+  if (chatRow === null)
     return false;
+  if (preReadCtx === undefined && chatRow.revision !== null) {
+    const doc = store.env.worlds(chatRow.revision);
+    if (doc !== undefined && (character.person === doc.pov || character.id === doc.pov))
+      return true;
+  }
   const atTurn = turn !== null && u.turn(turn) !== null ? turn : null;
-  const ctx = worldAt(store, user, atTurn, null, chat);
+  const ctx = preReadCtx !== undefined ? preReadCtx : worldAt(store, user, atTurn, null, chat);
   if (ctx === null)
     return false;
   if (character.person === ctx.world.pov || character.id === ctx.world.pov)
@@ -176525,8 +176534,10 @@ async function castViews(names, input) {
   const character = findCharacter(db, input.user, chats, input.character);
   if (character === null)
     return asked.map((name) => ({ name, text: "" }));
-  const record = CastRecord.read(input.store, input.user, castAt(user, input.chat, input.turn), input.job ?? null);
-  const clock = castClock(input.store, input.user, input.chat, input.turn);
+  const { record, clock } = await input.store.offThread(() => ({
+    record: CastRecord.read(input.store, input.user, castAt(user, input.chat, input.turn), input.job ?? null),
+    clock: castClock(input.store, input.user, input.chat, input.turn)
+  }));
   const settings = { ...CAST_VIEW_DEFAULTS, ...input.settings ?? {} };
   const casting = castingInForce(record, character);
   const head = { name: character.name, ...casting !== null ? { casting: casting.as } : {}, ...casting?.line != null ? { line: casting.line } : {} };
@@ -176765,7 +176776,7 @@ async function castViews(names, input) {
           earlier: waiting,
           held: whole,
           clock,
-          sceneOf: input.scenes?.([...new Set(waiting.map((p) => perceivedTurn(p.item)))]) ?? new Map,
+          sceneOf: await input.scenes?.([...new Set(waiting.map((p) => perceivedTurn(p.item)))]) ?? new Map,
           memories: memoriesNow(record, character.id, clock?.now ?? null, settings).map((m) => ({ tier: m.tier, tokens: size(memoryView(m, clock)) })),
           absent,
           knowledge: ownKnowledge(reading, character).map(size),
@@ -183698,6 +183709,28 @@ async function openApp(options) {
       log.error(moment === "started" ? "an area failed once RPE was listening; RPE goes on serving" : "an area failed as RPE was stopping; RPE goes on stopping", { area: area.name, error: error instanceof Error ? error.message : String(error) });
     }
   };
+  const stopHook = async (area, timeoutMs) => {
+    if (area.stopping === undefined)
+      return;
+    let timer = null;
+    let timedOut = false;
+    const work = hook(area, "stopping");
+    const bounded = timeoutMs > 0 && Number.isFinite(timeoutMs) ? new Promise((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolve();
+      }, timeoutMs);
+    }) : null;
+    try {
+      await (bounded === null ? work : Promise.race([work, bounded]));
+    } finally {
+      if (timer !== null)
+        clearTimeout(timer);
+    }
+    if (timedOut) {
+      log.warn("an area's stopping hook did not settle in time; RPE goes on stopping", { area: area.name, timeoutMs });
+    }
+  };
   const app = {
     version,
     config,
@@ -183742,13 +183775,14 @@ async function openApp(options) {
       }
     },
     listening: () => running,
-    close() {
+    close(options) {
+      const timeoutMs = options?.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
       closing ??= (async () => {
         await starting?.catch(() => {
           return;
         });
         for (const area of [...mounted].reverse())
-          await hook(area, "stopping");
+          await stopHook(area, timeoutMs);
         const server = running;
         running = null;
         await server?.stop();
@@ -183774,7 +183808,7 @@ async function openApp(options) {
   }
   return app;
 }
-var STATUS_PATH = "/api/v1/status", BUILDS_PATH = "/api/v1/status/builds", SESSION_PATH = "/api/v1/status/session", UPDATE_PATH = "/api/v1/update", T7, restartState, updateStage, buildsStatus, statusReply;
+var STATUS_PATH = "/api/v1/status", BUILDS_PATH = "/api/v1/status/builds", SESSION_PATH = "/api/v1/status/session", UPDATE_PATH = "/api/v1/update", DEFAULT_STOP_TIMEOUT_MS = 15000, T7, restartState, updateStage, buildsStatus, statusReply;
 var init_app = __esm(() => {
   init_answers();
   init_auth();
@@ -189855,13 +189889,13 @@ async function recordOperations(args, call) {
   if (!Array.isArray(list) || list.length === 0)
     return reply.line("no_operations", {}).fail();
   const turn = call.scope.turn ?? null;
-  const record = recordOr(call, reply);
+  const { store, writes } = call.deps;
+  const record = await store.offThread(() => recordOr(call, reply));
   if (record === null)
     return reply;
-  const { store, writes } = call.deps;
   let view;
   const placeRef = (words) => placeRefOf(view ??= treeOf(call), words);
-  const preState = storyPreState(call);
+  const preState = await store.offThread(() => storyPreState(call));
   const nearOnlyIdx = new Set;
   for (const [i, raw] of list.entries()) {
     if (isRecord5(raw) && typeof raw.op === "string" && isStoryNearLook(raw.op.trim(), raw))
@@ -189884,7 +189918,7 @@ async function recordOperations(args, call) {
   }
   const reading = {
     record,
-    clock: storyClock(store, call.scope.user, call.scope.chat, turn),
+    clock: await store.offThread(() => storyClock(store, call.scope.user, call.scope.chat, turn)),
     turn,
     lines: call.lines,
     agent: call.agent,
@@ -192306,6 +192340,10 @@ class Lore {
     return this.find(at, query, plays, view);
   }
   personPlayed(at, plays, world = this.worlds.at(at.user, at.chat, at.turn)) {
+    return world === null ? null : this.personIn(at, world, plays);
+  }
+  async personPlayedOffThread(at, plays) {
+    const world = await this.worldAtOffThread(at);
     return world === null ? null : this.personIn(at, world, plays);
   }
   castName(at, said) {
@@ -202541,8 +202579,11 @@ class LoreIndex {
   async readAsNarrator(at, ids, view, plays) {
     return this.noted(at, await this.deps.lore.readAsNarrator(at, ids, view, plays));
   }
+  async overlaysAt(user, chat, turn) {
+    return this.deps.path.overlaysOffThread !== undefined ? await this.deps.path.overlaysOffThread(user, chat, turn) : this.deps.path.overlays(user, chat, turn);
+  }
   async noted(at, entries) {
-    const notes = overlayNoted(this.deps.path.overlays(at.user, at.chat, at.turn), entries.map((e) => e.id));
+    const notes = overlayNoted(await this.overlaysAt(at.user, at.chat, at.turn), entries.map((e) => e.id));
     if (notes.size === 0)
       return entries;
     const lines = await this.lines(at);
@@ -202554,7 +202595,7 @@ class LoreIndex {
     });
   }
   async overlays(at) {
-    const rows = this.deps.path.overlays(at.user, at.chat, at.turn);
+    const rows = await this.overlaysAt(at.user, at.chat, at.turn);
     if (rows.length === 0)
       return [];
     const titles = new Map((await this.deps.lore.catalog(at)).map((e) => [e.id, e.title]));
@@ -202583,7 +202624,7 @@ class LoreIndex {
     };
     const first1 = first.inPrompt.map(described);
     const first3 = first.world.map(described);
-    const at = this.deps.lore.worldAt(ask);
+    const at = await this.deps.lore.worldAtOffThread(ask);
     const shown = new Set([...first1, ...first3].map((l) => l.id));
     const persons = this.personsOf(ask, entries, at);
     const boundTo = new Map;
@@ -202600,7 +202641,7 @@ class LoreIndex {
       const e = byId.get(id);
       return e === undefined ? [] : [{ ...described({ id, title: e.title }), bound: to }];
     });
-    const notes = overlayNoted(this.deps.path.overlays(ask.user, ask.chat, ask.turn), [...first1, ...first3, ...bound4].map((l) => l.id));
+    const notes = overlayNoted(await this.overlaysAt(ask.user, ask.chat, ask.turn), [...first1, ...first3, ...bound4].map((l) => l.id));
     const read = await this.noted(ask, await this.deps.lore.read(ask, [...new Set([...first1, ...first3, ...bound4].map((l) => l.id))]));
     const whole = new Map(read.map((e) => [e.id, e.text]));
     const secrets = new Map(read.flatMap((e) => e.secrets === undefined || e.secrets.length === 0 ? [] : [[e.id, e.secrets.map((s) => ({ id: s.id, holders: s.heldBy }))]]));
@@ -202628,7 +202669,7 @@ class LoreIndex {
     const kept = this.#joined.get(chat);
     const same = kept !== undefined && kept.catalog.length === catalog.length && kept.catalog.every((e, i) => e === catalog[i]);
     const held = same && kept.written === written ? kept.held : this.rows(at.user, catalog);
-    const bound = this.bindings(at, catalog);
+    const bound = await this.bindings(at, catalog);
     if (same && held === kept.held && sameBound(kept.bound, bound))
       return [...kept.entries];
     const entries = catalog.map((entry) => joined5(entry, held.get(placeOf9(entry)), bound.get(entry.id)));
@@ -202649,8 +202690,8 @@ class LoreIndex {
     }
     return { text: loreIndexText(lines, entries), books: [...books.values()] };
   }
-  bindings(at, catalog) {
-    const world = this.deps.lore.worldAt(at);
+  async bindings(at, catalog, preReadWorld) {
+    const world = preReadWorld !== undefined ? preReadWorld : await this.deps.lore.worldAtOffThread(at);
     const stored = storedBindings(this.deps.db, at.user);
     const names = new Map;
     const read = (r) => {
@@ -202822,11 +202863,12 @@ class LoreIndex {
     return now;
   }
   async knownTo(at, plays) {
-    const person = this.deps.lore.personPlayed(at, plays);
+    const world = await this.deps.lore.worldAtOffThread(at);
+    const person = this.deps.lore.personPlayed(at, plays, world);
     if (person === null)
       return null;
     const all = await this.entries(at);
-    const persons = this.personsOf(at, all);
+    const persons = this.personsOf(at, all, world);
     const refs = new Set([`entity:${person.id}`]);
     const bound = all.filter((e) => isBoundTo(e, refs, persons));
     return bound.length === 0 ? [] : this.noted(at, await this.deps.lore.readAs(at, person.id, bound.map((e) => e.id)));
@@ -202841,7 +202883,7 @@ class LoreIndex {
       const entry = catalog.get(l.id);
       return entry === undefined ? [] : [{ entry, lines: l }];
     });
-    const world = this.deps.lore.worldAt(at);
+    const world = await this.deps.lore.worldAtOffThread(at);
     await this.deps.writes.run((db) => {
       const put = db.query(`INSERT INTO lore_index (user, world, entry, revision, kind, line, related, fields, by, written) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (user, world, entry, revision) DO UPDATE SET kind = excluded.kind, line = excluded.line, related = excluded.related, fields = excluded.fields, by = excluded.by, written = excluded.written`);
@@ -202856,7 +202898,7 @@ class LoreIndex {
         this.#claims.delete(claimOf3(at.user, { ...entry, revision: l.revision }));
     await this.keepFiles(at);
     const held = this.rows(at.user, kept.map((k) => k.entry));
-    const bound = this.bindings(at, kept.map((k) => k.entry));
+    const bound = await this.bindings(at, kept.map((k) => k.entry), world);
     return lines.map((l) => {
       const entry = catalog.get(l.id);
       return entry === undefined ? { id: l.id, unknown: true } : { id: l.id, kept: joined5(entry, held.get(placeOf9(entry)), bound.get(entry.id)) };
@@ -202873,7 +202915,7 @@ class LoreIndex {
         return null;
       return typeof given === "string" ? given : JSON.stringify(given);
     };
-    const world = this.deps.lore.worldAt(at);
+    const world = await this.deps.lore.worldAtOffThread(at);
     await this.deps.writes.run((db) => {
       db.query("INSERT OR IGNORE INTO lore_index_own (user, world, entry) VALUES (?, ?, ?)").run(at.user, entry.world, entry.id);
       for (const field of LORE_INDEX_FIELDS) {
@@ -202886,7 +202928,7 @@ class LoreIndex {
     }, "keeping your edit of the lore index");
     this.#linesWritten++;
     await this.keepFiles(at);
-    return joined5(entry, this.rows(at.user, [entry]).get(placeOf9(entry)), this.bindings(at, [entry]).get(entry.id));
+    return joined5(entry, this.rows(at.user, [entry]).get(placeOf9(entry)), (await this.bindings(at, [entry], world)).get(entry.id));
   }
   async writeFile(at) {
     return this.keepFile(at, await this.entries(at));
@@ -205008,7 +205050,7 @@ function lorePort(lore, index, members, narratorView) {
   return {
     async read(scope, ids, who) {
       const view = narratorView === undefined ? null : await narratorView(scope, who);
-      const group = members?.(scope, who) ?? null;
+      const group = await members?.(scope, who) ?? null;
       if (view !== null && leavesOutSecrets(view)) {
         if (group !== null)
           return readByAny(group, ids, await Promise.all(group.map((m) => readNarrator(scope, ids, view, m.id))));
@@ -205020,7 +205062,7 @@ function lorePort(lore, index, members, narratorView) {
     },
     async search(scope, query, who) {
       const view = narratorView === undefined ? null : await narratorView(scope, who);
-      const group = members?.(scope, who) ?? null;
+      const group = await members?.(scope, who) ?? null;
       if (view !== null && leavesOutSecrets(view)) {
         if (group !== null)
           return foundByAny(await Promise.all(group.map((m) => lore.searchAsNarrator(scope, query, view, m.id))), query.limit);
@@ -205096,7 +205138,10 @@ function storeWorlds(store, castName) {
   };
 }
 function storePath(store) {
-  return { overlays: (user, chat, turn) => overlayRows(store, user, chat, turn ?? null) };
+  return {
+    overlays: (user, chat, turn) => overlayRows(store, user, chat, turn ?? null),
+    overlaysOffThread: (user, chat, turn) => store.offThread(() => overlayRows(store, user, chat, turn ?? null))
+  };
 }
 var LORE_RECEIPTS;
 var init_sources2 = __esm(() => {
@@ -217853,17 +217898,23 @@ function unsaid(changed, sent) {
 function answerDraft(draft, done, reply, extra = {}) {
   const store = draft.call.deps.store;
   let view = null;
-  try {
-    const turn = draft.base.turn;
-    const job = draft.call.agent.job ?? null;
-    if (extra.useViewIn === true || done.state !== done.whole)
-      view = store.viewIn(done.state);
-    else
-      view = turn === null ? store.viewHeadFor(draft.call.scope.chat, job) : store.viewFor(turn.id, job);
-  } catch (error) {
-    if (!(error instanceof JoinedTurnError))
-      throw error;
-    reply.line("turn_joined", { id: error.turn, into: error.joined });
+  if (extra.joined !== undefined) {
+    reply.line("turn_joined", { id: extra.joined.turn, into: extra.joined.joined });
+  } else if (extra.view !== undefined) {
+    view = extra.view;
+  } else {
+    try {
+      const turn = draft.base.turn;
+      const job = draft.call.agent.job ?? null;
+      if (extra.useViewIn === true || done.state !== done.whole)
+        view = store.viewIn(done.state);
+      else
+        view = turn === null ? store.viewHeadFor(draft.call.scope.chat, job) : store.viewFor(turn.id, job);
+    } catch (error) {
+      if (!(error instanceof JoinedTurnError))
+        throw error;
+      reply.line("turn_joined", { id: error.turn, into: error.joined });
+    }
   }
   const changed = changedBetween(draft.base.state, done.state, draft.base.doc, draft.inputs.map((i) => i.value), draft.base.lines, draft.call.deps.env);
   const operations = [...extra.operations ?? []];
@@ -217907,6 +217958,24 @@ function answerDraft(draft, done, reply, extra = {}) {
   reply.data({ operations, changed, now }).receipt({ operations: receipt, changed: unsaid(changed, extra.sent ?? []) });
   reply.details = { ...reply.details, changes: done.rows.map((r) => r.id) };
   return reply;
+}
+async function answerDraftOffThread(draft, done, reply, extra = {}) {
+  if (extra.useViewIn === true || done.state !== done.whole || draft.call.deps.offThread === undefined) {
+    return answerDraft(draft, done, reply, extra);
+  }
+  const store = draft.call.deps.store;
+  const turn = draft.base.turn;
+  const job = draft.call.agent.job ?? null;
+  let view = null;
+  let joined;
+  try {
+    view = await draft.call.deps.offThread(() => turn === null ? store.viewHeadFor(draft.call.scope.chat, job) : store.viewFor(turn.id, job));
+  } catch (error) {
+    if (!(error instanceof JoinedTurnError))
+      throw error;
+    joined = error;
+  }
+  return answerDraft(draft, done, reply, { ...extra, ...joined !== undefined ? { joined } : { view } });
 }
 var init_writing = __esm(() => {
   init_json4();
@@ -223632,7 +223701,8 @@ async function runOperations(call, asked, explain) {
     let preJobEntities = stagedCall.preJobEntities;
     if (preJobEntities === undefined) {
       try {
-        const preState = stagedCall.deps.store.headFor(stagedCall.scope.chat, null).state;
+        const readPreHead = () => stagedCall.deps.store.headFor(stagedCall.scope.chat, null).state;
+        const preState = stagedCall.deps.offThread !== undefined ? await stagedCall.deps.offThread(readPreHead) : readPreHead();
         preJobEntities = new Set(Object.keys(preState.world.entities));
       } catch {
         preJobEntities = new Set(Object.keys(base.state.world.entities));
@@ -223749,7 +223819,7 @@ async function runOperations(call, asked, explain) {
       left.push(heldBack(reply, a, why));
     }
   }
-  return answerDraft(run.draft, done, reply, { operations: left, added, short, sent: writeOps.map((a) => a.args) });
+  return answerDraftOffThread(run.draft, done, reply, { operations: left, added, short, sent: writeOps.map((a) => a.args) });
 }
 async function applyLanes(args, call) {
   if (args.trial === true || typeof args.trial === "string" && args.trial.trim() !== "")
@@ -250023,7 +250093,7 @@ ${scope.turn}`, { ...drawnGiven, ...state.drawnShown });
     }
     const said = (await guidance.part(PARTS4.briefing))?.header[ON_STAGE_VIEWS];
     const named = Array.isArray(said) ? said.flatMap((name) => typeof name === "string" && name.trim() !== "" ? [name.trim()] : []) : [];
-    const stage = named.length === 0 ? null : stageAt(this.#d.store, scope.user, scope.chat, scope.turn);
+    const stage = named.length === 0 ? null : await this.#d.store.offThread(() => stageAt(this.#d.store, scope.user, scope.chat, scope.turn));
     if (stage !== null && stage.who.length > 0) {
       try {
         const input = { store: this.#d.store, user: scope.user, chat: scope.chat, turn: scope.turn, present: stage.who, sources: this.#d.sources, ...this.#d.search !== undefined ? { search: this.#d.search } : {}, layouts: await castLayouts(guidance, named), tokens: tokenCount2(settings.charsPerToken), settings: settings.cast };
@@ -250049,7 +250119,7 @@ ${scope.turn}`, { ...drawnGiven, ...state.drawnShown });
         blocks.push({ name: BLOCKS2.storySoFar, text: soFar.text.trimEnd() });
     }
     if (briefPart?.format === "template") {
-      const onStage = stageAt(this.#d.store, scope.user, scope.chat, scope.turn)?.who;
+      const onStage = (await this.#d.store.offThread(() => stageAt(this.#d.store, scope.user, scope.chat, scope.turn)))?.who;
       const brief = storyBrief({ ...point, ...onStage !== undefined ? { stage: onStage } : {}, layout: briefPart });
       if (brief.text.trim() !== "")
         blocks.push({ name: BLOCKS2.storyBrief, text: brief.text });
@@ -250130,7 +250200,7 @@ ${parent}`);
     return opening === null ? {} : { [opening.grid]: opening.drawn };
   }
   async#castFolder(scope, guidance, settings) {
-    const stage = stageAt(this.#d.store, scope.user, scope.chat, scope.turn);
+    const stage = await this.#d.store.offThread(() => stageAt(this.#d.store, scope.user, scope.chat, scope.turn));
     if (stage === null || stage.who.length === 0)
       return [];
     const all = Object.keys(CAST_VIEWS).filter((v) => v !== "outline" && !v.endsWith("-outline") && v !== "perceived-since" && v !== "present" && v !== "mind:all");
@@ -251143,6 +251213,9 @@ class ChatSessionNamer {
   #byNameLower = new Map;
   #understudyIds = new Set;
   #chats;
+  static createOffThread(store, user, chat) {
+    return store.offThread(() => new ChatSessionNamer(store, user, chat));
+  }
   constructor(store, user, chat) {
     this.store = store;
     this.user = user;
@@ -251150,10 +251223,25 @@ class ChatSessionNamer {
     const u = store.user(user);
     this.#chats = chatLine(u, chat);
     const chars = charactersOf(store.db, user, this.#chats);
+    const chatRow = u.chat(chat);
+    const doc = chatRow !== null && chatRow.revision !== null ? store.env.worlds(chatRow.revision) : undefined;
+    let ctx;
     for (const c of chars) {
       this.#byId.set(c.id, c);
       this.#byNameLower.set(c.name.trim().toLowerCase(), c);
-      if (isUserCharacter(store, user, chat, c))
+      if (bindingsOf(store.db, user, c.id).some((b) => b.kind === "persona")) {
+        this.#understudyIds.add(c.id);
+        continue;
+      }
+      if (chatRow === null)
+        continue;
+      if (doc !== undefined && (c.person === doc.pov || c.id === doc.pov)) {
+        this.#understudyIds.add(c.id);
+        continue;
+      }
+      if (ctx === undefined)
+        ctx = worldAt(store, user, null, null, chat);
+      if (isUserCharacter(store, user, chat, c, null, ctx))
         this.#understudyIds.add(c.id);
     }
   }
@@ -251223,6 +251311,7 @@ class ChatSessionNamer {
 var init_session_names = __esm(() => {
   init_ensemble();
   init_record2();
+  init_secrets();
   init_session_name();
 });
 
@@ -251574,6 +251663,22 @@ class TurnLedgerStore {
   #releaseWatermark = new Map;
   #carriedFrom = new Map;
   #workflowCalls = new Map;
+  #namers = new Map;
+  #namerOffThread(user, chat) {
+    const key = `${user}\x00${chat}`;
+    const mark = this.d.store.markOf(user, chat);
+    const now = this.d.now();
+    const cached = this.#namers.get(key);
+    if (cached !== undefined && cached.mark === mark && now - cached.at < 5000)
+      return cached.pending;
+    const pending = ChatSessionNamer.createOffThread(this.d.store, user, chat).catch((err) => {
+      if (this.#namers.get(key)?.pending === pending)
+        this.#namers.delete(key);
+      throw err;
+    });
+    this.#namers.set(key, { mark, at: now, pending });
+    return pending;
+  }
   constructor(d) {
     this.d = d;
   }
@@ -251922,7 +252027,7 @@ class TurnLedgerStore {
         mode = "kept";
       }
     }
-    const namer = new ChatSessionNamer(this.d.store, input.user, input.chat);
+    const namer = await this.#namerOffThread(input.user, input.chat);
     const resolved = namer.resolveRef(input.who);
     const whoName = resolved.displayName || input.who.trim();
     const characterId = input.characterId ?? resolved.characterId;
@@ -252514,41 +252619,48 @@ class TurnLedgerStore {
         }, "recording inter-session speech on ledger");
         if (scope.chat !== undefined && event.from !== "owner" && event.text.trim() !== "") {
           const chatId = scope.chat;
-          try {
-            const namer = new ChatSessionNamer(this.d.store, user, chatId);
-            const fromRes = namer.resolve({ key: from, definition: agent?.definition, plays: agent?.plays });
-            const toClean = event.to.trim().replace(/^@/, "");
-            const isTableWindow = event.window === true && toClean.startsWith("play/");
-            const isPlaySpeech = isTableWindow || !event.window && toClean !== "keeper" && toClean !== "clerk" && canonicalDefinitionName(toClean) !== "co-writer";
+          const spokeText = event.text;
+          const spokeTo = event.to;
+          const spokeIsWindow = event.window === true;
+          const spokeAt = record.at;
+          const agentDef = agent?.definition;
+          const agentPlays = agent?.plays;
+          const classify = this.#namerOffThread(user, chatId).then((namer) => {
+            const fromRes = namer.resolve({ key: from, definition: agentDef, plays: agentPlays });
+            const toClean = spokeTo.trim().replace(/^@/, "");
+            const isTableWindow = spokeIsWindow && toClean.startsWith("play/");
+            const isPlaySpeech = isTableWindow || !spokeIsWindow && toClean !== "keeper" && toClean !== "clerk" && canonicalDefinitionName(toClean) !== "co-writer";
             if (fromRes.isUnderstudy === true && isPlaySpeech) {
               const char = fromRes.characterId !== undefined ? namer.findPerson(fromRes.characterId) : null;
-              const playKey = `${isTableWindow ? toClean : "direct"}:${record.at}:${Math.random().toString(36).slice(2, 6)}`;
+              const playKey = `${isTableWindow ? toClean : "direct"}:${spokeAt}:${Math.random().toString(36).slice(2, 6)}`;
               const payload = {
                 who: from,
                 ...fromRes.characterId !== undefined ? { characterId: fromRes.characterId } : {},
                 name: char?.name ?? fromRes.displayName,
                 window: isTableWindow ? toClean : null,
-                text: trimCompact(event.text, 300),
-                at: record.at
+                text: trimCompact(spokeText, 300),
+                at: spokeAt
               };
               this.#queue((db) => {
                 db.run("INSERT OR REPLACE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'understudy_table_play', ?, ?, ?)", [user, turn, playKey, JSON.stringify(payload), chatId]);
               }, "recording understudy table play on ledger");
             }
             const targetDef = canonicalDefinitionName(toClean);
-            const isObjectionTarget = !event.window && (targetDef === "co-writer" || targetDef === "keeper");
+            const isObjectionTarget = !spokeIsWindow && (targetDef === "co-writer" || targetDef === "keeper");
             const isObjectionSpeaker = fromRes.role === "person" || canonicalDefinitionName(from) === "keeper";
-            if (isObjectionTarget && isObjectionSpeaker && looksLikeObjection(event.text)) {
-              this.recordObjection({
+            if (isObjectionTarget && isObjectionSpeaker && looksLikeObjection(spokeText)) {
+              return this.recordObjection({
                 user,
                 chat: chatId,
                 turn,
                 who: fromRes.role === "person" ? fromRes.characterId ? `character:${fromRes.characterId}` : from : from,
                 ...fromRes.characterId !== undefined ? { characterId: fromRes.characterId } : {},
-                words: trimCompact(event.text, 400)
+                words: trimCompact(spokeText, 400)
               });
             }
-          } catch {}
+          }).catch(() => {});
+          this.#pending.add(classify);
+          classify.finally(() => this.#pending.delete(classify));
         }
         if (event.wait && event.callId !== undefined && agent !== undefined) {
           const live = this.#agents.get(this.#agentKey(record.run, agent.id));
@@ -252685,10 +252797,16 @@ class TurnLedgerStore {
               const closer = { piece: pieceIdOf(record.run, agent.id), run: record.run, agent: agent.id, turn, at: record.at };
               this.#closePersonItemsByCall(user, scope.chat, "landed", perc.people, perc.targetTurn, closer);
             } else if (event.tool === "remember" || event.tool === "reflect" || event.tool === "dream") {
-              const person = normalizePersonKey(agent.key ?? agent.plays ?? "", agent.definition);
-              if (person !== null) {
+              const cast = this.#loadCastIndex(user, scope.chat);
+              const people = [
+                ...new Set([
+                  ...this.#personMatchKeys(user, scope.chat, agent.key ?? null, agent.definition, cast),
+                  ...this.#personMatchKeys(user, scope.chat, agent.plays ?? null, agent.definition, cast)
+                ])
+              ];
+              if (people.length > 0) {
                 const closer = { piece: pieceIdOf(record.run, agent.id), run: record.run, agent: agent.id, turn, at: record.at };
-                this.#closePersonItemsByCall(user, scope.chat, "take-in", [person], null, closer);
+                this.#closePersonItemsByCall(user, scope.chat, "take-in", people, null, closer);
               }
             }
           }
@@ -252771,14 +252889,18 @@ class TurnLedgerStore {
         }, "ending agent piece on ledger");
         if (event.status === "done" && scope.chat !== undefined && !wasOwed && agent.job === undefined && finalText !== null && finalText.trim() !== "") {
           const chatId = scope.chat;
-          try {
-            const namer = new ChatSessionNamer(this.d.store, user, chatId);
-            const fromRes = namer.resolve({ key: agent.key, definition: agent.definition, plays: agent.plays });
+          const agentKey = agent.key;
+          const agentDef = agent.definition;
+          const agentPlays = agent.plays;
+          const agentId = agent.id;
+          const runId = record.run;
+          const classify = this.#namerOffThread(user, chatId).then((namer) => {
+            const fromRes = namer.resolve({ key: agentKey, definition: agentDef, plays: agentPlays });
             if (fromRes.isUnderstudy === true) {
               const char = fromRes.characterId !== undefined ? namer.findPerson(fromRes.characterId) : null;
-              const playKey = `piece:${record.run}:${agent.id}`;
+              const playKey = `piece:${runId}:${agentId}`;
               const payload = {
-                who: agent.key ?? agent.id,
+                who: agentKey ?? agentId,
                 ...fromRes.characterId !== undefined ? { characterId: fromRes.characterId } : {},
                 name: char?.name ?? fromRes.displayName,
                 window: null,
@@ -252789,7 +252911,9 @@ class TurnLedgerStore {
                 db.run("INSERT OR IGNORE INTO turn_ledger_meta (user, turn, kind, key, value, extra) VALUES (?, ?, 'understudy_table_play', ?, ?, ?)", [user, turn, playKey, JSON.stringify(payload), chatId]);
               }, "recording understudy piece play on ledger");
             }
-          } catch {}
+          }).catch(() => {});
+          this.#pending.add(classify);
+          classify.finally(() => this.#pending.delete(classify));
         }
         if (event.status === "done" && scope.chat !== undefined) {
           this.#onTurn(user, turn, () => this.#closeOnCleanEnd(user, scope.chat, turn, record.run, agent.id, endAt));
@@ -253004,8 +253128,9 @@ class TurnLedgerStore {
       const speeches = this.d.db.query('SELECT "from", "to", is_window, text, wait, wake, at, run FROM turn_ledger_speech WHERE user = ? AND turn = ? ORDER BY seq').all(user, turn);
       const landedPeople = new Set;
       const livedPeople = new Set;
+      const castIndex = this.#loadCastIndex(user, chat);
       const addPerson = (raw, def) => {
-        const key = normalizePersonKey(raw, def);
+        const key = this.#canonicalPersonKey(user, chat, raw, def, castIndex);
         if (key !== null) {
           landedPeople.add(key);
           livedPeople.add(key);
@@ -253206,17 +253331,64 @@ class TurnLedgerStore {
       }
     }, `closing ${prefix} items by call`);
   }
+  #loadCastIndex(user, chat) {
+    if (chat === "")
+      return { chats: [], chars: [] };
+    const u = this.d.store.user(user);
+    if (u.chat(chat) === null)
+      return { chats: [], chars: [] };
+    const chats = chatLine(u, chat);
+    const chars = chats.length > 0 ? charactersOf(this.d.store.db, user, chats) : [];
+    return { chats, chars };
+  }
+  #resolveCastCharacter(user, bare, cast) {
+    if (cast.chats.length === 0 || cast.chars.length === 0)
+      return null;
+    const byIdOrPerson = cast.chars.find((c) => c.id === bare || c.person === bare);
+    if (byIdOrPerson !== undefined)
+      return byIdOrPerson;
+    return findCharacter(this.d.store.db, user, cast.chats, bare);
+  }
+  #canonicalPersonKey(user, chat, raw, def, cachedCast) {
+    const key = normalizePersonKey(raw, def);
+    if (key === null)
+      return null;
+    if (!key.startsWith("character:") || chat === "")
+      return key;
+    const bare = key.slice("character:".length).trim();
+    if (bare === "")
+      return null;
+    const cast = cachedCast ?? this.#loadCastIndex(user, chat);
+    const found = this.#resolveCastCharacter(user, bare, cast);
+    return found !== null ? `character:${found.id}` : key;
+  }
+  #personMatchKeys(user, chat, raw, def, cachedCast) {
+    if (raw === null)
+      return [];
+    const norm = normalizePersonKey(raw, def);
+    if (norm === null)
+      return [];
+    if (!norm.startsWith("character:") || chat === "")
+      return [norm];
+    const bare = norm.slice("character:".length).trim();
+    if (bare === "")
+      return [];
+    const cast = cachedCast ?? this.#loadCastIndex(user, chat);
+    const found = this.#resolveCastCharacter(user, bare, cast);
+    if (found === null)
+      return [norm];
+    const out = new Set([`character:${found.id}`, norm]);
+    if (found.name.trim() !== "")
+      out.add(`character:${found.name.trim()}`);
+    return [...out];
+  }
   #takeInKeysOfPiece(user, chat, pieceTurn, piece) {
     const keys = new Set;
-    const add = (raw) => {
-      if (raw === null)
-        return;
-      const key = normalizePersonKey(raw, piece.definition);
-      if (key !== null)
-        keys.add(key);
-    };
-    add(piece.key);
-    add(piece.plays);
+    const cast = this.#loadCastIndex(user, chat);
+    for (const k of this.#personMatchKeys(user, chat, piece.key, piece.definition, cast))
+      keys.add(k);
+    for (const k of this.#personMatchKeys(user, chat, piece.plays, piece.definition, cast))
+      keys.add(k);
     if (chat !== "") {
       for (const key of [...keys]) {
         if (!key.startsWith("ensemble:"))
@@ -253226,8 +253398,11 @@ class TurnLedgerStore {
           const atTurn = u.turn(pieceTurn)?.chat === chat ? pieceTurn : null;
           const group = groupAt(this.d.store, user, chat, atTurn, key, piece.job);
           if (group !== null) {
-            for (const member of group.members)
+            for (const member of group.members) {
               keys.add(`character:${member.character.id}`);
+              if (member.character.name.trim() !== "")
+                keys.add(`character:${member.character.name.trim()}`);
+            }
           }
         } catch {}
       }
@@ -253542,7 +253717,7 @@ class TurnLedgerStore {
     const active = hasLiveRun || pieces.some((p) => p.state === "working" || p.state === "waiting");
     const state = releasedAt === null ? "open" : anyOpen ? "replied" : "settled";
     const message = header !== null ? parseJson2(header.message, fallbackMessage(latest, now)) : fallbackMessage(latest, now);
-    const namer = new ChatSessionNamer(this.d.store, user, chat);
+    const namer = await this.#namerOffThread(user, chat);
     const names = {};
     const recordName = (rawKey, info) => {
       const clean = rawKey.trim().replace(/^@/, "");
@@ -254534,15 +254709,33 @@ function splitBeatMark(rawText) {
 function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
+function compactSeedLine(seed) {
+  const oneLine = seed.replace(/\s+/g, " ").trim();
+  if (oneLine.length <= VOICE_SEED_MAX_CHARS)
+    return oneLine;
+  const cut = oneLine.slice(0, VOICE_SEED_MAX_CHARS - 1);
+  const lastSpace = cut.lastIndexOf(" ");
+  const clean = lastSpace > VOICE_SEED_MAX_CHARS * 0.6 ? cut.slice(0, lastSpace) : cut;
+  return `${clean.trimEnd()}\u2026`;
+}
 function voiceOf(store, user, chat, characterId) {
   const base = baseOf2(store.db, user, characterId, chat);
-  const lines = base.get("lines")?.text.trim();
-  if (lines !== undefined && lines !== "")
-    return lines;
-  const inner = base.get("inner_voice")?.text.trim();
-  if (inner !== undefined && inner !== "")
-    return inner;
-  return null;
+  const lines = base.get("lines")?.text.trim() ?? "";
+  const inner = base.get("inner_voice")?.text.trim() ?? "";
+  const seed = base.get("seed")?.text.trim() ?? "";
+  const speech = lines !== "" ? lines : inner;
+  if (speech === "") {
+    return seed !== "" ? `Temperament: ${compactSeedLine(seed)}` : null;
+  }
+  if (seed !== "" && !speech.includes(seed)) {
+    const compact = compactSeedLine(seed);
+    if (!speech.includes(compact)) {
+      return `Temperament: ${compact}
+
+${speech}`;
+    }
+  }
+  return speech;
 }
 async function renderReplyPart(deps, scope, agent, requestedPart, moment, guidanceInput) {
   const guidance = (guidanceInput ?? loadGuidance(deps.files, scope)).as(agent.definition);
@@ -254837,6 +255030,100 @@ async function renderReplyPart(deps, scope, agent, requestedPart, moment, guidan
       ...promised !== undefined ? { promised } : {}
     });
   }
+  if (selectedParts.length === 0) {
+    const stageTurn = u.turn(turnId) !== null ? turnId : null;
+    const ensembleKeys = new Set;
+    if (ledger !== null) {
+      for (const p of ledger.pieces) {
+        const key = normalizePersonKey(p.key ?? p.plays ?? "", p.definition);
+        if (key !== null && key.startsWith("ensemble:"))
+          ensembleKeys.add(key);
+      }
+    }
+    const fallbackCtx = await deps.store.afar(() => {
+      const stage = stageAt(deps.store, scope.user, scope.chat, stageTurn);
+      const worldCtx = worldAt(deps.store, scope.user, stageTurn, null, scope.chat);
+      const ensembleMembers = [];
+      for (const key of ensembleKeys) {
+        const group = groupAt(deps.store, scope.user, scope.chat, stageTurn, key);
+        if (group !== null) {
+          for (const member of group.members)
+            ensembleMembers.push(member.character);
+        }
+      }
+      return { stage, worldCtx, ensembleMembers };
+    }).catch(() => ({ stage: null, worldCtx: null, ensembleMembers: [] }));
+    const isNonUser = (char) => !isUserCharacter(deps.store, scope.user, scope.chat, char, stageTurn, fallbackCtx.worldCtx);
+    const addFallbackChar = (char) => {
+      if (char !== null && !peopleSeen.has(char.id) && isNonUser(char)) {
+        peopleSeen.add(char.id);
+        peopleOrdered.push(char);
+      }
+    };
+    const addFallbackRaw = (raw) => {
+      addFallbackChar(resolveCharacter(raw));
+    };
+    const scanFallbackText = (text) => {
+      for (const key of extractPeopleKeys(text))
+        addFallbackRaw(key);
+      for (const c of allCharacters) {
+        if (peopleSeen.has(c.id) || c.name.trim() === "")
+          continue;
+        if (new RegExp(`\\b${escapeRegExp(c.name.trim())}\\b`, "i").test(text)) {
+          addFallbackChar(c);
+        }
+      }
+    };
+    if (fallbackCtx.stage !== null) {
+      for (const who of fallbackCtx.stage.who)
+        addFallbackRaw(who);
+    }
+    if (toldView !== undefined) {
+      const sortedToldParts = [...toldView.parts].sort((a, b) => a.order - b.order || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const part of sortedToldParts) {
+        const settled = part.versions.at(-1)?.text.trim() ?? "";
+        if (settled === "")
+          continue;
+        scanFallbackText(settled);
+        const hourFromWindow = hoursByBeat.get(part.name);
+        const hour = hourFromWindow !== undefined && hourFromWindow !== "" ? hourFromWindow : undefined;
+        beatsOut.push({
+          id: part.name,
+          text: "",
+          ...hour !== undefined ? { hour } : {},
+          told: { window: toldName, settled }
+        });
+      }
+      const convoLines = [];
+      for (const line of toldView.conversation) {
+        addFallbackRaw(line.from);
+        const txt = line.text.trim();
+        if (txt !== "") {
+          scanFallbackText(txt);
+          convoLines.push(txt);
+        }
+      }
+      if (beatsOut.length === 0 && convoLines.length > 0) {
+        beatsOut.push({
+          id: toldName,
+          text: "",
+          told: { window: toldName, settled: convoLines.join(`
+`) }
+        });
+      }
+    }
+    if (ledger !== null) {
+      for (const p of ledger.pieces) {
+        const key = normalizePersonKey(p.key ?? p.plays ?? "", p.definition);
+        if (key !== null && key.startsWith("character:"))
+          addFallbackRaw(key);
+        else if (p.definition === "character" && p.plays !== null)
+          addFallbackRaw(p.plays);
+      }
+    }
+    for (const member of fallbackCtx.ensembleMembers)
+      addFallbackChar(member);
+  }
   const peopleOut = [];
   for (const c of peopleOrdered) {
     const voice = voiceOf(deps.store, scope.user, scope.chat, c.id);
@@ -254898,13 +255185,15 @@ async function renderReplyPart(deps, scope, agent, requestedPart, moment, guidan
   };
   return layout.render(fields).text.trim();
 }
-var REPLY_PART_VIEW = "reply:part", REPLY_PART_RE, PLAY_WINDOW_RE, PLACE_REF_RE;
+var REPLY_PART_VIEW = "reply:part", REPLY_PART_RE, PLAY_WINDOW_RE, PLACE_REF_RE, VOICE_SEED_MAX_CHARS = 240;
 var init_part_view = __esm(() => {
   init_guidance();
   init_ensemble();
   init_record2();
+  init_secrets();
   init_ledger2();
   init_settings13();
+  init_stage2();
   REPLY_PART_RE = /^reply:part\(([^)]+)\)$/;
   PLAY_WINDOW_RE = /(?:window:)?(play\/[A-Za-z0-9_/-]+)/g;
   PLACE_REF_RE = /@?place:([A-Za-z0-9_-]+)/g;
@@ -255750,7 +256039,8 @@ async function turnResult(r) {
 }
 async function knownView(deps, scope, agent, guidance) {
   if (playsGroup(agent)) {
-    const members = (groupOf4(deps, scope, agent)?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
+    const group = await deps.store.offThread(() => groupOf4(deps, scope, agent));
+    const members = (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
     return await loreKnownBlock(deps.loreIndex, scope, agent, loadGuidance(deps.files, scope).as(agent.definition), members);
   }
   const text = await loreKnownBlock(deps.loreIndex, scope, agent, guidance);
@@ -255815,9 +256105,9 @@ async function castNamed(deps, scope, agent, ref, moment, apart = []) {
   if (ensemble && named === MEMBERS3)
     return await membersView(deps, scope, agent, names, moment, apart);
   const character = named === SELF ? ensemble ? undefined : agent.plays : named;
-  const group = ensemble ? groupOf4(deps, scope, agent) : null;
+  const group = ensemble ? await deps.store.offThread(() => groupOf4(deps, scope, agent)) : null;
   const plays = ensemble ? group === null || character === undefined ? undefined : memberNamed(group, character)?.character.id : agent.plays;
-  const itsOwn = agent.plays !== undefined && ownTo(deps, scope, { plays: agent.plays, definition: agent.definition, ...agent.job !== undefined ? { job: agent.job } : {} }, ref);
+  const itsOwn = agent.plays !== undefined && await deps.store.offThread(() => ownTo(deps, scope, { plays: agent.plays, definition: agent.definition, ...agent.job !== undefined ? { job: agent.job } : {} }, ref));
   const perceivedApart = names.includes("outline") && character !== undefined && apart.some((who) => {
     const of = who === SELF ? ensemble ? undefined : agent.plays : who === MEMBERS3 && ensemble ? plays : who;
     return of !== undefined && sameCharacter(deps, scope, of, character);
@@ -255839,23 +256129,29 @@ async function castText(deps, scope, agent, character, names, moment, of) {
   if (character === undefined)
     return none({});
   const turn = scope.turn ?? null;
-  const stage = stageAt(deps.store, scope.user, scope.chat, turn);
+  const { stage, cues } = await deps.store.offThread(() => {
+    const st = stageAt(deps.store, scope.user, scope.chat, turn);
+    return {
+      stage: st,
+      cues: [...new Set([...st === null ? [] : stageCues(st), ...namedIn2(deps.store, scope.user, scope.chat, turn, [moment.task, moment.message ?? ""])])]
+    };
+  });
   const read = { store: deps.store, user: scope.user, chat: scope.chat, turn, job: agent.job ?? null, character, tokens: tokenCount2(settings.charsPerToken), settings: settings.cast };
   const { stretch } = moment;
   const views = await castViews(names, {
     ...read,
     present: stage?.who ?? [],
-    cues: [...new Set([...stage === null ? [] : stageCues(stage), ...namedIn2(deps.store, scope.user, scope.chat, turn, [moment.task, moment.message ?? ""])])],
+    cues,
     sources: deps.sources,
     ...deps.search !== undefined ? { search: deps.search } : {},
     layouts,
     ...of.plays !== undefined ? { own: { plays: of.plays, ...(await deps.tools(scope, agent.definition)).includes(SELF_READ.name) ? { ...settings.castStart, foldTokens: settings.worldState.foldTokens } : WHOLE_START } } : {},
-    scenes: (turns) => scenesAcross(deps.store, scope.user, scope.chat, turn, turns),
+    scenes: (turns) => deps.store.offThread(() => scenesAcross(deps.store, scope.user, scope.chat, turn, turns)),
     ...stretch?.since !== undefined ? { since: stretch.since } : {},
     ...stretch?.sinceAt !== undefined ? { sinceAt: stretch.sinceAt } : {},
     ...of.perceivedApart ? { perceivedApart: true } : {}
   });
-  const waiting = takeInViews(names, read, { ...plan?.format === "template" ? { plan } : {}, ...layouts["unprocessed-perceptions"] !== undefined ? { perceptions: layouts["unprocessed-perceptions"] } : {}, ...layouts.imported !== undefined ? { imported: layouts.imported } : {} });
+  const waiting = await deps.store.offThread(() => takeInViews(names, read, { ...plan?.format === "template" ? { plan } : {}, ...layouts["unprocessed-perceptions"] !== undefined ? { perceptions: layouts["unprocessed-perceptions"] } : {}, ...layouts.imported !== undefined ? { imported: layouts.imported } : {} }));
   const texts = new Map([...views, ...waiting].map((view) => [view.name, view.text]));
   const text = names.map((name) => texts.get(name) ?? "").filter((text) => text.trim() !== "").join(`
 
@@ -255873,11 +256169,11 @@ async function membersView(deps, scope, agent, names, moment, apart) {
   const layout = await loadGuidance(deps.files, scope).as(agent.definition).part(CAST_MEMBERS);
   if (layout?.format !== "template")
     return null;
-  const here = agent.plays === undefined ? null : castHere(deps.store, scope.user, scope.chat, scope.turn ?? null, agent.job ?? null);
+  const here = agent.plays === undefined ? null : await deps.store.offThread(() => castHere(deps.store, scope.user, scope.chat, scope.turn ?? null, agent.job ?? null));
   const group = here === null || agent.plays === undefined ? undefined : groupsOn(here.record, here.characters).get(groupKey2(agent.plays));
   if (here === null || group === undefined)
     return nothing(layout);
-  const stage = stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
+  const stage = await deps.store.offThread(() => stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null));
   const playing = agent.job === undefined ? membersInPlay(group, stage?.who ?? [], [moment.task, moment.message ?? ""]) : await jobMembers(deps, scope, group, agent.job);
   const perceivedApart = names.includes("outline") && apart.includes(MEMBERS3);
   const shown = [];
@@ -361452,7 +361748,7 @@ class Team {
     const scope = this.#chat();
     const standing = this.#d.standing;
     const to = { key };
-    const res = scope === undefined || standing === undefined ? { answer: { kind: "off", why: "no-session" }, reports: [], notices: [] } : await this.#tell(to, await this.#sessionRef(to), { text: words.text, attach: words.attach, wait: true, wake: true, urgent: false }, ctx, scope, standing, loaded);
+    const res = scope === undefined || standing === undefined ? { answer: { kind: "off", why: "no-session" }, reports: [], notices: [] } : await this.#tell(to, await this.#sessionRef(to), { text: words.text, attach: words.attach, wait: true, wake: true, urgent: false, purpose: words.purpose ?? "part" }, ctx, scope, standing, loaded);
     return { answer: res.answer, reports: res.reports, said: this.#sayAnswer(res.answer, addressOf6(key), res.reports, loaded, res.notices.length > 0 ? { notices: res.notices } : undefined) };
   }
   async#said(to, start, ctx, scope, standing, loaded, away, framed, wait = true, wake = true) {
@@ -389848,7 +390144,7 @@ ${text}` } : { op: "write", text };
     writer.writing = writing;
     if (!call.live)
       this.#say("writing");
-    const said = await team.writeTo(writer.key, { text: brief, attach: call.attach }, ctx).finally(() => {
+    const said = await team.writeTo(writer.key, { text: brief, attach: call.attach, purpose: "part" }, ctx).finally(() => {
       writer.writing = undefined;
     });
     const back = said.answer;
@@ -392610,7 +392906,14 @@ var init_shapes5 = __esm(() => {
     names: shape.record(ledgerNameEntry),
     enginePermission: opt7(shape.oneOf("auto", "confirm", "never"))
   }));
-  pieceTraceReply = shape.named("PieceTraceReply", "One piece's trace records alone, read on demand by piece id.", shape.object({ piece: T17, run: T17, agent: T17, trace: shape.list(traceRecord) }));
+  pieceTraceReply = shape.named("PieceTraceReply", "One piece's trace records alone, read on demand by piece id.", shape.object({
+    piece: T17,
+    run: T17,
+    agent: T17,
+    trace: shape.list(traceRecord),
+    total: opt7(N9, "Total trace records for this piece before tail slicing (present when `tail` is requested)."),
+    truncated: opt7(shape.yesNo(), "True when `tail` omitted earlier records of this piece.")
+  }));
   haltCause = shape.named("HaltCause", "Why a turn's run ended without finishing its work: a failure after its tries (a provider's refusal among them), a stop, one of the turn's limits, a restart that cut it off.", shape.oneOf("failed", "stopped", "limit", "restart"));
   resumePoint = shape.named("ResumePoint", "A whole answer of the lead's in the work, a point the work can go back to: its call (the lead's whole answers counted from 1), when it ended, and the tools it called.", shape.object({ call: N9, at: N9, tools: shape.list(T17) }));
   haltedShown = shape.named("HaltedTurn", "A turn that stopped before it finished and whose work can be gone on with, as RPH keeps it: the turn, the message its reply went to (null where Lumiverse kept none), why it stopped, the error as it was given (for a refusal, broke.failure is refused, detail the provider's words), the limit it reached, when, the lead's calls in the work, what all its runs spent and their time, the reply shown before it stopped, its lead's definition, connection, model and effort, its points, whether its work is whole (false: rebuilt without the lead's thinking), and the Assistant's job that tried it first.", shape.object({
@@ -396731,13 +397034,19 @@ function jobRoutes(deps) {
       access: "page",
       group: "jobs",
       does: "One job: its record, its run's trace, what its run spent by agent, and how full each of its agents' windows is while it runs.",
+      query: {
+        trace: opt9(shape.oneOf("all", "line", "none"), 'Which trace records to include: "all" (default) returns the full trace; "line" returns lifecycle records without model traffic; "none" omits trace records.')
+      },
       reply: jobShownReply,
       long: true,
-      handle: async ({ user, params }) => {
+      handle: async ({ user, params, query }) => {
         const job = await jobOf(user, params.job);
         const { scope } = job;
+        const traceMode = query.trace ?? "all";
+        const JOB_LINE_KINDS = new Set(["run_started", "agent_started", "paused", "resumed", "run_ended", "job"]);
+        const readTrace = traceMode === "none" ? Promise.resolve([]) : traceMode === "line" ? turns.trace.kept(scope, job.id).then((records) => records.filter((r) => r.run === job.id && JOB_LINE_KINDS.has(r.event.kind))) : turns.trace.records(scope, job.id).then((records) => records.filter((r) => r.run === job.id));
         const [trace, spent, allWaits, liveDoc, graph] = await Promise.all([
-          turns.trace.records(scope, job.id).then((records) => records.filter((r) => r.run === job.id)),
+          readTrace,
           turns.harness.usage.run(user, job.id).then((got) => got ?? null),
           turns.harness.live.waiting(user, ofChat(scope) ? scope.chat : undefined),
           readLiveDoc(turns.harness.watches, { user, ...ofChat(scope) ? { chat: scope.chat } : { session: scope.session }, run: job.id }),
@@ -398666,7 +398975,7 @@ function liveOps(turns) {
     },
     async standing(user, chat) {
       const standing = await turns.harness.sessions.standing(user, chat);
-      const namer = new ChatSessionNamer(turns.store, user, chat);
+      const namer = await ChatSessionNamer.createOffThread(turns.store, user, chat);
       return { sessions: sessionsShown(standing, turns.harness.live.running(user).filter((r) => r.scope.chat === chat), namer) };
     },
     async tell(user, chat, to, words, options) {
@@ -399431,7 +399740,7 @@ async function resolveStandingSession(turns, user, chat, raw) {
   if (query === "")
     throw new RouteError(400, "Name a session by its key, by whom it plays, or by its id.");
   const standing = await turns.harness.sessions.standing(user, chat);
-  const namer = new ChatSessionNamer(turns.store, user, chat);
+  const namer = await ChatSessionNamer.createOffThread(turns.store, user, chat);
   const clean = query.replace(/^@/, "");
   const cleanLower = clean.toLowerCase();
   const canonical = canonicalDefinitionName(clean);
@@ -399462,7 +399771,7 @@ async function listStandingSessions(turns, user, chat) {
     for (const s of r.sessions)
       atWorkByKey.set(s.key, { state: s.state, stretch: s.stretch, agent: s.agent });
   }
-  const namer = new ChatSessionNamer(turns.store, user, chat);
+  const namer = await ChatSessionNamer.createOffThread(turns.store, user, chat);
   const enriched = await Promise.all(standing.map(async (view) => {
     const name = namer.resolve(view);
     let held;
@@ -399586,7 +399895,7 @@ async function executeHandOnSession(turns, user, chat, view, role, plan, afterUp
 }
 async function previewHousekeeping(turns, user, chat) {
   const standing = await turns.harness.sessions.standing(user, chat);
-  const namer = new ChatSessionNamer(turns.store, user, chat);
+  const namer = await ChatSessionNamer.createOffThread(turns.store, user, chat);
   const ctx = currentSceneContext(turns, user, chat);
   let afterUpdate = false;
   const entries = await Promise.all(standing.map(async (view) => {
@@ -399631,7 +399940,7 @@ async function previewHousekeeping(turns, user, chat) {
 }
 async function runHousekeeping(turns, user, chat, how) {
   const standing = await turns.harness.sessions.standing(user, chat);
-  const namer = new ChatSessionNamer(turns.store, user, chat);
+  const namer = await ChatSessionNamer.createOffThread(turns.store, user, chat);
   const ctx = currentSceneContext(turns, user, chat);
   const ordered = await Promise.all(standing.map(async (view) => {
     const name = namer.resolve(view);
@@ -399783,7 +400092,7 @@ function sessionOps(deps) {
     pageSize,
     async list(user, chat, ask) {
       const page = await sessions.list(user, chat, { ...ask.after === undefined ? {} : { after: ask.after }, ...ask.limit === undefined ? {} : { limit: ask.limit } });
-      const namer = page.sessions.some((s) => s.kind === "standing") ? new ChatSessionNamer(turns.store, user, chat) : undefined;
+      const namer = page.sessions.some((s) => s.kind === "standing") ? await ChatSessionNamer.createOffThread(turns.store, user, chat) : undefined;
       return { items: page.sessions.map((s) => shown(user, s, namer)), next: page.next ?? null };
     },
     async standing(user, chat) {
@@ -405374,7 +405683,7 @@ function namesOf13(raw) {
   return list.flatMap((n) => typeof n === "string" && n.trim() !== "" ? [n.trim()] : []);
 }
 function madeOf4(deps) {
-  return async (user, chat) => {
+  return async (user, chat) => await deps.store.offThread(() => {
     const s = deps.store.user(user);
     if (s.chat(chat) === null)
       return [];
@@ -405409,7 +405718,7 @@ function madeOf4(deps) {
         out.push({ kind: "person", title: person.name, keys: [person.name], facts: { name: person.name, tier: person.tier, ...where === undefined ? {} : { place: where } } });
     }
     return out;
-  };
+  });
 }
 var init_made = __esm(() => {
   init_places_in_play();
@@ -405975,9 +406284,9 @@ function createNearLook(deps) {
   return async (ask) => {
     const limit = Math.min(ask.limit ?? DEFAULT_NEAR_BEAR_LIMIT, MAX_NEAR_BEAR_CAP);
     const { scope, agent } = ask;
-    const state = foldedStateOf(deps.store, ask);
+    const state = ask.state !== undefined ? ask.state : await deps.store.offThread(() => foldedStateOf(deps.store, ask));
     const env = deps.store.envOf(scope.user);
-    const viewer = agent.plays === undefined ? null : deps.personPlayed?.({ user: scope.user, chat: scope.chat, ...scope.turn !== undefined ? { turn: scope.turn } : {} }, agent.plays) ?? null;
+    const viewer = agent.plays === undefined ? null : await deps.personPlayed?.({ user: scope.user, chat: scope.chat, ...scope.turn !== undefined ? { turn: scope.turn } : {} }, agent.plays) ?? null;
     const base = localNearSearch(state, env, { ...ask, limit: Number.MAX_SAFE_INTEGER }, { nearDistance, viewerEntityId: viewer?.id ?? null });
     const stands = [...base.stands];
     const bears = rankLocalBearings(base.bears, ask, MAX_NEAR_BEAR_CAP);
@@ -406019,7 +406328,7 @@ function createNearLook(deps) {
           }
         }
         if (NEAR_CAST_OPS.has(ask.kind)) {
-          const castRec = CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null), agent.job ?? null);
+          const castRec = await deps.store.offThread(() => CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null), agent.job ?? null));
           const queryTokens = nearTokens([ask.name, ask.words ?? ""].join(" "));
           for (const c of chars) {
             if (!namesNear(ask.name, c.name, nearDistance))
@@ -408730,7 +409039,7 @@ ${e.text}` })))
       search: (s, q, who) => lorePorts.search(s, q, who)
     },
     chatSearch: async (s, q) => (await chatNow(s)).search(s, q),
-    personPlayed: (at, plays) => lore.personPlayed(at, plays)
+    personPlayed: (at, plays) => lore.personPlayedOffThread(at, plays)
   });
   const buildFurther = new BuildFurtherService({
     db: app.db,
@@ -408880,14 +409189,14 @@ ${e.text}` })))
     const into = turns.turn(scope.turn) === null ? null : turns.joinedTo(scope.turn);
     return into === null ? scope : { ...scope, turn: into };
   };
-  const lorePorts = lorePort(lore, loreIndex, (scope, reader) => {
+  const lorePorts = lorePort(lore, loreIndex, async (scope, reader) => {
     if (!playsGroup(reader))
       return null;
-    const group = reader.plays === undefined ? null : groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays, reader.job ?? null);
+    const group = reader.plays === undefined ? null : await store.offThread(() => groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays, reader.job ?? null));
     return (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
   }, async (scope, reader) => {
     const at = { user: scope.user, chat: scope.chat, ...scope.turn !== undefined ? { turn: scope.turn } : {} };
-    const world = lore.worldAt(at);
+    const world = await lore.worldAtOffThread(at);
     const { narrator } = await secretSettings({ user: scope.user, chat: scope.chat, world: world?.world ?? null });
     if (!leavesOutSecrets(narrator))
       return null;
@@ -411122,7 +411431,7 @@ function turnOps(deps) {
         throw new RouteError(404, `Turn ${turn} has no engine fault ${faultId}.`);
       return { struck, fault: faultId };
     },
-    async pieceTrace(user, chat, turn, pieceId) {
+    async pieceTrace(user, chat, turn, pieceId, tail) {
       const r = turnOf(user, chat, turn);
       const piece = turns.ledger.pieceOf(user, turn, pieceId);
       if (piece === null)
@@ -411137,6 +411446,11 @@ function turnOps(deps) {
         }
       }
       const records = raw.filter((rec) => rec.run === piece.run && rec.agent?.id === piece.agent).sort((a, b) => a.at - b.at || a.seq - b.seq);
+      if (tail !== undefined) {
+        const truncated = records.length > tail;
+        const trace = truncated ? records.slice(-tail) : records;
+        return { piece: piece.id, run: piece.run, agent: piece.agent, trace, total: records.length, truncated };
+      }
       return { piece: piece.id, run: piece.run, agent: piece.agent, trace: records };
     },
     async picture(user, chat, turn, path) {
@@ -411239,9 +411553,12 @@ function turnRoutes(deps) {
       access: "page",
       group: "turns",
       does: "One piece's trace records alone, read on demand by the piece id shown on the turn's ledger.",
+      query: {
+        tail: shape.optional(shape.whole({ least: 1 }), "When set, return at most the last `tail` trace records of this piece, with `total` and `truncated` indicating whether earlier records were omitted.")
+      },
       reply: pieceTraceReply,
       joined: true,
-      handle: ({ user, params }) => ops.pieceTrace(user, params.chat, params.turn, params.piece)
+      handle: ({ user, params, query }) => ops.pieceTrace(user, params.chat, params.turn, params.piece, query.tail)
     }),
     route({
       method: "POST",
@@ -427507,5 +427824,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "bb8e0152", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "6324791f", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }
