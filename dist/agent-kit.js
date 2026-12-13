@@ -99017,7 +99017,7 @@ This document is the design behind it: what the engine is made of, the rules it 
 **Product**
 - Name: **LumiRPEngine**. Repository: <https://github.com/TheLiquorPriest/LumiRPEngine>. Manifest identifier: \`lumi_rp_engine\`.
 - Requires Lumiverse's \`staging\` branch from 16 October 2026 (commit \`9cc9f5d\`) or later.
-- License: none yet; all rights reserved for now (D20).
+- License: All rights reserved; free personal unmodified use (see LICENSE, D20).
 
 ## How to read this document
 
@@ -99093,7 +99093,7 @@ A few terms, in plain words:
 | D17 | **Granular realism on a sliding scale, made as deterministic as possible.** |
 | D18 | **Domain packs and two dials** (depth per domain × entity tier). **The representation is uniform: levels gate processes, rendering and extraction targets, never the data shape.** |
 | D19 | **Pinned constants (retired).** User entries stored \`constant:true, disabled:false\` were charged to the lore budget as pins, so they never displaced engine sections. With lore handling off the engine no longer touches user entries, and native World Info decides them (§6.1). |
-| D20 | **No license yet.** It is decided after the extension has proved itself. |
+| D20 | **All rights reserved; free personal unmodified use (see LICENSE, D20).** |
 | D21 | **Upstream proposals (G1–G12) are follow-up work** after the first release, which ships with its caveats documented (§16). |
 | D22 | **Low realism by default:** new blank worlds start on the Story preset. |
 | D23 | **Worlds are authored inside LumiRPEngine:** in Build, through the command line and MCP server, and as files. The \`lre-world-v1\` export file and its published JSON Schemas are how a world travels. |
@@ -100618,7 +100618,7 @@ The design rests on assumptions about the host and the models, checked on the re
 | R4 | **The \`characters\` permission**, which would let the engine see where an outlet inside a character-card field puts a section (§4.2). | It is not requested; the dry-run search shows whether a section reached the prompt, not where. |
 | G1–G12 | The upstream proposals (§16). | The extension ships with the caveats documented. |
 | — | Not built: command-palette commands, replacing a data table with another region's, a per-proposal edit step in Import from lore, agenda and secret-track objectives in the starter worlds (they carry narrative to-dos only). | Documented in the user guide where a user would look for them. |
-| D20 | The license. | None yet; all rights reserved. |
+| D20 | The license. | All rights reserved; free personal unmodified use (see LICENSE, D20). |
 
 ## 22. Accepted residual risks
 
@@ -105039,7 +105039,7 @@ var package_default = {
     "bun-types": "^1.4.2",
     "lumiverse-spindle-types": "0.6.81",
     preact: "11.0.1",
-    "rp-harness": "github:TheLiquorPriest/RPHarness#0ab0c24f8a770d5a78cddebf574968e0b3918030",
+    "rp-harness": "github:TheLiquorPriest/RPHarness#875bde9ec3147613359d2c56321426e853cd40ef",
     typescript: "7.0.2"
   },
   exports: {
@@ -105061,6 +105061,7 @@ var package_default = {
     "@earendil-works/pi-codemode@1.8.0": "patches/@earendil-works%2Fpi-codemode@1.8.0.patch"
   },
   private: true,
+  license: "SEE LICENSE IN LICENSE",
   scripts: {
     build: '"$npm_execpath" scripts/build.ts',
     typecheck: "tsc --noEmit -p . && tsc --noEmit -p dev/preview",
@@ -105081,7 +105082,7 @@ var package_default = {
 // src/cli/version.ts
 var CLI_NAME = "lumirpengine";
 var CLI_VERSION = package_default.version;
-var BUILD = "6324791f";
+var BUILD = "f4dfc57e";
 function runtimeCannotFollow(bun) {
   if (bun === undefined)
     return null;

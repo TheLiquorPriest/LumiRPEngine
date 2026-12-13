@@ -181255,6 +181255,27 @@ function modelsPort(paths, secrets, owner) {
     }
   };
 }
+async function listModels(api, user, connection, of) {
+  const fn = api.models;
+  let listed;
+  try {
+    listed = await fn(user, connection, of);
+  } catch (error) {
+    if (typeof connection === "object" && connection !== null && typeof connection.connection === "string" && connection.connection !== "" && error instanceof Error && error.message === "That connection is no longer there: reload the page.") {
+      listed = await fn(user, connection.connection, of);
+    } else {
+      throw error;
+    }
+  }
+  return listed.map((m) => ({ id: m.id, name: m.name, ...m.efforts === undefined ? {} : { efforts: [...m.efforts] } }));
+}
+async function resolveModelConnection(api, user, id) {
+  if (id === "default")
+    return null;
+  const list = await api.list(user);
+  const found = list.connections.find((c) => c.id === id) ?? list.connections.find((c) => c.name === id);
+  return found?.id ?? id;
+}
 function pictureTestOf(result) {
   if (result.status === "none")
     return { ok: false, status: "none", error: "Choose both a connection and a model for pictures before testing." };
@@ -181397,10 +181418,34 @@ function connectionRoutes(api, checks, owner, log) {
       path: "/api/v1/connections/:id/models",
       access: "page",
       group: "connections",
-      does: "Lists the models offered by a connection's provider (`chat`, `picture`, or `classifier`).",
-      query: { of: opt4(shape.oneOf("chat", "picture", "classifier"), "Kind of models to list; chat when left out.") },
+      does: "Lists the models offered by a connection's provider (`chat`, `picture`, `classifier`, or `embedding`), resolving a connection id, name, or `default`.",
+      query: { of: opt4(modelListPurpose, "Kind of models to list; chat when left out.") },
       reply: connectionModelsReply,
-      handle: async ({ params, query }) => ({ connection: params.id, models: await layer(() => api.models(owner(), params.id, query.of)) })
+      handle: async ({ params, query }) => {
+        const user = owner();
+        const ref = await layer(() => resolveModelConnection(api, user, params.id));
+        return { connection: params.id, models: await layer(() => listModels(api, user, ref, query.of)) };
+      }
+    }),
+    route({
+      method: "POST",
+      path: "/api/v1/connections/models",
+      access: "page",
+      group: "connections",
+      does: "Lists the models offered for a connection draft (provider, optional saved connection id, auth, address, API, key) without requiring it to be saved first.",
+      body: connectionModelsAsk,
+      reply: connectionModelsReply,
+      handle: async ({ body }) => {
+        const ask = {
+          provider: body.provider,
+          ...body.connection === undefined ? {} : { connection: body.connection },
+          ...body.auth === undefined ? {} : { auth: body.auth },
+          ...body.baseUrl === undefined ? {} : { baseUrl: body.baseUrl },
+          ...body.api === undefined ? {} : { api: body.api },
+          ...body.key === undefined ? {} : { key: body.key }
+        };
+        return { connection: body.connection ?? body.provider, models: await layer(() => listModels(api, owner(), ask, body.of)) };
+      }
     }),
     route({
       method: "POST",
@@ -181501,7 +181546,7 @@ function connectionRoutes(api, checks, owner, log) {
     })
   ];
 }
-var MODELS_KEY = "models", CONNECTIONS_PATH = "/api/v1/connections", SECRETS_PART = "models", EARLIER_HEADERS_PART = "headers", T6, N3, opt4, auth, effort2, limitsEntry, figureFrom, limit, pictures, media, modelCost, figure, limits2, viewFields, providerSetting, providers, tested, connectionView, connectionInput, connectionList, connectionTest, limitsProblem, tagCheck, connectionShown, connectionsShown, connectionTested, tagCheckStarted, modelChoice, connectionModelsReply, drawFailureCode2, pictureTestAsk, pictureTestReply, saveConnection, signInStart, signInState;
+var MODELS_KEY = "models", CONNECTIONS_PATH = "/api/v1/connections", SECRETS_PART = "models", EARLIER_HEADERS_PART = "headers", T6, N3, opt4, auth, effort2, limitsEntry, figureFrom, limit, pictures, media, modelCost, figure, limits2, viewFields, providerSetting, providers, tested, connectionView, connectionInput, connectionList, connectionTest, limitsProblem, tagCheck, connectionShown, connectionsShown, connectionTested, tagCheckStarted, modelListPurpose, modelChoice, connectionModelsReply, connectionModelsAsk, drawFailureCode2, pictureTestAsk, pictureTestReply, saveConnection, signInStart, signInState;
 var init_connections = __esm(() => {
   init_picture_failures();
   init_json4();
@@ -181596,8 +181641,18 @@ var init_connections = __esm(() => {
   connectionsShown = shape.named("ConnectionsShown", "The connections as shown, the default, and the providers offered.", shape.object({ connections: shape.list(connectionShown), ...providers }));
   connectionTested = shape.named("ConnectionTested", "A connection's test: how long it took, and the model that answered or the provider's words; and that model's limits where RPH knows them, or why they could not be read.", shape.union(shape.object({ ...tested.ok, limits: shape.nullable(limits2), limitsProblem }), shape.object({ ...tested.failed, limits: shape.nullable(limits2) })));
   tagCheckStarted = shape.named("TagCheckStarted", "A tag check asked for: the job it runs as, at once; or why none was started (jobs off, the day's count or tokens reached, no such connection, the check's part missing or not as it needs, his job-start hook).", shape.union(shape.object({ job: jobView2 }), shape.object({ refusal: jobRefusal })));
-  modelChoice = shape.named("ModelChoice", "One model offered by a connection's provider, by id and display name.", shape.object({ id: T6, name: T6 }));
-  connectionModelsReply = shape.named("ConnectionModelsReply", "The models offered for a connection (chat, picture or classifier).", shape.object({ connection: T6, models: shape.list(modelChoice) }));
+  modelListPurpose = shape.oneOf("chat", "picture", "classifier", "embedding");
+  modelChoice = shape.named("ModelChoice", "One model offered by a connection's provider, by id, display name, and optional supported thinking efforts.", shape.object({ id: T6, name: T6, efforts: opt4(shape.list(effort2)) }));
+  connectionModelsReply = shape.named("ConnectionModelsReply", "The models offered for a connection (chat, picture, classifier or embedding).", shape.object({ connection: T6, models: shape.list(modelChoice) }));
+  connectionModelsAsk = shape.named("ConnectionModelsAsk", "A connection draft (provider, optional saved connection id, auth, address, API, key) whose offered models to list.", shape.object({
+    provider: shape.text({ blank: false }),
+    connection: opt4(shape.nullable(T6)),
+    auth: opt4(auth),
+    baseUrl: opt4(shape.nullable(T6)),
+    api: opt4(shape.nullable(T6)),
+    key: opt4(shape.nullable(T6)),
+    of: opt4(modelListPurpose, "Kind of models to list; chat when left out.")
+  }));
   drawFailureCode2 = shape.oneOf("draws_none", "unknown_model", "takes_no_pictures", "connection_gone", "connection_waits", "secrets_unread", "no_key", "no_signin", "signin_unrenewed", "signin_store", "redirected", "writes_none", "too_big", "failed", "no_picture", "stopped");
   pictureTestAsk = shape.object({ prompt: opt4(T6, "The prompt to test picture drawing with; a short default when left out.") });
   pictureTestReply = shape.named("PictureTestReply", "Result of drawing a test picture on the configured picture connection and model: drawn details or why none came in RPE's own words.", shape.union(shape.object({ ok: shape.literal(true), status: shape.literal("drawn"), connection: T6, model: T6, count: N3, mimeType: opt4(T6) }), shape.object({ ok: shape.literal(false), status: shape.literal("none"), error: T6 }), shape.object({ ok: shape.literal(false), status: shape.literal("failed"), code: drawFailureCode2, error: T6 })));
@@ -352043,6 +352098,9 @@ function samplingTaken(kind, api) {
     return own[api] ?? SAMPLING_NAMES;
   return (Object.hasOwn(BY_API, api) ? BY_API[api] : undefined) ?? ["temperature"];
 }
+function embeddingDefaultsOf(providerId) {
+  return Object.hasOwn(EMBEDDING_DEFAULTS, providerId) ? EMBEDDING_DEFAULTS[providerId] ?? [] : [];
+}
 function holdsSerial(kind, api, model) {
   const listed = model === undefined || kind.compatible !== undefined ? undefined : table().providers.find((p) => p.id === kind.id)?.getModels().find((m) => m.id === model)?.api;
   const spoken = listed ?? api ?? kind.apis[0];
@@ -352245,7 +352303,7 @@ function addressFor(provider, api) {
 function unlistedModel(id, api, provider, baseUrl) {
   return { id, name: id, api, provider, baseUrl, reasoning: true, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 0, maxTokens: 0 };
 }
-var SAMPLING_NAMES, BY_API, BY_PROVIDER, EMBEDDINGS, NO_FETCH, SERIAL_SWITCH, COMPATIBLE, made4, SETTING_WORDS, MARK3 = "\x00rph-setup-", Branch, keyWays, keyWaysRead;
+var SAMPLING_NAMES, BY_API, BY_PROVIDER, EMBEDDINGS, EMBEDDING_DEFAULTS, NO_FETCH, SERIAL_SWITCH, COMPATIBLE, made4, SETTING_WORDS, MARK3 = "\x00rph-setup-", Branch, keyWays, keyWaysRead;
 var init_kinds3 = __esm(() => {
   init_anthropic_messages_lazy();
   init_openai_completions_lazy();
@@ -352275,6 +352333,30 @@ var init_kinds3 = __esm(() => {
     google: { shape: "google" },
     mistral: { shape: "openai", path: "/v1/embeddings" },
     "openai-compatible": { shape: "openai", path: "/embeddings" }
+  };
+  EMBEDDING_DEFAULTS = {
+    openai: [
+      { id: "text-embedding-3-large", name: "Text Embedding 3 Large" },
+      { id: "text-embedding-3-small", name: "Text Embedding 3 Small" },
+      { id: "text-embedding-ada-002", name: "Text Embedding Ada 002" }
+    ],
+    openrouter: [
+      { id: "openai/text-embedding-3-large", name: "OpenAI: Text Embedding 3 Large" },
+      { id: "openai/text-embedding-3-small", name: "OpenAI: Text Embedding 3 Small" },
+      { id: "openai/text-embedding-ada-002", name: "OpenAI: Text Embedding Ada 002" }
+    ],
+    google: [
+      { id: "gemini-embedding-001", name: "Gemini Embedding 001" },
+      { id: "text-embedding-004", name: "Text Embedding 004" }
+    ],
+    mistral: [
+      { id: "mistral-embed", name: "Mistral Embed" }
+    ],
+    voyage: [
+      { id: "voyage-3-large", name: "Voyage 3 Large" },
+      { id: "voyage-3", name: "Voyage 3" },
+      { id: "voyage-3-lite", name: "Voyage 3 Lite" }
+    ]
   };
   NO_FETCH = { "bedrock-converse-stream": true };
   SERIAL_SWITCH = { "anthropic-messages": true, "openai-completions": true, "openai-responses": true, "azure-openai-responses": true, "openai-codex-responses": true, "mistral-conversations": true };
@@ -352867,6 +352949,20 @@ class Book {
     const kept = await this.keptNow();
     const wanted = id ?? kept.default;
     return wanted === null ? null : kept.connections.find((c) => c.id === wanted) ?? null;
+  }
+  async findConnection(wanted) {
+    const kept = await this.keptNow();
+    if (wanted === null || wanted === "default") {
+      return kept.default === null ? null : kept.connections.find((c) => c.id === kept.default) ?? null;
+    }
+    const byId = kept.connections.find((c) => c.id === wanted);
+    if (byId !== undefined)
+      return byId;
+    const byName = kept.connections.find((c) => c.name === wanted);
+    if (byName !== undefined)
+      return byName;
+    const lower = wanted.toLowerCase();
+    return kept.connections.find((c) => c.name.toLowerCase() === lower) ?? null;
   }
   async key(id) {
     return own4((await this.secretsNow()).keys, id);
@@ -357623,6 +357719,10 @@ var init_tools_text = __esm(() => {
 // node_modules/rp-harness/src/model/effort.ts
 function refusesEffort(words) {
   return words !== undefined && EFFORT_REFUSALS.some((pattern) => pattern.test(words));
+}
+function supportedEfforts(model) {
+  const levels = getSupportedThinkingLevels(model);
+  return levels.length > 0 ? levels : ["off"];
 }
 function levelBelow(model, level) {
   const has = getSupportedThinkingLevels(model);
@@ -373048,6 +373148,38 @@ var init_texts3 = __esm(() => {
 });
 
 // node_modules/rp-harness/src/model/index.ts
+function modelsEndpointUrl(baseUrl, api) {
+  const clean = baseUrl.replace(/\/+$/, "");
+  if (api === "anthropic-messages" || api === "mistral-conversations") {
+    return clean.endsWith("/v1") ? `${clean}/models` : `${clean}/v1/models`;
+  }
+  return `${clean}/models`;
+}
+function modelsRequestHeaders(api, key, extra) {
+  const anthropic = api === "anthropic-messages";
+  const google = api === "google-generative-ai";
+  const signs = key === undefined ? {} : anthropic ? { "x-api-key": key } : google ? { "x-goog-api-key": key } : { authorization: `Bearer ${key}` };
+  return { accept: "application/json", ...anthropic ? { "anthropic-version": "2023-06-01" } : {}, ...signs, ...extra ?? {} };
+}
+function parseListedModels(body, api) {
+  const list = Array.isArray(body) ? body : isRecord4(body) && Array.isArray(body.data) ? body.data : isRecord4(body) && Array.isArray(body.models) ? body.models : [];
+  return list.flatMap((m) => {
+    if (!isRecord4(m))
+      return [];
+    if (typeof m.id === "string" && m.id !== "") {
+      const name = typeof m.display_name === "string" ? m.display_name : typeof m.displayName === "string" ? m.displayName : typeof m.name === "string" ? m.name : m.id;
+      return [{ id: m.id, name, reported: reportedOf(m) }];
+    }
+    if (api === "google-generative-ai" && typeof m.name === "string" && m.name !== "") {
+      const id = m.name.startsWith("models/") ? m.name.slice("models/".length) : m.name;
+      if (id === "")
+        return [];
+      const name = typeof m.displayName === "string" ? m.displayName : id;
+      return [{ id, name, reported: reportedOf(m) }];
+    }
+    return [];
+  });
+}
 async function cappedText(response, max) {
   if (response.body === null)
     return "";
@@ -373141,12 +373273,12 @@ function createModelLayer(deps) {
     });
     return desk;
   };
-  const deadline = (settings, late) => {
-    const ms = settings.providerWait;
+  const deadlineMs = (ms, late) => {
     const stop = new AbortController;
     const timer = deps.setTimeout(() => stop.abort(new Error(`${late(durationWords(ms))} ${settingWords(MODELS.providerWait)} says how long to wait for it.`)), ms);
     return { signal: stop.signal, clear: () => deps.clearTimeout(timer) };
   };
+  const deadline = (settings, late) => deadlineMs(settings.providerWait, late);
   const viewOf = async (book, c, chosen) => {
     const { headers, ...shown } = c;
     return {
@@ -373157,20 +373289,15 @@ function createModelLayer(deps) {
       ...c.auth === "signin" ? { signedIn: await book.signin(c.provider) !== undefined } : {}
     };
   };
-  const serverModels = async (calls, c, resolved, signal) => {
+  const fetchEndpointModels = async (calls, ask) => {
     const settings = await calls.settings({ user: calls.user });
-    const secrets = async () => calls.book.secretValues();
-    const { unmade } = unmadeIn(resolved.env);
-    if (unmade !== undefined)
-      throw new Error(unmade.words);
-    const api = c.api ?? kindOf6(c.provider)?.apis[0];
-    const key = c.auth === "key" ? resolved.auth.apiKey : undefined;
-    const anthropic = api === "anthropic-messages";
-    const signs = key === undefined ? {} : anthropic ? { "x-api-key": key } : { authorization: `Bearer ${key}` };
-    const headers = Object.fromEntries(Object.entries(resolved.auth.headers ?? {}).flatMap(([name, value]) => value === null ? [] : [[name, value]]));
-    const wait = deadline(settings, (ms) => `it didn't answer within ${ms}.`);
+    const secrets = async () => [...await calls.book.secretValues().catch(() => []), ...ask.extraSecrets ?? []];
+    const wait = deadlineMs(ask.maxWaitMs ?? settings.providerWait, (ms) => `it didn't answer within ${ms}.`);
     try {
-      const response = await fetch2(`${c.baseUrl ?? ""}${anthropic ? "/v1/models" : "/models"}`, { headers: { accept: "application/json", ...anthropic ? { "anthropic-version": "2023-06-01" } : {}, ...signs, ...headers }, redirect: "error", signal: AbortSignal.any([signal, wait.signal]) });
+      const url = modelsEndpointUrl(ask.baseUrl, ask.api);
+      const headers = modelsRequestHeaders(ask.api, ask.key, ask.headers);
+      const ended = ask.signal === undefined ? wait.signal : AbortSignal.any([ask.signal, wait.signal]);
+      const response = await fetch2(url, { headers, redirect: "error", signal: ended });
       const text = await cappedText(response, settings.listMost * MEGABYTE);
       if (text === null)
         throw new Error(`${response.ok ? "" : `${response.status}: `}its answer is larger than ${settings.listMost} MB, more than is read. ${settingWords(MODELS.listMost)} says how much of it is read.`);
@@ -373182,18 +373309,130 @@ function createModelLayer(deps) {
       } catch {
         throw new Error("its answer isn't JSON.");
       }
-      const list = Array.isArray(body) ? body : isRecord4(body) && Array.isArray(body.data) ? body.data : isRecord4(body) && Array.isArray(body.models) ? body.models : [];
-      return list.flatMap((m) => {
-        if (!isRecord4(m) || typeof m.id !== "string")
-          return [];
-        const name = typeof m.display_name === "string" ? m.display_name : typeof m.name === "string" ? m.name : m.id;
-        return [{ id: m.id, name, reported: reportedOf(m) }];
-      });
+      return parseListedModels(body, ask.api);
     } catch (error) {
       const words = errorWords(wait.signal.aborted ? wait.signal.reason : error);
       throw new Error(redact(`The server didn't list its models: ${REDIRECT_REFUSED.test(words) ? REDIRECT_WORDS : words}`, await secrets(), settings));
     } finally {
       wait.clear();
+    }
+  };
+  const serverModels = async (calls, c, resolved, signal) => {
+    const { unmade } = unmadeIn(resolved.env);
+    if (unmade !== undefined)
+      throw new Error(unmade.words);
+    const api = c.api ?? kindOf6(c.provider)?.apis[0];
+    const key = c.auth === "key" ? resolved.auth.apiKey : undefined;
+    const headers = Object.fromEntries(Object.entries(resolved.auth.headers ?? {}).flatMap(([name, value]) => value === null ? [] : [[name, value]]));
+    return fetchEndpointModels(calls, { baseUrl: c.baseUrl ?? "", api, key, headers, signal });
+  };
+  const resolveModelTarget = async (book, connection) => {
+    if (typeof connection === "string" || connection === null) {
+      const c = await book.findConnection(connection);
+      if (c === null)
+        throw new Error(connection === null || connection === "default" ? "There is no default connection to list models for." : "That connection is no longer there: reload the page.");
+      const kind = kindOf6(c.provider);
+      if (kind === undefined)
+        throw new Error(`The connection "${c.name}" names a provider that isn't offered.`);
+      return {
+        kind,
+        auth: c.auth,
+        customBaseUrl: kind.takesAddress && c.auth !== "signin" ? c.baseUrl : undefined,
+        api: c.api,
+        saved: c,
+        isPreview: false,
+        previewKey: undefined,
+        reuseSavedSecrets: true
+      };
+    }
+    const kind = kindOf6(connection.provider);
+    if (kind === undefined)
+      throw new Error(`"${connection.provider}" isn't a provider that is offered.`);
+    const saved = typeof connection.connection === "string" && connection.connection.trim() !== "" ? await book.findConnection(connection.connection) : null;
+    const auth = connection.auth ?? saved?.auth ?? kind.auth[0] ?? "key";
+    const rawBaseUrl = typeof connection.baseUrl === "string" && connection.baseUrl.trim() !== "" ? connection.baseUrl : undefined;
+    let askBaseUrl;
+    if (rawBaseUrl !== undefined) {
+      if (kind.compatible !== undefined) {
+        askBaseUrl = addressOf4(rawBaseUrl);
+      } else {
+        try {
+          askBaseUrl = addressOf4(rawBaseUrl);
+        } catch {
+          askBaseUrl = undefined;
+        }
+      }
+    }
+    const samePlace = saved !== null && connection.provider === saved.provider && (rawBaseUrl === undefined ? saved.baseUrl === undefined : askBaseUrl !== undefined && askBaseUrl === saved.baseUrl);
+    const previewKey = typeof connection.key === "string" && connection.key.trim() !== "" ? connection.key.trim() : undefined;
+    const api = typeof connection.api === "string" && connection.api !== "" ? connection.api : samePlace ? saved.api : undefined;
+    return {
+      kind,
+      auth,
+      customBaseUrl: kind.takesAddress && auth !== "signin" ? askBaseUrl : undefined,
+      api,
+      saved,
+      isPreview: true,
+      previewKey,
+      reuseSavedSecrets: samePlace
+    };
+  };
+  const resolveLiveCreds = async (book, target) => {
+    if (target.auth === "signin")
+      return { key: undefined, headers: undefined, waiting: undefined };
+    if (target.auth === "none") {
+      if (target.reuseSavedSecrets && target.saved !== null) {
+        const signing = await book.signing(target.saved);
+        if ("waits" in signing)
+          return { key: undefined, headers: undefined, waiting: signing.waits };
+        return { key: undefined, headers: signing.headers, waiting: undefined };
+      }
+      return { key: undefined, headers: undefined, waiting: undefined };
+    }
+    if (target.previewKey !== undefined) {
+      if (target.reuseSavedSecrets && target.saved !== null) {
+        const signing = await book.signing(target.saved).catch(() => ({ key: undefined, headers: undefined }));
+        return { key: target.previewKey, headers: "waits" in signing ? undefined : signing.headers, waiting: undefined };
+      }
+      return { key: target.previewKey, headers: undefined, waiting: undefined };
+    }
+    if (target.reuseSavedSecrets && target.saved !== null) {
+      const signing = await book.signing(target.saved);
+      if ("waits" in signing)
+        return { key: undefined, headers: undefined, waiting: signing.waits };
+      return { key: signing.key, headers: signing.headers, waiting: undefined };
+    }
+    return { key: undefined, headers: undefined, waiting: undefined };
+  };
+  const tryFetchLiveModels = async (calls, target, catalogModels) => {
+    if (target.auth === "signin")
+      return [];
+    const provider = calls.pi.getProvider(target.kind.id);
+    const filled = target.saved !== null && target.reuseSavedSecrets ? settingsAddress(target.kind.id, target.saved.settings) : undefined;
+    const baseUrl = target.customBaseUrl ?? (target.kind.compatible !== undefined ? undefined : provider?.baseUrl ?? filled ?? catalogModels[0]?.baseUrl);
+    if (baseUrl === undefined || baseUrl === "" || baseUrl.includes("{"))
+      return [];
+    const api = target.kind.id === "openrouter" && target.customBaseUrl === undefined ? "openai-completions" : target.api ?? target.kind.apis[0];
+    if (api === undefined || !LIVE_MODELS_APIS.has(api))
+      return [];
+    try {
+      const creds = await resolveLiveCreds(calls.book, target);
+      if (creds.waiting !== undefined)
+        return [];
+      const isPublic = PUBLIC_MODELS_PROVIDERS.has(target.kind.id) && target.customBaseUrl === undefined;
+      if (creds.key === undefined && target.auth !== "none" && !isPublic)
+        return [];
+      const settings = await calls.settings({ user: calls.user });
+      return await fetchEndpointModels(calls, {
+        baseUrl,
+        api,
+        key: creds.key,
+        headers: creds.headers,
+        maxWaitMs: Math.min(settings.providerWait, LIVE_MODELS_WAIT_CAP_MS),
+        ...target.previewKey !== undefined ? { extraSecrets: [target.previewKey] } : {}
+      });
+    } catch {
+      return [];
     }
   };
   const classifierTest = async (calls, c, signal, t0) => {
@@ -373258,44 +373497,114 @@ function createModelLayer(deps) {
         wait?.clear();
       }
     },
-    async models(user, connectionId, of) {
+    async models(user, connection, of) {
       const desk = deskOf(user);
       const { book, calls } = desk;
-      const c = await book.connection(connectionId);
-      if (c === null)
-        throw new Error(connectionId === null ? "There is no default connection to list models for." : "That connection is no longer there: reload the page.");
-      const kind = kindOf6(c.provider);
-      if (kind === undefined)
-        throw new Error(`The connection "${c.name}" names a provider that isn't offered.`);
-      if (of === "picture")
-        return calls.pi.getModelsOfType("image", kind.id).map((m) => ({ id: m.id, name: m.name }));
+      const target = await resolveModelTarget(book, connection);
+      const { kind } = target;
       if (of === "classifier")
         return calls.pi.getModelsOfType("classifier", kind.id).map((m) => ({ id: m.id, name: m.name }));
-      if (kind.compatible === undefined) {
-        if (c.auth !== "signin" || await book.signin(kind.id) === undefined)
-          return calls.pi.getModels(kind.id).map((m) => ({ id: m.id, name: m.name }));
+      if (of === "picture") {
+        const merged = new Map(calls.pi.getModelsOfType("image", kind.id).map((m) => [m.id, { id: m.id, name: m.name }]));
+        if (kind.compatible !== undefined || target.customBaseUrl !== undefined) {
+          const live = await tryFetchLiveModels(calls, target, []);
+          for (const item of live)
+            if (!merged.has(item.id))
+              merged.set(item.id, { id: item.id, name: item.name });
+        }
+        return [...merged.values()];
+      }
+      if (of === "embedding") {
+        const defaults = embeddingDefaultsOf(kind.id);
+        const defaultsById = new Map(defaults.map((m) => [m.id, m]));
+        const live = await tryFetchLiveModels(calls, target, calls.pi.getModels(kind.id));
+        const embedLive = live.filter((m) => m.id.toLowerCase().includes("embed"));
+        const otherLive = live.filter((m) => !m.id.toLowerCase().includes("embed"));
+        const merged = new Map;
+        for (const item of embedLive) {
+          const fallback = defaultsById.get(item.id);
+          merged.set(item.id, { id: item.id, name: fallback !== undefined && item.name === item.id ? fallback.name : item.name });
+        }
+        for (const item of defaults)
+          if (!merged.has(item.id))
+            merged.set(item.id, item);
+        for (const item of otherLive)
+          if (!merged.has(item.id))
+            merged.set(item.id, { id: item.id, name: item.name });
+        return [...merged.values()];
+      }
+      if (!kind.writes)
+        return [];
+      const withBorrowedEfforts = (m) => {
+        const borrowed = kind.compatible !== undefined ? calls.pi.getModel(kind.compatible.borrows, m.id) : undefined;
+        return borrowed !== undefined ? { id: m.id, name: m.name, efforts: supportedEfforts(borrowed) } : { id: m.id, name: m.name };
+      };
+      if (kind.compatible !== undefined) {
+        if (!target.isPreview && target.saved !== null) {
+          const id = providerIdOf(target.saved.id);
+          const provider = calls.pi.getProvider(id);
+          if (provider === undefined)
+            throw new Error("That connection is no longer there: reload the page.");
+          const { errors } = await calls.pi.refresh({ providers: [id], force: true });
+          const failed = errors.get(id);
+          if (failed !== undefined)
+            throw failed;
+          const listed = provider.listed();
+          await book.noteReported(target.saved, Object.fromEntries(listed.filter((m) => Object.keys(m.reported).length > 0).map((m) => [m.id, m.reported])));
+          return listed.map(withBorrowedEfforts);
+        }
+        if (target.customBaseUrl === undefined)
+          return [];
+        const creds = await resolveLiveCreds(book, target);
+        if (creds.waiting !== undefined)
+          throw new Error(creds.waiting);
+        if (target.auth === "key" && creds.key === undefined)
+          return [];
+        const settings = await calls.settings({ user });
+        const listed = await fetchEndpointModels(calls, {
+          baseUrl: target.customBaseUrl,
+          api: target.api ?? kind.apis[0],
+          key: creds.key,
+          headers: creds.headers,
+          maxWaitMs: Math.min(settings.providerWait, LIVE_MODELS_WAIT_CAP_MS),
+          ...target.previewKey !== undefined ? { extraSecrets: [target.previewKey] } : {}
+        });
+        return listed.map(withBorrowedEfforts);
+      }
+      let catalogModels;
+      if (target.auth === "signin" && await book.signin(kind.id) !== undefined) {
         if (calls.pi.getProvider(kind.id)?.refreshModels !== undefined) {
           const { errors } = await calls.pi.refresh({ providers: [kind.id], force: true });
           const failed = errors.get(kind.id);
           if (failed !== undefined)
             deps.log(`${kind.name}'s list of models was not refreshed: ${redact(errorWords(failed), await book.secretValues(), await deps.settings({ user }))}`);
         }
-        return (await calls.pi.getAvailable(kind.id)).map((m) => ({ id: m.id, name: m.name }));
+        catalogModels = await calls.pi.getAvailable(kind.id);
+      } else {
+        catalogModels = calls.pi.getModels(kind.id);
       }
-      const id = providerIdOf(c.id);
-      const provider = calls.pi.getProvider(id);
-      if (provider === undefined)
-        throw new Error("That connection is no longer there: reload the page.");
-      const { errors } = await calls.pi.refresh({ providers: [id], force: true });
-      const failed = errors.get(id);
-      if (failed !== undefined)
-        throw failed;
-      const listed = provider.listed();
-      await book.noteReported(c, Object.fromEntries(listed.filter((m) => Object.keys(m.reported).length > 0).map((m) => [m.id, m.reported])));
-      return listed.map(({ id, name }) => ({ id, name }));
+      const merged = new Map;
+      for (const m of catalogModels)
+        merged.set(m.id, { id: m.id, name: m.name, efforts: supportedEfforts(m) });
+      const live = await tryFetchLiveModels(calls, target, catalogModels);
+      if (live.length > 0) {
+        const nonChat = new Set([
+          ...calls.pi.getModelsOfType("image", kind.id).map((m) => m.id),
+          ...calls.pi.getModelsOfType("classifier", kind.id).map((m) => m.id)
+        ]);
+        for (const item of live) {
+          if (merged.has(item.id) || nonChat.has(item.id))
+            continue;
+          merged.set(item.id, { id: item.id, name: item.name });
+        }
+      }
+      return [...merged.values()];
     },
     async limits(user, connectionId, model) {
-      return (await shapeOf4(deskOf(user).calls, { connectionId, model: model ?? null })).limits;
+      const { book, calls } = deskOf(user);
+      const found = connectionId === null ? null : await book.findConnection(connectionId);
+      const resolvedId = found !== null ? found.id : connectionId === "default" ? null : connectionId;
+      return (await shapeOf4(calls, { connectionId: resolvedId, model: model ?? null })).limits;
     },
     async count(scope, connectionId, prompt) {
       const { model, connection } = await shapeOf4(deskOf(scope.user).calls, { connectionId, model: null });
@@ -373361,7 +373670,7 @@ function createModelLayer(deps) {
     }
   };
 }
-var MEGABYTE, STEERING, STEERING_PREFIXES;
+var MEGABYTE, LIVE_MODELS_WAIT_CAP_MS = 8000, LIVE_MODELS_APIS, PUBLIC_MODELS_PROVIDERS, STEERING, STEERING_PREFIXES;
 var init_model5 = __esm(() => {
   init_dist3();
   init_telemetry3();
@@ -373377,6 +373686,7 @@ var init_model5 = __esm(() => {
   init_embed();
   init_draw();
   init_classify2();
+  init_effort();
   init_kinds3();
   init_limits3();
   init_warm();
@@ -373392,6 +373702,8 @@ var init_model5 = __esm(() => {
   init_provider3();
   init_texts3();
   MEGABYTE = 1024 * 1024;
+  LIVE_MODELS_APIS = new Set(["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", "mistral-conversations"]);
+  PUBLIC_MODELS_PROVIDERS = new Set(["openrouter"]);
   STEERING = [
     "ANTHROPIC_CUSTOM_HEADERS",
     "ANTHROPIC_API_KEY",
@@ -427824,5 +428136,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "6324791f", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "f4dfc57e", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }

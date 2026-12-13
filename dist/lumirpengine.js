@@ -751,7 +751,7 @@ var package_default = {
     "bun-types": "^1.4.2",
     "lumiverse-spindle-types": "0.6.81",
     preact: "11.0.1",
-    "rp-harness": "github:TheLiquorPriest/RPHarness#0ab0c24f8a770d5a78cddebf574968e0b3918030",
+    "rp-harness": "github:TheLiquorPriest/RPHarness#875bde9ec3147613359d2c56321426e853cd40ef",
     typescript: "7.0.2"
   },
   exports: {
@@ -773,6 +773,7 @@ var package_default = {
     "@earendil-works/pi-codemode@1.8.0": "patches/@earendil-works%2Fpi-codemode@1.8.0.patch"
   },
   private: true,
+  license: "SEE LICENSE IN LICENSE",
   scripts: {
     build: '"$npm_execpath" scripts/build.ts',
     typecheck: "tsc --noEmit -p . && tsc --noEmit -p dev/preview",
@@ -801,7 +802,7 @@ var DEFAULT_PLACE_CAPS = Object.freeze({ turn: 2, chat: 64 });
 // src/cli/version.ts
 var CLI_NAME = "lumirpengine";
 var CLI_VERSION = package_default.version;
-var BUILD = "6324791f";
+var BUILD = "f4dfc57e";
 function runtimeCannotFollow(bun) {
   if (bun === undefined)
     return null;
