@@ -1,6 +1,6 @@
 # LumiRPEngine
 
-RPE (RPEngine) is an application for roleplay with AI models that runs beside Lumiverse. This repository holds its built files, the ones Lumiverse installs. The source is at https://github.com/TheLiquorPriest/RPEngine.
+`LumiRPEngine` is the Lumiverse host-adapter and built-files install repository for [RPEngine](https://github.com/TheLiquorPriest/RPEngine), an AI roleplay and creative writing application powered by [RPHarness](https://github.com/TheLiquorPriest/RPHarness).
 
 ## Install
 
@@ -15,3 +15,7 @@ In Lumiverse: **Extensions**, **Add Extension**, **Install from Source**, this r
 There is no stable release yet, so this branch holds only this page. Install the branch `alpha`; the README on that branch says how to set RPE up.
 
 Each build is tagged with its version, for example `v3.1.1.17.00-alpha`.
+
+## License
+
+All rights reserved by TheLiquorPriest. Unmodified copies may be downloaded and used free of charge for personal, non-commercial use; commercial use, redistribution, and unauthorized derivative works are not permitted. See [LICENSE](LICENSE).
