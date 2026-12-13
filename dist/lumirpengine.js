@@ -751,7 +751,7 @@ var package_default = {
     "bun-types": "^1.4.2",
     "lumiverse-spindle-types": "0.6.81",
     preact: "11.0.1",
-    "rp-harness": "github:TheLiquorPriest/RPHarness#875bde9ec3147613359d2c56321426e853cd40ef",
+    "rp-harness": "github:TheLiquorPriest/RPHarness#0aafb4f71f857c152b76122454f966340a5e7820",
     typescript: "7.0.2"
   },
   exports: {
@@ -802,7 +802,7 @@ var DEFAULT_PLACE_CAPS = Object.freeze({ turn: 2, chat: 64 });
 // src/cli/version.ts
 var CLI_NAME = "lumirpengine";
 var CLI_VERSION = package_default.version;
-var BUILD = "f4dfc57e";
+var BUILD = "bbcd5515";
 function runtimeCannotFollow(bun) {
   if (bun === undefined)
     return null;
