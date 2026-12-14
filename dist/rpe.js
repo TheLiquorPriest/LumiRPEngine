@@ -55532,9 +55532,6 @@ async function installHistoryLines(files) {
   installHistoryTexts(texts);
   return texts;
 }
-async function withHistoryLines(files, work) {
-  return withLines(await historyLines(files), work);
-}
 var HISTORY_PARTS;
 var init_history_lines = __esm(() => {
   init_texts();
@@ -161057,21 +161054,29 @@ CREATE INDEX trial_chat ON trial (user, chat, turn);
 
 // src/store/away.ts
 import { AsyncLocalStorage as AsyncLocalStorage2 } from "async_hooks";
+function foldJobKey(job) {
+  if ("node" in job && !("head" in job))
+    return `node:${job.node}`;
+  if ("revision" in job)
+    return `rev:${job.revision}`;
+  if ("startOf" in job)
+    return `start:${job.startOf}`;
+  if ("head" in job)
+    return `head:${job.head}:${job.node ?? "~"}:${job.jobs ? 1 : 0}`;
+  return `path:${job.end}`;
+}
 function askersOf(stack) {
   return (stack ?? "").split(`
 `).flatMap((line) => /^\s*at (?:async )?([\w$.#<>]+) \(/.exec(line)?.[1] ?? []).slice(0, 10).join(" \u2190 ");
 }
 
 class AwayAsked {
-  last = "";
-  same = 0;
-  all = 0;
+  seen = new Map;
   again(job) {
-    const key = "node" in job ? job.node : job.end;
-    this.same = key === this.last ? this.same + 1 : 0;
-    this.last = key;
-    this.all++;
-    return this.same < AWAY_REPEATS && this.all <= AWAY_MOST;
+    const key = foldJobKey(job);
+    const tries = (this.seen.get(key) ?? 0) + 1;
+    this.seen.set(key, tries);
+    return tries <= AWAY_REPEATS;
   }
 }
 function barOn() {
@@ -161108,30 +161113,31 @@ async function awayAgain(work) {
     try {
       return await asking.run(at, work);
     } catch (error) {
-      const away = error instanceof FoldAway && asked.again(error.job) ? error.away() : null;
-      if (away === null) {
-        if (error instanceof FoldAway)
-          return await inPlace2(work);
+      if (!(error instanceof FoldAway))
         throw error;
+      if (!asked.again(error.job)) {
+        throw new FoldAwayFailed("repeated_refusal", error.job, `An off-thread fold for ${foldJobKey(error.job)} was refused repeatedly without serving the request.`, { cause: error });
       }
-      try {
-        await away;
-      } catch {
-        return await inPlace2(work);
+      const away = error.away();
+      if (away === null) {
+        throw new FoldAwayFailed("unavailable", error.job, `No worker thread was available to fold ${foldJobKey(error.job)}.`, { cause: error });
       }
+      await away;
     } finally {
       at.bar = false;
     }
   }
 }
-var FoldAway, AWAY_REPEATS = 2, AWAY_MOST = 512, asking, barredNow = 0;
+var FoldAway, FoldAwayFailed, AWAY_REPEATS = 3, asking, barredNow = 0;
 var init_away = __esm(() => {
   FoldAway = class FoldAway extends Error {
     job;
+    changes;
     by;
     constructor(job, changes, by) {
       super(changes === null ? "A fold with no state held on its path was asked for where it runs on a worker thread." : `A fold over ${changes} changes was asked for on RPE's thread, which runs none that long; it runs on a worker thread for whoever waits for it.`);
       this.job = job;
+      this.changes = changes;
       this.by = by;
       this.name = "FoldAway";
       if (changes === null)
@@ -161140,6 +161146,16 @@ var init_away = __esm(() => {
     }
     away() {
       return this.by.awayFor(this);
+    }
+  };
+  FoldAwayFailed = class FoldAwayFailed extends Error {
+    reason;
+    job;
+    constructor(reason, job, message, options) {
+      super(message, options);
+      this.reason = reason;
+      this.job = job;
+      this.name = "FoldAwayFailed";
     }
   };
   asking = new AsyncLocalStorage2;
@@ -162650,14 +162666,15 @@ function letGo() {
 }
 async function inStretches(items, work, around = (stretch) => stretch()) {
   const out = [];
-  const asked = new AwayAsked;
+  let asked = new AwayAsked;
   let at = 0;
   while (at < items.length) {
     const began = performance.now();
+    const startAt = at;
     const refused = { by: null };
     around(() => {
       try {
-        for (;at < items.length && (at === 0 || performance.now() - began < STRETCH_MS); at++)
+        for (;at < items.length && (at === startAt || performance.now() - began < STRETCH_MS); at++)
           out.push(barred(() => work(items[at])));
       } catch (error) {
         if (!(error instanceof FoldAway))
@@ -162665,18 +162682,21 @@ async function inStretches(items, work, around = (stretch) => stretch()) {
         refused.by = error;
       }
     });
+    if (at > startAt)
+      asked = new AwayAsked;
     if (refused.by === null) {
       if (at < items.length)
         await letGo();
       continue;
     }
-    const away = asked.again(refused.by.job) ? refused.by.away() : null;
-    if (away !== null && await away.then(() => true, () => false))
-      continue;
-    around(() => {
-      out.push(inPlace2(() => work(items[at])));
-    });
-    at++;
+    if (!asked.again(refused.by.job)) {
+      throw new FoldAwayFailed("repeated_refusal", refused.by.job, `An off-thread fold for ${foldJobKey(refused.by.job)} was refused repeatedly during a stretch walk.`, { cause: refused.by });
+    }
+    const away = refused.by.away();
+    if (away === null) {
+      throw new FoldAwayFailed("unavailable", refused.by.job, `No worker thread was available to fold ${foldJobKey(refused.by.job)}.`, { cause: refused.by });
+    }
+    await away;
   }
   return out;
 }
@@ -162759,7 +162779,7 @@ class Preparer {
     let longest = 0;
     let after = null;
     let left = Number.POSITIVE_INFINITY;
-    const asked = new AwayAsked;
+    let asked = new AwayAsked;
     this.progress = { done: 0, of: null };
     while (!this.stopped) {
       const at = performance.now();
@@ -162769,16 +162789,22 @@ class Preparer {
       } catch (error) {
         if (!(error instanceof FoldAway))
           throw error;
-        const away = asked.again(error.job) ? error.away() : null;
-        if (away !== null && await away.then(() => true, () => false))
-          continue;
-        step = inPlace2(() => s.prepareNext(chat, after, STRETCH_MS));
+        if (!asked.again(error.job)) {
+          throw new FoldAwayFailed("repeated_refusal", error.job, `An off-thread fold for ${foldJobKey(error.job)} was refused repeatedly while preparing chat ${chat}.`, { cause: error });
+        }
+        const away = error.away();
+        if (away === null) {
+          throw new FoldAwayFailed("unavailable", error.job, `No worker thread was available to fold ${foldJobKey(error.job)}.`, { cause: error });
+        }
+        await away;
+        continue;
       }
       longest = Math.max(longest, performance.now() - at);
       if (step.at === null)
         break;
       if (step.at === after && step.left >= left)
         throw new Error("a stretch's snapshot could not be stored");
+      asked = new AwayAsked;
       stretches++;
       changes += step.changes;
       if (step.left < left)
@@ -162803,6 +162829,9 @@ var init_prepare = __esm(() => {
 import { Database as Database2 } from "bun:sqlite";
 function storeIdentity(registry) {
   return hashParts("rpe.store", String(FOLD_VERSION), ...registry.packs.map((p) => `${p.id}@${p.version}`));
+}
+function isClosedDbError(error) {
+  return error instanceof Error && /database has closed|cannot use a closed database|database is closed/i.test(error.message);
 }
 function rowsOf2(row) {
   if (typeof row.rows === "function")
@@ -162959,6 +162988,10 @@ class Store2 {
   thread;
   guarding = false;
   static AWAY_KEY_REPEATS = 3;
+  static AWAY_WORKER_RETRIES = 2;
+  static OVERLAY_MAX = 8;
+  activeOverlay = null;
+  releaseScheduled = new Set;
   cacheEpochCount = 0;
   pathStampSeq = 0;
   goingAway = new Map;
@@ -163065,6 +163098,15 @@ class Store2 {
     this.folds.clear();
     this.byChat.clear();
     this.held.clear();
+    let inTx = false;
+    try {
+      inTx = this.db.inTransaction;
+    } catch (error) {
+      if (!isClosedDbError(error))
+        throw error;
+    }
+    if (!inTx)
+      this.flushed.clear();
     this.compared.clear();
     this.asked.clear();
     this.chains.clear();
@@ -163100,57 +163142,104 @@ class Store2 {
     this.chains.clear();
   }
   async afar(read) {
-    const away = this.away;
-    if (away === null)
-      return read();
-    const seen = new Map;
-    for (;; ) {
-      let job = null;
-      this.guarding = true;
-      try {
-        return read();
-      } catch (error) {
-        if (!(error instanceof FoldAway))
-          throw error;
-        const key = "node" in error.job ? error.job.node : error.job.end;
-        const tries = (seen.get(key) ?? 0) + 1;
-        seen.set(key, tries);
-        if (tries <= Store2.AWAY_KEY_REPEATS)
-          job = error.job;
-      } finally {
-        this.guarding = false;
-      }
-      if (job === null)
-        return inPlace2(read);
-      try {
-        await this.foldAway(away, job);
-      } catch (error) {
-        this.log?.("A long fold could not run on a worker thread, so it runs here.", { error: error instanceof Error ? error.message : String(error) });
-        return inPlace2(read);
-      }
-    }
+    return this.runGuarded(read, true);
   }
   awayFor(error) {
     if (!(error instanceof FoldAway) || this.away === null)
       return null;
-    return this.foldAway(this.away, error.job);
+    return this.foldAway(this.away, error.job).then(() => {
+      return;
+    });
   }
   async offThread(read) {
-    if (this.away === null)
-      return read();
+    return this.runGuarded(read, false);
+  }
+  runSyncRead(read) {
+    const out = read();
+    if (typeof out?.then === "function") {
+      Promise.resolve(out).catch(() => {
+        return;
+      });
+      throw new StoreInputError("Guarded store reads must be synchronous; async work cannot run inside Store.afar or Store.offThread.");
+    }
+    return out;
+  }
+  async runGuarded(read, cold) {
+    const away = this.away;
+    if (away === null)
+      return this.runSyncRead(read);
     const seen = new Map;
-    for (;; ) {
-      try {
-        return barred(read);
-      } catch (error) {
-        if (!(error instanceof FoldAway))
-          throw error;
-        const key = "node" in error.job ? error.job.node : error.job.end;
+    const overlay = { epoch: this.cacheEpochCount, map: new Map };
+    try {
+      for (;; ) {
+        if (overlay.epoch !== this.cacheEpochCount) {
+          overlay.map.clear();
+          overlay.epoch = this.cacheEpochCount;
+        }
+        let refused = null;
+        const prevOverlay = this.activeOverlay;
+        const prevGuarding = this.guarding;
+        this.activeOverlay = overlay;
+        if (cold)
+          this.guarding = true;
+        try {
+          return cold ? this.runSyncRead(read) : barred(() => this.runSyncRead(read));
+        } catch (error) {
+          if (!(error instanceof FoldAway))
+            throw error;
+          refused = error;
+        } finally {
+          if (cold)
+            this.guarding = prevGuarding;
+          this.activeOverlay = prevOverlay;
+        }
+        const key = foldJobKey(refused.job);
         const tries = (seen.get(key) ?? 0) + 1;
         seen.set(key, tries);
-        const away = tries <= Store2.AWAY_KEY_REPEATS ? this.awayFor(error) : null;
-        if (away === null || !await away.then(() => true, () => false))
-          return inPlace2(read);
+        if (tries > Store2.AWAY_KEY_REPEATS) {
+          const message = `An off-thread fold for ${key} was refused ${tries} times without serving the read, so RPE did not fall back to folding on its main thread.`;
+          this.log?.(message, { key, tries, changes: refused.changes });
+          throw new FoldAwayFailed("repeated_refusal", refused.job, message, { cause: refused });
+        }
+        const kept = await this.foldAway(away, refused.job);
+        if (overlay.epoch !== this.cacheEpochCount) {
+          overlay.map.clear();
+          overlay.epoch = this.cacheEpochCount;
+        }
+        for (const item of kept) {
+          overlay.map.delete(item.key);
+          overlay.map.set(item.key, item.entry);
+          for (const oldest of overlay.map.keys()) {
+            if (overlay.map.size <= Store2.OVERLAY_MAX)
+              break;
+            overlay.map.delete(oldest);
+          }
+        }
+      }
+    } finally {
+      overlay.map.clear();
+    }
+  }
+  isDeterministicFoldError(error) {
+    return error instanceof StoreInputError || error instanceof JoinedTurnError;
+  }
+  async foldAwayWithRecovery(away, job) {
+    const key = foldJobKey(job);
+    for (let attempt = 0;; attempt++) {
+      try {
+        return await this.enqueueFoldAway(away, job);
+      } catch (error) {
+        if (this.isDeterministicFoldError(error))
+          throw error;
+        const message = error instanceof Error ? error.message : String(error);
+        if (attempt < Store2.AWAY_WORKER_RETRIES) {
+          this.log?.("An off-thread fold failed transiently on a worker thread; retrying off-thread.", { key, attempt: attempt + 1, error: message });
+          await letGo();
+          continue;
+        }
+        const summary = `An off-thread fold for ${key} failed persistently on the worker thread after ${attempt + 1} attempts: ${message}`;
+        this.log?.(summary, { key, attempts: attempt + 1, error: message });
+        throw new FoldAwayFailed("worker_failed", job, summary, { cause: error });
       }
     }
   }
@@ -163171,37 +163260,78 @@ class Store2 {
   refusesLong() {
     return this.away !== null && (this.guarding || barOn());
   }
+  enqueueFoldAway(away, job) {
+    const step = this.lastAway.then(() => this.foldAwayNow(away, job));
+    this.lastAway = step.then(() => {
+      return;
+    }, () => {
+      return;
+    });
+    return step;
+  }
   foldAway(away, job) {
-    const key = `${job.user}\x00${"node" in job ? job.node : job.end}`;
+    const key = `${job.user}\x00${foldJobKey(job)}`;
     const going = this.goingAway.get(key);
     if (going !== undefined)
       return going;
-    const run = this.lastAway.then(() => this.foldAwayNow(away, job));
-    this.lastAway = run.catch(() => {
-      return;
-    });
+    let run;
+    run = (async () => {
+      try {
+        return await this.foldAwayWithRecovery(away, job);
+      } finally {
+        if (this.goingAway.get(key) === run)
+          this.goingAway.delete(key);
+      }
+    })();
     this.goingAway.set(key, run);
-    run.catch(() => {
-      return;
-    }).finally(() => this.goingAway.delete(key));
     return run;
   }
+  storedAncestors(user, node) {
+    return this.db.query(`WITH RECURSIVE up(key, prev) AS (
+           SELECT key, prev FROM path_node WHERE user = ?1 AND key = ?2
+           UNION ALL SELECT n.key, n.prev FROM path_node n JOIN up ON n.user = ?1 AND n.key = up.prev)
+         SELECT key FROM up`).all(user, node).map((r) => r.key);
+  }
   async foldAwayNow(away, job) {
-    const isStoredNodeJob = "node" in job;
-    const storedBefore = new Set(isStoredNodeJob ? this.db.query(`WITH RECURSIVE up(key, prev) AS (
-                 SELECT key, prev FROM path_node WHERE user = ?1 AND key = ?2
-                 UNION ALL SELECT n.key, n.prev FROM path_node n JOIN up ON n.user = ?1 AND n.key = up.prev)
-               SELECT key FROM up`).all(job.user, job.node).map((r) => r.key) : this.db.query("SELECT key FROM path_node WHERE user = ?1 AND key IN (SELECT value FROM json_each(?2))").all(job.user, JSON.stringify(job.nodes.map(([key]) => key))).map((r) => r.key));
+    let isStoredNodeJob = false;
+    let storedBefore;
+    if ("node" in job && !("head" in job)) {
+      isStoredNodeJob = true;
+      storedBefore = new Set(this.storedAncestors(job.user, job.node));
+    } else if ("startOf" in job) {
+      isStoredNodeJob = true;
+      const node = this.db.query("SELECT node FROM turn WHERE user = ?1 AND id = ?2").get(job.user, job.startOf)?.node;
+      storedBefore = node === undefined ? new Set : new Set(this.storedAncestors(job.user, node));
+    } else if ("head" in job) {
+      isStoredNodeJob = true;
+      storedBefore = job.node === null ? new Set : new Set(this.storedAncestors(job.user, job.node));
+    } else if ("revision" in job) {
+      storedBefore = new Set;
+    } else {
+      storedBefore = new Set(this.db.query("SELECT key FROM path_node WHERE user = ?1 AND key IN (SELECT value FROM json_each(?2))").all(job.user, JSON.stringify(job.nodes.map(([key]) => key))).map((r) => r.key));
+    }
     const done = await away.run({ path: away.path, ...this.forThreads }, job);
+    if (done.refused !== undefined) {
+      for (const said of done.logs)
+        this.log?.(said.message, said.data);
+      for (const f of done.failures)
+        this.handlerFailed({ op: f.op, error: new Error(f.message), user: f.user, ...f.chat === undefined ? {} : { chat: f.chat }, turn: f.turn, change: f.change });
+      if (done.refused.kind === "joined")
+        throw new JoinedTurnError(done.refused.turn, done.refused.joined);
+      throw new StoreInputError(done.refused.message);
+    }
     await freezeInStretches(done.folds.map((f) => f.folded));
     const prefix = `${job.user}\x00`;
     const here = (chat, node, mark) => {
-      const read = mark.startsWith(NODE_MARK) ? mark.slice(NODE_MARK.length) : mark;
+      const isNodeMark = mark.startsWith(NODE_MARK);
+      const read = isNodeMark ? mark.slice(NODE_MARK.length) : mark;
       const now = this.markOf(job.user, chat);
       if (read === now) {
-        return mark.startsWith(NODE_MARK) || storedBefore.has(node) ? this.nodeMark(job.user, chat, node, now) : mark;
+        if (node !== null && (isNodeMark || storedBefore.has(node)))
+          return this.nodeMark(job.user, chat, node, now);
+        return now;
       }
-      if (!isStoredNodeJob || !storedBefore.has(node))
+      if (!isStoredNodeJob || !isNodeMark || node === null || !storedBefore.has(node))
         return null;
       const since = this.sinceOf(`${job.user}\x00${chat}`, now);
       if (since === undefined || since === null)
@@ -163215,11 +163345,14 @@ class Store2 {
         return null;
       return this.nodeMark(job.user, chat, node, now);
     };
+    const kept = [];
     for (const f of done.folds) {
-      const mark = f.chat === null || f.mark === null ? f.mark : here(f.chat, f.key.slice(prefix.length), f.mark);
+      const node = f.node !== undefined ? f.node : f.key.startsWith(prefix) ? f.key.slice(prefix.length) : null;
+      const mark = f.chat === null || f.mark === null ? f.mark : here(f.chat, node, f.mark);
       if (f.chat !== null && mark === null)
         continue;
       this.keep(f.key, f.folded, f.upto, job.user, f.chat, mark);
+      kept.push({ key: f.key, entry: { chat: f.chat, mark, folded: f.folded, upto: f.upto } });
     }
     this.hold(job.user, done.held.flatMap(([node, upto, rows, chat, mark]) => {
       const ours = here(chat, node, mark);
@@ -163229,18 +163362,23 @@ class Store2 {
       this.log?.(said.message, said.data);
     for (const f of done.failures)
       this.handlerFailed({ op: f.op, error: new Error(f.message), user: f.user, ...f.chat === undefined ? {} : { chat: f.chat }, turn: f.turn, change: f.change });
+    return kept;
   }
-  takeFolds(user, nodes) {
-    return nodes.flatMap((node) => {
-      const key = `${user}\x00${node}`;
+  takeFolds(user, taken) {
+    return taken.flatMap((item) => {
+      const suffix = typeof item === "string" ? item : item.key;
+      const node = typeof item === "string" ? item : item.node;
+      const key = `${user}\x00${suffix}`;
       const c = this.folds.get(key);
-      return c === undefined ? [] : [{ key, chat: c.chat, mark: c.mark, folded: c.folded, upto: c.upto }];
+      return c === undefined ? [] : [{ key, node, chat: c.chat, mark: c.mark, folded: c.folded, upto: c.upto }];
     });
   }
   takeHeld(user) {
     return [...this.held.get(user) ?? []].map(([node, row]) => [node, row.upto, rowsOf2(row), row.chat, row.mark]);
   }
   close() {
+    this.flushed.clear();
+    this.dropCaches();
     if (this.owned)
       this.db.close();
   }
@@ -163320,17 +163458,30 @@ class Store2 {
   }
   cached(key, ...marks) {
     const hit = this.folds.get(key);
-    if (!hit || hit.mark !== null && !marks.includes(hit.mark))
-      return null;
-    const group = key.slice(0, key.indexOf("\x00") + 1) + (hit.chat ?? "~");
-    const keys = this.byChat.get(group);
-    if (keys) {
-      keys.delete(key);
-      keys.add(key);
-      this.byChat.delete(group);
-      this.byChat.set(group, keys);
+    if (hit && (hit.mark === null || marks.includes(hit.mark))) {
+      const group = key.slice(0, key.indexOf("\x00") + 1) + (hit.chat ?? "~");
+      const keys = this.byChat.get(group);
+      if (keys) {
+        keys.delete(key);
+        keys.add(key);
+        this.byChat.delete(group);
+        this.byChat.set(group, keys);
+      }
+      return hit;
     }
-    return hit;
+    const ov = this.activeOverlay;
+    if (ov !== null && ov.epoch === this.cacheEpochCount) {
+      const local = ov.map.get(key);
+      if (local !== undefined) {
+        if (local.mark === null || marks.includes(local.mark)) {
+          ov.map.delete(key);
+          ov.map.set(key, local);
+          return local;
+        }
+        ov.map.delete(key);
+      }
+    }
+    return null;
   }
   keep(key, folded, upto, user, chat, mark) {
     deepFreeze(folded);
@@ -163368,7 +163519,7 @@ class Store2 {
     }
   }
   hold(user, rows) {
-    if (rows.length === 0)
+    if (rows.length === 0 || this.snapshotsHeld === 0)
       return;
     let held = this.held.get(user);
     if (!held) {
@@ -163384,22 +163535,42 @@ class Store2 {
         break;
       held.delete(oldest);
     }
+    if (held.size === 0) {
+      this.held.delete(user);
+      return;
+    }
     this.heldWaiting?.(user);
   }
-  flush(user) {
+  reconcileFlushed(user) {
     const last = this.flushed.get(user);
+    if (last === undefined)
+      return;
     this.flushed.delete(user);
-    if (last !== undefined) {
-      const there = new Set(this.db.query("SELECT node FROM snapshot WHERE user = ?1 AND kind = 'cache' AND node IN (SELECT value FROM json_each(?2))").all(user, JSON.stringify([...last.keys()])).map((r) => r.node));
-      const back = [...last].filter(([node]) => !there.has(node));
-      if (back.length > 0) {
-        const into = this.held.get(user) ?? new Map;
-        for (const [node, row] of back)
-          if (!into.has(node))
-            into.set(node, row);
-        this.held.set(user, into);
-      }
+    if (last.size === 0)
+      return;
+    const there = new Set(this.db.query("SELECT node FROM snapshot WHERE user = ?1 AND kind = 'cache' AND node IN (SELECT value FROM json_each(?2))").all(user, JSON.stringify([...last.keys()])).map((r) => r.node));
+    const back = [...last].filter(([node]) => !there.has(node));
+    if (back.length === 0 || this.snapshotsHeld === 0)
+      return;
+    const existing = this.held.get(user);
+    const merged = new Map;
+    for (const [node, row] of back)
+      if (!existing?.has(node))
+        merged.set(node, row);
+    if (existing !== undefined) {
+      for (const [node, row] of existing)
+        merged.set(node, row);
     }
+    for (const oldest of merged.keys()) {
+      if (merged.size <= this.snapshotsHeld)
+        break;
+      merged.delete(oldest);
+    }
+    if (merged.size > 0)
+      this.held.set(user, merged);
+  }
+  flush(user) {
+    this.reconcileFlushed(user);
     const held = this.held.get(user);
     if (!held)
       return;
@@ -163431,8 +163602,43 @@ class Store2 {
         put.delete(node);
     if (waiting.size > 0)
       this.held.set(user, waiting);
-    if (put.size > 0)
+    if (put.size > 0) {
       this.flushed.set(user, put);
+      this.scheduleFlushedRelease(user);
+    }
+  }
+  scheduleFlushedRelease(user) {
+    if (this.releaseScheduled.has(user))
+      return;
+    this.releaseScheduled.add(user);
+    queueMicrotask(() => {
+      this.releaseScheduled.delete(user);
+      this.releaseFlushed(user);
+    });
+  }
+  releaseFlushed(user) {
+    if (!this.flushed.has(user))
+      return;
+    let inTx;
+    try {
+      inTx = this.db.inTransaction;
+    } catch (error) {
+      if (isClosedDbError(error)) {
+        this.flushed.delete(user);
+        return;
+      }
+      this.log?.("Checking transaction state before releasing flushed snapshots failed.", { user, error: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    if (inTx)
+      return;
+    try {
+      this.reconcileFlushed(user);
+    } catch (error) {
+      if (isClosedDbError(error))
+        return;
+      this.log?.("Reconciling flushed snapshots after commit failed.", { user, error: error instanceof Error ? error.message : String(error) });
+    }
   }
   pruneTurnStates(user, chat) {
     return this.db.query(`DELETE FROM snapshot WHERE user = ?1 AND kind = 'cache' AND node IN (
@@ -164658,10 +164864,13 @@ class UserStore {
     return `${this.id}\x00${t.node}\x00${this.store.nodeMark(this.id, t.chat, t.node)}`;
   }
   stateKey(chat, turnId) {
-    const row = this.chatRead(chat);
-    const at = turnId ?? (row.head === null ? null : this.db.query("SELECT turn FROM path_node WHERE user = ? AND key = ?").get(this.id, row.head)?.turn ?? null);
     const mark = this.store.markOf(this.id, chat);
-    return at === null ? `${this.id}\x00${chat}\x00~${row.revision ?? ""}\x00${mark}` : `${this.foldKey(at)}\x00${chat}\x00${turnId === null ? "head" : "turn"}\x00${mark}`;
+    if (turnId !== null)
+      return `${this.foldKey(turnId)}\x00${chat}\x00turn\x00${mark}`;
+    const row = this.chatRead(chat);
+    if (row.head === null)
+      return `${this.id}\x00${chat}\x00~${row.revision ?? ""}\x00${mark}`;
+    return `${this.id}\x00${row.head}\x00${chat}\x00head\x00${mark}`;
   }
   stateFor(turnId, job) {
     const at = this.stateAt(turnId);
@@ -164677,14 +164886,28 @@ class UserStore {
   }
   startOf(turnId) {
     const t = this.turnToWrite(turnId);
+    const current = this.store.markOf(this.id, t.chat);
+    const mark = this.store.nodeMark(this.id, t.chat, t.node, current);
+    const startKey = `${this.cacheKey(t.node)}\x00^`;
+    const cachedStart = this.store.cached(startKey, mark, current);
+    if (cachedStart)
+      return cachedStart.folded;
     const prev = this.db.query("SELECT prev FROM path_node WHERE user = ? AND key = ?").get(this.id, t.node)?.prev ?? null;
     const before = prev === null ? this.initial(this.chatOrThrow(t.chat).revision) : this.foldNode(prev).folded;
     const { jobs, owner } = this.placedAt([t]).get(t.id) ?? { jobs: [], owner: [] };
     if (jobs.length === 0 && owner.length === 0)
       return before;
+    const placedCount = jobs.length + owner.length;
+    if (this.store.thread === "rpe" && placedCount > this.store.workerFoldAt) {
+      if (this.store.refusesLong())
+        throw new FoldAway({ user: this.id, startOf: t.id }, placedCount, this.store);
+      this.store.log?.("A fold over the bar ran on RPE's thread: what asked for it cannot wait for a worker thread.", { node: t.node, changes: placedCount, asked: askersOf(new Error().stack) });
+    }
     const state = draft(before.state);
     const done = foldSteps(this.store.envOf(this.id), { state, upto: 0 }, [{ node: t.node, turn: t.id, n: t.depth + 1, own: true, changes: [], jobs, owner }]);
-    return { ...before, state, notApplied: [...before.notApplied, ...done.notApplied] };
+    const folded = { ...before, state, notApplied: [...before.notApplied, ...done.notApplied] };
+    this.store.keep(startKey, folded, 0, this.id, t.chat, mark);
+    return folded;
   }
   turnStart(chat, path, point) {
     const row = this.chatDb(chat);
@@ -164740,11 +164963,15 @@ class UserStore {
     return this.withOwner(chat, row.head === null ? null : row.head, row.revision);
   }
   withOwner(chat, node, revision, jobs = false) {
+    const mark = this.store.markOf(this.id, chat);
+    const hit = this.store.cached(`${this.cacheKey(node ?? "~")}\x00@${chat}${jobs ? "+jobs" : ""}`, mark);
+    if (hit)
+      return hit.folded;
     const base = node === null ? this.initial(revision) : this.foldNode(node).folded;
     const turn = jobs && node !== null ? this.db.query("SELECT turn FROM path_node WHERE user = ? AND key = ?").get(this.id, node)?.turn ?? null : null;
-    return this.laidOn(chat, node, turn, base, jobs, () => node === null ? [] : this.chainRows(node));
+    return this.laidOn(chat, node, turn, base, jobs, () => node === null ? [] : this.chainRows(node), () => ({ user: this.id, head: chat, node, jobs }));
   }
-  laidOn(chat, end, turn, base, jobs, path) {
+  laidOn(chat, end, turn, base, jobs, path, headJob) {
     const owner = this.ownerIn(chat);
     const due = jobs && turn !== null && this.jobEndedSince(turn);
     if (!owner && !due)
@@ -164760,6 +164987,12 @@ class UserStore {
     if (after.length === 0 && pending.length === 0) {
       this.store.keep(key, base, 0, this.id, chat, mark);
       return base;
+    }
+    const trailingCount = after.length + pending.length;
+    if (this.store.thread === "rpe" && trailingCount > this.store.workerFoldAt) {
+      if (headJob !== undefined && this.store.refusesLong())
+        throw new FoldAway(headJob(), trailingCount, this.store);
+      this.store.log?.("A fold over the bar ran on RPE's thread: what asked for it cannot wait for a worker thread.", { node: end ?? "~", changes: trailingCount, asked: askersOf(new Error().stack) });
     }
     const state = draft(base.state);
     const n = (rows.at(-1)?.depth ?? -1) + 2;
@@ -164927,6 +165160,8 @@ class UserStore {
     const hit = this.store.cached(key);
     if (hit)
       return hit.folded;
+    if (this.store.guarding && from !== BLANK_REVISION)
+      throw new FoldAway({ user: this.id, revision: from }, null, this.store);
     const state = initialStoreState(this.store.env, from);
     if (!state)
       throw new StoreInputError(`the world revision ${from} is not available`);
@@ -165011,7 +165246,8 @@ class UserStore {
     const placed = this.jobsPlaced(node);
     const owner = this.ownerIn(own.chat) ? this.placeOwner(startsAt >= 0 ? chain.slice(startsAt) : chain, startsAt >= 0, null).before : new Map;
     const ahead = chain.slice(startsAt + 1);
-    this.guardLong(node, ahead.map((c) => c.turn), ahead.reduce((n, c) => n + (placed.get(c.key)?.length ?? 0) + (owner.get(c.key)?.length ?? 0), 0), job);
+    const lateCount = !start && first.snap === 1 ? this.lateChangesCount(first.key, first.turn) : 0;
+    this.guardLong(node, ahead.map((c) => c.turn), lateCount + ahead.reduce((n, c) => n + (placed.get(c.key)?.length ?? 0) + (owner.get(c.key)?.length ?? 0), 0), job);
     let stored = null;
     if (!start && first.snap === 1) {
       const snap = this.db.query("SELECT upto, state FROM snapshot WHERE user = ?1 AND node = ?2 AND (kind = 'base' OR fingerprint = ?3) ORDER BY kind = 'base' DESC LIMIT 1").get(this.id, first.key, this.store.fingerprint);
@@ -165080,6 +165316,8 @@ class UserStore {
     const run = nodes.map(([key, , turn, depth]) => ({ key, chat: turns.get(turn)?.chat ?? chat, created: turns.get(turn)?.created ?? 0, depth }));
     const owner = this.ownerIn(chat) ? this.placeOwner(deepest >= 0 ? run.slice(deepest) : run, deepest >= 0, null).before : new Map;
     this.guardLong(end, rest.map(([, , t]) => t), rest.reduce((n, [key]) => n + (placed.get(key)?.length ?? 0) + (owner.get(key)?.length ?? 0), 0), () => ({ user: this.id, end, turn, nodes }));
+    if (deepest < 0 && this.store.guarding)
+      throw new FoldAway({ user: this.id, end, turn, nodes }, null, this.store);
     const marks = new Map;
     const markFor = (c) => {
       const m = marks.get(c) ?? this.store.markOf(this.id, c);
@@ -165122,6 +165360,12 @@ class UserStore {
     const thread = this.store.thread;
     this.store.log?.(thread === "rpe" ? "A fold held RPE's thread long." : thread === "worker" ? "A fold ran long on a worker thread, not on RPE's own." : "A fold held the thread long.", { chat, node, turns, ms });
   }
+  lateChangesCount(node, turn) {
+    const snap = this.db.query("SELECT upto FROM snapshot WHERE user = ?1 AND node = ?2 AND (kind = 'base' OR fingerprint = ?3) ORDER BY kind = 'base' DESC LIMIT 1").get(this.id, node, this.store.fingerprint);
+    if (!snap)
+      return 0;
+    return this.db.query("SELECT COUNT(*) AS n FROM change WHERE user = ?1 AND turn = ?2 AND job IS NULL AND id > ?3").get(this.id, turn, snap.upto)?.n ?? 0;
+  }
   guardLong(node, turns, placed, job) {
     if (this.store.thread !== "rpe")
       return;
@@ -165149,16 +165393,46 @@ class UserStore {
     return { user: this.id, end: node, turn: nodes.at(-1)?.[2] ?? "", nodes };
   }
   foldJob(job) {
-    if ("node" in job) {
+    if ("node" in job && !("head" in job)) {
       this.foldNode(job.node);
-      return [job.node];
+      return [{ key: job.node, node: job.node }];
+    }
+    if ("revision" in job) {
+      this.initial(job.revision);
+      return [{ key: `~${job.revision}`, node: null }];
+    }
+    if ("startOf" in job) {
+      const t = this.turnToWrite(job.startOf);
+      const prev = this.db.query("SELECT prev FROM path_node WHERE user = ? AND key = ?").get(this.id, t.node)?.prev ?? null;
+      this.startOf(job.startOf);
+      const out = [];
+      if (prev !== null)
+        out.push({ key: prev, node: prev });
+      else {
+        const rev = this.chatOrThrow(t.chat).revision;
+        if (rev !== null)
+          out.push({ key: `~${rev}`, node: null });
+      }
+      out.push({ key: `${t.node}\x00^`, node: t.node });
+      return out;
+    }
+    if ("head" in job) {
+      const row = this.chatRead(job.head);
+      this.withOwner(job.head, job.node, row.revision, job.jobs);
+      const out = [];
+      if (job.node !== null)
+        out.push({ key: job.node, node: job.node });
+      else if (row.revision !== null)
+        out.push({ key: `~${row.revision}`, node: null });
+      out.push({ key: `${job.node ?? "~"}\x00@${job.head}${job.jobs ? "+jobs" : ""}`, node: null });
+      return out;
     }
     const before = job.nodes.at(-2)?.[0] ?? null;
     const stored = before !== null && this.db.query("SELECT key FROM path_node WHERE user = ? AND key = ?").get(this.id, before) !== null;
     if (stored)
       this.foldNode(before);
     this.foldPath(job.end, job.turn, () => job.nodes);
-    return stored ? [before, job.end] : [job.end];
+    return stored ? [{ key: before, node: before }, { key: job.end, node: job.end }] : [{ key: job.end, node: job.end }];
   }
   chatStartOf(turn) {
     const opener = this.db.query("SELECT c.revision FROM turn t JOIN chat c ON c.user = t.user AND c.id = t.chat WHERE t.user = ? AND t.id = ?").get(this.id, turn);
@@ -165607,12 +165881,32 @@ function foldAway(input, areas, idleCloseMs = IDLE_CLOSE_MS) {
   logs.length = 0;
   db.run("BEGIN");
   try {
-    const nodes = store.user(input.job.user).foldJob(input.job);
-    return { folds: store.takeFolds(input.job.user, nodes), held: store.takeHeld(input.job.user), failures: [...failures], logs: [...logs] };
+    const taken = store.user(input.job.user).foldJob(input.job);
+    return { folds: store.takeFolds(input.job.user, taken), held: store.takeHeld(input.job.user), failures: [...failures], logs: [...logs] };
+  } catch (error) {
+    if (error instanceof JoinedTurnError) {
+      return { folds: [], held: [], failures: [...failures], logs: [...logs], refused: { kind: "joined", turn: error.turn, joined: error.joined } };
+    }
+    if (error instanceof StoreInputError) {
+      return { folds: [], held: [], failures: [...failures], logs: [...logs], refused: { kind: "input", message: error.message } };
+    }
+    throw error;
   } finally {
-    db.run("COMMIT");
+    failures.length = 0;
+    logs.length = 0;
+    try {
+      if (db.inTransaction)
+        db.run("ROLLBACK");
+    } catch {
+      try {
+        db.close();
+      } catch {}
+      if (open3?.db === db)
+        open3 = null;
+    }
     store.dropCaches();
-    scheduleIdleClose(idleCloseMs);
+    if (open3 !== null)
+      scheduleIdleClose(idleCloseMs);
   }
 }
 var IDLE_CLOSE_MS = 30000, open3 = null, idleTimer2 = null;
@@ -165620,6 +165914,7 @@ var init_away_thread = __esm(() => {
   init_registry_impl();
   init_packs();
   init_store2();
+  init_types3();
   init_worlds();
 });
 
@@ -167927,14 +168222,6 @@ function parseSpotGridSize(text, fallback) {
 }
 function said5(v) {
   return typeof v === "string" ? v : JSON.stringify(v);
-}
-function worldStateFolds(store, turn) {
-  const t = store.turn(turn);
-  if (t === null)
-    return;
-  store.stateAt(t.id);
-  if (t.parent !== null && store.turn(t.parent) !== null)
-    store.startOf(t.parent);
 }
 function worldState(store, input) {
   const turn = store.turn(input.turn);
@@ -216840,24 +217127,33 @@ function valueHistories(store, env, chat, asked, turn, missed = new Map) {
   const walked = path.slice(0, Math.max(end, 0));
   const opened = open !== undefined && turn !== undefined ? turn : null;
   const placed = store.anyPlaced(chat) ? store.placedAlong(opened === null ? walked : [...walked, opened]) : null;
-  const tookEffect = (t) => (c) => {
-    let m = missed.get(t);
-    if (m === undefined) {
-      m = new Set(store.stateAt(t).notApplied.map((x) => x.change));
-      missed.set(t, m);
-    }
-    return !m.has(c.id);
+  const tookEffect = (t) => {
+    let m;
+    return (c) => {
+      if (m === undefined) {
+        const key = store.foldKey(t);
+        m = missed.get(key);
+        if (m === undefined) {
+          const placedIds = new Set((placed?.get(t) ?? []).map((p) => p.id));
+          m = new Set(store.stateAt(t).notApplied.filter((x) => placedIds.has(x.change)).map((x) => x.change));
+          missed.set(key, m);
+        }
+      }
+      return !m.has(c.id);
+    };
   };
   const own = store.ownChanges(walked, naming);
   for (const [i, t] of walked.entries()) {
+    const effect = tookEffect(t);
     for (const c of placed?.get(t) ?? [])
-      take(c, t, i + 1, tookEffect(t));
+      take(c, t, i + 1, effect);
     for (const c of own.get(t) ?? [])
       take(c, t, i + 1, recorded);
   }
   if (opened !== null) {
+    const effect = tookEffect(opened);
     for (const c of placed?.get(opened) ?? [])
-      take(c, opened, end + 1, tookEffect(opened));
+      take(c, opened, end + 1, effect);
     for (const c of store.ownChanges([opened], naming).get(opened) ?? [])
       take(c, opened, end + 1, recorded);
   }
@@ -217006,8 +217302,8 @@ function queryQuestsResult(call, reading, said, missed) {
   if (typeof said !== "string" || said.trim() === "")
     return { kind: "none" };
   const asked = said.trim();
-  const { slice, tracks, standing, views, open } = questsOf(call, reading, missed);
   if (asked.toLowerCase() === QUESTS_POINT) {
+    const { tracks, standing, views, open } = questsOf(call, reading, missed);
     return {
       kind: "data",
       data: { quests: views.map((q) => questLine(q, open.has(q.id), standing, Object.hasOwn(tracks, q.id) && q.world ? { status: engineOf(reading, q.id, tracks[q.id]).status } : {})) }
@@ -217016,13 +217312,24 @@ function queryQuestsResult(call, reading, said, missed) {
   const prefixed = /^(?:quest|track):/.test(asked);
   if (!prefixed && isFound(reading.find(asked, "point")))
     return { kind: "none" };
-  const found = findQuestView(views, asked, call.settings.nearMatches);
+  const slice = questSliceOf(reading.state);
+  const tracks = reading.doc.tracks;
+  const baseViews = questViews(tracks, slice);
+  const found = findQuestView(baseViews, asked, call.settings.nearMatches);
   if (!("quest" in found)) {
     if (!prefixed)
       return { kind: "none" };
     return { kind: "unknown", name: asked, near: found.near };
   }
-  const view = found.quest;
+  const standing = Object.fromEntries(Object.entries(reading.state.world.tracks).map(([id, t]) => [id, t.stage]));
+  const open = new Set(openQuests(tracks, slice, standing).map((q) => q.id));
+  const rawView = found.quest;
+  let view = rawView;
+  if (rawView.world && Object.hasOwn(tracks, rawView.id)) {
+    const single = { [rawView.id]: tracks[rawView.id] };
+    const trails = trailsOf(call.deps.store, call.deps.env, call.scope.chat, reading.turn?.id ?? null, single, reading.state.world.tracks, missed);
+    view = withTrails([rawView], single, trails)[0] ?? rawView;
+  }
   const turn = reading.turn;
   const record = new StoryRecord(storyAt(call.deps.store, call.scope.chat, turn?.id ?? null), storySliceOf(reading.state), slice);
   const sources = (call.deps.placeSources?.recordBindings?.(call.scope.user, questRef(view.id)) ?? []).map((b) => ({ entry: b.entry, aspect: b.aspect, title: null }));
@@ -217043,8 +217350,8 @@ function queryQuestsResult(call, reading, said, missed) {
   });
   return { kind: "data", data: shown };
 }
-function searchedQuests(call, reading, words, missed) {
-  return searchQuests(questsOf(call, reading, missed).views, words).map((h) => ({ ref: h.ref, name: h.name, what: h.what, matched: h.matched }));
+function searchedQuests(_call, reading, words) {
+  return searchQuests(questViews(reading.doc.tracks, questSliceOf(reading.state)), words).map((h) => ({ ref: h.ref, name: h.name, what: h.what, matched: h.matched }));
 }
 var QUESTS_POINT = "quests";
 var init_query3 = __esm(() => {
@@ -218275,8 +218582,7 @@ function queryVehicle(reading, reply, at, tier, fullPrinted) {
 async function worldSearchFound(call, reading, words, kind) {
   const stateKind = kind === undefined || kind === "quest" ? undefined : kind;
   const fromState = kind === "quest" ? [] : await call.deps.search.search(reading.state, call.deps.env, words, { ...stateKind !== undefined ? { kind: stateKind } : {}, limit: Number.MAX_SAFE_INTEGER });
-  const questMissed = new Map;
-  const fromQuests = kind === undefined || kind === "quest" ? await runOffThread(call.deps, () => searchedQuests(call, reading, words, questMissed)) : [];
+  const fromQuests = kind === undefined || kind === "quest" ? searchedQuests(call, reading, words) : [];
   return [...fromState, ...fromQuests];
 }
 function rollsBefore(call, turn, who) {
@@ -243517,7 +243823,7 @@ function originOf2(c) {
     return "fix";
   return c.job !== null ? "agent" : "turn";
 }
-function pathEventsBefore(store, turn) {
+function pathEventsBefore(store, turn, missedCache) {
   const at = store.turn(turn);
   if (at === null)
     return [];
@@ -243525,26 +243831,53 @@ function pathEventsBefore(store, turn) {
   for (let t = at.parent === null ? null : store.turn(at.parent);t !== null; t = t.parent === null ? null : store.turn(t.parent))
     if (t.joined === null)
       chain.unshift(t);
-  const missed = new Set(store.stateAt(turn).notApplied.map((n) => n.change));
+  const ids = [...chain.map((t) => t.id), turn];
+  const placed = store.placedAlong(ids);
+  const placedMissed = new Map;
+  for (const t of chain) {
+    const before = placed.get(t.id);
+    if (before === undefined || before.length === 0)
+      continue;
+    const key = `placed:${store.foldKey(t.id)}`;
+    let m = missedCache?.get(key);
+    if (m === undefined) {
+      const placedIds = new Set(before.map((c) => c.id));
+      m = new Set;
+      for (const n of store.stateAt(t.id).notApplied) {
+        if (placedIds.has(n.change))
+          m.add(n.change);
+      }
+      missedCache?.set(key, m);
+    }
+    placedMissed.set(t.id, m);
+  }
+  const turnKey = `turn:${store.foldKey(turn)}`;
+  let missed = missedCache?.get(turnKey);
+  if (missed === undefined) {
+    missed = new Set(store.stateAt(turn).notApplied.map((n) => n.change));
+    missedCache?.set(turnKey, missed);
+  }
   const out = [];
-  const put = (n, c) => {
-    const event = c.applied && !missed.has(c.id) ? eventOf(c.op, c.value) : null;
+  const put = (n, c, extraMissed) => {
+    const event = c.applied && !missed.has(c.id) && !(extraMissed?.has(c.id) ?? false) ? eventOf(c.op, c.value) : null;
     if (event !== null)
       out.push({ turn: n, origin: originOf2(c), unit: `change:${c.id}`, event });
   };
   chain.forEach((t, i) => {
-    for (const p of store.changesBefore(t.id))
-      if (p.applied)
-        put(i, p.change);
+    const before = placed.get(t.id) ?? [];
+    if (before.length > 0) {
+      const m = placedMissed.get(t.id);
+      for (const c of before)
+        put(i, c, m);
+    }
     for (const c of store.changes(t.id))
       put(i + 1, c);
   });
-  for (const p of store.changesBefore(turn))
-    if (p.applied)
-      put(chain.length, p.change);
+  for (const c of placed.get(turn) ?? [])
+    put(chain.length, c);
   return out;
 }
-function tidyHolds(store, user, turn, tidy, given) {
+function tidyHolds(store, user, turn, tidy, given, missedCache) {
   const s = store.user(user);
   const state = given ?? s.stateAt(turn).state;
   const doc = store.env.worlds(state.world.revision);
@@ -243556,7 +243889,7 @@ function tidyHolds(store, user, turn, tidy, given) {
   const left = new Set(tidy.left);
   const ctx = store.env.registry.context(world, state.world);
   const found = tidyFindings(ctx, [], { kinds: TURN_KINDS });
-  const read = found.some((f) => f.kind === "too_big") ? tidyFindings(ctx, pathEventsBefore(s, turn), { kinds: TURN_KINDS }) : found;
+  const read = found.some((f) => f.kind === "too_big") ? tidyFindings(ctx, pathEventsBefore(s, turn, missedCache), { kinds: TURN_KINDS }) : found;
   return read.filter((f) => !left.has(f.key));
 }
 var TURN_KINDS;
@@ -243622,34 +243955,36 @@ function changesFor(store, world, state, changes, entry) {
   }
   return [...lines];
 }
-function turnDue(store, user, turn, most, say) {
+async function turnDue(store, user, turn, most, say) {
   const s = store.user(user);
-  const start = s.startOf(turn).state;
-  const end = s.stateAt(turn).state;
-  const from = start.world.clock;
-  const to = end.world.clock;
-  if (to <= from)
-    return { turn, span: null, items: [], more: 0 };
-  const world = store.env.worlds(start.world.revision);
-  const listing = timeDue(store).due(start, { from, to }, null, most);
-  const changes = s.changes(turn);
-  const schedules = new Set(world === undefined ? [] : chatSchedulesIn(store.env.registry.context(world, start.world)).map((schedule) => schedule.id));
-  return {
-    turn,
-    span: { from: printed(world, start, from, from), to: printed(world, end, to, from) },
-    items: listing.items.map((item) => {
-      const where = item.where ?? null;
-      const who = item.who ?? [];
-      return {
-        label: say(`due_kind_${item.kind}`) || plain12(item.kind),
-        words: world === undefined ? plain12(item.kind) : dueWords(item, world, start, schedules, say),
-        when: printed(world, start, item.at, from),
-        at: where ?? (who[0] === undefined ? null : `entity:${who[0]}`),
-        changes: world === undefined ? [] : changesFor(store, world, end, changes, item)
-      };
-    }),
-    more: listing.more
-  };
+  return await store.afar(() => {
+    const start = s.startOf(turn).state;
+    const end = s.stateAt(turn).state;
+    const from = start.world.clock;
+    const to = end.world.clock;
+    if (to <= from)
+      return { turn, span: null, items: [], more: 0 };
+    const changes = s.changes(turn);
+    const world = store.env.worlds(start.world.revision);
+    const listing = timeDue(store).due(start, { from, to }, null, most);
+    const schedules = new Set(world === undefined ? [] : chatSchedulesIn(store.env.registry.context(world, start.world)).map((schedule) => schedule.id));
+    return {
+      turn,
+      span: { from: printed(world, start, from, from), to: printed(world, end, to, from) },
+      items: listing.items.map((item) => {
+        const where = item.where ?? null;
+        const who = item.who ?? [];
+        return {
+          label: say(`due_kind_${item.kind}`) || plain12(item.kind),
+          words: world === undefined ? plain12(item.kind) : dueWords(item, world, start, schedules, say),
+          when: printed(world, start, item.at, from),
+          at: where ?? (who[0] === undefined ? null : `entity:${who[0]}`),
+          changes: world === undefined ? [] : changesFor(store, world, end, changes, item)
+        };
+      }),
+      more: listing.more
+    };
+  });
 }
 var plain12 = (id) => id.replace(/_/g, " ");
 var init_due2 = __esm(() => {
@@ -243754,6 +244089,12 @@ async function recordOwnerEdit(deps, user, chat, request, tell, resolve, shown) 
   const s = deps.store.user(user);
   const { env } = deps.store;
   const edit = crypto.randomUUID();
+  if (s.chat(chat)?.world != null) {
+    await deps.store.afar(() => {
+      if (s.chat(chat)?.world != null)
+        s.headState(chat);
+    });
+  }
   const out = await deps.writes.run(() => {
     const row = s.chat(chat);
     if (row === null || row.world === null)
@@ -244002,11 +244343,30 @@ async function notesFor(store, user, asked, words, keep, all) {
       missing.delete(turn);
     }
   }
-  const cold = asked.find((entry) => entry.turn !== null && missing.has(entry.turn))?.turn ?? null;
-  if (cold !== null)
-    await store.afar(() => s.stateAt(cold));
   const made = new Map;
-  const notes = await inStretches(asked, (entry) => notesOf(store, s, entry, words, wording, made, all), (stretch) => withLines(lines, stretch));
+  const notes = [];
+  let stretchedAt = performance.now();
+  for (const entry of asked) {
+    if (performance.now() - stretchedAt >= STRETCH_MS) {
+      await letGo();
+      stretchedAt = performance.now();
+    }
+    const at = noteAt(s, entry, words, wording);
+    if (at === null || entry.turn === null) {
+      notes.push([]);
+      continue;
+    }
+    const hit = kept.get(at.held);
+    if (hit !== undefined) {
+      hold(kept, at.held, hit);
+      const node = s.turn(entry.turn)?.node;
+      if (all && node !== undefined)
+        made.set(entry.turn, { node, mark: at.mark, key: at.worded, value: JSON.stringify(hit) });
+      notes.push(hit);
+      continue;
+    }
+    notes.push(await store.afar(() => withLines(lines, () => notesOf(store, s, entry, words, wording, made, all))));
+  }
   keep?.(store, user, "notes", made);
   return notes;
 }
@@ -244849,7 +245209,7 @@ function headTurn(s, chat) {
     return null;
   return s.path(chat).findLast((e) => e.node === row.head)?.turn ?? null;
 }
-async function buildParts(input, s, folded, world, state, elapsed) {
+async function buildParts(input, s, folded, world, state, elapsed, expectedStateKey) {
   const registry = input.store.env.registry;
   const pass = passInStretches();
   const ctx = registry.context(world, state);
@@ -244901,11 +245261,6 @@ async function buildParts(input, s, folded, world, state, elapsed) {
   let shown = null;
   const parts = {};
   steps.push(() => {
-    const log = panels["story.quests"];
-    if (log !== undefined)
-      panels["story.quests"] = withPast(log, withTrails(questViews(world.tracks, questSliceOf(folded.state)), world.tracks, trailsOf(s, input.store.env, input.chat, input.turn, world.tracks, state.tracks)));
-  });
-  steps.push(() => {
     shown = scene(world, state, elapsed, registry);
     const looked = elsewhere(folded.state, input.reality);
     const named = realitiesHeld(folded.state) === undefined ? undefined : realitiesShown(folded.state, input.store.env.worlds).find((r) => looked === null ? r.scene : r.id === looked);
@@ -244922,9 +245277,21 @@ async function buildParts(input, s, folded, world, state, elapsed) {
     parts.controls = controls(world, state, shown?.sceneType ?? "", registry, input.knowledge, input.offstage);
   });
   await inStretches(steps, (step) => step(), (stretch) => pass.run(stretch));
+  const log = panels["story.quests"];
+  if (log !== undefined) {
+    const missed = new Map;
+    const trailsRead = await input.store.afar(() => {
+      if (s.stateKey(input.chat, input.turn) !== expectedStateKey)
+        return { stale: true };
+      return { stale: false, trails: trailsOf(s, input.store.env, input.chat, input.turn, world.tracks, state.tracks, missed) };
+    });
+    if (trailsRead.stale)
+      return { stale: true };
+    panels["story.quests"] = withPast(log, withTrails(questViews(world.tracks, questSliceOf(folded.state)), world.tracks, trailsRead.trails));
+  }
   if (shown === null || parts.hud === undefined || parts.palette === undefined || parts.controls === undefined)
     throw new Error("the state view's parts were not all built");
-  return { panels, scene: shown, hud: parts.hud, palette: parts.palette, controls: parts.controls, pass };
+  return { stale: false, parts: { panels, scene: shown, hud: parts.hud, palette: parts.palette, controls: parts.controls, pass } };
 }
 async function chatView(input) {
   const { store, chat } = input;
@@ -244940,25 +245307,50 @@ async function chatView(input) {
     built2.delete(key);
     built2.set(key, kept);
   } else {
-    const folded = input.turn === null ? s.headState(chat) : s.stateAt(input.turn);
     const reality = input.reality ?? null;
-    const looked = stateIn(folded.state, chat, reality, store.env.worlds);
-    const state = looked.world;
-    const doc = store.env.worlds(state.revision) ?? (row.revision === null || state !== folded.state.world ? undefined : store.env.worlds(row.revision));
-    if (doc === undefined)
-      return notWorldView(chat);
-    const world = playedWorld(doc, state);
-    const at = input.turn ?? headTurn(s, chat);
-    const elapsed = at === null ? 0 : state.clock - (inReality(s.startOf(at).state, reality)?.world.clock ?? state.clock);
-    kept = { ...await buildParts(input, s, folded, world, state, elapsed), world, revision: state.revision, worldId: looked.reality?.world.id ?? row.world, lag: definitionsLag(state), place: placeOfEntity(state, world.pov), held: realitiesHeld(folded.state) };
-    if (linesGiven() === lines) {
-      built2.set(key, kept);
-      for (const old of built2.keys()) {
-        if (built2.size <= VIEWS_KEPT)
-          break;
-        built2.delete(old);
+    for (let attempt = 0;attempt < VIEW_STALE_RETRIES; attempt++) {
+      const read = await store.afar(() => {
+        const latest = s.chat(chat);
+        if (latest === null || latest.world === null)
+          return { none: true };
+        const sk = s.stateKey(chat, input.turn);
+        const f = input.turn === null ? s.headState(chat) : s.stateAt(input.turn);
+        const looked = stateIn(f.state, chat, reality, store.env.worlds);
+        const wState = looked.world;
+        const doc = store.env.worlds(wState.revision) ?? (latest.revision === null || wState !== f.state.world ? undefined : store.env.worlds(latest.revision));
+        if (doc === undefined)
+          return { none: true };
+        const at = input.turn ?? headTurn(s, chat);
+        return { none: false, sk, f, wState, doc, worldId: looked.reality?.world.id ?? latest.world, at };
+      });
+      if (read.none)
+        return notWorldView(chat);
+      const elapsed = read.at === null ? { stale: false, value: 0 } : await store.afar(() => {
+        if (s.stateKey(chat, input.turn) !== read.sk)
+          return { stale: true };
+        return { stale: false, value: read.wState.clock - (inReality(s.startOf(read.at).state, reality)?.world.clock ?? read.wState.clock) };
+      });
+      if (elapsed.stale)
+        continue;
+      const world = playedWorld(read.doc, read.wState);
+      const builtParts = await buildParts(input, s, read.f, world, read.wState, elapsed.value, read.sk);
+      if (builtParts.stale)
+        continue;
+      kept = { ...builtParts.parts, world, revision: read.wState.revision, worldId: read.worldId, lag: definitionsLag(read.wState), place: placeOfEntity(read.wState, world.pov), held: realitiesHeld(read.f.state) };
+      const finalRow = s.chat(chat);
+      if (linesGiven() === lines && finalRow !== null && s.stateKey(chat, input.turn) === read.sk) {
+        const storeKey = viewKey(s, finalRow, lines, input);
+        built2.set(storeKey, kept);
+        for (const old of built2.keys()) {
+          if (built2.size <= VIEWS_KEPT)
+            break;
+          built2.delete(old);
+        }
       }
+      break;
     }
+    if (kept === undefined)
+      throw new RouteError(409, "The chat's state changed repeatedly while building its view; read it again.");
   }
   const packs = {};
   for (const pack of registry.packs)
@@ -245037,8 +245429,9 @@ ${id}`;
   }
   return item;
 }
-var built2, VIEWS_KEPT = 4, itemsKept;
+var built2, VIEWS_KEPT = 4, VIEW_STALE_RETRIES = 4, itemsKept;
 var init_view13 = __esm(() => {
+  init_app2();
   init_places_in_play();
   init_scope();
   init_upgrade();
@@ -245202,7 +245595,7 @@ class PlayService {
       notCarried: turn === null ? this.deps.requests.notCarried(user, chat, pathTurns3(s, chat, turning)).flatMap((r) => pressOf(r) ?? []) : []
     });
   }
-  realities(user, chat, turn) {
+  async realities(user, chat, turn) {
     const s = this.deps.store.user(user);
     if (turn !== null) {
       const row = s.turn(turn);
@@ -245213,7 +245606,7 @@ class PlayService {
     }
     if (s.chat(chat)?.world == null)
       return [];
-    return realitiesShown((turn === null ? s.headState(chat) : s.stateAt(turn)).state, this.deps.store.env.worlds);
+    return await this.deps.store.afar(() => realitiesShown((turn === null ? s.headState(chat) : s.stateAt(turn)).state, this.deps.store.env.worlds));
   }
   async journal(user, chat) {
     const s = this.deps.store.user(user);
@@ -245242,7 +245635,8 @@ class PlayService {
   }
   async viewItem(user, chat, panel, id) {
     const { taps, map } = await this.deps.settings(user, chat);
-    return chatViewItem({ store: this.deps.store, user, chat, turn: null, offstage: taps.tell, map, knowledge: knowledgeOf(taps) }, panel, id);
+    const knowledge = knowledgeOf(taps);
+    return await this.deps.store.afar(() => chatViewItem({ store: this.deps.store, user, chat, turn: null, offstage: taps.tell, map, knowledge }, panel, id));
   }
   async due(user, chat, turn) {
     const s = this.deps.store.user(user);
@@ -245254,9 +245648,9 @@ class PlayService {
       throw new RouteError(404, `Chat ${chat} has no turn ${at}.`);
     if (row.joined != null)
       throw new JoinedTurnError(at, row.joined);
-    const part = await this.part();
+    const [part, settings] = await Promise.all([this.part(), this.deps.settings(user, chat)]);
     const say = (line, fields = {}) => part.lines.get(line)?.render(part.header, fields) ?? "";
-    return turnDue(this.deps.store, user, at, (await this.deps.settings(user, chat)).dueItems, say);
+    return await turnDue(this.deps.store, user, at, settings.dueItems, say);
   }
   async tap(user, chat, ask, shown = null) {
     try {
@@ -245317,7 +245711,7 @@ class PlayService {
     }
   }
   async requested(user, chat, r) {
-    const { registry, world } = headOf3(this.deps.store, user, chat);
+    const { registry, world } = await this.deps.store.afar(() => headOf3(this.deps.store, user, chat));
     const action = r.action === TIMELAPSE_ACTION2 ? undefined : own3(world.actions, r.action) ?? registry.actions.get(r.action);
     if (action !== undefined && playsOffstage(r.action, r, action.mechanical === true))
       return;
@@ -245384,7 +245778,7 @@ class PlayService {
     return { message: message.id, generation, request: kept.id };
   }
   async pressed(user, chat, tap, text) {
-    const { registry, world, state } = headOf3(this.deps.store, user, chat);
+    const { registry, world, state } = await this.deps.store.afar(() => headOf3(this.deps.store, user, chat));
     const ask = (what, on, values = tap.values) => ({ action: tap.action, values, from: tap.from, what, on: on.length > 0 ? on.join(", ") : null });
     if (tap.action === TIMELAPSE_ACTION2) {
       const label = tap.values.label;
@@ -245563,10 +245957,20 @@ class PlayService {
     const pin = pauseBookkeeping(world, after).map((e) => ({ op: e.type, value: e }));
     return { opened: [], events: [], store: [{ op: STORE_OPS.marker, value: body }, ...pin] };
   }
-  undone(user, chat, undo) {
+  async undone(user, chat, undo) {
     const s = this.deps.store.user(user);
     const edit = editId(undo);
-    return this.deps.writes.run(() => {
+    const pre = s.ownerChanges(chat);
+    const matching = pre.filter((c) => isRecord5(c.cite) && c.cite.tap === edit);
+    const matchingIds = new Set(matching.map((c) => c.id));
+    const alreadyUndone = pre.some((c) => isRecord5(c.cite) && typeof c.cite.undoes === "number" && matchingIds.has(c.cite.undoes));
+    if (matching.length > 0 && !alreadyUndone && s.chat(chat)?.world != null) {
+      await this.deps.store.afar(() => {
+        if (s.chat(chat)?.world != null)
+          s.headState(chat);
+      });
+    }
+    return await this.deps.writes.run(() => {
       const own = s.ownerChanges(chat);
       const all = own.filter((c) => isRecord5(c.cite) && c.cite.tap === edit);
       if (all.length === 0)
@@ -246225,17 +246629,18 @@ function saidOf(changes, answers, registry, world, state) {
   }
   return { words: [...words], unworded };
 }
-async function ownerEditsBefore(store, chat, turn, tell, world, registry) {
-  const placed = store.changesBefore(turn).filter((p) => p.change.chat !== null && p.change.job === null);
+async function ownerEditsBefore(store, user, chat, turn, tell, world, registry) {
+  const u = store.user(user);
+  const placed = await store.afar(() => u.changesBefore(turn).filter((p) => p.change.chat !== null && p.change.job === null));
   if (placed.length === 0)
     return [];
-  const mine = store.ownerChanges(chat);
+  const mine = u.ownerChanges(chat);
   const editOf = (c) => isRecord5(c.cite) && typeof c.cite.tap === "string" ? c.cite.tap : null;
   const decimals = world?.currency.decimals ?? 0;
   const edits = new Map;
   for (const { change, applied } of placed) {
     const cite = isRecord5(change.cite) ? change.cite : {};
-    const undid = typeof cite.undoes === "number" ? store.change(cite.undoes) : null;
+    const undid = typeof cite.undoes === "number" ? u.change(cite.undoes) : null;
     const of = undid === null ? null : editOf(undid);
     const key = editOf(change) ?? (of !== null ? `undo:${of}` : undid !== null ? `undoes:${undid.id}` : `change:${change.id}`);
     const entry = edits.get(key) ?? { undid, of, request: undefined, choice: null, applied: [], notApplied: [] };
@@ -246256,7 +246661,7 @@ async function ownerEditsBefore(store, chat, turn, tell, world, registry) {
   if (told.length === 0)
     return [];
   const answers = await playAnswers(RPE_GUIDANCE);
-  const state = store.startOf(turn).state.world;
+  const state = await store.afar(() => u.startOf(turn).state.world);
   const said = (changes) => saidOf(changes, answers, registry, world, state);
   return told.map(([edit, e]) => {
     const undo = e.undid !== null;
@@ -247552,8 +247957,10 @@ function estimateWorldTokens(store, user, chat, turn, charsPerToken) {
     const folded = turn === null ? u.headState(chat) : u.stateAt(turn);
     const chars = JSON.stringify(folded.state.world).length;
     return Math.max(1, Math.ceil(chars / charsPerToken));
-  } catch {
-    return;
+  } catch (error) {
+    if (error instanceof StoreInputError || error instanceof JoinedTurnError)
+      return;
+    throw error;
   }
 }
 function estimateStoryTokens(store, user, chat, turn, charsPerToken) {
@@ -247568,8 +247975,10 @@ function estimateStoryTokens(store, user, chat, turn, charsPerToken) {
     for (const item of record.items.values())
       chars += JSON.stringify(item.fields).length;
     return Math.max(1, Math.ceil(chars / charsPerToken));
-  } catch {
-    return;
+  } catch (error) {
+    if (error instanceof StoreInputError || error instanceof JoinedTurnError)
+      return;
+    throw error;
   }
 }
 async function collectWindowLoreNotes(deps, scope, ids) {
@@ -247789,29 +248198,37 @@ async function renderTurnStart(deps, scope, agent, moment, guidanceInput) {
   const lineAllowedNames = [];
   if (settings.cast.line && chatRow !== null) {
     try {
-      const stage = stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
-      if (stage !== null && stage.who.length > 0) {
-        const chats = chatLine(u, scope.chat);
-        const castRec = CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null));
-        const seenLine = new Set;
-        for (const who of stage.who) {
-          const character = findCharacter(deps.store.db, scope.user, chats, who);
-          if (character === null || seenLine.has(character.id))
-            continue;
-          const casting = castingInForce(castRec, character);
-          if (casting === null || casting.as === "extra" || casting.parked)
-            continue;
-          const session = sessionOf(character, casting);
-          if (session === null)
-            continue;
-          const sheet = sheetSettings(deps.store.db, scope.user, chats, character.id);
-          if (!sheet.line)
-            continue;
-          seenLine.add(character.id);
-          lineAllowedNames.push(character.name);
+      const allowed = await deps.store.afar(() => {
+        const names = [];
+        const stage = stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null);
+        if (stage !== null && stage.who.length > 0) {
+          const chats = chatLine(u, scope.chat);
+          const castRec = CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null));
+          const seenLine = new Set;
+          for (const who of stage.who) {
+            const character = findCharacter(deps.store.db, scope.user, chats, who);
+            if (character === null || seenLine.has(character.id))
+              continue;
+            const casting = castingInForce(castRec, character);
+            if (casting === null || casting.as === "extra" || casting.parked)
+              continue;
+            const session = sessionOf(character, casting);
+            if (session === null)
+              continue;
+            const sheet = sheetSettings(deps.store.db, scope.user, chats, character.id);
+            if (!sheet.line)
+              continue;
+            seenLine.add(character.id);
+            names.push(character.name);
+          }
         }
-      }
-    } catch {}
+        return names;
+      });
+      lineAllowedNames.push(...allowed);
+    } catch (error) {
+      if (!(error instanceof StoreInputError || error instanceof JoinedTurnError))
+        throw error;
+    }
   }
   const settingsObj = {
     ...settings.replyPartsAtOnce > 1 ? { parts_at_once: settings.replyPartsAtOnce } : {},
@@ -247940,8 +248357,10 @@ async function renderTurnStart(deps, scope, agent, moment, guidanceInput) {
   }
   const promptTokens = snap?.promptTokens ?? 0;
   const hasWorld = chatRow !== null && chatRow.revision !== null;
-  const worldTokens = hasWorld ? estimateWorldTokens(deps.store, scope.user, scope.chat, scope.turn ?? null, settings.charsPerToken) : undefined;
-  const storyTokens = estimateStoryTokens(deps.store, scope.user, scope.chat, scope.turn ?? null, settings.charsPerToken);
+  const { worldTokens, storyTokens } = await deps.store.afar(() => ({
+    worldTokens: hasWorld ? estimateWorldTokens(deps.store, scope.user, scope.chat, scope.turn ?? null, settings.charsPerToken) : undefined,
+    storyTokens: estimateStoryTokens(deps.store, scope.user, scope.chat, scope.turn ?? null, settings.charsPerToken)
+  }));
   const chatBeforeMessages = snap?.chatBeforeMessages ?? 0;
   const chatTotalMessages = snap?.chatMessages ?? (chatRow !== null ? u.path(scope.chat).length : 0);
   const chatMessages = chatBeforeMessages > 0 ? chatBeforeMessages : chatTotalMessages;
@@ -248034,6 +248453,7 @@ var init_turn_start = __esm(() => {
   init_cast();
   init_ensemble();
   init_record2();
+  init_store3();
   init_record4();
   init_lore_kept();
   init_settings13();
@@ -248275,8 +248695,8 @@ function drawnLayer(store, scope, map) {
   const place = doc === undefined ? null : placeOfEntity(state.world, doc.pov);
   return place === null ? null : map.text({ state, env: store.env, place, layer: "drawn" });
 }
-function worldStateBeside(store, user, chat, turn, settings, given, times) {
-  return { placeLines: placeLinesAt(store.user(user), store.env, chat, turn, settings.places, settings.map, given, times), holds: tidyHolds(store, user, turn, settings.taps.tidy, given) };
+function worldStateBeside(store, user, chat, turn, settings, given, times, missedCache) {
+  return { placeLines: placeLinesAt(store.user(user), store.env, chat, turn, settings.places, settings.map, given, times), holds: tidyHolds(store, user, turn, settings.taps.tidy, given, missedCache) };
 }
 function firstWords(text, count) {
   return text.trim().split(/\s+/).slice(0, count).join(" ");
@@ -248615,7 +249035,7 @@ class TurnLane {
         this.#stoppedAt.set(`${user}
 ${begun.id}`, stopped.length);
       if (resuming === null) {
-        const startWorld = (await this.#d.store.offThread(() => store.stateFor(begun.id, null))).state.world;
+        const startWorld = (await this.#d.store.afar(() => store.stateFor(begun.id, null))).state.world;
         const knowledge = knowledgeChange(startWorld, await this.#d.secretSettings({ user, chat, world: this.#d.store.env.worlds(startWorld.revision) ?? null }));
         if (knowledge.length > 0)
           await this.#d.writes.run(() => store.record(store.writeTarget({ chat, turn: begun.id }), knowledge), "recording the knowledge settings");
@@ -250132,11 +250552,38 @@ ${laidLived}` } : {} });
       try {
         const drawnGiven = await this.#drawnGiven(scope, settings.lead, maps);
         const u = this.#d.store.user(scope.user);
-        await this.#d.store.afar(() => worldStateFolds(u, scope.turn));
         const times = new Map;
-        const { placeLines, holds } = worldStateBeside(this.#d.store, scope.user, scope.chat, scope.turn, settings, undefined, times);
-        const rendered = (fields) => void this.#d.harness().parts.keep(scope, "prompt", PARTS4.worldState, fields).catch((error) => this.#d.log.warn("The world state's rendered values could not be kept.", { turn: scope.turn, error: words13(error) }));
-        const state = await this.#d.store.offThread(() => worldState(u, { chat: scope.chat, turn: scope.turn, layout: layout.text, map: maps, drawnGiven, placeLines, holds, due: this.#d.due, settings: settings.worldState, charsPerToken: settings.charsPerToken, rendered }));
+        const missedCache = new Map;
+        let timesMark = null;
+        let renderedFields = null;
+        const state = await this.#d.store.afar(() => {
+          const mark = u.stateKey(scope.chat, scope.turn);
+          if (mark !== timesMark) {
+            times.clear();
+            timesMark = mark;
+          }
+          renderedFields = null;
+          const given = u.stateAt(scope.turn).state;
+          const { placeLines, holds } = worldStateBeside(this.#d.store, scope.user, scope.chat, scope.turn, settings, given, times, missedCache);
+          return worldState(u, {
+            chat: scope.chat,
+            turn: scope.turn,
+            layout: layout.text,
+            map: maps,
+            drawnGiven,
+            placeLines,
+            holds,
+            due: this.#d.due,
+            settings: settings.worldState,
+            charsPerToken: settings.charsPerToken,
+            rendered: (fields) => {
+              renderedFields = fields;
+            }
+          });
+        });
+        if (renderedFields !== null) {
+          this.#d.harness().parts.keep(scope, "prompt", PARTS4.worldState, renderedFields).catch((error) => this.#d.log.warn("The world state's rendered values could not be kept.", { turn: scope.turn, error: words13(error) }));
+        }
         this.#drawnAfter.set(`${scope.user}
 ${scope.turn}`, { ...drawnGiven, ...state.drawnShown });
         if (state.text.trim() !== "")
@@ -250148,7 +250595,7 @@ ${scope.turn}`, { ...drawnGiven, ...state.drawnShown });
     }
     const said = (await guidance.part(PARTS4.briefing))?.header[ON_STAGE_VIEWS];
     const named = Array.isArray(said) ? said.flatMap((name) => typeof name === "string" && name.trim() !== "" ? [name.trim()] : []) : [];
-    const stage = named.length === 0 ? null : await this.#d.store.offThread(() => stageAt(this.#d.store, scope.user, scope.chat, scope.turn));
+    const stage = named.length === 0 ? null : await this.#d.store.afar(() => stageAt(this.#d.store, scope.user, scope.chat, scope.turn));
     if (stage !== null && stage.who.length > 0) {
       try {
         const input = { store: this.#d.store, user: scope.user, chat: scope.chat, turn: scope.turn, present: stage.who, sources: this.#d.sources, ...this.#d.search !== undefined ? { search: this.#d.search } : {}, layouts: await castLayouts(guidance, named), tokens: tokenCount2(settings.charsPerToken), settings: settings.cast };
@@ -250169,13 +250616,15 @@ ${scope.turn}`, { ...drawnGiven, ...state.drawnShown });
       const kept = at.keep === null ? 0 : steps.findIndex((s) => s.id === at.keep);
       const held = kept < 0 ? kept : firstHeld(withRpeMarks(steps, this.#d.hide.rpeHidden(scope.user, scope.chat)), kept, settings.hiddenReadable);
       const keptFrom = held > 0 ? held : null;
-      const soFar = keptFrom === null ? null : storySoFar({ record: storyRecordParts(point), keptFrom, settings: settings.storySoFar, tokens: tokenCount2(settings.charsPerToken), layout: soFarPart });
+      const soFar = keptFrom === null ? null : await this.#d.store.afar(() => storySoFar({ record: storyRecordParts(point), keptFrom, settings: settings.storySoFar, tokens: tokenCount2(settings.charsPerToken), layout: soFarPart }));
       if (soFar !== null && soFar.text.trim() !== "")
         blocks.push({ name: BLOCKS2.storySoFar, text: soFar.text.trimEnd() });
     }
     if (briefPart?.format === "template") {
-      const onStage = (await this.#d.store.offThread(() => stageAt(this.#d.store, scope.user, scope.chat, scope.turn)))?.who;
-      const brief = storyBrief({ ...point, ...onStage !== undefined ? { stage: onStage } : {}, layout: briefPart });
+      const brief = await this.#d.store.afar(() => {
+        const onStage = stageAt(this.#d.store, scope.user, scope.chat, scope.turn)?.who;
+        return storyBrief({ ...point, ...onStage !== undefined ? { stage: onStage } : {}, layout: briefPart });
+      });
       if (brief.text.trim() !== "")
         blocks.push({ name: BLOCKS2.storyBrief, text: brief.text });
     }
@@ -250251,11 +250700,11 @@ ${parent}`);
     if (left !== undefined && parent !== null && this.#d.runs.ofTurn(scope.user, parent).some((r) => r.session === scope.session))
       return left;
     const stack = lead === null ? [] : await this.#d.harness().definitions.stack(scope, lead);
-    const opening = stack.some((p) => p.kind === "given" && p.part === DRAWN_MAP && p.left === undefined) ? await this.#d.store.offThread(() => drawnLayer(this.#d.store, scope, map)) : null;
+    const opening = stack.some((p) => p.kind === "given" && p.part === DRAWN_MAP && p.left === undefined) ? await this.#d.store.afar(() => drawnLayer(this.#d.store, scope, map)) : null;
     return opening === null ? {} : { [opening.grid]: opening.drawn };
   }
   async#castFolder(scope, guidance, settings) {
-    const stage = await this.#d.store.offThread(() => stageAt(this.#d.store, scope.user, scope.chat, scope.turn));
+    const stage = await this.#d.store.afar(() => stageAt(this.#d.store, scope.user, scope.chat, scope.turn));
     if (stage === null || stage.who.length === 0)
       return [];
     const all = Object.keys(CAST_VIEWS).filter((v) => v !== "outline" && !v.endsWith("-outline") && v !== "perceived-since" && v !== "present" && v !== "mind:all");
@@ -250282,7 +250731,7 @@ ${parent}`);
     const store = this.#d.store.user(user);
     if (store.chat(chat) === null)
       return null;
-    const { state } = await this.#d.store.offThread(() => store.stateAt(turn));
+    const { state } = await this.#d.store.afar(() => store.stateAt(turn));
     const world = clockRecorded(state) ? this.#d.store.env.worlds(state.world.revision) : undefined;
     return world === undefined ? null : { clock: state.world.clock, text: formatClock(calendarOf(world), state.world.clock) };
   }
@@ -250344,7 +250793,13 @@ ${parent}`);
     const flipped = of("flipped");
     const ended = again ? [] : jobsEndedBetween(this.#d.store.db, user, chat, (turn.parent === null ? null : store.turn(turn.parent))?.created ?? Number.MIN_SAFE_INTEGER, turn.created);
     const answers = flipped.length > 0 || ended.length > 0 ? await playAnswers(RPE_GUIDANCE) : null;
-    const head = answers === null ? null : (await this.#d.store.offThread(() => store.headState(chat))).state.world;
+    const headRead = answers === null ? null : await this.#d.store.afar(() => {
+      const folded = store.headState(chat);
+      return { world: folded.state.world, view: this.#d.store.viewOf(folded.state) };
+    });
+    if (headRead !== null)
+      headView = headRead.view;
+    const head = headRead?.world ?? null;
     const headDoc = head === null ? undefined : this.#d.store.env.worlds(head.revision);
     const wordsOf = (change) => answers === null || head === null ? undefined : changeSaid(answers, this.#d.store.env.registry, headDoc, head, change);
     for (const f of flipped) {
@@ -250464,7 +250919,7 @@ ${parent}`);
     if (!again) {
       const revision = store.chat(chat)?.revision ?? null;
       const world = revision === null ? undefined : this.#d.store.env.worlds(revision);
-      for (const e of await ownerEditsBefore(store, chat, turn.id, found.tell, world, this.#d.store.env.registry))
+      for (const e of await ownerEditsBefore(this.#d.store, user, chat, turn.id, found.tell, world, this.#d.store.env.registry))
         add("player-edit", notices?.line("player_edit", e.fields));
     }
     for (const q of this.#d.approvals.waitingIn(user, chat))
@@ -251269,7 +251724,7 @@ class ChatSessionNamer {
   #understudyIds = new Set;
   #chats;
   static createOffThread(store, user, chat) {
-    return store.offThread(() => new ChatSessionNamer(store, user, chat));
+    return store.afar(() => new ChatSessionNamer(store, user, chat));
   }
   constructor(store, user, chat) {
     this.store = store;
@@ -251622,13 +252077,15 @@ async function promisesOfTurnOffThread(store, user, chat, turn) {
     return [];
   const { byRef, createdByRef } = staged;
   try {
-    const folded = await store.offThread(() => {
+    const folded = await store.afar(() => {
       const copy = new Map([...byRef.entries()].map(([k, v]) => [k, { ...v, owed: [...v.owed] }]));
       foldPromisesInto(store, user, chat, turn, copy, createdByRef);
       return copy;
     });
     return [...folded.values()];
-  } catch {
+  } catch (error) {
+    if (!(error instanceof StoreInputError || error instanceof JoinedTurnError))
+      throw error;
     return [...byRef.values()];
   }
 }
@@ -252555,7 +253012,7 @@ class TurnLedgerStore {
       }
       this.#runRoot.delete(record.run);
       this.#pendingStretch.delete(record.run);
-      this.#queue((db) => {
+      const endedWrite = this.#queue((db) => {
         db.run("UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = COALESCE(ended, ?), error = COALESCE(error, ?) WHERE user = ? AND run = ? AND ended IS NULL", [finalState, record.at, finalState === "failed" ? errDetail : null, user, record.run]);
         if (finalState === "done" && turn !== undefined && endedAgents.some((st) => st.key === "co-writer" || st.definition === "co-writer")) {
           const latest = db.query("SELECT MAX(seq) AS seq FROM turn_ledger_speech WHERE user = ? AND turn = ?").get(user, turn);
@@ -252565,7 +253022,10 @@ class TurnLedgerStore {
       if (finalState === "done" && turn !== undefined) {
         for (const st of endedAgents) {
           if (st.definition === "author" || st.key === "author" || st.operation === "lead" || st.owed) {
-            this.#onTurn(user, turn, () => this.#closeOnCleanEnd(user, st.chat ?? scope.chat ?? "", turn, st.run, st.agent, record.at));
+            this.#onTurn(user, turn, async () => {
+              await endedWrite;
+              await this.#closeOnCleanEnd(user, st.chat ?? scope.chat ?? "", turn, st.run, st.agent, record.at);
+            });
           }
         }
       }
@@ -252935,7 +253395,7 @@ class TurnLedgerStore {
         const wasOwed = live?.owed === true;
         const isSave = live?.operation === "save";
         this.#agents.delete(this.#agentKey(record.run, agent.id));
-        this.#queue((db) => {
+        const endedWrite = this.#queue((db) => {
           db.run("UPDATE turn_ledger_piece SET state = ?, waiting_on = '[]', ended = ?, error = COALESCE(?, error) WHERE user = ? AND run = ? AND agent = ? AND NOT (? = 1 AND state = 'done')", [state, endAt, err, user, record.run, agent.id, isSave ? 1 : 0]);
           if (event.status === "done" && (agent.key === "co-writer" || agent.definition === "co-writer")) {
             const latest = db.query("SELECT MAX(seq) AS seq FROM turn_ledger_speech WHERE user = ? AND turn = ?").get(user, turn);
@@ -252971,7 +253431,10 @@ class TurnLedgerStore {
           classify.finally(() => this.#pending.delete(classify));
         }
         if (event.status === "done" && scope.chat !== undefined) {
-          this.#onTurn(user, turn, () => this.#closeOnCleanEnd(user, scope.chat, turn, record.run, agent.id, endAt));
+          this.#onTurn(user, turn, async () => {
+            await endedWrite;
+            await this.#closeOnCleanEnd(user, scope.chat, turn, record.run, agent.id, endAt);
+          });
         }
         return;
       }
@@ -253022,10 +253485,13 @@ class TurnLedgerStore {
     }
     if ((owed || job.for === "take-in") && turn !== undefined && chat !== undefined) {
       this.#onTurn(scope.user, turn, async () => {
-        const rows = this.d.db.query("SELECT run, agent FROM turn_ledger_piece WHERE user = ? AND job = ?").all(scope.user, job.id);
-        for (const r of rows)
-          await this.#closeOnCleanEnd(scope.user, chat, turn, r.run, r.agent, endedAt);
-        this.#jobMeta.delete(job.id);
+        try {
+          const rows = await this.d.writes.run((db) => db.query("SELECT run, agent FROM turn_ledger_piece WHERE user = ? AND job = ?").all(scope.user, job.id), "reading completed job pieces on ledger");
+          for (const r of rows)
+            await this.#closeOnCleanEnd(scope.user, chat, turn, r.run, r.agent, endedAt);
+        } finally {
+          this.#jobMeta.delete(job.id);
+        }
       });
     } else {
       this.#jobMeta.delete(job.id);
@@ -253218,20 +253684,32 @@ class TurnLedgerStore {
       try {
         const u = this.d.store.user(user);
         if (u.turn(turn) !== null) {
-          const cast = CastRecord.read(this.d.store, user, castAt(u, chat, turn));
-          for (const item of cast.items.values()) {
-            if (item.part === "perception" && !item.dropped && perceivedTurn(item) === turn) {
-              livedPeople.add(`character:${item.character}`);
+          const recordPeople = await this.d.store.afar(() => {
+            const lived = [];
+            const landed = [];
+            const cast = CastRecord.read(this.d.store, user, castAt(u, chat, turn));
+            for (const item of cast.items.values()) {
+              if (item.part === "perception" && !item.dropped && perceivedTurn(item) === turn) {
+                lived.push(`character:${item.character}`);
+              }
             }
-          }
-          const story = StoryRecord.read(this.d.store, user, storyAt(u, chat, turn));
-          const chats = chatLine(u, chat);
-          for (const c of untoldCommitments(story, turn)) {
-            const found = findCharacter(this.d.store.db, user, chats, c.by);
-            landedPeople.add(`character:${found?.id ?? c.by}`);
-          }
+            const story = StoryRecord.read(this.d.store, user, storyAt(u, chat, turn));
+            const chats = chatLine(u, chat);
+            for (const c of untoldCommitments(story, turn)) {
+              const found = findCharacter(this.d.store.db, user, chats, c.by);
+              landed.push(`character:${found?.id ?? c.by}`);
+            }
+            return { lived, landed };
+          });
+          for (const key of recordPeople.lived)
+            livedPeople.add(key);
+          for (const key of recordPeople.landed)
+            landedPeople.add(key);
         }
-      } catch {}
+      } catch (error) {
+        if (!(error instanceof StoreInputError || error instanceof JoinedTurnError))
+          throw error;
+      }
       const u = this.d.store.user(user);
       const changes = u.turn(turn) === null ? [] : u.changes(turn);
       const stagedAnything = changes.some((c) => c.lane === "engine" && c.applied);
@@ -253241,8 +253719,10 @@ class TurnLedgerStore {
       let clockMoved = false;
       if (u.turn(turn) !== null) {
         try {
-          clockMoved = await this.d.store.offThread(() => u.stateAt(turn).state.world.clock !== u.startOf(turn).state.world.clock);
-        } catch {
+          clockMoved = await this.d.store.afar(() => u.stateAt(turn).state.world.clock !== u.startOf(turn).state.world.clock);
+        } catch (error) {
+          if (!(error instanceof StoreInputError || error instanceof JoinedTurnError))
+            throw error;
           clockMoved = false;
         }
       }
@@ -254190,6 +254670,7 @@ var init_ledger2 = __esm(() => {
   init_moves();
   init_session_name();
   init_state_view();
+  init_store3();
   init_session_names();
   init_settings13();
   init_whole_files();
@@ -254254,11 +254735,9 @@ function compactValue(value) {
   const raw = JSON.stringify(value);
   return raw.length > 160 ? `${raw.slice(0, 157)}...` : raw;
 }
-function displayName(store, user, chat, turnId, id) {
+function displayName(store, state, id) {
   const clean = id.replace(/^(?:entity|place):/, "");
-  try {
-    const u = store.user(user);
-    const state = u.turn(turnId) !== null ? u.stateAt(turnId).state : u.headState(chat).state;
+  if (state !== null) {
     const entity = state.world.entities[clean];
     if (entity !== undefined && typeof entity.name === "string" && entity.name !== "")
       return entity.name;
@@ -254266,7 +254745,7 @@ function displayName(store, user, chat, turnId, id) {
     const place = doc?.places[clean];
     if (place !== undefined && typeof place.name === "string" && place.name !== "")
       return place.name;
-  } catch {}
+  }
   return clean;
 }
 async function renderTurnStaged(deps, scope, turnId, guidanceInput, ledgerInput) {
@@ -254282,7 +254761,6 @@ async function renderTurnStaged(deps, scope, turnId, guidanceInput, ledgerInput)
     return part.render({ none: true }).text.trim();
   const ledger = ledgerInput ?? await deps.ledger.read(scope.user, scope.chat, turnId);
   const releasedAt = ledger.releasedAt;
-  const nameOf = (id) => displayName(deps.store, scope.user, scope.chat, turnId, id);
   const staged = u.changes(turnId).filter((c) => {
     if (!c.applied || c.job !== null || c.lane !== "engine")
       return false;
@@ -254303,16 +254781,24 @@ async function renderTurnStaged(deps, scope, turnId, guidanceInput, ledgerInput)
   const spotIdsSeen = new Set;
   let startClock = null;
   let endClock = null;
+  let endState = null;
   let startEntities = {};
   let endEntities = {};
   try {
-    const startState = u.startOf(turnId).state;
-    const endState = u.stateAt(turnId).state;
-    startClock = startState.world.clock;
-    endClock = endState.world.clock;
-    startEntities = startState.world.entities;
-    endEntities = endState.world.entities;
-  } catch {}
+    const folded = await deps.store.afar(() => ({
+      startState: u.startOf(turnId).state,
+      endState: u.stateAt(turnId).state
+    }));
+    endState = folded.endState;
+    startClock = folded.startState.world.clock;
+    endClock = folded.endState.world.clock;
+    startEntities = folded.startState.world.entities;
+    endEntities = folded.endState.world.entities;
+  } catch (error) {
+    if (!(error instanceof StoreInputError || error instanceof JoinedTurnError))
+      throw error;
+  }
+  const nameOf = (id) => displayName(deps.store, endState, id);
   const isClockOp = (op) => op === "clock" || op === "time" || op === "timelapse" || op === "pass_time";
   const lastClockIdx = staged.findLastIndex((c) => isClockOp(c.op));
   let curClock = startClock;
@@ -254625,9 +255111,12 @@ async function renderTurnOwed(deps, scope, agent, lane, moment, guidanceInput) {
       if (toldBeats.length > 0)
         toldField = { window: toldWin, beats: toldBeats };
       try {
-        const onStage = stageAt(deps.store, scope.user, scope.chat, turn)?.who ?? [];
+        const keeperState = await deps.store.afar(() => ({
+          onStage: stageAt(deps.store, scope.user, scope.chat, turn)?.who ?? [],
+          record: u.chat(scope.chat) !== null ? StoryRecord.read(deps.store, scope.user, storyAt(u, scope.chat, turn)) : null
+        }));
         const silent = [];
-        for (const id of onStage) {
+        for (const id of keeperState.onStage) {
           const pk = normalizePersonKey(id, "character");
           if (pk === null)
             continue;
@@ -254636,12 +255125,9 @@ async function renderTurnOwed(deps, scope, agent, lane, moment, guidanceInput) {
         }
         if (silent.length > 0)
           silentText = silent.join(", ");
-      } catch {}
-      try {
-        if (u.chat(scope.chat) !== null) {
-          const record = StoryRecord.read(deps.store, scope.user, storyAt(u, scope.chat, turn));
+        if (keeperState.record !== null) {
           const items = [];
-          for (const th of record.of("thread")) {
+          for (const th of keeperState.record.of("thread")) {
             if (th.dropped)
               continue;
             const by = th.fields.by;
@@ -254660,7 +255146,10 @@ async function renderTurnOwed(deps, scope, agent, lane, moment, guidanceInput) {
           if (items.length > 0)
             commitmentsField = { items };
         }
-      } catch {}
+      } catch (error) {
+        if (!(error instanceof StoreInputError || error instanceof JoinedTurnError))
+          throw error;
+      }
     }
     const writerParts = ledger.parts.filter((p) => p.writerWords !== null && p.writerWords.trim() !== "").map((p) => ({
       part: p.part,
@@ -254716,6 +255205,7 @@ var init_owed_views = __esm(() => {
   init_guidance();
   init_calendar();
   init_json4();
+  init_store3();
   init_stage2();
   init_record4();
   init_ledger2();
@@ -254885,6 +255375,20 @@ async function renderReplyPart(deps, scope, agent, requestedPart, moment, guidan
     return loaded;
   };
   const u = deps.store.user(scope.user);
+  const stageTurn = u.turn(turnId) !== null ? turnId : null;
+  let cachedWorldCtx;
+  const loadWorldCtx = async () => {
+    if (cachedWorldCtx !== undefined)
+      return cachedWorldCtx;
+    try {
+      cachedWorldCtx = await deps.store.afar(() => worldAt(deps.store, scope.user, stageTurn, null, scope.chat));
+    } catch (error) {
+      if (!(error instanceof StoreInputError || error instanceof JoinedTurnError))
+        throw error;
+      cachedWorldCtx = null;
+    }
+    return cachedWorldCtx;
+  };
   const chats = u.chat(scope.chat) !== null ? chatLine(u, scope.chat) : [scope.chat];
   const allCharacters = charactersOf(deps.store.db, scope.user, chats);
   const characterById = new Map(allCharacters.map((c) => [c.id, c]));
@@ -255008,8 +255512,11 @@ async function renderReplyPart(deps, scope, agent, requestedPart, moment, guidan
         for (const line of view.conversation) {
           addPersonFromRaw(line.from);
           const speaker = resolveCharacter(line.from);
-          if (speaker !== null && isUserCharacter(deps.store, scope.user, scope.chat, speaker, turnId) && line.text.trim() !== "") {
-            understudyTableLines.push({ name: speaker.name, text: line.text.trim() });
+          if (speaker !== null && line.text.trim() !== "") {
+            const worldCtx = await loadWorldCtx();
+            if (isUserCharacter(deps.store, scope.user, scope.chat, speaker, turnId, worldCtx)) {
+              understudyTableLines.push({ name: speaker.name, text: line.text.trim() });
+            }
           }
         }
       }
@@ -255086,7 +255593,6 @@ async function renderReplyPart(deps, scope, agent, requestedPart, moment, guidan
     });
   }
   if (selectedParts.length === 0) {
-    const stageTurn = u.turn(turnId) !== null ? turnId : null;
     const ensembleKeys = new Set;
     if (ledger !== null) {
       for (const p of ledger.pieces) {
@@ -255095,19 +255601,28 @@ async function renderReplyPart(deps, scope, agent, requestedPart, moment, guidan
           ensembleKeys.add(key);
       }
     }
-    const fallbackCtx = await deps.store.afar(() => {
-      const stage = stageAt(deps.store, scope.user, scope.chat, stageTurn);
-      const worldCtx = worldAt(deps.store, scope.user, stageTurn, null, scope.chat);
-      const ensembleMembers = [];
-      for (const key of ensembleKeys) {
-        const group = groupAt(deps.store, scope.user, scope.chat, stageTurn, key);
-        if (group !== null) {
-          for (const member of group.members)
-            ensembleMembers.push(member.character);
+    let fallbackCtx;
+    try {
+      fallbackCtx = await deps.store.afar(() => {
+        const stage = stageAt(deps.store, scope.user, scope.chat, stageTurn);
+        const worldCtx = worldAt(deps.store, scope.user, stageTurn, null, scope.chat);
+        const ensembleMembers = [];
+        for (const key of ensembleKeys) {
+          const group = groupAt(deps.store, scope.user, scope.chat, stageTurn, key);
+          if (group !== null) {
+            for (const member of group.members)
+              ensembleMembers.push(member.character);
+          }
         }
-      }
-      return { stage, worldCtx, ensembleMembers };
-    }).catch(() => ({ stage: null, worldCtx: null, ensembleMembers: [] }));
+        return { stage, worldCtx, ensembleMembers };
+      });
+      cachedWorldCtx = fallbackCtx.worldCtx;
+    } catch (error) {
+      if (!(error instanceof StoreInputError || error instanceof JoinedTurnError))
+        throw error;
+      cachedWorldCtx = null;
+      fallbackCtx = { stage: null, worldCtx: null, ensembleMembers: [] };
+    }
     const isNonUser = (char) => !isUserCharacter(deps.store, scope.user, scope.chat, char, stageTurn, fallbackCtx.worldCtx);
     const addFallbackChar = (char) => {
       if (char !== null && !peopleSeen.has(char.id) && isNonUser(char)) {
@@ -255210,19 +255725,24 @@ async function renderReplyPart(deps, scope, agent, requestedPart, moment, guidan
       const resolved = resolveCharacter(playedForRaw);
       name = resolved?.name ?? "";
     }
-    if (name === "") {
-      const userChar = allCharacters.find((c) => isUserCharacter(deps.store, scope.user, scope.chat, c, turnId));
+    if (name === "" && allCharacters.length > 0) {
+      const worldCtx = await loadWorldCtx();
+      const userChar = allCharacters.find((c) => isUserCharacter(deps.store, scope.user, scope.chat, c, turnId, worldCtx));
       if (userChar !== undefined)
         name = userChar.name;
     }
     if (name === "") {
       try {
-        const state = u.turn(turnId) !== null ? u.stateAt(turnId).state : u.headState(scope.chat).state;
-        const doc = deps.store.env.worlds(state.world.revision);
-        const povId = doc?.pov ?? null;
-        const povName = povId !== null ? state.world.entities[povId]?.name : undefined;
-        name = typeof povName === "string" && povName.trim() !== "" ? povName.trim() : playedForRaw;
-      } catch {
+        name = await deps.store.afar(() => {
+          const state = u.turn(turnId) !== null ? u.stateAt(turnId).state : u.headState(scope.chat).state;
+          const doc = deps.store.env.worlds(state.world.revision);
+          const povId = doc?.pov ?? null;
+          const povName = povId !== null ? state.world.entities[povId]?.name : undefined;
+          return typeof povName === "string" && povName.trim() !== "" ? povName.trim() : playedForRaw;
+        });
+      } catch (error) {
+        if (!(error instanceof StoreInputError || error instanceof JoinedTurnError))
+          throw error;
         name = playedForRaw;
       }
     }
@@ -255246,6 +255766,7 @@ var init_part_view = __esm(() => {
   init_ensemble();
   init_record2();
   init_secrets();
+  init_store3();
   init_ledger2();
   init_settings13();
   init_stage2();
@@ -255593,29 +256114,56 @@ var init_try_first = __esm(() => {
 async function compiledWorld(deps, scope, guidance, maps, options = {}) {
   const store = deps.store.user(scope.user);
   const atHead = scope.turn === undefined && options.head === true;
-  const head = atHead ? await deps.store.afar(() => store.afterHead(scope.chat)) : null;
-  const turn = scope.turn ?? (head !== null ? head.turn : store.path(scope.chat).findLast((e) => e.turn !== null)?.turn ?? null);
   const statePart = await guidance.part(PARTS4.worldState);
-  if (turn === null || statePart === undefined)
+  if (statePart === undefined)
     return null;
+  if (scope.turn === undefined) {
+    if (atHead) {
+      if ((store.chat(scope.chat)?.head ?? null) === null)
+        return null;
+    } else if (store.path(scope.chat).findLast((e) => e.turn !== null) === undefined) {
+      return null;
+    }
+  }
   const layout = await deps.files.read(scope, statePart.source.path);
   if (layout.status !== "read")
     return null;
   const part = readPart2(layout.text, "world-state");
   const settings = await turnSettings(deps.files, scope, deps.log);
   const map = maps ? mapView(await mapWording(guidanceTexts(deps.files, scope, deps.log)), settings.map) : undefined;
-  await deps.store.afar(() => {
-    worldStateFolds(store, turn);
-    if (head !== null)
-      store.startOf(turn);
-  });
-  const given = head?.state.state;
-  const times = new Map;
-  const briefing = options.asBriefing === true ? worldStateBeside(deps.store, scope.user, scope.chat, turn, settings, given, times) : {};
   const tokens = options.tokens ?? settings.worldState.budget;
   const worldSettings = options.tokens === undefined ? settings.worldState : { ...settings.worldState, budget: options.tokens };
-  const state = await deps.store.offThread(() => worldState(store, { chat: scope.chat, turn, layout: part, ...map !== undefined ? { map } : {}, ...briefing, ...head !== null ? { head } : {}, due: deps.due, settings: worldSettings, charsPerToken: settings.charsPerToken }));
-  return { part, ahead: settings.worldState.dueAhead, state, turn, head, budget: tokens };
+  const times = new Map;
+  const missedCache = new Map;
+  let timesMark = null;
+  const compiled = await deps.store.afar(() => {
+    const head = atHead ? store.afterHead(scope.chat) : null;
+    const turn = scope.turn ?? (head !== null ? head.turn : store.path(scope.chat).findLast((e) => e.turn !== null)?.turn ?? null);
+    if (turn === null)
+      return null;
+    const mark = store.stateKey(scope.chat, atHead ? null : turn);
+    if (mark !== timesMark) {
+      times.clear();
+      timesMark = mark;
+    }
+    const given = head !== null ? head.state.state : options.asBriefing === true ? store.stateAt(turn).state : undefined;
+    const briefing = options.asBriefing === true ? worldStateBeside(deps.store, scope.user, scope.chat, turn, settings, given, times, missedCache) : {};
+    const state = worldState(store, {
+      chat: scope.chat,
+      turn,
+      layout: part,
+      ...map !== undefined ? { map } : {},
+      ...briefing,
+      ...head !== null ? { head } : {},
+      due: deps.due,
+      settings: worldSettings,
+      charsPerToken: settings.charsPerToken
+    });
+    return { state, turn, head };
+  });
+  if (compiled === null)
+    return null;
+  return { part, ahead: settings.worldState.dueAhead, state: compiled.state, turn: compiled.turn, head: compiled.head, budget: tokens };
 }
 function resolveDirectSpot(view, key) {
   const trimmed = key.trim();
@@ -255658,13 +256206,8 @@ async function compiledSpot(deps, scope, guidance, rawTargets, options = {}) {
   const settings = await turnSettings(deps.files, scope, deps.log);
   const map = mapView(await mapWording(guidanceTexts(deps.files, scope, deps.log)), settings.map);
   const trialCandidate = turn === null ? null : options.trial !== undefined ? store.trials.openByName(turn, options.trial) : rawTargets.length === 1 ? store.trials.openByName(turn, rawTargets[0] ?? "") : null;
-  if (turn !== null) {
-    await deps.store.afar(() => {
-      worldStateFolds(store, turn);
-    });
-  }
   const env = deps.store.envOf(scope.user);
-  const { state, view } = await deps.store.offThread(() => {
+  const { state, view } = await deps.store.afar(() => {
     const st = turn === null ? store.headState(scope.chat).state : trialCandidate !== null ? foldInputsOnto(env, trialCandidate.baseState, trialCandidate.changes, turn) : store.stateFor(turn, null).state;
     const v = turn === null || trialCandidate !== null ? store.viewIn(st) : store.viewFor(turn, null);
     return { state: st, view: v };
@@ -255680,8 +256223,14 @@ async function compiledSpot(deps, scope, guidance, rawTargets, options = {}) {
     return { ref, for: key };
   }));
   const times = new Map;
-  return await deps.store.offThread(() => {
-    const briefing = turn !== null ? worldStateBeside(deps.store, scope.user, scope.chat, turn, settings, state, times) : undefined;
+  let timesMark = null;
+  return await deps.store.afar(() => {
+    const mark = store.stateKey(scope.chat, turn);
+    if (mark !== timesMark) {
+      times.clear();
+      timesMark = mark;
+    }
+    const placeLines = turn !== null ? placeLinesAt(store, deps.store.env, scope.chat, turn, settings.places, settings.map, state, times) : undefined;
     return worldSpot(view, {
       targets,
       layout: part,
@@ -255689,7 +256238,7 @@ async function compiledSpot(deps, scope, guidance, rawTargets, options = {}) {
       due: deps.due,
       settings: settings.worldState,
       charsPerToken: settings.charsPerToken,
-      ...briefing?.placeLines !== undefined ? { placeLines: briefing.placeLines } : {}
+      ...placeLines !== undefined ? { placeLines } : {}
     });
   });
 }
@@ -255701,11 +256250,8 @@ async function compiledPromises(deps, scope, guidance, rawWhere = [], options = 
   const turn = scope.turn ?? (store.path(scope.chat).findLast((e) => e.turn !== null)?.turn ?? null);
   if (turn === null)
     return layout.render({ none: true }).text.trim();
-  await deps.store.afar(() => {
-    worldStateFolds(store, turn);
-  });
   const env = deps.store.envOf(scope.user);
-  const read = await deps.store.offThread(() => {
+  const read = await deps.store.afar(() => {
     const state = store.stateFor(turn, null).state;
     const doc = env.worlds(state.world.revision);
     if (doc === undefined)
@@ -255817,36 +256363,41 @@ async function dueView(r, agent) {
   const realitiesDial = read.value(STEP_REALITIES_SETTING);
   const { store } = r.deps;
   const { user, chat } = r.scope;
-  const u = store.user(user);
-  if (u.chat(chat) !== null) {
+  const realityLines = await store.afar(() => {
+    const out = [];
+    const u = store.user(user);
+    if (u.chat(chat) === null)
+      return out;
     const turn = r.scope.turn ?? world.turn;
     const state = (turn === null ? u.headFor(chat, agent.job ?? null) : agent.job === undefined ? u.stateAt(turn) : u.stateFor(turn, agent.job)).state;
     const realities = realitiesOf(state, store.env.worlds);
-    if (realities.length > 1) {
-      const chats = chatLine(u, chat);
-      const record = CastRecord.read(store, user, castAt(u, chat, turn), agent.job ?? null);
-      const withPrincipal = new Set;
-      for (const character of charactersOf(store.db, user, chats)) {
-        const casting = castingInForce(record, character);
-        if (casting?.as !== "principal")
-          continue;
-        const rid = character.person === null ? null : personRealityId(state, realities, character.person);
-        withPrincipal.add(rid ?? realities[0]?.id ?? "");
-      }
-      for (const rel of realities) {
-        if (rel.scene || withPrincipal.has(rel.id))
-          continue;
-        const there = inReality(state, rel.id);
-        const doc = there === undefined ? undefined : store.env.worlds(there.world.revision);
-        const clock = there !== undefined && doc !== undefined && clockRecorded(there) ? formatClock(calendarOf(store.env.registry.context(doc, there.world).world), there.world.clock) : null;
-        stepLines.push({
-          kind: realitiesDial === "engine" ? "reality_runs" : "reality_rests",
-          depth: 0,
-          fields: { name: rel.name, reality: rel.id, ...clock !== null ? { clock } : {} }
-        });
-      }
+    if (realities.length <= 1)
+      return out;
+    const chats = chatLine(u, chat);
+    const record = CastRecord.read(store, user, castAt(u, chat, turn), agent.job ?? null);
+    const withPrincipal = new Set;
+    for (const character of charactersOf(store.db, user, chats)) {
+      const casting = castingInForce(record, character);
+      if (casting?.as !== "principal")
+        continue;
+      const rid = character.person === null ? null : personRealityId(state, realities, character.person);
+      withPrincipal.add(rid ?? realities[0]?.id ?? "");
     }
-  }
+    for (const rel of realities) {
+      if (rel.scene || withPrincipal.has(rel.id))
+        continue;
+      const there = inReality(state, rel.id);
+      const doc = there === undefined ? undefined : store.env.worlds(there.world.revision);
+      const clock = there !== undefined && doc !== undefined && clockRecorded(there) ? formatClock(calendarOf(store.env.registry.context(doc, there.world).world), there.world.clock) : null;
+      out.push({
+        kind: realitiesDial === "engine" ? "reality_runs" : "reality_rests",
+        depth: 0,
+        fields: { name: rel.name, reality: rel.id, ...clock !== null ? { clock } : {} }
+      });
+    }
+    return out;
+  });
+  stepLines.push(...realityLines);
   stepLines.push({ kind: worldDial === "engine" ? "world_step" : "world_step_off", depth: 0, fields: {} });
   const stepText = stepLines.flatMap((line) => wordLine(part, line) ?? []).join(`
 `);
@@ -255894,7 +256445,7 @@ function rulesetView(deps, scope) {
 }
 async function rulesetIndexView(r) {
   const layout = await r.guidance().part(PARTS4.rulesetIndex);
-  const at = layout?.format === "template" ? worldAt2(r.deps, r.scope) : null;
+  const at = layout?.format === "template" ? await r.deps.store.afar(() => worldAt2(r.deps, r.scope)) : null;
   if (layout?.format !== "template" || at === null)
     return null;
   const ruleset = rulesetPlayed(r.deps.store.env.registry, at.doc, at.state.world);
@@ -255911,34 +256462,41 @@ async function sceneDigestView(r) {
     return null;
   const { user, chat } = r.scope;
   const turn = r.scope.turn ?? null;
-  const shownFrom = namedStretches(r.deps.store, user, chat, turn, r.deps.kept(user, chat, turn))[SCENE_WINDOW]?.from ?? null;
-  const { text } = sceneDigest({ store: r.deps.store, user, chat, turn, layout, shownFrom });
+  const kept = r.deps.kept(user, chat, turn);
+  const { text } = await r.deps.store.afar(() => {
+    const shownFrom = namedStretches(r.deps.store, user, chat, turn, kept)[SCENE_WINDOW]?.from ?? null;
+    return sceneDigest({ store: r.deps.store, user, chat, turn, layout, shownFrom });
+  });
   return text !== "" ? text : nothing(layout);
 }
 async function drawnMap(deps, scope) {
   const settings = await turnSettings(deps.files, scope, deps.log);
   const wording = await mapWording(guidanceTexts(deps.files, scope, deps.log));
-  return drawnLayer(deps.store, scope, mapView(wording, settings.map))?.text ?? noMapWords(wording) ?? null;
+  const map = mapView(wording, settings.map);
+  return (await deps.store.afar(() => drawnLayer(deps.store, scope, map)))?.text ?? noMapWords(wording) ?? null;
 }
 function savedReply(deps, user, turn) {
   const run = deps.runs.ofTurn(user, turn).findLast((r) => r.kind !== "settle");
   return run === undefined || run.released === null ? null : run.saved ?? run.base + run.reply;
 }
 async function castPrepareView(deps, scope, agent) {
-  const u = deps.store.user(scope.user);
-  const chats = u.chat(scope.chat) !== null ? chatLine(u, scope.chat) : [scope.chat];
-  const chars = charactersOf(deps.store.db, scope.user, chats);
-  const userChar = (agent.plays !== undefined ? findCharacter(deps.store.db, scope.user, chats, agent.plays) : null) ?? chars.find((c) => isUserCharacter(deps.store, scope.user, scope.chat, c)) ?? null;
-  const lines = [];
-  if (userChar !== null) {
-    lines.push(`# ${userChar.name} [${userChar.id}]`);
-    const base = baseOf2(deps.store.db, scope.user, userChar.id, scope.chat);
-    for (const [part, ver] of base) {
-      if (ver.text.trim() !== "")
-        lines.push(`## ${part}
+  const lines = await deps.store.afar(() => {
+    const u = deps.store.user(scope.user);
+    const chats = u.chat(scope.chat) !== null ? chatLine(u, scope.chat) : [scope.chat];
+    const chars = charactersOf(deps.store.db, scope.user, chats);
+    const userChar = (agent.plays !== undefined ? findCharacter(deps.store.db, scope.user, chats, agent.plays) : null) ?? chars.find((c) => isUserCharacter(deps.store, scope.user, scope.chat, c)) ?? null;
+    const out = [];
+    if (userChar !== null) {
+      out.push(`# ${userChar.name} [${userChar.id}]`);
+      const base = baseOf2(deps.store.db, scope.user, userChar.id, scope.chat);
+      for (const [part, ver] of base) {
+        if (ver.text.trim() !== "")
+          out.push(`## ${part}
 ${ver.text.trim()}`);
+      }
     }
-  }
+    return out;
+  });
   const messages = await deps.playerMessages?.(scope).catch(() => []) ?? [];
   if (messages.length > 0) {
     lines.push("## Player messages (newest first)");
@@ -255981,7 +256539,7 @@ async function turnView(r, ref, agent, moment) {
     return await castPrepareView(r.deps, r.scope, agent);
   const knownMatch = CAST_KNOWN_VIEW.exec(ref);
   if (knownMatch !== null)
-    return castKnownView(r.deps, r.scope, knownMatch[1]);
+    return await r.deps.store.afar(() => castKnownView(r.deps, r.scope, knownMatch[1]));
   switch (ref) {
     case VIEWS2.start:
       return await r.deps.turnStart?.(r.scope, agent, moment, r.guidance()) ?? null;
@@ -255989,8 +256547,10 @@ async function turnView(r, ref, agent, moment) {
       const layout = await r.guidance().part(PARTS4.storyBrief);
       if (layout?.format !== "template")
         return null;
-      const onStage = stageAt(r.deps.store, r.scope.user, r.scope.chat, r.scope.turn ?? null)?.who;
-      const { text } = storyBrief({ store: r.deps.store, user: r.scope.user, chat: r.scope.chat, turn: r.scope.turn ?? null, ...onStage !== undefined ? { stage: onStage } : {}, layout });
+      const { text } = await r.deps.store.afar(() => {
+        const onStage = stageAt(r.deps.store, r.scope.user, r.scope.chat, r.scope.turn ?? null)?.who;
+        return storyBrief({ store: r.deps.store, user: r.scope.user, chat: r.scope.chat, turn: r.scope.turn ?? null, ...onStage !== undefined ? { stage: onStage } : {}, layout });
+      });
       return text !== "" ? text : nothing(layout);
     }
     case VIEWS2.sceneDigest:
@@ -255998,27 +256558,29 @@ async function turnView(r, ref, agent, moment) {
     case VIEWS2.due:
       return await dueView(r, agent);
     case VIEWS2.books: {
-      const at = worldAt2(r.deps, r.scope);
-      if (at === null)
-        return null;
-      const ctx = r.deps.store.env.registry.context(at.doc, at.state.world);
-      const findings = bookFindingsOf(ctx);
-      if (findings.wrongAccountCharges.length === 0 && findings.outsidePayers.length === 0)
-        return "";
-      const nameOf = (id) => own3(at.state.world.entities, id)?.name ?? id;
-      const money = (cents) => formatMoney(Math.abs(cents), at.doc.currency);
-      const lines = [];
-      for (const c of findings.wrongAccountCharges) {
-        lines.push(`- [${c.id}] ${nameOf(c.payer)} paid ${money(c.cents)} (${c.memo || "charge"}) from ${nameOf(c.account)} (${c.owner ? `${nameOf(c.owner)}'s` : "another's"} account) \u2014 check with money_move`);
-      }
-      for (const o of findings.outsidePayers) {
-        lines.push(`- ${nameOf(o.party)} paid ${money(o.cents)} (${o.memo || "payment"}) from outside accounts (no accounts kept yet \u2014 use fill_in_detail)`);
-      }
-      return lines.join(`
+      return await r.deps.store.afar(() => {
+        const at = worldAt2(r.deps, r.scope);
+        if (at === null)
+          return null;
+        const ctx = r.deps.store.env.registry.context(at.doc, at.state.world);
+        const findings = bookFindingsOf(ctx);
+        if (findings.wrongAccountCharges.length === 0 && findings.outsidePayers.length === 0)
+          return "";
+        const nameOf = (id) => own3(at.state.world.entities, id)?.name ?? id;
+        const money = (cents) => formatMoney(Math.abs(cents), at.doc.currency);
+        const lines = [];
+        for (const c of findings.wrongAccountCharges) {
+          lines.push(`- [${c.id}] ${nameOf(c.payer)} paid ${money(c.cents)} (${c.memo || "charge"}) from ${nameOf(c.account)} (${c.owner ? `${nameOf(c.owner)}'s` : "another's"} account) \u2014 check with money_move`);
+        }
+        for (const o of findings.outsidePayers) {
+          lines.push(`- ${nameOf(o.party)} paid ${money(o.cents)} (${o.memo || "payment"}) from outside accounts (no accounts kept yet \u2014 use fill_in_detail)`);
+        }
+        return lines.join(`
 `);
+      });
     }
     case VIEWS2.ruleset:
-      return rulesetView(r.deps, r.scope);
+      return await r.deps.store.afar(() => rulesetView(r.deps, r.scope));
     case VIEWS2.rulesetIndex:
       return await rulesetIndexView(r);
     case VIEWS2.reply: {
@@ -256083,18 +256645,20 @@ async function turnResult(r) {
   if (turn === undefined || layout?.format !== "template")
     return null;
   const { store } = r.deps;
-  const record = StoryRecord.read(store, user, storyAt(store.user(user), chat, turn));
-  const beats = record.of("beat").flatMap((beat) => beat.opened === turn && typeof beat.fields.text === "string" ? [{ text: beat.fields.text }] : []);
-  const changes = store.user(user).changes(turn);
-  const lane = (of) => changes.filter((c) => c.lane === of).map((c) => ({ op: c.op, value: JSON.stringify(c.value), ...c.applied ? {} : { refused: true } }));
-  const [engine, story] = [lane("engine"), lane("story")];
-  if (beats.length === 0 && engine.length === 0 && story.length === 0)
-    return nothing(layout);
-  return layout.render({ beats, engine, story }).text.trim();
+  return await store.afar(() => {
+    const record = StoryRecord.read(store, user, storyAt(store.user(user), chat, turn));
+    const beats = record.of("beat").flatMap((beat) => beat.opened === turn && typeof beat.fields.text === "string" ? [{ text: beat.fields.text }] : []);
+    const changes = store.user(user).changes(turn);
+    const lane = (of) => changes.filter((c) => c.lane === of).map((c) => ({ op: c.op, value: JSON.stringify(c.value), ...c.applied ? {} : { refused: true } }));
+    const [engine, story] = [lane("engine"), lane("story")];
+    if (beats.length === 0 && engine.length === 0 && story.length === 0)
+      return nothing(layout);
+    return layout.render({ beats, engine, story }).text.trim();
+  });
 }
 async function knownView(deps, scope, agent, guidance) {
   if (playsGroup(agent)) {
-    const group = await deps.store.offThread(() => groupOf4(deps, scope, agent));
+    const group = await deps.store.afar(() => groupOf4(deps, scope, agent));
     const members = (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
     return await loreKnownBlock(deps.loreIndex, scope, agent, loadGuidance(deps.files, scope).as(agent.definition), members);
   }
@@ -256160,9 +256724,9 @@ async function castNamed(deps, scope, agent, ref, moment, apart = []) {
   if (ensemble && named === MEMBERS3)
     return await membersView(deps, scope, agent, names, moment, apart);
   const character = named === SELF ? ensemble ? undefined : agent.plays : named;
-  const group = ensemble ? await deps.store.offThread(() => groupOf4(deps, scope, agent)) : null;
+  const group = ensemble ? await deps.store.afar(() => groupOf4(deps, scope, agent)) : null;
   const plays = ensemble ? group === null || character === undefined ? undefined : memberNamed(group, character)?.character.id : agent.plays;
-  const itsOwn = agent.plays !== undefined && await deps.store.offThread(() => ownTo(deps, scope, { plays: agent.plays, definition: agent.definition, ...agent.job !== undefined ? { job: agent.job } : {} }, ref));
+  const itsOwn = agent.plays !== undefined && await deps.store.afar(() => ownTo(deps, scope, { plays: agent.plays, definition: agent.definition, ...agent.job !== undefined ? { job: agent.job } : {} }, ref));
   const perceivedApart = names.includes("outline") && character !== undefined && apart.some((who) => {
     const of = who === SELF ? ensemble ? undefined : agent.plays : who === MEMBERS3 && ensemble ? plays : who;
     return of !== undefined && sameCharacter(deps, scope, of, character);
@@ -256184,7 +256748,7 @@ async function castText(deps, scope, agent, character, names, moment, of) {
   if (character === undefined)
     return none({});
   const turn = scope.turn ?? null;
-  const { stage, cues } = await deps.store.offThread(() => {
+  const { stage, cues } = await deps.store.afar(() => {
     const st = stageAt(deps.store, scope.user, scope.chat, turn);
     return {
       stage: st,
@@ -256201,12 +256765,12 @@ async function castText(deps, scope, agent, character, names, moment, of) {
     ...deps.search !== undefined ? { search: deps.search } : {},
     layouts,
     ...of.plays !== undefined ? { own: { plays: of.plays, ...(await deps.tools(scope, agent.definition)).includes(SELF_READ.name) ? { ...settings.castStart, foldTokens: settings.worldState.foldTokens } : WHOLE_START } } : {},
-    scenes: (turns) => deps.store.offThread(() => scenesAcross(deps.store, scope.user, scope.chat, turn, turns)),
+    scenes: (turns) => deps.store.afar(() => scenesAcross(deps.store, scope.user, scope.chat, turn, turns)),
     ...stretch?.since !== undefined ? { since: stretch.since } : {},
     ...stretch?.sinceAt !== undefined ? { sinceAt: stretch.sinceAt } : {},
     ...of.perceivedApart ? { perceivedApart: true } : {}
   });
-  const waiting = await deps.store.offThread(() => takeInViews(names, read, { ...plan?.format === "template" ? { plan } : {}, ...layouts["unprocessed-perceptions"] !== undefined ? { perceptions: layouts["unprocessed-perceptions"] } : {}, ...layouts.imported !== undefined ? { imported: layouts.imported } : {} }));
+  const waiting = await deps.store.afar(() => takeInViews(names, read, { ...plan?.format === "template" ? { plan } : {}, ...layouts["unprocessed-perceptions"] !== undefined ? { perceptions: layouts["unprocessed-perceptions"] } : {}, ...layouts.imported !== undefined ? { imported: layouts.imported } : {} }));
   const texts = new Map([...views, ...waiting].map((view) => [view.name, view.text]));
   const text = names.map((name) => texts.get(name) ?? "").filter((text) => text.trim() !== "").join(`
 
@@ -256224,11 +256788,11 @@ async function membersView(deps, scope, agent, names, moment, apart) {
   const layout = await loadGuidance(deps.files, scope).as(agent.definition).part(CAST_MEMBERS);
   if (layout?.format !== "template")
     return null;
-  const here = agent.plays === undefined ? null : await deps.store.offThread(() => castHere(deps.store, scope.user, scope.chat, scope.turn ?? null, agent.job ?? null));
+  const here = agent.plays === undefined ? null : await deps.store.afar(() => castHere(deps.store, scope.user, scope.chat, scope.turn ?? null, agent.job ?? null));
   const group = here === null || agent.plays === undefined ? undefined : groupsOn(here.record, here.characters).get(groupKey2(agent.plays));
   if (here === null || group === undefined)
     return nothing(layout);
-  const stage = await deps.store.offThread(() => stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null));
+  const stage = await deps.store.afar(() => stageAt(deps.store, scope.user, scope.chat, scope.turn ?? null));
   const playing = agent.job === undefined ? membersInPlay(group, stage?.who ?? [], [moment.task, moment.message ?? ""]) : await jobMembers(deps, scope, group, agent.job);
   const perceivedApart = names.includes("outline") && apart.includes(MEMBERS3);
   const shown = [];
@@ -256398,7 +256962,7 @@ function turnEvents(deps) {
         return given;
       }
       const { handedBy } = moment;
-      const asked = refs.flatMap(({ ref, own, from }) => own || handedBy !== undefined && from === "delegate" && !ownTo(deps, at, { plays: handedBy }, ref) ? [] : [ref]);
+      const asked = handedBy === undefined ? refs.flatMap(({ ref, own }) => own ? [] : [ref]) : await deps.store.afar(() => refs.flatMap(({ ref, own, from }) => own || from === "delegate" && !ownTo(deps, at, { plays: handedBy }, ref) ? [] : [ref]));
       const given = await givenViews(deps, at, agent, asked, moment);
       const blocks = given.flatMap(({ ref, text }) => text === null ? [] : [blockOf3(ref, text)]);
       if (canonicalDefinitionName(agent.definition) === "co-writer" && deps.coWriterObjections !== undefined) {
@@ -256834,7 +257398,7 @@ class BuildFurtherService {
     const visited = new Set;
     const turnPlaces = new Set;
     const spotValues = [];
-    await this.d.store.offThread(() => {
+    await this.d.store.afar(() => {
       for (const turnId of turns) {
         if (visited.has(turnId))
           continue;
@@ -256866,7 +257430,7 @@ class BuildFurtherService {
         visited.add(turnId);
       }
     });
-    return await this.d.store.offThread(() => {
+    return await this.d.store.afar(() => {
       const view = u.view(chat);
       const folded = u.headState(chat);
       const doc = this.d.store.env.worlds(folded.state.world.revision);
@@ -257034,7 +257598,7 @@ class BuildFurtherService {
       throw new RouteError(409, "The engine's side is switched off by your own setting: nothing is staged, promised or delivered.");
     }
     const pressed = ask.pressed !== false;
-    const blockingTurn = await this.d.store.offThread(() => this.activeTurnAtPlace(user, chat, place.ref, ask.ignoreTurn));
+    const blockingTurn = await this.d.store.afar(() => this.activeTurnAtPlace(user, chat, place.ref, ask.ignoreTurn));
     if (blockingTurn !== null) {
       const now = this.d.now();
       await this.d.writes.run((db) => {
@@ -257065,7 +257629,7 @@ class BuildFurtherService {
       return [];
     const started = [];
     for (const row of heldRows) {
-      const stillBlocked = await this.d.store.offThread(() => this.activeTurnAtPlace(user, chat, row.place_ref, releasedTurn));
+      const stillBlocked = await this.d.store.afar(() => this.activeTurnAtPlace(user, chat, row.place_ref, releasedTurn));
       if (stillBlocked !== null) {
         if (stillBlocked !== row.held_for_turn) {
           await this.d.writes.run((db) => {
@@ -257172,7 +257736,7 @@ class BuildFurtherService {
     const u = this.d.store.user(scope.user);
     if (u.chat(scope.chat) === null)
       return null;
-    const loaded = await this.d.store.offThread(() => {
+    const loaded = await this.d.store.afar(() => {
       const folded = u.headState(scope.chat);
       const doc = this.d.store.env.worlds(folded.state.world.revision);
       if (doc === undefined)
@@ -257256,7 +257820,7 @@ class BuildFurtherService {
     const u = this.d.store.user(scope.user);
     if (u.chat(scope.chat) === null)
       return null;
-    const loaded = await this.d.store.offThread(() => {
+    const loaded = await this.d.store.afar(() => {
       const view = u.view(scope.chat);
       const resolved = view.resolve(rawRef.trim()) ?? (rawRef.trim().startsWith("place:") ? rawRef.trim() : null);
       if (resolved === null || !resolved.startsWith("place:"))
@@ -397721,11 +398285,11 @@ var init_gm_desk = __esm(() => {
         if (part === "own_values")
           answer = { part, id: null, value: await desk.values(user, chat) };
         else if (part === "routines_changed")
-          answer = { part, id: null, value: desk.changed(user, chat) };
+          answer = { part, id: null, value: await desk.changed(user, chat) };
         else if (part === "day") {
           if (id === undefined)
             return reply.line("needs_person").fail();
-          answer = { part, id, value: desk.day(user, chat, id, "gm", wholeOf3(args, "day")) };
+          answer = { part, id, value: await desk.day(user, chat, id, "gm", wholeOf3(args, "day")) };
         } else {
           const ids = textOf16(args, "ids");
           const kind = textOf16(args, "kind");
@@ -398733,35 +399297,44 @@ function reviewOps(turns) {
       const dropped = s.turn(turn)?.status === "dropped";
       const words = await playAnswers(RPE_GUIDANCE);
       const engine = await engineAnswers(RPE_GUIDANCE);
-      const at = s.stateAt(turn).state.world;
-      const doc = turns.store.env.worlds(at.revision);
-      const lanes = s.reviewCard(turn).map((l) => ({
-        lane: l.lane,
-        changes: l.changes.map(({ change, undo, undoneBy }) => ({
-          id: String(change.id),
-          op: change.op,
-          words: changeWords(words, turns.store.env.registry, doc, at, change),
-          applied: change.applied && !dropped,
-          by: change.by,
-          source: change.source,
-          standing: change.standing,
-          value: change.value,
-          reports: change.reports,
-          reportWords: change.reports.map((r) => reportWords(engine, words, change.applied && !dropped, r)),
-          undo: dropped ? { ops: [], left: [], leftWords: [], words: "" } : { ...undo, leftWords: leftLines(words, undo.left), words: undoWords(words, undo.ops) },
-          undoneBy: undoneBy.map(String)
-        }))
-      }));
+      const lanes = await turns.store.afar(() => {
+        const at = s.stateAt(turn).state.world;
+        const doc = turns.store.env.worlds(at.revision);
+        return s.reviewCard(turn).map((l) => ({
+          lane: l.lane,
+          changes: l.changes.map(({ change, undo, undoneBy }) => ({
+            id: String(change.id),
+            op: change.op,
+            words: changeWords(words, turns.store.env.registry, doc, at, change),
+            applied: change.applied && !dropped,
+            by: change.by,
+            source: change.source,
+            standing: change.standing,
+            value: change.value,
+            reports: change.reports,
+            reportWords: change.reports.map((r) => reportWords(engine, words, change.applied && !dropped, r)),
+            undo: dropped ? { ops: [], left: [], leftWords: [], words: "" } : { ...undo, leftWords: leftLines(words, undo.left), words: undoWords(words, undo.ops) },
+            undoneBy: undoneBy.map(String)
+          }))
+        }));
+      });
       const imported = turns.approvals.chipsOf(user, chat, turn);
       return { turn, dropped, lanes, questions: turns.approvals.ofTurn(user, chat, turn).map(questionOf3), imported };
     },
     async undoChange(user, chat, turn, change) {
       const s = held(user, chat, turn);
       const id = Number(change);
-      if (!Number.isInteger(id) || !s.reviewCard(turn).some((l) => l.changes.some((c) => c.change.id === id)))
+      if (!Number.isInteger(id) || !s.changes(turn).some((c) => LANES2.includes(c.lane) && c.id === id))
         throw new RouteError(404, `Turn ${turn} has no change ${change}.`);
-      if (s.turn(turn)?.status === "dropped")
+      const turnRow = s.turn(turn);
+      if (turnRow?.status === "dropped")
         throw new RouteError(409, "This turn was dropped with nothing saved, so none of its changes stands, and there is nothing of it to undo.");
+      if (turnRow?.status !== "open") {
+        await turns.store.afar(() => {
+          s.startOf(turn);
+          s.headState(chat);
+        });
+      }
       const undone = await turns.writes.run(() => s.undo(id), "undoing a change from the turn's card");
       return await undoAnswer(undone);
     },
@@ -405044,7 +405617,7 @@ function systemsRoutes(takes) {
       },
       reply: systemsReply,
       joined: true,
-      handle: ({ user, params, query }) => systemsAt(takes.store, user, params.chat, query.at, query.turn ?? null)
+      handle: ({ user, params, query }) => takes.store.afar(() => systemsAt(takes.store, user, params.chat, query.at, query.turn ?? null))
     })
   ];
 }
@@ -405117,19 +405690,19 @@ function chatContext(store, user, chat, reality = null) {
   return store.env.registry.context(playedWorld(doc, state), state);
 }
 function thingsOps(store) {
-  const read = (user, chat, run) => readPass(() => run(chatContext(store, user, chat)));
+  const read = async (user, chat, run) => await store.afar(() => readPass(() => run(chatContext(store, user, chat))));
   return {
     read,
-    list: (user, chat) => read(user, chat, (ctx) => thingsList(ctx)),
-    types: (user, chat) => read(user, chat, (ctx) => ({ types: thingTypes(ctx), pick: thingPicks(ctx) })),
-    find: (user, chat, words) => read(user, chat, (ctx) => findThingIds(ctx, words)),
-    thing: (user, chat, entity) => read(user, chat, (ctx) => {
+    list: async (user, chat) => await read(user, chat, (ctx) => thingsList(ctx)),
+    types: async (user, chat) => await read(user, chat, (ctx) => ({ types: thingTypes(ctx), pick: thingPicks(ctx) })),
+    find: async (user, chat, words) => await read(user, chat, (ctx) => findThingIds(ctx, words)),
+    thing: async (user, chat, entity) => await read(user, chat, (ctx) => {
       const thing = thingPage(ctx, entity);
       if (thing === null)
         throw new RouteError(404, `Chat ${chat} has no thing ${entity}.`);
       return { thing, pick: thingPicks(ctx) };
     }),
-    person: (user, chat, entity) => read(user, chat, (ctx) => {
+    person: async (user, chat, entity) => await read(user, chat, (ctx) => {
       const person = personThings(ctx, entity);
       if (person === null)
         throw new RouteError(404, `Chat ${chat} has no person ${entity}.`);
@@ -405214,10 +405787,13 @@ function heldBy5(turns, user, chat, turn) {
 }
 function stateOps(turns) {
   return {
-    history(user, chat, ask) {
-      const s = heldBy5(turns, user, chat, ask.turn);
+    async history(user, chat, ask) {
       const env = turns.store.env;
-      const all = (valueHistories(s, env, chat, [{ ref: ask.at, part: ask.part }], ask.turn)[0] ?? []).reverse();
+      const missed = new Map;
+      const all = await turns.store.afar(() => {
+        const s = heldBy5(turns, user, chat, ask.turn);
+        return (valueHistories(s, env, chat, [{ ref: ask.at, part: ask.part }], ask.turn, missed)[0] ?? []).reverse();
+      });
       const from = ask.cursor === undefined ? 0 : all.findIndex((w) => String(w.change.id) === ask.cursor) + 1;
       const items = (ask.limit === undefined ? all.slice(from) : all.slice(from, from + ask.limit)).map((w) => {
         const c = w.change;
@@ -405245,17 +405821,19 @@ function stateOps(turns) {
       const last = from + items.length;
       return { at: ask.at, part: ask.part, items, next: last < all.length ? items[items.length - 1]?.id ?? null : null };
     },
-    notApplied(user, chat) {
-      const s = heldBy5(turns, user, chat);
-      const folded = s.headState(chat);
-      const path = s.path(chat).flatMap((e) => e.turn === null ? [] : [e.turn]);
-      const first = path.findIndex((t) => folded.rebased.includes(t));
-      const before = first > 0 ? path[first - 1] : undefined;
-      const items = folded.notApplied.map((x) => {
-        const at = path.indexOf(x.turn);
-        return { change: String(x.change), turn: x.turn, n: at < 0 ? path.length + 1 : at + 1, op: x.op, words: x.op, reason: x.reports.map((r) => r.code).join(", ") };
+    async notApplied(user, chat) {
+      return await turns.store.afar(() => {
+        const s = heldBy5(turns, user, chat);
+        const folded = s.headState(chat);
+        const path = s.path(chat).flatMap((e) => e.turn === null ? [] : [e.turn]);
+        const first = path.findIndex((t) => folded.rebased.includes(t));
+        const before = first > 0 ? path[first - 1] : undefined;
+        const items = folded.notApplied.map((x) => {
+          const at = path.indexOf(x.turn);
+          return { change: String(x.change), turn: x.turn, n: at < 0 ? path.length + 1 : at + 1, op: x.op, words: x.op, reason: x.reports.map((r) => r.code).join(", ") };
+        });
+        return { reply: before === undefined ? null : { turn: before, n: first }, items };
       });
-      return { reply: before === undefined ? null : { turn: before, n: first }, items };
     }
   };
 }
@@ -405296,7 +405874,7 @@ function stateRoutes(turns) {
       group: "state",
       does: "A chat's head as one document, for the command line's sandbox to open a scratch copy of the chat from: the world as played, the engine's state as plain JSON, the revision in force, the engine that folded it, the run's seed and the clock. Read from the store alone, nothing is written. It holds everything the engine knows of the chat, secrets included, so it answers the owner's page alone.",
       reply: chatExportReply,
-      handle: async ({ user, params }) => {
+      handle: async ({ user, params }) => await turns.store.afar(() => {
         const s = held(user, params.chat);
         const chat = s.chatOrUntouched(params.chat);
         const { state } = s.headState(params.chat);
@@ -405304,7 +405882,7 @@ function stateRoutes(turns) {
         if (doc === undefined)
           throw new RouteError(404, `The world revision ${state.world.revision} of chat ${params.chat} is not held.`);
         return { chat: chat.id, world: chat.world, revision: state.world.revision, engine: ENGINE_VERSION, seed: chat.seed, clock: state.world.clock, worldDoc: doc, state: state.world };
-      }
+      })
     })
   ];
 }
@@ -405431,7 +406009,7 @@ function worldOps(turns) {
       if (s.chat(chat) === null)
         throw new RouteError(404, `Chat ${chat} is not on RPE.`);
       const scope = { user, chat, session: NO_SESSION };
-      const folded = s.headState(chat);
+      const folded = await turns.store.afar(() => s.headState(chat));
       const doc = turns.store.env.worlds(folded.state.world.revision);
       const ctx = doc ? turns.store.env.registry.context(doc, folded.state.world) : null;
       const requested = (ask.who ?? []).map((w) => w.trim()).filter((w) => w !== "");
@@ -405518,6 +406096,11 @@ function worldOps(turns) {
     },
     async deliverPromises(user, chat, ask) {
       const scope = { user, chat, session: NO_SESSION };
+      await turns.store.afar(() => {
+        const u = turns.store.user(user);
+        if (u.chat(chat) !== null)
+          u.headState(chat);
+      });
       const started = await turns.buildFurther.deliverPromises(user, chat, {
         ...ask.name !== undefined ? { name: ask.name } : {},
         ...ask.all !== undefined ? { all: ask.all } : {},
@@ -405534,6 +406117,11 @@ function worldOps(turns) {
     },
     async startBuildFurther(user, chat, ask) {
       const scope = { user, chat, session: NO_SESSION };
+      await turns.store.afar(() => {
+        const u = turns.store.user(user);
+        if (u.chat(chat) !== null)
+          u.headState(chat);
+      });
       const res = await turns.buildFurther.startBuildFurther(user, chat, { place: ask.place, pressed: true });
       const shared = res.job === null ? null : readConfig(await portTexts(turns.files, scope), turns.env.log, PAGE_SETTINGS);
       return {
@@ -405544,6 +406132,11 @@ function worldOps(turns) {
       };
     },
     async leaveBuildFurther(user, chat, ask) {
+      await turns.store.afar(() => {
+        const u = turns.store.user(user);
+        if (u.chat(chat) !== null)
+          u.headState(chat);
+      });
       return await turns.buildFurther.leavePlace(user, chat, ask.place);
     }
   };
@@ -405592,7 +406185,7 @@ function worldRoutes(turns) {
       },
       reply: betweenReply,
       joined: true,
-      handle: ({ user, params, query }) => ops.between(user, params.chat, query)
+      handle: ({ user, params, query }) => turns.store.afar(() => ops.between(user, params.chat, query))
     }),
     route({
       method: "GET",
@@ -405614,8 +406207,14 @@ function worldRoutes(turns) {
         const scope = { user, chat: params.chat, session: NO_SESSION, ...query.turn !== undefined ? { turn: query.turn } : {} };
         const settings = (await turnSettings(turns.files, scope, turns.env.log)).engine;
         const env = turns.store.envOf(user);
-        const call = { scope, agent: PAGE_READER, lines: Lines.none(), deps: { store: s, env, search: indexedSearch(turns.stateIndex, { user, chat: params.chat }) }, settings };
-        const reading = Reading2.of(call);
+        const call = {
+          scope,
+          agent: PAGE_READER,
+          lines: Lines.none(),
+          deps: { store: s, env, search: indexedSearch(turns.stateIndex, { user, chat: params.chat }), offThread: (read) => turns.store.afar(read) },
+          settings
+        };
+        const reading = await turns.store.afar(() => Reading2.of(call));
         if (!(reading instanceof Reading2))
           return { words, hits: [], more: 0 };
         const found = await worldSearchFound(call, reading, words, query.kind);
@@ -405662,11 +406261,13 @@ function worldRoutes(turns) {
         if (!Object.hasOwn(KINDS11, tab))
           throw new RouteError(404, `Browse lists ${Object.keys(KINDS11).join(", ")}; there is no ${tab}.`);
         const sort = KINDS11[tab];
-        const folded = query.turn === undefined ? s.headState(params.chat) : s.stateAt(query.turn);
-        const looked = stateIn(folded.state, params.chat, query.reality, turns.store.env.worlds);
-        const view = looked === folded.state ? query.turn === undefined ? s.view(params.chat) : s.viewAt(query.turn) : s.viewIn(looked);
-        const world = looked.world;
-        const realities = new Map(realitiesShown(folded.state, turns.store.env.worlds).map((r) => [r.id, r.name]));
+        const { looked, view, world, realities } = await turns.store.afar(() => {
+          const folded = query.turn === undefined ? s.headState(params.chat) : s.stateAt(query.turn);
+          const inReal = stateIn(folded.state, params.chat, query.reality, turns.store.env.worlds);
+          const v = inReal === folded.state ? query.turn === undefined ? s.view(params.chat) : s.viewAt(query.turn) : s.viewIn(inReal);
+          const rels = new Map(realitiesShown(folded.state, turns.store.env.worlds).map((r) => [r.id, r.name]));
+          return { looked: inReal, view: v, world: inReal.world, realities: rels };
+        });
         const level = (at) => {
           const ref = view.resolve(at);
           if (ref === null)
@@ -405686,9 +406287,13 @@ function worldRoutes(turns) {
         let rows;
         if (sort === "quest") {
           const scope = { user, chat: params.chat, session: NO_SESSION, ...query.turn !== undefined ? { turn: query.turn } : {} };
-          const reading = Reading2.of({ scope, agent: PAGE_READER, lines: Lines.none(), deps: { store: s, env: turns.store.envOf(user) }, settings: (await turnSettings(turns.files, scope, turns.env.log)).engine });
+          const engineSettings = (await turnSettings(turns.files, scope, turns.env.log)).engine;
+          const listed = await turns.store.afar(() => {
+            const reading = Reading2.of({ scope, agent: PAGE_READER, lines: Lines.none(), deps: { store: s, env: turns.store.envOf(user) }, settings: engineSettings });
+            return reading instanceof Reading2 ? reading.quests() : [];
+          });
           const names = (q, ref) => q.names.some((n) => n === ref || n === ref.replace(/^(place|entity):/, ""));
-          rows = (reading instanceof Reading2 ? reading.quests() : []).filter((q) => (at === null || names(q, at)) && holder === null && (query.here !== true || here !== null && names(q, here)) && query.tier === undefined && gone !== "only").map((q) => ({ ref: q.ref, id: q.id, name: q.name, what: q.kind, where: null, whereName: null, place: null, placeName: null, tier: null, gone: false, open: q.open, stage: q.stage }));
+          rows = listed.filter((q) => (at === null || names(q, at)) && holder === null && (query.here !== true || here !== null && names(q, here)) && query.tier === undefined && gone !== "only").map((q) => ({ ref: q.ref, id: q.id, name: q.name, what: q.kind, where: null, whereName: null, place: null, placeName: null, tier: null, gone: false, open: q.open, stage: q.stage }));
         } else {
           rows = view.levelsOf(sort).filter((l) => {
             if (gone === "no" ? l.gone : gone === "only" ? !l.gone : false)
@@ -405747,7 +406352,7 @@ function worldRoutes(turns) {
       group: "state",
       does: "Lists the chat's outstanding Promises, oldest first, for the World page's 'Promised, and not yet built' section.",
       reply: worldPromisesReply,
-      handle: ({ user, params }) => ops.listPromises(user, params.chat)
+      handle: ({ user, params }) => turns.store.afar(() => ops.listPromises(user, params.chat))
     }),
     route({
       method: "POST",
@@ -406019,14 +406624,14 @@ var init_world_pages = __esm(() => {
         required: ["ref", "part"],
         example: { ref: "entity:a-person-id", part: "a-field-name", limit: 20 },
         async run(args, call) {
-          return await reading3(call, (user, chat) => {
+          return await reading3(call, async (user, chat) => {
             const level = text34(args.ref);
             const part = text34(args.part);
             if (level === "" || part === "")
               return call.reply().line("history_needs_value").fail();
             const turn = text34(args.turn);
             const cursor = text34(args.cursor);
-            const page = plain14(stateOps(call.deps.turns()).history(user, chat, { at: level, part, turn: turn === "" ? undefined : turn, limit: whole22(args.limit), cursor: cursor === "" ? undefined : cursor }));
+            const page = plain14(await stateOps(call.deps.turns()).history(user, chat, { at: level, part, turn: turn === "" ? undefined : turn, limit: whole22(args.limit), cursor: cursor === "" ? undefined : cursor }));
             return seen3(call, "history_read", page, args, chat, { level, part });
           });
         }
@@ -406040,12 +406645,13 @@ var init_world_pages = __esm(() => {
         required: ["from"],
         example: { from: "a-turn-id" },
         async run(args, call) {
-          return await reading3(call, (user, chat) => {
+          return await reading3(call, async (user, chat) => {
             const from = text34(args.from);
             if (from === "")
               return call.reply().line("between_needs_turn").fail();
             const to = text34(args.to);
-            const view = plain14(worldOps(call.deps.turns()).between(user, chat, { from, to: to === "" ? undefined : to }));
+            const turns = call.deps.turns();
+            const view = plain14(await turns.store.afar(() => worldOps(turns).between(user, chat, { from, to: to === "" ? undefined : to })));
             return seen3(call, "between_read", view, args, chat, { from, ...to === "" ? {} : { to } });
           });
         }
@@ -406059,7 +406665,7 @@ var init_world_pages = __esm(() => {
         required: [],
         example: {},
         async run(args, call) {
-          return await reading3(call, (user, chat) => seen3(call, "not_applied_read", plain14(stateOps(call.deps.turns()).notApplied(user, chat)), args, chat));
+          return await reading3(call, async (user, chat) => seen3(call, "not_applied_read", plain14(await stateOps(call.deps.turns()).notApplied(user, chat)), args, chat));
         }
       },
       {
@@ -406071,12 +406677,13 @@ var init_world_pages = __esm(() => {
         required: ["ref"],
         example: { ref: "world" },
         async run(args, call) {
-          return await reading3(call, (user, chat) => {
+          return await reading3(call, async (user, chat) => {
             const level = text34(args.ref);
             if (level === "")
               return call.reply().line("systems_needs_level").fail();
             const turn = text34(args.turn);
-            const view = plain14(systemsAt(call.deps.turns().store, user, chat, level, turn === "" ? null : turn));
+            const store = call.deps.turns().store;
+            const view = plain14(await store.afar(() => systemsAt(store, user, chat, level, turn === "" ? null : turn)));
             return seen3(call, "systems_read", view, args, chat, { level, ...turn === "" ? {} : { turn } });
           });
         }
@@ -406090,7 +406697,7 @@ var init_world_pages = __esm(() => {
         required: [],
         example: {},
         async run(args, call) {
-          return await reading3(call, (user, chat) => seen3(call, "things_read", thingsOps(call.deps.turns().store).list(user, chat), args, chat));
+          return await reading3(call, async (user, chat) => seen3(call, "things_read", await thingsOps(call.deps.turns().store).list(user, chat), args, chat));
         }
       },
       {
@@ -406102,11 +406709,11 @@ var init_world_pages = __esm(() => {
         required: ["thing"],
         example: { thing: "a-thing-id" },
         async run(args, call) {
-          return await reading3(call, (user, chat) => {
+          return await reading3(call, async (user, chat) => {
             const thing = text34(args.thing);
             if (thing === "")
               return call.reply().line("thing_needed").fail();
-            return seen3(call, "thing_read", thingsOps(call.deps.turns().store).thing(user, chat, thing), args, chat, { thing });
+            return seen3(call, "thing_read", await thingsOps(call.deps.turns().store).thing(user, chat, thing), args, chat, { thing });
           });
         }
       },
@@ -406119,7 +406726,7 @@ var init_world_pages = __esm(() => {
         required: [],
         example: {},
         async run(args, call) {
-          return await reading3(call, (user, chat) => seen3(call, "catalog_read", thingsOps(call.deps.turns().store).types(user, chat), args, chat));
+          return await reading3(call, async (user, chat) => seen3(call, "catalog_read", await thingsOps(call.deps.turns().store).types(user, chat), args, chat));
         }
       },
       {
@@ -406134,7 +406741,7 @@ var init_world_pages = __esm(() => {
           const things = call.deps.services.gmthings?.();
           if (things === undefined)
             return call.reply().line("not_given").fail();
-          return await reading3(call, (user, chat) => seen3(call, "gm_things_read", things.list(user, chat), args, chat));
+          return await reading3(call, async (user, chat) => seen3(call, "gm_things_read", await things.list(user, chat), args, chat));
         }
       },
       {
@@ -406149,11 +406756,11 @@ var init_world_pages = __esm(() => {
           const things = call.deps.services.gmthings?.();
           if (things === undefined)
             return call.reply().line("not_given").fail();
-          return await reading3(call, (user, chat) => {
+          return await reading3(call, async (user, chat) => {
             const thing = text34(args.thing);
             if (thing === "")
               return call.reply().line("thing_needed").fail();
-            return seen3(call, "gm_thing_read", things.thing(user, chat, thing), args, chat, { thing });
+            return seen3(call, "gm_thing_read", await things.thing(user, chat, thing), args, chat, { thing });
           });
         }
       },
@@ -408908,7 +409515,7 @@ function createNearLook(deps) {
   return async (ask) => {
     const limit = Math.min(ask.limit ?? DEFAULT_NEAR_BEAR_LIMIT, MAX_NEAR_BEAR_CAP);
     const { scope, agent } = ask;
-    const state = ask.state !== undefined ? ask.state : await deps.store.offThread(() => foldedStateOf(deps.store, ask));
+    const state = ask.state !== undefined ? ask.state : await deps.store.afar(() => foldedStateOf(deps.store, ask));
     const env = deps.store.envOf(scope.user);
     const viewer = agent.plays === undefined ? null : await deps.personPlayed?.({ user: scope.user, chat: scope.chat, ...scope.turn !== undefined ? { turn: scope.turn } : {} }, agent.plays) ?? null;
     const base = localNearSearch(state, env, { ...ask, limit: Number.MAX_SAFE_INTEGER }, { nearDistance, viewerEntityId: viewer?.id ?? null });
@@ -408952,7 +409559,7 @@ function createNearLook(deps) {
           }
         }
         if (NEAR_CAST_OPS.has(ask.kind)) {
-          const castRec = await deps.store.offThread(() => CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null), agent.job ?? null));
+          const castRec = await deps.store.afar(() => CastRecord.read(deps.store, scope.user, castAt(u, scope.chat, scope.turn ?? null), agent.job ?? null));
           const queryTokens = nearTokens([ask.name, ask.words ?? ""].join(" "));
           for (const c of chars) {
             if (!namesNear(ask.name, c.name, nearDistance))
@@ -411365,7 +411972,7 @@ function buildTurns(app, options) {
     },
     async castGroup(scope, plays) {
       const turn = scope.turn !== undefined && store.user(scope.user).turn(scope.turn)?.chat === scope.chat ? scope.turn : null;
-      return await store.offThread(() => groupAt(store, scope.user, scope.chat, turn, plays)?.key ?? null);
+      return await store.afar(() => groupAt(store, scope.user, scope.chat, turn, plays)?.key ?? null);
     },
     characterCalls,
     carried: (user, loc) => carriedKeysFor(app.db, user, loc),
@@ -411684,7 +412291,7 @@ ${e.text}` })))
       specs: ENGINE_TOOLS,
       make: ({ scope, texts, wording, settings, tokens, receipts, asked }) => engineTools({
         store: store.user(scope.user),
-        offThread: (read) => store.offThread(read),
+        offThread: (read) => store.afar(read),
         env: store.envOf(scope.user),
         writes: app.writes,
         files: texts,
@@ -411816,7 +412423,7 @@ ${e.text}` })))
   const lorePorts = lorePort(lore, loreIndex, async (scope, reader) => {
     if (!playsGroup(reader))
       return null;
-    const group = reader.plays === undefined ? null : await store.offThread(() => groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays, reader.job ?? null));
+    const group = reader.plays === undefined ? null : await store.afar(() => groupAt(store, scope.user, scope.chat, scope.turn ?? null, reader.plays, reader.job ?? null));
     return (group?.members ?? []).map((m) => ({ id: m.character.id, name: m.character.name }));
   }, async (scope, reader) => {
     const at = { user: scope.user, chat: scope.chat, ...scope.turn !== undefined ? { turn: scope.turn } : {} };
@@ -412092,7 +412699,7 @@ ${e.text}` })))
         if (ref.startsWith("window:") || ref.startsWith("file:") || !ref.includes(":") && ref !== "ruleset")
           return;
         const at = joined(scope);
-        if (ownTo(eventsDeps, at, { plays: played.id, definition: played.definition }, ref))
+        if (await store.afar(() => ownTo(eventsDeps, at, { plays: played.id, definition: played.definition }, ref)))
           return true;
         if (ref.startsWith("lore:")) {
           const id = ref.slice("lore:".length);
@@ -413090,12 +413697,17 @@ var init_gm_view = __esm(() => {
 });
 
 // src/play/gm-read.ts
-function pathEventsAtHead(s, chat) {
+function pathEventsAtHead(s, chat, missedCache) {
   const head = headTurn(s, chat);
-  const out = head === null ? [] : pathEventsBefore(s, head);
+  const out = head === null ? [] : pathEventsBefore(s, head, missedCache);
   const seen = new Set(out.map((e) => e.unit));
   const turn = out.reduce((n, e) => Math.max(n, e.turn), 0) + 1;
-  const missed = new Set(s.headState(chat).notApplied.map((n) => n.change));
+  const headKey = `head:${s.stateKey(chat, null)}`;
+  let missed = missedCache?.get(headKey);
+  if (missed === undefined) {
+    missed = new Set(s.headState(chat).notApplied.map((n) => n.change));
+    missedCache?.set(headKey, missed);
+  }
   const put = (origin, id, op, value, applied) => {
     const event = applied && !missed.has(id) && !seen.has(`change:${id}`) ? eventOf(op, value) : null;
     if (event !== null)
@@ -413132,39 +413744,52 @@ function editsOf3(s, chat, ctx) {
   }
   return [...edits.entries()].filter(([, e]) => !e.ids.some((id) => undone.has(id)) && (e.events.length > 0 || e.markers.length > 0)).reverse().slice(0, GM_EDITS).map(([tap, e], i) => ({ messageId: e.message, seq: i, lines: [...markerLines(ctx.state, e.markers), ...authorLines(ctx.registry, ctx.world, ctx.state, e.events, 12)], undo: tap }));
 }
-function changeWords2(store, user, ids) {
+async function changeWords2(store, user, ids) {
   const out = new Map;
+  if (ids.length === 0)
+    return out;
   const s = store.user(user);
-  const contexts = new Map;
-  const contextOf = (chat) => {
-    if (!contexts.has(chat)) {
+  const byChat = new Map;
+  for (const id of ids) {
+    const c = s.change(id);
+    if (c === null || c.chat === null)
+      continue;
+    const list = byChat.get(c.chat) ?? [];
+    list.push({ id, op: c.op, value: c.value });
+    byChat.set(c.chat, list);
+  }
+  for (const [chat, changes] of byChat) {
+    const words = await store.afar(() => {
       let ctx = null;
       try {
         ctx = chatContext(store, user, chat);
-      } catch {}
-      contexts.set(chat, ctx);
-    }
-    return contexts.get(chat) ?? null;
-  };
-  readPass(() => {
-    for (const id of ids) {
-      const c = s.change(id);
-      const ctx = c === null || c.chat === null ? null : contextOf(c.chat);
-      if (c === null || ctx === null)
-        continue;
-      if (c.op === STORE_OPS.marker && isRecord5(c.value)) {
-        const marker = c.value;
-        const words = markerLines(ctx.state, [marker])[0];
-        if (words !== undefined)
-          out.set(id, words);
-        continue;
+      } catch (error) {
+        if (!(error instanceof RouteError))
+          throw error;
       }
-      const event = eventOf(c.op, c.value);
-      const words = event === null ? undefined : authorLines(ctx.registry, ctx.world, ctx.state, [event], 1)[0];
-      if (words !== undefined)
-        out.set(id, words);
-    }
-  });
+      if (ctx === null)
+        return [];
+      const built = [];
+      readPass(() => {
+        for (const c of changes) {
+          if (c.op === STORE_OPS.marker && isRecord5(c.value)) {
+            const marker = c.value;
+            const line = markerLines(ctx.state, [marker])[0];
+            if (line !== undefined)
+              built.push([c.id, line]);
+            continue;
+          }
+          const event = eventOf(c.op, c.value);
+          const line = event === null ? undefined : authorLines(ctx.registry, ctx.world, ctx.state, [event], 1)[0];
+          if (line !== undefined)
+            built.push([c.id, line]);
+        }
+      });
+      return built;
+    });
+    for (const [id, line] of words)
+      out.set(id, line);
+  }
   return out;
 }
 function problemOf(ask, part) {
@@ -413247,14 +413872,15 @@ function draftOf3(raw) {
 }
 function gmReads(deps) {
   const { store } = deps;
-  const read = (user, chat, run, reality = null) => readPass(() => run(chatContext(store, user, chat, reality)));
+  const read = async (user, chat, run, reality = null) => await store.afar(() => readPass(() => run(chatContext(store, user, chat, reality))));
   return {
     read,
     async part(user, chat, ask, since, reality = null) {
-      return await withHistoryLines(deps.texts(user, chat), () => gmPart(store, user, chat, ask, since, reality));
+      const lines = await historyLines(deps.texts(user, chat));
+      return await store.afar(() => withLines(lines, () => gmPart(store, user, chat, ask, since, reality)));
     },
-    day(user, chat, entity, view, day, reality = null) {
-      return read(user, chat, (ctx) => {
+    async day(user, chat, entity, view, day, reality = null) {
+      return await read(user, chat, (ctx) => {
         if (view === "gm") {
           if (!Object.hasOwn(ctx.state.entities, entity))
             throw new RouteError(404, `Chat ${chat} has no one ${entity}.`);
@@ -413266,8 +413892,8 @@ function gmReads(deps) {
         return { player };
       }, reality);
     },
-    changed(user, chat, reality = null) {
-      return read(user, chat, (ctx) => ({ changed: routineChanges(ctx) }), reality);
+    async changed(user, chat, reality = null) {
+      return await read(user, chat, (ctx) => ({ changed: routineChanges(ctx) }), reality);
     }
   };
 }
@@ -413373,21 +413999,24 @@ function gmRoutes(deps, desk = gmReads(deps)) {
       body: shape.object({ draft: draftParts, things: shape.list(T32), places: shape.list(T32), reality: shape.optional(T32, "The reality the page showed when he pressed Keep, by its id: refused unless the scene is in it. Left out where the page names none.") }),
       reply: answer5,
       takesChat: false,
-      handle: ({ user, params, body }) => {
-        const s = deps.store.user(user);
-        if (s.chat(params.chat)?.world != null) {
-          const head = s.headState(params.chat).state;
-          const away = elsewhere(head, body.reality);
-          if (away !== null) {
-            const named = new Map(realitiesShown(head, deps.store.env.worlds).map((r) => [r.id, r.name]));
-            throw new RouteError(409, `This page showed ${named.get(away) ?? away}, but the scene is in ${named.get(sceneOf2(head)) ?? sceneOf2(head)}: what this chat made is kept in the world only from where the scene is. Nothing was kept.`);
-          }
-        }
+      handle: async ({ user, params, body }) => {
         const draft = draftOf3(body.draft);
-        return read(user, params.chat, (ctx) => {
-          const placed = keepPlaces(ctx, body.places, draft);
-          const kept = keepThings(ctx, body.things, draft, new Set(placed.result.places));
-          return { ops: [...placed.ops, ...kept.ops], kept: { things: kept.result.things, places: placed.result.places, skipped: [...placed.result.skipped, ...kept.result.skipped], notes: kept.result.notes } };
+        return await deps.store.afar(() => {
+          const s = deps.store.user(user);
+          if (s.chat(params.chat)?.world != null) {
+            const head = s.headState(params.chat).state;
+            const away = elsewhere(head, body.reality);
+            if (away !== null) {
+              const named = new Map(realitiesShown(head, deps.store.env.worlds).map((r) => [r.id, r.name]));
+              throw new RouteError(409, `This page showed ${named.get(away) ?? away}, but the scene is in ${named.get(sceneOf2(head)) ?? sceneOf2(head)}: what this chat made is kept in the world only from where the scene is. Nothing was kept.`);
+            }
+          }
+          return readPass(() => {
+            const ctx = chatContext(deps.store, user, params.chat);
+            const placed = keepPlaces(ctx, body.places, draft);
+            const kept = keepThings(ctx, body.things, draft, new Set(placed.result.places));
+            return { ops: [...placed.ops, ...kept.ops], kept: { things: kept.result.things, places: placed.result.places, skipped: [...placed.result.skipped, ...kept.result.skipped], notes: kept.result.notes } };
+          });
         });
       }
     }),
@@ -413415,27 +414044,45 @@ function gmRoutes(deps, desk = gmReads(deps)) {
 }
 function gmThingsOps(deps) {
   const { store } = deps;
-  const read = (user, chat, run, reality = null) => readPass(() => run(chatContext(store, user, chat, reality)));
+  const read = async (user, chat, run, reality = null) => await store.afar(() => readPass(() => run(chatContext(store, user, chat, reality))));
+  const headWithPath = async (user, chat, reality) => {
+    const s = store.user(user);
+    for (let attempt = 0;attempt < HEAD_PATH_RETRIES; attempt++) {
+      const first = await store.afar(() => {
+        const ctx = chatContext(store, user, chat, reality);
+        const mark = s.stateKey(chat, null);
+        const away = elsewhere(s.headState(chat).state, reality);
+        return { ctx, mark, away };
+      });
+      if (first.away !== null)
+        return { ctx: first.ctx, away: first.away, path: [] };
+      const missedCache = new Map;
+      const events = await store.afar(() => {
+        if (s.stateKey(chat, null) !== first.mark)
+          return { stale: true };
+        return { stale: false, path: pathEventsAtHead(s, chat, missedCache) };
+      });
+      if (!events.stale)
+        return { ctx: first.ctx, away: first.away, path: events.path };
+    }
+    throw new RouteError(409, "The chat's state changed repeatedly while reading its history; read it again.");
+  };
   const tidy = async (user, chat, reality = null) => {
     const { taps } = await deps.settings(user, chat);
-    const s = store.user(user);
-    const away = elsewhere(s.headState(chat).state, reality);
-    const path = away === null ? pathEventsAtHead(s, chat) : [];
-    return read(user, chat, (ctx) => ({ tidy: tidyRun2(tidyFindings(ctx, path), new Set(taps.tidy.left), taps.tidyRunMost) }), reality);
+    const { ctx, path } = await headWithPath(user, chat, reality);
+    return readPass(() => ({ tidy: tidyRun2(tidyFindings(ctx, path), new Set(taps.tidy.left), taps.tidyRunMost) }));
   };
   return {
     tidy,
-    list: (user, chat, reality = null) => read(user, chat, (ctx) => ({ list: thingsList(ctx), here: gmThingsList(ctx) }), reality),
-    thing: (user, chat, entity, reality = null) => {
-      const s = store.user(user);
-      const away = elsewhere(s.headState(chat).state, reality);
-      const path = away === null ? pathEventsAtHead(s, chat) : [];
-      return read(user, chat, (ctx) => {
+    list: async (user, chat, reality = null) => await read(user, chat, (ctx) => ({ list: thingsList(ctx), here: gmThingsList(ctx) }), reality),
+    thing: async (user, chat, entity, reality = null) => {
+      const { ctx, away, path } = await headWithPath(user, chat, reality);
+      return readPass(() => {
         const thing = thingPage(ctx, entity);
         if (thing === null)
           throw new RouteError(404, `Chat ${chat} has no thing ${entity}.`);
         return { thing, pick: thingPicks(ctx), gm: gmThingExtras(ctx.registry, ctx, path, entity, away === null ? tidyFindings(ctx, path) : [], HISTORY4) };
-      }, reality);
+      });
     },
     leave: async (user, chat, ask) => {
       const { taps } = await deps.settings(user, chat);
@@ -413445,12 +414092,12 @@ function gmThingsOps(deps) {
     }
   };
 }
-var GM_EDITS = 40, HISTORY4 = 12, NOT_HERE, TIDY_LEFT = "things.tidyLeft", T32, answer5, draftParts, looked2;
+var GM_EDITS = 40, HISTORY4 = 12, NOT_HERE, HEAD_PATH_RETRIES = 4, TIDY_LEFT = "things.tidyLeft", T32, answer5, draftParts, looked2;
 var init_gm_read = __esm(() => {
   init_app2();
   init_gm_view();
   init_player_events();
-  init_iface();
+  init_history_lines();
   init_thing_gm();
   init_thing_tidy();
   init_thing_view2();
@@ -413534,7 +414181,7 @@ function talkRoutes(turns) {
         const page = await api().read(scope, { ...query.before !== undefined ? { before: query.before } : {}, ...query.limit !== undefined ? { limit: query.limit } : {} });
         const changes = turns.talks.changes(user, params.talk);
         const ids = [...changes.values()].flat();
-        const known = { undone: turns.talks.undone(user, ids), ops: turns.talks.ops(user, ids), words: changeWords2(turns.store, user, ids), together: turns.talks.together(user, ids) };
+        const known = { undone: turns.talks.undone(user, ids), ops: turns.talks.ops(user, ids), words: await changeWords2(turns.store, user, ids), together: turns.talks.together(user, ids) };
         return { talk: talkShown(view), entries: page.entries.map((e) => entryShown2(e, changes, known)), before: page.before ?? null };
       }
     }),
@@ -413908,11 +414555,14 @@ function turnOps(deps) {
     const enginePermission = ledgerSnap?.enginePermission ?? await turnSettings(turns.files, { user, chat: r.chat, session: r.session, turn: r.turn }, turns.env.log).then((s) => s.permissions.engine).catch(() => {
       return;
     });
-    const { quests, threads } = await turns.store.afar(() => {
-      const record = StoryRecord.read(turns.store, user, storyAt(turns.store.user(user), r.chat, r.turn));
+    const { quests, threads, record, unsettled } = await turns.store.afar(() => {
+      const u = turns.store.user(user);
+      const story = StoryRecord.read(turns.store, user, storyAt(u, r.chat, r.turn));
       return {
-        quests: questsTouchedOf(record, r.turn),
-        threads: threadsTouchedOf(record, r.turn)
+        quests: questsTouchedOf(story, r.turn),
+        threads: threadsTouchedOf(story, r.turn),
+        record: turnRecordFields(turns.store, { user, chat: r.chat, session: r.session, turn: r.turn }),
+        unsettled: u.turn(r.turn) === null ? [] : u.unsettledOf(r.chat, r.turn).map((item) => ({ change: changeOf5(item.change), lane: item.change.lane, turn: item.turn, about: item.about, why: item.why }))
       };
     });
     return {
@@ -413927,11 +414577,11 @@ function turnOps(deps) {
       runs: await runsOf(r, runs, within),
       prompt: turns.prompts.located(user, r.turn),
       asked: [...turns.requests.ofTurn(user, r.turn, turns.store.user(user).turn(r.turn)?.message ?? null), ...feedbackAsked(user, r.chat, r.turn)],
-      record: turnRecordFields(turns.store, { user, chat: r.chat, session: r.session, turn: r.turn }),
+      record,
       found: foundTools(records),
       todos: openTodos(records),
       changes: changesByLane(user, r.turn),
-      unsettled: turns.store.user(user).turn(r.turn) === null ? [] : turns.store.user(user).unsettledOf(r.chat, r.turn).map((u) => ({ change: changeOf5(u.change), lane: u.change.lane, turn: u.turn, about: u.about, why: u.why })),
+      unsettled,
       told: toldTo(user, { turn: r.turn }),
       carried: carriedOf(user, r.turn),
       card: `/api/v1/chats/${encodeURIComponent(r.chat)}/turns/${encodeURIComponent(r.turn)}/card`,
@@ -413992,8 +414642,10 @@ function turnOps(deps) {
         ...summary(user, chat, r, jobs, weighed, pieces),
         runs: turns.runs.ofTurn(user, r.turn).map((run, i) => ({ nth: i + 1, kind: run.kind, status: run.status, error: run.error, timings: momentsOf(run), usage: run.usage ?? NO_USAGE5, ...run.usageCostKnown === false ? { preBuildUsage: true } : {} }))
       });
-      const s = turns.store.user(user);
-      const held = s.chat(chat)?.world == null ? undefined : realitiesHeld(s.headState(chat).state);
+      const held = await turns.store.afar(() => {
+        const s = turns.store.user(user);
+        return s.chat(chat)?.world == null ? undefined : realitiesHeld(s.headState(chat).state);
+      });
       return { turns: listed.map(rowOf), more: kept.length > limit, ...held === undefined ? {} : { realities: held } };
     },
     async files(user, chat, turn) {
@@ -414409,7 +415061,7 @@ function turnRoutes(deps) {
       },
       reply: worldReply,
       joined: true,
-      handle: ({ user, params, query }) => {
+      handle: ({ user, params, query }) => turns.store.afar(() => {
         const store = turns.store.user(user);
         const turn = query.turn ?? null;
         if (turn !== null && store.turn(turn)?.chat !== params.chat)
@@ -414443,7 +415095,7 @@ function turnRoutes(deps) {
         };
         walk(ref, 0);
         return { at: ref, nodes };
-      }
+      })
     }),
     route({
       method: "GET",
@@ -423844,7 +424496,7 @@ async function dueFields(deps, scope, job) {
       nobody: true
     };
   }
-  const read = await store.offThread(() => {
+  const read = await store.afar(() => {
     const clock = castClock(store, user, chat, turn);
     const head = { ...clock !== null && clock.text(clock.now) !== null ? { clock: clock.text(clock.now) } : {} };
     if (!s.on)
@@ -424240,33 +424892,52 @@ function changesAlong(u, w, lane) {
     return [s.turn, [...before, ...mine].filter((c) => c.lane === lane)];
   }));
 }
-async function worldSince(r) {
+async function worldSince(deps, scope, sizes, layout, moment) {
   const answers = await playAnswers(RPE_GUIDANCE);
   const say = (line, fields = {}) => answers.lines.get(line)?.render(answers.header, fields) ?? "";
-  return await r.deps.store.offThread(() => {
-    const { store } = r.deps;
-    const u = store.user(r.scope.user);
-    const along = changesAlong(u, r.w, "engine");
-    const folded = r.scope.turn === undefined ? u.headState(r.scope.chat) : u.stateAt(r.scope.turn);
-    const world = folded.state.world;
-    const doc = store.env.worlds(world.revision);
-    const view = r.scope.turn === undefined ? u.view(r.scope.chat) : u.viewAt(r.scope.turn);
+  const { store } = deps;
+  const u = store.user(scope.user);
+  for (let attempt = 0;attempt < WORLD_SINCE_RETRIES; attempt++) {
+    const scopeRead = await store.afar(() => {
+      const key = u.stateKey(scope.chat, scope.turn ?? null);
+      const w = windowOf3(store, scope, moment);
+      const along = changesAlong(u, w, "engine");
+      const folded = scope.turn === undefined ? u.headState(scope.chat) : u.stateAt(scope.turn);
+      const world = folded.state.world;
+      const doc = store.env.worlds(world.revision);
+      const view = store.viewOf(folded.state);
+      return { key, w, along, world, doc, view };
+    });
     const entries = [];
-    for (const s of r.w.turns) {
-      const changes = along.get(s.turn) ?? [];
+    let stale = false;
+    let stretchedAt = performance.now();
+    for (const s of scopeRead.w.turns) {
+      if (performance.now() - stretchedAt >= STRETCH_MS) {
+        await letGo();
+        stretchedAt = performance.now();
+        if (u.stateKey(scope.chat, scope.turn ?? null) !== scopeRead.key) {
+          stale = true;
+          break;
+        }
+      }
+      const changes = scopeRead.along.get(s.turn) ?? [];
       const clocked = s.after === null || changes.some((c) => c.applied && c.op === "clock");
-      const due = clocked ? turnDue(store, r.scope.user, s.turn, r.sizes.dueItems, say) : null;
+      const due = clocked ? await turnDue(store, scope.user, s.turn, sizes.dueItems, say) : null;
+      if (clocked && u.stateKey(scope.chat, scope.turn ?? null) !== scopeRead.key) {
+        stale = true;
+        break;
+      }
       if (changes.length === 0 && (due === null || due.span === null))
         continue;
       const things = new Map;
       for (const c of changes) {
-        const name = aboutOf(store.env, c.op, c.value).map((ref) => view.nameOf(ref) ?? ref).join(", ");
-        const words = changeSaid(answers, store.env.registry, doc, world, c);
+        const name = aboutOf(store.env, c.op, c.value).map((ref) => scopeRead.view.nameOf(ref) ?? ref).join(", ");
+        const words = changeSaid(answers, store.env.registry, scopeRead.doc, scopeRead.world, c);
         const list = things.get(name) ?? [];
         list.push({ ...words !== undefined ? { words } : { op: c.op, value: JSON.stringify(c.value) }, ...c.applied ? {} : { refused: true }, ...madeBy(c) });
         things.set(name, list);
       }
-      const head = turnFields(r.w.at, s.turn);
+      const head = turnFields(scopeRead.w.at, s.turn);
       const listed = [...things].map(([name, list]) => ({ ...name !== "" ? { name } : {}, changes: list }));
       const fell = due === null || due.span === null ? {} : { span: due.span, ...due.items.length > 0 ? { due: due.items.map((d) => ({ label: d.label, words: d.words, when: d.when, ...d.changes.length > 0 ? { answered: d.changes.join("; ") } : {} })) } : {}, ...due.more !== 0 ? { due_more: due.more === null ? true : due.more } : {} };
       const names = [...things.keys()].filter((name) => name !== "");
@@ -424275,8 +424946,11 @@ async function worldSince(r) {
         line: { ...head, count: changes.length, one: changes.length === 1, ...names.length > 0 ? { names: names.join("; ") } : {}, ...due !== null && due.span !== null ? { clock: true } : {} }
       });
     }
-    return laid5(r, entries);
-  });
+    if (stale)
+      continue;
+    return { w: scopeRead.w, text: laid5({ deps, scope, w: scopeRead.w, sizes, layout }, entries) };
+  }
+  throw new Error("The chat's state changed repeatedly while reading world:since.");
 }
 function storyWrite(c, opened) {
   const v = typeof c.value === "object" && c.value !== null && !Array.isArray(c.value) ? c.value : {};
@@ -424329,39 +425003,36 @@ function openedIn(u, record, s) {
   }
   return new Set([...record.items.values()].flatMap((item) => item.opened === s.turn && !seen.has(item.id) ? [item.id] : []));
 }
-async function turnSince(r) {
-  const result = await r.deps.parts(r.scope).part(PARTS4.turnResult);
-  return await r.deps.store.offThread(() => {
-    const { store } = r.deps;
-    const u = store.user(r.scope.user);
-    const record = StoryRecord.read(store, r.scope.user, r.w.at);
-    const turns = r.w.turns;
-    const entries = [];
-    for (const [i, s] of turns.entries()) {
-      const row = u.turn(s.turn);
-      if (row === null)
-        continue;
-      const next = turns[i + 1] === undefined ? null : u.turn(turns[i + 1]?.turn ?? "");
-      const saved = r.deps.reply(r.scope.user, s.turn);
-      const reply = saved !== null && (s.after === null || saved.at === null || saved.at > s.after) ? saved.text : null;
-      const own = u.changes(s.turn).filter((c) => s.after === null || c.created > s.after);
-      const opened = openedIn(u, record, s);
-      const beats = record.of("beat").flatMap((beat) => opened.has(beat.id) && typeof beat.fields.text === "string" ? [{ text: beat.fields.text }] : []);
-      const lane = (of) => own.filter((c) => c.lane === of).map((c) => ({ op: c.op, value: JSON.stringify(c.value), ...c.applied ? {} : { refused: true } }));
-      const [engine, story] = [lane("engine"), lane("story")];
-      const laidResult = result?.format === "template" && beats.length + engine.length + story.length > 0 ? result.render({ beats, engine, story }).text.trim() : "";
-      const ended = jobsEndedBetween(store.db, r.scope.user, r.scope.chat, Math.max(row.created, s.after ?? Number.MIN_SAFE_INTEGER), next?.created ?? Number.MAX_SAFE_INTEGER);
-      const jobs = ended.map(({ view }) => ({ job: view.id, agent: view.agent, state: view.state, ...view.plays !== undefined && view.plays !== "" ? { plays: view.plays } : {}, ...view.report !== undefined && view.report.trim() !== "" ? { report: view.report.trim() } : {} }));
-      if (reply === null && laidResult === "" && jobs.length === 0)
-        continue;
-      const head = turnFields(r.w.at, s.turn);
-      entries.push({
-        whole: { ...head, ...reply !== null ? { reply } : {}, ...laidResult !== "" ? { result: laidResult } : {}, ...jobs.length > 0 ? { jobs } : {} },
-        line: { ...head, ...reply !== null ? { replied: true } : {}, changes: engine.length + story.length, ...jobs.length > 0 ? { jobs: jobs.map((j) => j.job).join(", ") } : {} }
-      });
-    }
-    return laid5(r, entries);
-  });
+function turnSince(r, result) {
+  const { store } = r.deps;
+  const u = store.user(r.scope.user);
+  const record = StoryRecord.read(store, r.scope.user, r.w.at);
+  const turns = r.w.turns;
+  const entries = [];
+  for (const [i, s] of turns.entries()) {
+    const row = u.turn(s.turn);
+    if (row === null)
+      continue;
+    const next = turns[i + 1] === undefined ? null : u.turn(turns[i + 1]?.turn ?? "");
+    const saved = r.deps.reply(r.scope.user, s.turn);
+    const reply = saved !== null && (s.after === null || saved.at === null || saved.at > s.after) ? saved.text : null;
+    const own = u.changes(s.turn).filter((c) => s.after === null || c.created > s.after);
+    const opened = openedIn(u, record, s);
+    const beats = record.of("beat").flatMap((beat) => opened.has(beat.id) && typeof beat.fields.text === "string" ? [{ text: beat.fields.text }] : []);
+    const lane = (of) => own.filter((c) => c.lane === of).map((c) => ({ op: c.op, value: JSON.stringify(c.value), ...c.applied ? {} : { refused: true } }));
+    const [engine, story] = [lane("engine"), lane("story")];
+    const laidResult = result?.format === "template" && beats.length + engine.length + story.length > 0 ? result.render({ beats, engine, story }).text.trim() : "";
+    const ended = jobsEndedBetween(store.db, r.scope.user, r.scope.chat, Math.max(row.created, s.after ?? Number.MIN_SAFE_INTEGER), next?.created ?? Number.MAX_SAFE_INTEGER);
+    const jobs = ended.map(({ view }) => ({ job: view.id, agent: view.agent, state: view.state, ...view.plays !== undefined && view.plays !== "" ? { plays: view.plays } : {}, ...view.report !== undefined && view.report.trim() !== "" ? { report: view.report.trim() } : {} }));
+    if (reply === null && laidResult === "" && jobs.length === 0)
+      continue;
+    const head = turnFields(r.w.at, s.turn);
+    entries.push({
+      whole: { ...head, ...reply !== null ? { reply } : {}, ...laidResult !== "" ? { result: laidResult } : {}, ...jobs.length > 0 ? { jobs } : {} },
+      line: { ...head, ...reply !== null ? { replied: true } : {}, changes: engine.length + story.length, ...jobs.length > 0 ? { jobs: jobs.map((j) => j.job).join(", ") } : {} }
+    });
+  }
+  return laid5(r, entries);
 }
 function messageFields(m) {
   return { n: m.index, name: m.name, ...m.role === "user" ? { player: true } : {}, ...m.text !== undefined ? { text: m.text } : { unread: true }, ...m.hidden ? { hidden: true } : {}, ...m.summarized ? { summarized: true } : {} };
@@ -424400,12 +425071,30 @@ async function sinceView(deps, scope, agent, ref, moment) {
   const port = ref === "chat:since" ? deps.chat() : null;
   if (ref === "chat:since" && port === null)
     return null;
-  const [w, sizes] = await Promise.all([deps.store.offThread(() => windowOf3(deps.store, scope, moment)), deps.sizes(scope)]);
-  const r = { deps, scope, w, sizes, layout };
-  const text = ref === "world:since" ? await worldSince(r) : ref === "story:since" ? await deps.store.offThread(() => storySince(r)) : ref === "turn:since" ? await turnSince(r) : port === null ? null : await chatSince(r, port);
+  const sizes = await deps.sizes(scope);
+  let w;
+  let text;
+  if (ref === "world:since") {
+    ({ w, text } = await worldSince(deps, scope, sizes, layout, moment));
+  } else if (ref === "story:since") {
+    ({ w, text } = await deps.store.afar(() => {
+      const win = windowOf3(deps.store, scope, moment);
+      return { w: win, text: storySince({ deps, scope, w: win, sizes, layout }) };
+    }));
+  } else if (ref === "turn:since") {
+    const result = await deps.parts(scope).part(PARTS4.turnResult);
+    ({ w, text } = await deps.store.afar(() => {
+      const win = windowOf3(deps.store, scope, moment);
+      return { w: win, text: turnSince({ deps, scope, w: win, sizes, layout }, result) };
+    }));
+  } else {
+    w = await deps.store.afar(() => windowOf3(deps.store, scope, moment));
+    text = port === null ? null : await chatSince({ deps, scope, w, sizes, layout }, port);
+  }
   deps.log.debug("A head was given what changed since it last worked.", { view: ref, agent: agent.id, key: agent.key ?? null, from: w.from, turns: w.turns.length });
   return text;
 }
+var WORLD_SINCE_RETRIES = 4;
 var init_since3 = __esm(() => {
   init_since();
   init_zoom();
@@ -426021,7 +426710,7 @@ function mapTravelRoutes(store) {
       group: "state",
       does: "The quickest way's minutes to each place the player's character knows and can go to from where it is now, for the map's list of places.",
       reply: shape.object({ ways: shape.list(shape.object({ to: T45, minutes: shape.number() })) }),
-      handle: ({ user, params }) => readPass(() => {
+      handle: async ({ user, params }) => await store.afar(() => readPass(() => {
         const quickest = new Map;
         for (const way of travelWays(chatContext(store, user, params.chat), null)) {
           if (way.disabled !== undefined)
@@ -426029,7 +426718,7 @@ function mapTravelRoutes(store) {
           quickest.set(way.to, Math.min(way.minutes, quickest.get(way.to) ?? Number.POSITIVE_INFINITY));
         }
         return { ways: [...quickest].map(([to, minutes]) => ({ to, minutes })) };
-      })
+      }))
     }),
     route({
       method: "GET",
@@ -426038,7 +426727,7 @@ function mapTravelRoutes(store) {
       group: "state",
       does: "Every way the player's character could go from where it is now to one place, for that place's sheet: the walk and each vehicle's trip, worked out for that place alone.",
       reply: shape.object({ options: shape.list(travelWay) }),
-      handle: ({ user, params }) => readPass(() => ({ options: travelWays(chatContext(store, user, params.chat), params.place) }))
+      handle: async ({ user, params }) => await store.afar(() => readPass(() => ({ options: travelWays(chatContext(store, user, params.chat), params.place) })))
     })
   ];
 }
@@ -426074,13 +426763,13 @@ function mapWalkRoutes(store) {
       does: "What a step to a square of the grid the player's character stands on would take: its minutes, or the reason there is no way there.",
       query: { x: shape.whole({ least: 0 }), y: shape.whole({ least: 0 }) },
       reply: shape.object({ minutes: shape.number(), disabled: shape.optional(shape.text(), "Why the square cannot be walked to; left out where it can.") }),
-      handle: ({ user, params, query }) => readPass(() => {
+      handle: async ({ user, params, query }) => await store.afar(() => readPass(() => {
         const ctx = chatContext(store, user, params.chat);
         const odds = actionOdds(ctx.registry, ctx.world, ctx.state, { action: "step", params: { x: query.x, y: query.y } });
         if (odds.available)
           return { minutes: odds.duration };
         return { minutes: 0, disabled: odds.failed !== null && odds.failed.code !== "requirement" ? odds.failed.reason : NO_WAY };
-      })
+      }))
     })
   ];
 }
@@ -426139,8 +426828,10 @@ class OwnService {
   }
   async values(user, chat) {
     try {
-      const head = headOf3(this.deps.store, user, chat);
-      return shown9(head.world, head.state);
+      return await this.deps.store.afar(() => {
+        const head = headOf3(this.deps.store, user, chat);
+        return shown9(head.world, head.state);
+      });
     } catch (error) {
       if (!(error instanceof Refused3))
         throw error;
@@ -426272,7 +426963,7 @@ function playRoutes(play) {
       query: { turn: shape.optional(shape.turnId(), "A turn's id: the realities as they stood at that turn; left out, at the chat's head.") },
       reply: shape.object({ realities: shape.list(realityShown) }),
       joined: true,
-      handle: ({ user, params, query }) => ({ realities: play.realities(user, params.chat, query.turn ?? null) })
+      handle: async ({ user, params, query }) => ({ realities: await play.realities(user, params.chat, query.turn ?? null) })
     }),
     route({
       method: "GET",
@@ -426423,6 +427114,12 @@ class RulesService {
     const say = (line, fields = {}) => answerWords2(part, line, fields);
     const work = { worlds: this.deps.worlds, s: this.deps.store.user(user), registry: this.deps.store.env.registry, writes: this.deps.writes, user, chat };
     try {
+      if (profileOf(ask.rules) !== null && work.s.chat(chat)?.world != null) {
+        await this.deps.store.afar(() => {
+          if (work.s.chat(chat)?.world != null)
+            work.s.headState(chat);
+        });
+      }
       const made = await applyRules(work, { rules: ask.rules, take: [], preview: ask.preview === true });
       const words = [];
       if (made.preview)
@@ -426464,6 +427161,7 @@ function rulesRoutes2(rules) {
 var RULES_PATH = "/api/v1/chats/:chat/rule-set", T48, opt23, rulesAsk, rulesAnswer;
 var init_rules8 = __esm(() => {
   init_app2();
+  init_profiles2();
   init_rules4();
   init_worlds2();
   init_service2();
@@ -426648,28 +427346,45 @@ async function refuse12(deps, user, chat, status, line, fields) {
   const lines = await storyLines(deps.files(user, chat));
   throw new RouteError(status, lines.line(line, fields) ?? "");
 }
-async function standingAt(deps, user, chat, turn) {
-  const s = deps.store.user(user);
-  const row = s.chatOrUntouched(chat);
-  if (turn !== null) {
-    const t = s.turn(turn);
-    if (t?.chat !== chat)
-      return refuse12(deps, user, chat, 404, "no_turn", { id: turn });
-    if (t.joined !== null)
-      throw new JoinedTurnError(turn, t.joined);
-  }
-  const folded = turn === null ? s.headState(chat) : s.stateAt(turn);
-  const doc = row.revision === null ? undefined : deps.store.env.worlds(row.revision);
-  const tracks = doc?.tracks ?? {};
-  const standing = Object.fromEntries(Object.entries(folded.state.world.tracks).map(([id, t]) => [id, t.stage]));
-  const slice = questSliceOf(folded.state);
-  const knows = (quest) => {
-    const track = Object.hasOwn(tracks, quest) ? tracks[quest] : undefined;
-    return doc !== undefined && track !== undefined && trackKnown(deps.store.env.registry, doc, folded.state.world, doc.pov, track);
-  };
-  const trails = trailsOf(s, deps.store.env, chat, turn, tracks, folded.state.world.tracks);
-  const read = doc === undefined ? undefined : trackStanding(deps.store.env.registry, { state: folded.state.world, ctx: deps.store.env.registry.context(doc, folded.state.world) });
-  return { views: withTrails(questViews(tracks, slice, read), tracks, trails), open: new Set(openQuests(tracks, slice, standing).map((q) => q.id)), standing, tracks, trails, knows };
+async function standingAt(deps, user, chat, turn, selectTracks) {
+  let heldHead = null;
+  const missed = new Map;
+  const result = await deps.store.afar(() => {
+    const s = deps.store.user(user);
+    const row = s.chatOrUntouched(chat);
+    if (turn !== null) {
+      const t = s.turn(turn);
+      if (t?.chat !== chat)
+        return "no_turn";
+      if (t.joined !== null)
+        throw new JoinedTurnError(turn, t.joined);
+    }
+    const key = s.stateKey(chat, turn);
+    if (heldHead === null || heldHead.key !== key) {
+      heldHead = { key, folded: turn === null ? s.headState(chat) : s.stateAt(turn) };
+    }
+    const folded = heldHead.folded;
+    const doc = row.revision === null ? undefined : deps.store.env.worlds(row.revision);
+    const tracks = doc?.tracks ?? {};
+    const standing = Object.fromEntries(Object.entries(folded.state.world.tracks).map(([id, t]) => [id, t.stage]));
+    const slice = questSliceOf(folded.state);
+    const knows = (quest) => {
+      const track = Object.hasOwn(tracks, quest) ? tracks[quest] : undefined;
+      return doc !== undefined && track !== undefined && trackKnown(deps.store.env.registry, doc, folded.state.world, doc.pov, track);
+    };
+    const read = doc === undefined ? undefined : trackStanding(deps.store.env.registry, { state: folded.state.world, ctx: deps.store.env.registry.context(doc, folded.state.world) });
+    const baseViews = questViews(tracks, slice, read);
+    let trailTracks = tracks;
+    if (selectTracks !== undefined) {
+      const picked = selectTracks(baseViews, slice);
+      trailTracks = Object.fromEntries(picked.flatMap((id) => Object.hasOwn(tracks, id) ? [[id, tracks[id]]] : []));
+    }
+    const trails = trailsOf(s, deps.store.env, chat, turn, trailTracks, folded.state.world.tracks, missed);
+    return { state: folded.state, views: withTrails(baseViews, tracks, trails), open: new Set(openQuests(tracks, slice, standing).map((q) => q.id)), standing, tracks, trails, knows };
+  });
+  if (result === "no_turn")
+    return refuse12(deps, user, chat, 404, "no_turn", { id: turn ?? "" });
+  return result;
 }
 function questsOps(deps) {
   return {
@@ -426683,7 +427398,12 @@ function questsOps(deps) {
       return { chat, turn, open: quests.filter((q) => at.open.has(q.id)).length, quests };
     },
     list: async (user, chat, ask) => {
-      const at = await standingAt(deps, user, chat, null);
+      const at = await standingAt(deps, user, chat, null, (views) => {
+        const start = ask.after === undefined ? 0 : views.findIndex((q) => q.id === ask.after) + 1;
+        if (start === 0 && ask.after !== undefined)
+          return [];
+        return views.slice(start, start + ask.limit).filter((q) => q.world).map((q) => q.id);
+      });
       const start = ask.after === undefined ? 0 : at.views.findIndex((q) => q.id === ask.after) + 1;
       if (start === 0 && ask.after !== undefined)
         return refuse12(deps, user, chat, 409, "quest_gone", { id: ask.after });
@@ -426692,8 +427412,11 @@ function questsOps(deps) {
       return { items: page.map((q) => recordOf10(q, at.standing, at.open.has(q.id))), next: last !== undefined && start + page.length < at.views.length ? last.id : null };
     },
     quest: async (user, chat, quest) => {
-      const at = await standingAt(deps, user, chat, null);
-      const state = deps.store.user(user).headState(chat).state;
+      const at = await standingAt(deps, user, chat, null, (views, slice) => {
+        const found = views.find((q) => q.id === quest) ?? views.find((q) => q.id === findQuest(slice, quest)?.id) ?? views.find((q) => q.name.toLowerCase() === quest.toLowerCase());
+        return found !== undefined && found.world ? [found.id] : [];
+      });
+      const state = at.state;
       const slice = questSliceOf(state);
       const found = at.views.find((q) => q.id === quest) ?? at.views.find((q) => q.id === findQuest(slice, quest)?.id) ?? at.views.find((q) => q.name.toLowerCase() === quest.toLowerCase());
       if (found === undefined)
@@ -426942,6 +427665,12 @@ function mapRoutes(deps) {
   };
   const edited = async (user, chat, request, tell, resolve, shown) => {
     try {
+      await deps.store.afar(() => {
+        const s = deps.store.user(user);
+        const row = s.chat(chat);
+        if (row !== null && row.world !== null)
+          s.headState(chat);
+      });
       const out = await recordOwnerEdit({ store: deps.store, writes: deps.writes, live: deps.live }, user, chat, { kind: "map", ...request }, tell ?? null, (head) => {
         const doc = deps.store.env.worlds(head.state.revision);
         if (doc === undefined)
@@ -426972,7 +427701,7 @@ function mapRoutes(deps) {
       reply: mapsReply,
       handle: async ({ user, params, query }) => {
         const s = held(user, params.chat);
-        const { state, world } = played(s, params.chat, undefined, query.reality);
+        const { state, world } = await deps.store.afar(() => played(s, params.chat, undefined, query.reality));
         const config = await deps.config(params.chat);
         const placeMaps = Object.keys(world.places).sort().flatMap((place) => {
           const drawn = drawnOf(world, place, config, state);
@@ -426997,7 +427726,7 @@ function mapRoutes(deps) {
       reply: mapGridReply,
       handle: async ({ user, params, query }) => {
         const s = held(user, params.chat, query.turn);
-        const { state, world } = played(s, params.chat, query.turn, query.reality);
+        const { state, world } = await deps.store.afar(() => played(s, params.chat, query.turn, query.reality));
         const config = await deps.config(params.chat);
         const drawn = drawnOf(world, params.place, config, state);
         if (drawn === null)
@@ -427152,7 +427881,7 @@ function mapRoutes(deps) {
       takesChat: false,
       handle: async ({ user, params, body }) => {
         const s = held(user, params.chat);
-        const { doc, state, world } = played(s, params.chat);
+        const { doc, state, world } = await deps.store.afar(() => played(s, params.chat));
         const map = Object.values(world.maps).find((m) => m.scope === params.place);
         if (map === undefined)
           throw new RouteError(404, `Place ${params.place} has no map in chat ${params.chat}.`);
@@ -430448,5 +431177,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "bbcd5515", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "30fb25ae", areas: compose().areas, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }
