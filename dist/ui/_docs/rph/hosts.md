@@ -205,7 +205,7 @@ that time takes the file as it was.
   to where one was named); a resume that cannot be gone on with
   ends `failed` with `code: "resume"` and why (`resume`). The session's next run, `turnLeft` and
   `turnShown` of its turn, and `resume.keepHours` let it go; nothing is deleted.
-- `harness.talk(scope, agent, message, sink, signal)`, there only where you give the `durable` port:
+- `harness.talk(scope, agent, message, sink, signal, options)`, there only where you give the `durable` port:
   the user's message to the agent `agent` names, outside any turn (the Assistant). `scope.session`
   is the thread, an id you pick; its first message opens it as a talk session, which stays open. A
   thread of a chat (`{user, chat, session}`) reads every level of that chat; a thread of no chat
@@ -220,6 +220,9 @@ that time takes the file as it was.
   stored; its answer is part of the answer the running message's sink gets. One the work ended
   before taking becomes a run of its own, answered to its own sink. A run a restart cut off is ended
   when the thread's database is next opened; the thread takes its next message.
+  Pass `options.stored` to know when this message is safe across a restart. It is called once after
+  storage succeeds, even on a busy thread, never if storage fails. It does not mean the agent has
+  answered. A call that started a run still settles when that run ends.
 - `harness.talks`, there whenever `talk` is: the Assistant page's ways in.
   - `list(user, {chat})` gives a page of the user's threads of that chat, or of no chat
     (`chat: null`), newest opened first, `talk.page` of them unless `limit` says otherwise, from
@@ -396,16 +399,49 @@ seats.
   `until` & `signals`, `blocked`, and owned `conversations`). On `readOnly: true` when no database
   exists yet, emits `{ tasks: {} }`.
 - **`runRecords(user, target, options?)`** and **`turnRecords(scope, options?)`**: read complete
-  ordered `TraceRecord[]` (`at`, then `seq`) from the seat's Pi Durable record (`rph.trace-run`,
+  ordered `TraceRecord[]` from the seat's Pi Durable record (`rph.trace-run`,
   `rph.trace-turn`) in any process, including `durable.readOnly: true` after the writer closes.
   `turnRecords` returns every run belonging to or tagged with `scope.turn`. `traffic: true` (default)
-  returns full `call_ended` text/thinking/`toolCalls.args`, `tool_started.args`, and
+  returns full `call_ended` text/thinking/`thinkingSummary`/`toolCalls.args`, `tool_started.args`, and
   `tool_ended.result`; `traffic: false` returns lightweight records with empty traffic fields
   matching `TurnTrace.kept`.
 - **`watchTrace(filter, listener)`**: replays committed `TraceRecord`s matching `{ user, chat?,
   session?, turn?, run?, after? }` with `seq > (after?.[run] ?? 0)` in order, deduplicates cleanly
   against live `LiveHub` arrivals at the subscribe seam with zero drops or duplicates, and continues
   streaming live `event` and `delta` items under `LiveHub` backlog protection (`cut`).
+
+Keep the order delivered. `seq` counts within a run, not across runs. Records from one writer
+keep their order even when `at` goes backwards. Between writers, a timestamp alone does not
+establish which happened first. Resume with the last `seq` of **each** `run`. After a
+restart give the chat or root session: a user-only watch knows only the seats the process knows.
+
+A live delivery can precede its durable write. Only committed records replay. A listener still
+attached through `Harness.close()` can see an interrupted agent end as `failed` even when that
+ending is absent after reopen. Read the committed work again before treating it as final.
+
+Identify a helper by `(run, agent.id)`, not its definition, and its caller by `parent.run`,
+`parent.agent` and `parent.call`. A helper's `agent_ended.status` is its own, not the caller's or
+its siblings'. `call_ended.text` is what that call wrote; `tool_ended.result` is what the caller
+got. Match `tool_started` and `tool_ended` by run, agent and `callId`. The tool and its arguments
+can name the operation or party waited on; measure from the start's `at` to the end's `at` or,
+while still open, to now on the same clock. A clock reversal, missing start, stripped argument,
+gap or silence is not evidence of an idle agent or a zero-length wait.
+
+Each new talk run has its own id. When it takes up parked work after a restart, the run-level
+`resumed` (`run: "talk"`, `after: "restart"`) names the lead in `agents` and the run it took up
+in `previousRun`. Follow these links back through repeated restarts for helpers already finished
+or failed. An ordinary new message, even in the same thread, is not such a link.
+
+Match `approval_asked` and `approval_answered` by `question` (`ApprovalAsk.id`), never by an
+agent, call, tool or lane. An ask follows each successful `approvals.asked`, including one the
+host answered immediately. After a restart the host may be told again: keep one question with
+its first known start, not a new wait. Offer an answer only for an exact id still waiting in the
+host. An older record without an id cannot identify a question.
+
+Only `call_ended.thinkingSummary` carries a provider's explicit summary (Responses reasoning
+items' non-redacted `summary_text`). Older records, other providers, stripped traffic and calls
+without one may have none. Never substitute raw `thinking`, live deltas or replay data: they can
+contain private reasoning. A summary is not evidence of completion.
 
 ### What `LiveApi` and `TraceRecord` carry beyond raw Pi `ConversationView` and `TaskGraph`
 

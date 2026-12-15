@@ -14,12 +14,12 @@ Nothing is owed: your record is up to the newest reply.
 
 #### Turn {{turn}}, message {{message}}{{#story_time}}, {{story_time}}{{/story_time}}
 
-Its reply, as it went out:
+The reply on record for this turn:
 
 {{reply}}
 {{#edited}}
 
-The player edited this reply after it went out. It is given here as it now reads.
+The saved words differ from those released. The words above are the ones saved.
 {{/edited}}
 {{#outline}}
 
@@ -55,7 +55,7 @@ What a person took on, and what became of it:
 {{/commitments}}
 {{#writer_said}}
 
-What its writer said with each part, of what the part made real that its brief did not hold:
+What the writer reported with each part. Check it against the reply above before recording it:
 {{#parts}}
 - {{part}}{{#by}} ({{by}}){{/by}}: {{said}}
 {{/parts}}
@@ -74,6 +74,10 @@ Promised in this turn:
 {{/promises}}
 {{#begun}}
 
-Your lane began this turn's record and did not finish it. What it wrote stands: {{begun}}.
+Your lane left work unfinished. Here is what the job wrote: {{begun}}.
+
+An entry marked `unallocated` belongs to the job. It can appear under several replies. The same change ID is one change, not a payment for each reply. Match it to the journal before you count it against a particular debt. If you cannot tell which debt it paid, leave the question open and do not pay again.
+
+Check the record and finish only what is missing. A call whose answer never came back may still have written its change.
 {{/begun}}
 {{/turns}}
