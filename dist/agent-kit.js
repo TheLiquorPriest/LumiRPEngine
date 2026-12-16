@@ -105229,7 +105229,7 @@ var package_default = {
 // src/cli/version.ts
 var CLI_NAME = "lumirpengine";
 var CLI_VERSION = package_default.version;
-var BUILD = "a8953ddc";
+var BUILD = "b804b6ad";
 function runtimeCannotFollow(bun) {
   if (bun === undefined)
     return null;
