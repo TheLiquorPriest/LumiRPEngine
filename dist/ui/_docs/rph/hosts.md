@@ -63,6 +63,23 @@ kit; each change and its sign-off are recorded, with the date, in the project's 
 outside this repository. Each member's own comment in `src/contract/`
 is its exact duty; this page is the map.
 
+## Build identity
+
+At packaging time, import `buildIdentity` from `rp-harness/contract`. Pass a `BuildProvenance`
+with the expected five-part `version`, `type` (alpha, beta, rc or stable), full lowercase Git
+`commit` from the locked pin, published `tag` and its independently verified peeled `tagCommit`.
+Verify the installed tree against that commit before loading the contract. Bun's short install
+marker alone cannot establish the full commit.
+
+The function checks the installed package's VERSION, manifest, names.json, newest changelog
+heading and Bun marker against that provenance. The tag is `v<version>-<type>` for prereleases
+and `v<version>` for stable builds. A mismatch throws. For a local checkout or an unverified
+installation, omit the identity.
+
+Embed the returned frozen `BuildIdentity` in the host. It contains `version`, `type`, `commit`,
+`tag`, `series`, `release` and `build`. Build names start at one in each release and wrap after
+the final name. Patches retain their build's name. The running host needs only this value.
+
 ## The ports
 
 Every member names the user it acts for (`Scope`, `RunScope` or `UserScope`) and works on his data
@@ -90,6 +107,31 @@ the user and its session.
 | `durable` (`DurablePort`, optional) | `file`, `earlier`, `earlierSessions`, `readOnly` (optional) | `file({user, chat})`: the absolute path of a chat's one database, in a folder of the chat's own, the same every time it is asked; `file({user, session})` that of a job or a talk of no chat. With it, RPH runs its agents on pi durable, each run stored as it goes and going on after RPH starts again; a chat's database holds every conversation of the chat (its scenes' sessions, its standing sessions, every agent's run, its talks and its jobs) and each session's Pi record (`rph.session`, `rph.cache`, and conversation entries — no `.jsonl` session files are written). `earlier({user, chat?, session})`: where an earlier build kept the database of that root session (the path `file` answered for it then), and `earlierSessions({user, chat})`: the root sessions of the chat that have such a database where it lies. At the chat's first open RPH carries each earlier database into the chat's database through a copy it makes and removes; the earlier files are only read, never changed or removed, and `harness.sessions.earlier` says what became of each. A session an earlier build kept in its `.jsonl` file is read from that file and continued in Pi's record; the `.jsonl` file is never modified or deleted. `readOnly: true`, for a host that only looks: every database is opened to read alone, nothing is made or written, and one not carried yet is said so (`seat_carry_pending`). `harness.sessions` marks a session `live` while something works on its chat's database, which a prune must leave. Without the port, every agent and session runs on an in-memory seat for the life of the harness instance and keeps no session past its close. |
 | `clock`, `log`, `jobBound` (optional), `telemetry` (optional) | | Time and timers (a test gives the rig's clock), the host's log, an optional concurrency bound by job purpose (`jobBound(scope, purpose)`), and an optional Pi `TelemetryContext` (without one, RPH keeps a bounded `.telemetry` store beside each database, read via `harness.telemetry(scope)`, with zero prompt or provider-word text). Bundled hosts pass `{ codemode: { module, worker }, pictures: { module, worker } }` to `createHarness(env, options)` so worker scripts resolve beside the bundle. |
 
+### Restricted world record writes
+
+A folder definition can set `records.world` to `"merge"` in `permissions.yml`.
+Register `right: "records.world"` and `rightStates: ["merge"]` together only on
+host tools that can enforce this restriction. Other tools requiring that right
+stay closed. Tool manifests and call arguments cannot opt in.
+
+Check `ctx.right` in both `lanes` and `run`. For `"merge"`, validate the entire
+batch before preview and again before making changes. Reject the batch if any
+operation falls outside the permitted merge. Fail closed on missing or unknown
+rights. Lane approvals still apply. Existing `"yes"`, `"no"` and whole-file
+rules are unchanged.
+
+RPH checks the current definition and host registration before preview and
+again at execution. Keep `tools.all(scope)` current. A waiting call keeps its
+original preview and lane settings only for the same caller, purpose, grant
+and effective arguments. Even a change from `"merge"` to `"yes"` requires a
+new call. If a before-tool hook changes the effective arguments, submit the
+revised operation as a new call for its own preview and authorization.
+
+RPH refuses a world write if it cannot verify the original authorization,
+including a pending approval from a version without this check. A host write
+that has begun execution cannot use that approval to run again after parking.
+Check the outcome of the original operation before authorizing another.
+
 ## A host's files on Pi's environment
 
 Every file a host's ports read or write is a call of Pi's environment (Pi Durable's `ExecutionEnv`),
@@ -97,8 +139,10 @@ so that the host moves to another machine with the environment it is given and n
 folder host's ports are built this way, and any host may build its own on the same means from
 `rp-harness/helpers`:
 
-- `machineEnv({ cwd?, watch? })`: the environment of this machine, Pi's `NodeExecutionEnv`, its
-  commands run in `cwd` and its watch bounded by `watch` (Pi's own bounds where it is left out).
+- `machineEnv({ cwd?, watch? })` creates Pi's `NodeExecutionEnv`. Commands run in `cwd`. On macOS
+  it defaults to polling because opening and closing native watches can block the calling thread.
+  Elsewhere Pi chooses the mode. Set `watch.mode` to `"native"` or `"polling"` to override the choice.
+  Pi's `watch.maxDirectories` and `watch.pollIntervalMs` apply in the usual way.
 - `hostDisk(env, { flushFolders })`: what a file port does on the disk through `env`, each step a
   call of Pi's. Every path is absolute; a failure throws Pi's `FileError` with the system's own words
   and its error as `cause`.
@@ -161,9 +205,10 @@ from then RPH reads every file again before each request, as it does where the h
 until a watch stands again. A watch that can only poll is stopped unless `files.watchPolling` is on.
 
 Every write through the files port is known to RPH as it answers, so another agent's next request
-has it without waiting on the watch. A change made by another program is known when the watch
-reports it, after the time Pi's watch gives itself to settle (about 50 ms), so a request made in
-that time takes the file as it was.
+has it without waiting on the watch. When a watch stands, RPH learns of external changes when Pi
+reports them. Native events settle before the rescan. Polling compares snapshots every two seconds
+by default and can miss a change undone between snapshots. A request before the report can still
+use the previous contents.
 
 ## What a host calls
 
@@ -557,6 +602,255 @@ What the harness gives for them:
   kept (false where none is at work).
 - The setting `limits.chat.agentsAtOnce` counts the agents at work at once across a chat's turn, its
   jobs and its sessions' stretches ([settings.md](settings.md)).
+
+## Upgrading a host to the Stock contracts
+
+The new members in `rp-harness/contract` are staged for compatible upgrades. A host running
+the earlier implementation can keep using the existing interfaces above. Check the complete
+set for an operation before enabling it. Treat missing members and unverifiable old records
+as unavailable for that operation. Never retry a refused action through a legacy method.
+
+A matched installation requires these capabilities.
+
+| Interface | What to supply or require |
+|---|---|
+| `Environment` | `owner`, `work`, `evidence`, `contracts` with its private connection, `approvals`, both `trace.record` and `trace.stream` |
+| `Harness` | `activity`, `work`, `evidence`, `artifacts`, `contracts`, `definitions.effectiveWorkflows` |
+| Controls | `live.command`, `live.receipt`, `live.waitRecords`, lane presses, player answer, retry, run-on, `approvals.decide`, `talks.closeThread` and `talks.closeReceipt` |
+| Sessions and reads | `sessions.incarnation`, `sessions.forgetStanding`, `sessions.notes`, `talks.head`, `talks.heads`, `talks.page`, `talks.entryRange`, `windows.head`, `windows.page`, `watches.runHeads`, `watches.tracePage`, `watches.streamRange` |
+| Writes and output | Trusted admission, basis, source and receipt metadata for affected operations, complete cuts for carry and `ReplySink.accepted` for reply delivery |
+
+A picker can omit both `ModelChoice.maxReply` (output tokens) and `maxReplySource` if
+the limit is unknown. The source distinguishes a configured override, provider metadata
+and the catalog. Outside tools remain opt-in.
+
+### Authentication and controls
+
+Construct `TrustedScope` from the authenticated request or verified durable submission.
+Resolve the host, user, principal, current grant, generation and path there.
+`TrustedRunScope` adds the session and `TrustedChatScope` requires a chat. For chatless
+work give `chat: undefined` and an authorized space. Check every repeated user, chat,
+session, turn, run and recipient against that context. Bind callbacks to the originating
+store, seat, producer, submission and attempt independently of their payload. Recheck
+current access before reading, publishing, delivering or changing anything. A handle, a
+method's presence and a field supplied by a tool confer no rights.
+
+For a human press or an express Assistant mandate, issue an `OwnerScope.intent` reference
+to an independently authenticated record of that request. Use `live.command(scope,
+control, variant)` for retryable commands. The harness sends `owner.authorize` the
+candidate at admission and again at effect. Recompute its digest from the canonical scope,
+control and entire variant. Check the record, actor, grant, epoch, generation, operation,
+observed revision and every argument, including answer text, decision, reason, options
+and target. Return false on any mismatch. Reject unbound requests even on a shared
+environment. Never infer the caller from the last request or a selected chat.
+
+Compare the observed state atomically with the mutation. Persist the operation, digest,
+typed result and receipt. Repeating the same authorized operation returns the recorded
+outcome. A changed digest conflicts. Use `live.receipt` to distinguish pending, effective,
+refused and uncertain operations, affected targets and survivors.
+
+* Require generation, revision, holds, waits and `asking` on new run views. A missing
+  `asking` is unknown. Compare the exact open player question, run, agent, call and
+  revision, including for an empty answer. Preserve a terminal unanswered question.
+  Use `approvals.decide` with the original `ApprovalTarget`, including its tool, lane,
+  generation and argument digest. Never infer approval from a missing port.
+* For `answerJob`, require `JobView.asks.target` with a unique question id and revision
+  each time a threshold is reached. For `cancelJob`, use `JobView.target`, including
+  the observed run or an explicit null for a queued job. For `stopTalk`, use the exact
+  session, head revision and `TalkHead.stoppable` run and generation. A later execution
+  with the same job or thread id is a different target.
+* For `letGoItems` and `handoff`, read `sessions.holding` and require the original
+  key, incarnation, window revision and each selected item's revision. Lock aliases
+  and check the incarnation again before `sessions.forgetStanding`. Refuse active
+  writers and dependencies. Persist the cutoff and recover deletion before listing
+  a new incarnation. Preserve all other sessions and the shared seat.
+* The positional lane, player, retry and run-on calls return promises. Require a bound
+  owner and control on paired calls and resolve the same canonical variant. Legacy
+  id-only calls cannot safely target a replacement. A lane release clears only its own
+  hold. Stop fences admission and delivery before aborting owned work. Emit
+  `tried_again` and `runs_on` only on actual use. Keep a single durable `WaitRecord`
+  through progress and resolution. Database carry and held waits have no agent.
+
+### Assignments, sources and effects
+
+A first `work.start` cites the host's verified root request in `origin.root`. A child
+cites its admitted parent work. Intersect current rights, membership, lifetime and
+budgets at each use, including nested calls. Initial joins select slots. Resolve those
+once to pinned piece ids when the start commits, retaining a receipt for every refused
+slot. Later joins use ids. Reject inaccessible, duplicate, empty and cyclic selections.
+Detaching releases the waiter. A transfer requires acceptance and new limits. A
+submission cancellation must match assignment, piece, attempt, submission, generation
+and revision. Preserve other submissions to the same peer.
+
+Continue the first piece page with `work.read` at the returned revision. Use
+`work.details` for joins, subscriptions, ready and pending outcomes and individual
+piece histories. Pin the assignment and applicable join or piece revision. Read results
+by exact work attempt and immutable result ref. A partial remains provisional.
+Only the admitted executor can publish partials, ask or settle. Steering a child
+confers no owner controls.
+
+IDs are opaque and times are UTC milliseconds. A `Ref` identifies immutable content by
+space, kind, id, revision, optional part and digest. Compare decimal `Sequence` values
+as integers within one source store. Keep trace positions numeric. Validate `Basis`
+including visibility and collection versions even for an empty query. Authenticate the
+scope and producer generation separately for `work.record` and `evidence.publish`.
+Acknowledge only after durable intake. Deduplicate by store, sequence and event id,
+rejecting conflicting reuse.
+
+`evidence.coverage` separates offered, admitted, request-visible, transport, response and
+acknowledgement for each recipient and request. Record the actual transformed material
+against Pi's ContextView with size, unit, form, digest and span. Keep reader and summary
+deliveries distinct. Missing evidence stays unknown. `evidence.refresh` replaces stale
+sources before the next safe request or holds the continuation. Preserve prior requests.
+
+Register actions and recovery policy on `HostTool.admission`. The harness supplies
+`ToolCtx.admission` from its checkpoint, including nested invocations. Persist the
+intent before dispatch, binding operation and index to actor, target, canonical argument
+digest, basis and consent. Replays join pending work or read its receipt even after
+undo. Reconcile uncertain delivery at the destination before retry. Keep source and
+receipt metadata out of tool arguments, tool content and public traces. Project a
+permitted field list at publication.
+
+### Checking a producer plan
+
+The paired harness calls `producer.authorize(call, admission?, proof?)` first with
+an undefined admission, before reserving units or asking a participant to prepare.
+It calls again with the admission before dispatch and when reauthorizing a recorded
+result. Existing hosts can ignore the optional third argument. A writer that needs
+this comparison must refuse when it is missing or differs from the admitted plan.
+The proof contains only `identity`, the opaque Pi task digest, and `argsDigest`, the
+effective argument digest. Keep both private to the authenticated producer. Never
+accept them from tool input or forward them into prompts, results or traces.
+
+Define `K(...parts)` as lowercase hexadecimal SHA-256 of the UTF-8 bytes of the
+compact JSON array `parts`. Use JavaScript `JSON.stringify` with each object rebuilt
+recursively from `Object.keys(object).sort()` in that order. Keep array order,
+the usual JSON integer-key enumeration and explicit nulls. Omit undefined object
+properties. Use finite JSON numbers. Hash a single value in a one-element array.
+
+* Check `proof.argsDigest` against `K(call.args)` when `call.gateArgs` is undefined,
+  otherwise against `K(call.args, call.gateArgs)`. Include both even when they
+  compare equal. These are the actual validated arguments and any separate
+  post-hook arguments held by the gate.
+* For each planned unit, in order, take `action`, `bindingRev`, `target`, `local`
+  and `resolved` from that unit. Use the entire target reference. Omit absent
+  `bindingRev` and `local`, preserving explicit `false`. Keep the approval references
+  in plan order, including the empty array. The exact `EffectIntent.argsDigest` is
+  `K(proof.identity, proof.argsDigest, resolved, { action, bindingRev, target, local }, K(plan.approvals))`.
+* Bind the original operation, unit index, invocation and optional parent invocation
+  to the authenticated actor, work, basis, kind, destination and optional consent
+  reference. Compare the entire intent at prepare and dispatch. Keep one reservation
+  for that operation and index. The two digests supply no permission, receipt or
+  evidence of a participant decision.
+
+### Bindings and publication
+
+Resolve `ContractWorkflowView.header.contracts` through `definitions.effectiveWorkflows`
+while older workflow views carry JSON. Validate versions, roles, conditions and actions
+against the host registry. Reject unsafe references, invalid definitions and cycles.
+Use `contracts.bindings` by work to discover the current binding revision, then pin
+`at` for history. Verified absence differs from an explicit empty policy. A missing
+artifact leaves its use pending. `contracts.rebind` checks the prior revision and
+reviewed comparison, then atomically replaces all requirements or records proof of an
+empty policy. Preserve prior obligations on conflict or unresolved evidence.
+
+Only creation uses a null expected artifact revision. Keep writing, binding, locking
+and signing rights separate. Binding grants no access. Read `artifacts.attestations`
+by immutable artifact ref for locks, approvals and declines. Preserve signer, role,
+definition and decision at the historical revision. Amend against the lock with a reason
+and recheck affected dependants.
+
+At construction supply the host participant on `Environment.contracts`. Its `connect`
+callback receives the harness participant privately. Restrict both handles to the trusted
+commit and recovery path. Revoke the connection on close. Prepare in scope and id order,
+pin revisions, grants, bindings and ACLs through the owning commit, and finish by exact
+scope, operation and index. After restart ask the other participant for its durable
+decision before releasing a pin. A timeout leaves the operation unresolved.
+
+Buffer each part privately, including live, automatic, fallback and delegated releases.
+Use `ReplySink.accepted` only with the exact committed decision and immutable part,
+including separators. Before forwarding any bytes, verify scope, generation, work, fence,
+receipt, order, digest and span against the accepted revision. Deduplicate delivery by
+operation, index, part and span. Await placement before the next span or finish. Hold the
+remainder on refusal or uncertainty. Never fall back to bare `content` or use a later
+release notification to authorize earlier output.
+
+### Closing an Assistant thread
+
+On a paired host, use the owner's authenticated `talks.head` result. The target of
+`talks.closeThread(scope, control, target)` is `{ id: head.view.session, generation:
+head.generation, rev: head.rev, run: null }`. Give the control a new `op`, the observed
+`expectedRev`, the current path's `epoch` and its `attempt` when present. Omit run,
+turn and session incarnation. Authenticate `{ kind: "closeTalk", target }` as an
+`OwnerCommand` on that session's own writer. Use a command lease with action
+`closeTalk`, the original operation and a `talk` reference to that session and revision.
+The `command` intent names the operation and revision and carries the canonical digest
+of `[trustedRunScope, control, variant]` before adding the intent to the scope.
+Hold the same independently authorized catalog as the producer for a chatless thread.
+
+Close keeps the thread listed, closes its session and lets a reply finish. A new
+message reopens the thread. To stop a reply, use the separate live Stop command.
+After disconnect, recover with `talks.closeReceipt(scope, op)` under the original
+press and grant. A missing receipt or an exception gives no proof of completion.
+If catalog publication is pending, repeat the exact original Close to finish that
+publication. A stale head requires a new observation and a new press. Older heads
+without a verified writer require an indexed admission before Close is available.
+Only an unpaired host can use `talks.close(scope)`.
+
+### Bounded reads and carry
+
+Use `talks.head` even when no run is active. Only `view.run` identifies a current run.
+`first` carries a bounded preview and immutable detail ref. For chatless `heads`, pass
+`where.chat` as null with the explicit chatless scope. Discover historical generations
+for one run with `watches.runHeads` and the exact window revision with `windows.head`.
+Never widen an unavailable target or rebuild a page by reading the whole history.
+
+Bound serialized bytes, returned rows and visited rows or chunks even when the caller
+omits limits. Bind cursors to reader, scope, source, generation, query, epoch and cut.
+Continue with the same query and `next` as `cursor`, including for `work.read`,
+`work.events`, `work.check` and `evidence.refresh`. Advance `through` past filtered
+items even on an empty page. The high watermark can lie beyond that position. Reject
+stale cursors. Report gaps, unavailable detail and indexing explicitly.
+
+Use `evidence.range` on an authorized immutable detail ref and field for tool arguments,
+results, window speech and other oversized fields. Preserve the invocation id and
+result ref separately from the provider's call id. A null identity on old history
+precludes an inferred link. Resume a range at `next` with its returned cursor and
+the same revision. Respect cancellation and missing spans. Offsets are half-open UTF-16
+positions. Avoid splitting surrogate pairs.
+
+Use the paired `record` and `stream` sinks once per item. Keep legacy subscriptions for
+older callers. Recover gaps with scoped `tracePage` and `streamRange`. Compare run scope,
+path epoch and generation before joining pieces, even when a resumed job keeps its run id.
+Track text and thinking offsets independently per agent, numeric call and attempt. Each
+present field requires its own offset. A late piece cannot reactivate a prior execution.
+
+For carry require the matching complete `TurnReleasePoint.cut`, including Pi entry
+positions, session incarnations, inbox revisions, windows and parts. Reject a missing or
+partial cut or conflicting `asOf`. Never substitute a later snapshot. Scope notes by
+reader, session, source digest and visible ancestry. Resolve canonical `playedBy` and
+`membershipRev` before personal aliases. Recheck membership on delivery and preserve
+private history with its original reader. Freeze selected job member ids at admission.
+For `FactValue.rowGroups`, match by source row index and emit each selected row once in
+source order. Report each `FlippedChange` from `dropStaged` once.
+
+### Shutdown and outside tools
+
+`activity(HostUserScope)` is a synchronous constant-time snapshot across all seats of the
+authenticated host and user. Validate the bound principal, grant and generation locally.
+Count admitted work until checkpointed, pending writes through durable completion and
+unresolved operations. Dormant checkpointed tasks alone do not count. Missing counters,
+unverifiable authority, stale ownership, incomplete recovery or a closed observer preclude
+an idle result. Hold the host admission barrier through the final check and stop decision.
+Require idle with three zeros together with no accepted requests, active turns, jobs,
+live runs or unresolved host effects. An absent method, exception, busy or unknown
+blocks idle shutdown.
+
+Keep `web_search` on `web`. `web_fetch` needs a host-approved `webFetch` transport and
+the exact `http-tool` switch. `bash` needs a `command-tool` switch and a restricted Pi
+`Shell` and root supplied by `bash.restricted` for Pi's `createBashTool`. Recheck origin,
+isolation, rights, lane, byte and time limits and cancellation at every direct or nested
+call. Disable unavailable tools. Never fall back to an unrestricted client or local shell.
 
 ## Checking a host: the kit
 

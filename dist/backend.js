@@ -4,6 +4,9 @@ function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 var UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+function safeKey(key) {
+  return typeof key === "string" && key.length > 0 && key.length <= 200 && !UNSAFE_KEYS.has(key);
+}
 
 // src/ext/generations.ts
 var str = (v) => typeof v === "string" && v !== "" ? v : null;
@@ -90,6 +93,7 @@ function missing(granted) {
 }
 
 // src/adapter/lumiverse/pipe-wire.ts
+var EXTENSION_IDENTIFIER = "lumi_rp_engine";
 var USER_HEADER = "x-rpe-user";
 var START_PATH = "/api/v1/ext/start";
 var LIVE_PATH = "/api/v1/ext/live";
@@ -200,14 +204,527 @@ function onLoopback(base) {
   return host === "localhost" || host === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(host);
 }
 
+// src/shared/page-proof.ts
+var encoder = new TextEncoder;
+var hexOf = (bytes) => Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+async function sha256Hex(text) {
+  if (globalThis.crypto?.subtle === undefined)
+    throw new Error("this browser gives the page no way to make the proof (no crypto.subtle on this origin)");
+  return hexOf(await globalThis.crypto.subtle.digest("SHA-256", encoder.encode(text)));
+}
+function newNonce() {
+  return Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// src/shared/recovery.ts
+function recoverySubject({ base, user, installation }) {
+  return sha256Hex(JSON.stringify([base, user, installation]));
+}
+function recoveryAddress(subject, scope, publicKey) {
+  return sha256Hex(JSON.stringify([subject, scope, publicKey]));
+}
+async function recoveryPin({ base, user, installation, scope, publicKey }) {
+  const subject = await recoverySubject({ base, user, installation });
+  return { subject, scope, publicKey };
+}
+async function pinned(manifest, binding) {
+  if (!isRecord(manifest) || !Array.isArray(manifest.rpeRecovery))
+    return false;
+  const pin = await recoveryPin(binding);
+  const matches = manifest.rpeRecovery.filter((entry) => isRecord(entry) && entry.subject === pin.subject);
+  return matches.length === 1 && matches[0].publicKey === pin.publicKey && matches[0].scope === pin.scope;
+}
+// src/shared/recovery-wire.ts
+var RECOVERY = "rpe-recovery-v1";
+var isId = (s) => typeof s === "string" && /^[a-f0-9]{32}$/.test(s);
+var isKey = (s) => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
+var isSignature = (s) => typeof s === "string" && /^[a-f0-9]{128}$/.test(s);
+var same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function readRecoveryRequest(x) {
+  if (!isRecord(x) || !isId(x.rid) || !isKey(x.key) || !isRecord(x.command))
+    return null;
+  const { rid, key } = x;
+  const { op, id, action, revision, boot, worker, challenge, proof } = x.command;
+  const wrap = (command) => ({ rid, key, command });
+  if (op === "status")
+    return wrap({ op });
+  if (!isId(id))
+    return null;
+  if (op === "outcome")
+    return wrap({ op, id });
+  if (op === "prepare" && (action === "start" || action === "restart" || action === "interrupt") && safeKey(revision) && (boot === null || safeKey(boot)) && isId(worker))
+    return wrap({ op, id, action, boot, revision, worker });
+  if (op === "confirm" && isId(challenge) && isSignature(proof))
+    return wrap({ op, id, challenge, proof });
+  return null;
+}
+function recoveryRoute(x) {
+  return isRecord(x) && safeKey(x.base) && safeKey(x.user) && safeKey(x.installation) && (x.scope === "user" || x.scope === "operator") && isKey(x.publicKey) && isId(x.worker) && isId(x.monitor) && isId(x.epoch);
+}
+var bytes = (raw) => Uint8Array.from(raw.match(/../g) ?? [], (v) => parseInt(v, 16));
+var encoded = (body) => new TextEncoder().encode(JSON.stringify([RECOVERY, body]));
+async function verifyRecovery(key, body, signature) {
+  if (!isKey(key) || !isSignature(signature))
+    return false;
+  const verifier = await crypto.subtle.importKey("raw", bytes(key), "Ed25519", false, ["verify"]);
+  return crypto.subtle.verify("Ed25519", verifier, bytes(signature), encoded(body));
+}
+
+// src/ext/recovery.ts
+function startRecoveryWorker(spindle2, stated = "1ba91d26bd1c494c91b1e7a0b33467cfd97d06c83a42883f78ccb5d528cb25eb") {
+  const instance = newNonce();
+  const legacy = new Map;
+  const documents = new Map;
+  const slot = (user, address) => JSON.stringify([user, address]);
+  const live = new Map;
+  const pending = new Map;
+  const dormant = new Map;
+  const confirming = new Map;
+  const installation = spindle2.host?.extensionInstallationId;
+  const routing = () => spindle2.host?.capabilities["frontend-session-routing-v1"] === 1 && spindle2.manifest?.identifier === EXTENSION_IDENTIFIER && safeKey(installation);
+  const receiving = new Set;
+  let stopped = false;
+  function send(user, document2, data) {
+    if (!stopped && routing() && isId(document2))
+      spindle2.sendToFrontend({ recovery: RECOVERY, ...data }, user, { frontendSessionId: document2 });
+  }
+  function toMonitor(message) {
+    const { user, monitor } = message.route;
+    send(user, monitor, message);
+  }
+  async function receive(p, sender) {
+    const { user, document: document2 } = sender;
+    const origin = slot(user, document2);
+    const fault = (reason) => {
+      if (isRecord(p.request) && isId(p.request.rid))
+        send(user, document2, { kind: "fault", document: document2, rid: p.request.rid, reason });
+    };
+    if (!routing() || !installation)
+      return;
+    if (p.kind === "signed" && isRecord(p.body) && p.body.kind === "check" && isId(p.body.document))
+      sender.checking = p.body.document;
+    const grants = await spindle2.permissions.getGranted();
+    if (!receiving.has(sender))
+      return;
+    if (missing(grants).length) {
+      reset(false);
+      return fault("permission");
+    }
+    if (p.kind === "hello" && isRecord(p.binding)) {
+      const { base, scope, publicKey } = p.binding;
+      const route = { base, scope, publicKey, user, installation, monitor: document2, epoch: p.epoch, worker: newNonce() };
+      if (!recoveryRoute(route) || !isKey(stated) && !await pinned(spindle2.manifest, route) || !receiving.has(sender))
+        return;
+      pending.set(origin, route);
+      toMonitor({ kind: "challenge", route, stated, instance });
+      return;
+    }
+    if (p.kind === "signed" && isRecord(p.body)) {
+      const body = p.body;
+      const registration = body.kind === "register";
+      if (!recoveryRoute(body.route) || body.route.user !== user || body.route.monitor !== document2)
+        return;
+      const pin = await recoveryPin(body.route);
+      const key = slot(user, await recoveryAddress(pin.subject, pin.scope, pin.publicKey));
+      const routes = registration ? pending : live;
+      const index = registration ? origin : key;
+      const route = routes.get(index);
+      if (!route || !same(route, body.route) || !await verifyRecovery(route.publicKey, body, p.signature))
+        return;
+      const fixed = registration && await pinned(spindle2.manifest, route);
+      if (routes.get(index) !== route || !receiving.has(sender))
+        return;
+      if (registration) {
+        pending.delete(origin);
+        for (const [other, prior] of live) {
+          if (prior.user === user && prior.monitor === document2)
+            forget(other);
+        }
+        dormant.delete(key);
+        confirming.delete(key);
+        documents.set(key, new Set);
+        if (fixed)
+          legacy.set(user, key);
+        live.set(key, route);
+        toMonitor({ kind: "ready", route });
+      } else if (isId(body.document) && documents.get(key)?.has(body.document) && body.document !== document2) {
+        if (body.kind === "answer")
+          send(user, body.document, { kind: "signed", body, signature: p.signature });
+        const from = confirming.get(key);
+        if (body.kind === "check" && isId(body.nonce) && from?.document === body.document && from.id === body.id) {
+          confirming.delete(key);
+          toMonitor({ kind: "checked", route, nonce: body.nonce });
+        }
+      }
+      return;
+    }
+    if (p.kind !== "call")
+      return;
+    const request = readRecoveryRequest(p.request);
+    if (!request)
+      return;
+    const key = p.address === undefined ? legacy.get(user) : isKey(p.address) ? slot(user, p.address) : undefined;
+    const route = key && live.get(key);
+    if (!key || !route)
+      return fault(Array.isArray(spindle2.manifest?.rpeRecovery) ? "monitor" : "unpaired");
+    if (document2 === route.monitor)
+      return;
+    documents.get(key)?.add(document2);
+    if (request.command.op === "confirm")
+      confirming.set(key, { document: document2, id: request.command.id });
+    toMonitor({ kind: "request", route, document: document2, request });
+  }
+  function forget(key) {
+    const route = live.get(key);
+    if (route && legacy.get(route.user) === key)
+      legacy.delete(route.user);
+    live.delete(key);
+    documents.delete(key);
+    confirming.delete(key);
+  }
+  const off = spindle2.onFrontendMessage((p, user, document2) => {
+    if (!isRecord(p) || p.recovery !== RECOVERY || !safeKey(user) || !isId(document2))
+      return;
+    const sender = { user, document: document2 };
+    receiving.add(sender);
+    receive(p, sender).catch(() => {
+      return;
+    }).finally(() => receiving.delete(sender));
+  });
+  const closed = spindle2.on("FRONTEND_SESSION_CLOSED", (p, user) => {
+    if (!user || !isRecord(p) || !isId(p.frontendSessionId))
+      return;
+    const document2 = p.frontendSessionId;
+    for (const sender of receiving)
+      if (sender.user === user && (sender.document === document2 || sender.checking === document2))
+        receiving.delete(sender);
+    pending.delete(slot(user, document2));
+    for (const [key, route] of dormant)
+      if (route.user === user && route.monitor === document2)
+        dormant.delete(key);
+    for (const [key, route] of live) {
+      if (route.user !== user)
+        continue;
+      if (confirming.get(key)?.document === document2)
+        confirming.delete(key);
+      if (route.monitor === document2)
+        forget(key);
+      else if (documents.get(key)?.delete(document2))
+        toMonitor({ kind: "gone", route, document: document2 });
+    }
+  });
+  function reset(restored = false) {
+    receiving.clear();
+    confirming.clear();
+    pending.clear();
+    if (restored) {
+      for (const route of dormant.values())
+        send(route.user, route.monitor, { kind: "wake", route });
+      dormant.clear();
+    }
+    for (const [key, route] of live) {
+      if (!restored && !stopped)
+        dormant.set(key, route);
+      send(route.user, route.monitor, { kind: "renew", route });
+    }
+    live.clear();
+    legacy.clear();
+    documents.clear();
+  }
+  return { reset, stop() {
+    stopped = true;
+    reset();
+    off();
+    closed();
+  } };
+}
+
+// src/shared/hash.ts
+var C1 = 597399067;
+var C2 = 2869860233;
+var C3 = 951274213;
+var C4 = 2716044179;
+function rotl32(x, r) {
+  return x << r | x >>> 32 - r;
+}
+function fmix32(h) {
+  h ^= h >>> 16;
+  h = Math.imul(h, 2246822507);
+  h ^= h >>> 13;
+  h = Math.imul(h, 3266489909);
+  h ^= h >>> 16;
+  return h;
+}
+function mixK1(k) {
+  return Math.imul(rotl32(Math.imul(k, C1), 15), C2);
+}
+function mixK2(k) {
+  return Math.imul(rotl32(Math.imul(k, C2), 16), C3);
+}
+function mixK3(k) {
+  return Math.imul(rotl32(Math.imul(k, C3), 17), C4);
+}
+function mixK4(k) {
+  return Math.imul(rotl32(Math.imul(k, C4), 18), C1);
+}
+function hashBytes(bytes, seed = 0) {
+  const len = bytes.length;
+  const blocks = len >>> 4;
+  let h1 = seed | 0, h2 = seed | 0, h3 = seed | 0, h4 = seed | 0;
+  const word = (i) => bytes[i] | bytes[i + 1] << 8 | bytes[i + 2] << 16 | bytes[i + 3] << 24 | 0;
+  for (let b = 0;b < blocks; b++) {
+    const o = b << 4;
+    h1 ^= mixK1(word(o));
+    h1 = rotl32(h1, 19);
+    h1 = h1 + h2 | 0;
+    h1 = Math.imul(h1, 5) + 1444728091 | 0;
+    h2 ^= mixK2(word(o + 4));
+    h2 = rotl32(h2, 17);
+    h2 = h2 + h3 | 0;
+    h2 = Math.imul(h2, 5) + 197830471 | 0;
+    h3 ^= mixK3(word(o + 8));
+    h3 = rotl32(h3, 15);
+    h3 = h3 + h4 | 0;
+    h3 = Math.imul(h3, 5) + 2530024501 | 0;
+    h4 ^= mixK4(word(o + 12));
+    h4 = rotl32(h4, 13);
+    h4 = h4 + h1 | 0;
+    h4 = Math.imul(h4, 5) + 850148119 | 0;
+  }
+  const t = blocks << 4;
+  const rem = len & 15;
+  let k1 = 0, k2 = 0, k3 = 0, k4 = 0;
+  for (let i = rem - 1;i >= 12; i--)
+    k4 ^= bytes[t + i] << (i - 12 << 3);
+  for (let i = Math.min(rem, 12) - 1;i >= 8; i--)
+    k3 ^= bytes[t + i] << (i - 8 << 3);
+  for (let i = Math.min(rem, 8) - 1;i >= 4; i--)
+    k2 ^= bytes[t + i] << (i - 4 << 3);
+  for (let i = Math.min(rem, 4) - 1;i >= 0; i--)
+    k1 ^= bytes[t + i] << (i << 3);
+  if (rem > 12)
+    h4 ^= mixK4(k4);
+  if (rem > 8)
+    h3 ^= mixK3(k3);
+  if (rem > 4)
+    h2 ^= mixK2(k2);
+  if (rem > 0)
+    h1 ^= mixK1(k1);
+  h1 ^= len;
+  h2 ^= len;
+  h3 ^= len;
+  h4 ^= len;
+  h1 = h1 + h2 | 0;
+  h1 = h1 + h3 | 0;
+  h1 = h1 + h4 | 0;
+  h2 = h2 + h1 | 0;
+  h3 = h3 + h1 | 0;
+  h4 = h4 + h1 | 0;
+  h1 = fmix32(h1);
+  h2 = fmix32(h2);
+  h3 = fmix32(h3);
+  h4 = fmix32(h4);
+  h1 = h1 + h2 | 0;
+  h1 = h1 + h3 | 0;
+  h1 = h1 + h4 | 0;
+  h2 = h2 + h1 | 0;
+  h3 = h3 + h1 | 0;
+  h4 = h4 + h1 | 0;
+  return [h1 >>> 0, h2 >>> 0, h3 >>> 0, h4 >>> 0];
+}
+function encodeUtf8(s) {
+  const pairAt = (i) => (s.charCodeAt(i) & 64512) === 55296 && i + 1 < s.length && (s.charCodeAt(i + 1) & 64512) === 56320;
+  let size = 0;
+  for (let i = 0;i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 128)
+      size += 1;
+    else if (c < 2048)
+      size += 2;
+    else if (pairAt(i)) {
+      size += 4;
+      i++;
+    } else
+      size += 3;
+  }
+  const out = new Uint8Array(size);
+  let o = 0;
+  for (let i = 0;i < s.length; i++) {
+    let c = s.charCodeAt(i);
+    if (c < 128) {
+      out[o++] = c;
+      continue;
+    }
+    if (c < 2048) {
+      out[o++] = 192 | c >> 6;
+      out[o++] = 128 | c & 63;
+      continue;
+    }
+    if (pairAt(i)) {
+      c = 65536 + (c - 55296 << 10) + (s.charCodeAt(++i) - 56320);
+      out[o++] = 240 | c >> 18;
+      out[o++] = 128 | c >> 12 & 63;
+      out[o++] = 128 | c >> 6 & 63;
+      out[o++] = 128 | c & 63;
+      continue;
+    }
+    if (c >= 55296 && c <= 57343)
+      c = 65533;
+    out[o++] = 224 | c >> 12;
+    out[o++] = 128 | c >> 6 & 63;
+    out[o++] = 128 | c & 63;
+  }
+  return out;
+}
+var TAG_STRING = 115;
+var TAG_NUMBER = 110;
+var TAG_BOOLEAN = 98;
+var TAG_NULL = 122;
+function encodeParts(parts) {
+  const payloads = new Array(parts.length);
+  const tags = new Array(parts.length);
+  let size = 0;
+  for (let i = 0;i < parts.length; i++) {
+    const p = parts[i];
+    let payload;
+    if (typeof p === "string") {
+      tags[i] = TAG_STRING;
+      payload = encodeUtf8(p);
+    } else if (typeof p === "number") {
+      if (!Number.isFinite(p))
+        throw new TypeError(`hash part ${i} must be a finite number, got ${p}`);
+      tags[i] = TAG_NUMBER;
+      payload = encodeUtf8(String(p));
+    } else if (typeof p === "boolean") {
+      tags[i] = TAG_BOOLEAN;
+      payload = new Uint8Array([p ? 1 : 0]);
+    } else if (p === null) {
+      tags[i] = TAG_NULL;
+      payload = new Uint8Array(0);
+    } else
+      throw new TypeError(`hash part ${i} must be a string, number, boolean or null`);
+    payloads[i] = payload;
+    size += 5 + payload.length;
+  }
+  const out = new Uint8Array(size);
+  let o = 0;
+  for (let i = 0;i < parts.length; i++) {
+    const n = payloads[i].length;
+    out[o++] = tags[i];
+    out[o++] = n & 255;
+    out[o++] = n >>> 8 & 255;
+    out[o++] = n >>> 16 & 255;
+    out[o++] = n >>> 24 & 255;
+    out.set(payloads[i], o);
+    o += n;
+  }
+  return out;
+}
+function hashWords(...parts) {
+  return hashBytes(encodeParts(parts));
+}
+function hashParts(...parts) {
+  let s = "";
+  for (const w of hashWords(...parts))
+    s += w.toString(16).padStart(8, "0");
+  return s;
+}
+
+// src/shared/minds.ts
+var DEFAULT_FIDELITY_WEIGHTS = Object.freeze({
+  here: 45,
+  nearby: 20,
+  mentioned: 40,
+  regard: 10,
+  knows: 10,
+  owner: 15,
+  track: 8,
+  roles: { antagonist: 20 },
+  rule: 5,
+  pending: 15,
+  band: { principal: 15, supporting: 5, background: 0 },
+  recent: 10
+});
+var DEFAULT_FIDELITY_THRESHOLDS = Object.freeze({ live: 60, near: 35, far: 15 });
+var DEFAULT_MINDS_MEMORY = Object.freeze({
+  witness: { show: 8 },
+  recall: { recent: 4, relevant: 4, tokens: 4000 },
+  notes: { show: 8, keep: 24 },
+  commitments: { show: 8 },
+  salience: { halfLifeDays: 7, floor: 0.5 },
+  consolidate: { enabled: true, periodDays: 1 }
+});
+var DEFAULT_WORLD_MINDS = Object.freeze({
+  secrecy: "full",
+  weights: DEFAULT_FIDELITY_WEIGHTS,
+  thresholds: DEFAULT_FIDELITY_THRESHOLDS,
+  always: null,
+  never: null,
+  memory: DEFAULT_MINDS_MEMORY,
+  holdings: {}
+});
+var MINDS_RANGES = {
+  weight: [-100, 200],
+  threshold: [0, 1000],
+  show: [0, 64],
+  keep: [1, 64],
+  recallTokens: [0, Number.MAX_SAFE_INTEGER],
+  halfLifeDays: [0.1, 3650],
+  floor: [0, 5],
+  periodDays: [0.1, 365]
+};
+var DEFAULT_MIND_READS = Object.freeze({
+  pinned: { on: true, tokens: "none" },
+  activated: { on: true, tokens: 1600 },
+  reply: { on: true, tokens: "none" },
+  message: { on: true, tokens: "none" },
+  things: { on: true, tokens: 300 },
+  history: { on: false, messages: 8, tokens: 3000 },
+  summary: { on: false, tokens: "none" },
+  memory: { on: false, tokens: "none" },
+  thoughts: { on: false, tokens: "none" },
+  recall: { on: false },
+  routine: { on: true, tokens: 400 },
+  plans: { on: true, tokens: 400 },
+  orgs: { on: true, tokens: 200 },
+  life: { on: false, tokens: "none" },
+  knowledge: { on: true }
+});
+var KNOWLEDGE_DEFAULTS = Object.freeze({ enabled: true, threshold: 0.7, batch: "scene", callsAtOnce: 1, claimChars: 600, mindTokens: 1600, narratorTokens: 1600, stepTokens: 4000, factsPerChat: 512, holdersPerFact: 64, factsPerTurn: 3, learningsPerTurn: 24, inPlayTurns: 3, perPerson: 3, prompts: {} });
+var KNOWLEDGE_RANGES = { threshold: [0, 1], claimChars: [1, Number.MAX_SAFE_INTEGER], tokens: [0, Number.MAX_SAFE_INTEGER], count: [0, Number.MAX_SAFE_INTEGER], atOnce: [1, 8] };
+var MIND_LENGTH_DEFAULTS = Object.freeze({ monologue: 2000, depiction: 1000, intent: 600, reaction: 300, reactions: 4, mood: 60, interrupt: 400, note: 600, notes: 4, commitment: 400, commitments: 3, plan: 300, plans: 4, told: 400, tolds: 3, summary: 1800, reason: 300, gmIntent: 1200 });
+var MINDS_PRESETS = Object.freeze({
+  lean: { enabled: false, liveLimit: 3, nearRefresh: { scene: true, mention: true, turns: 6, minutes: 120 }, farRefreshMinutes: 1440, refreshLimit: 1, memoryLevels: [], tokens: 1200, skip: { maxBeats: 4, maxMindsPerBeat: 2 } },
+  standard: { enabled: true, liveLimit: 3, nearRefresh: { scene: true, mention: true, turns: 6, minutes: 120 }, farRefreshMinutes: 1440, refreshLimit: 2, memoryLevels: ["live"], tokens: 2400, skip: { maxBeats: 6, maxMindsPerBeat: 3 } },
+  full: { enabled: true, liveLimit: "none", nearRefresh: { scene: true, mention: true, turns: 4, minutes: 60 }, farRefreshMinutes: 720, refreshLimit: "none", memoryLevels: ["live", "near"], tokens: 4000, skip: { maxBeats: "none", maxMindsPerBeat: "none" } }
+});
+function defaultMindsSettings(preset = "standard") {
+  return { ...structuredClone(MINDS_PRESETS[preset]), reads: structuredClone(DEFAULT_MIND_READS), memory: {}, prompts: {}, knowledge: structuredClone(KNOWLEDGE_DEFAULTS), lengths: { ...MIND_LENGTH_DEFAULTS } };
+}
+var MINDS_DEFAULTS = Object.freeze(defaultMindsSettings());
+
+// src/shared/timeouts.ts
+var TIMER_MAX_MS = 2147483647;
+var MIN = 60000;
+var REQUEST_WAIT_MS = 5 * MIN;
+
 // src/ext/pipe.ts
 var PAGE_HEADERS = ["authorization", "content-type", "accept", "if-none-match"];
 var ANSWER_HEADERS = ["content-type", "etag", "cache-control"];
 var words = (error) => error instanceof Error ? error.message : String(error);
 var JAVASCRIPT_PATH = /\.(?:js|mjs|cjs|es)(?:[;/\\]|$)/i;
 var TOO_LARGE = /CORS proxy response (too large|exceeded)|Response too large/;
+function refusedDelay(status, body, user, hash) {
+  if (status !== 409 && status !== 503 || !isRecord(body) || Object.keys(body).length !== 5)
+    return null;
+  if (body.taken !== false || body.user !== user || body.hash !== hash || typeof body.error !== "string" || !body.error.trim())
+    return null;
+  const ms = body.retryAfterMs;
+  return typeof ms === "number" && ms > 0 && ms <= TIMER_MAX_MS && ms % 1000 === 0 ? ms : null;
+}
 function startPipe(deps) {
   const { spindle: spindle2 } = deps;
+  let stopped = false;
   const pages = new Map;
   const seen = (user, page) => {
     const set = pages.get(user) ?? new Set;
@@ -217,7 +734,7 @@ function startPipe(deps) {
   const toPage = (user, page, message) => spindle2.sendToFrontend(message, user, { frontendSessionId: page });
   const toRpe = async (user, message) => {
     const r = await deps.registrations.of(user).catch(() => null);
-    if (r !== null)
+    if (!stopped && r !== null)
       spindle2.sendToFrontend(message, user, { frontendSessionId: r.relay });
   };
   const call = async (road, path, body) => {
@@ -313,6 +830,8 @@ function startPipe(deps) {
           if (session === undefined)
             return;
           const refused = session !== fromRpe.registration.relay ? "it came from another socket than the one it names as RPE's." : await deps.registrations.keep(user, fromRpe.registration);
+          if (stopped)
+            return;
           if (refused !== null) {
             deps.log(`a registration for user ${user} was refused: ${refused}`);
             spindle2.sendToFrontend({ rpe: "refused", why: refused, missing: deps.missing() }, user, { frontendSessionId: session });
@@ -320,16 +839,15 @@ function startPipe(deps) {
             return;
           }
           await toRpe(user, { rpe: "registered", missing: deps.missing(), build: deps.build });
+          if (stopped)
+            return;
           deps.registered(user);
           for (const page of pages.get(user) ?? [])
             toPage(user, page, { rpe: "restarted" });
           const record = untold.get(user);
           if (record !== undefined)
             tell(user, record);
-          if (deps.statedHash !== null && !arrivedTold.has(user)) {
-            arrivedTold.add(user);
-            arrived(user, deps.statedHash);
-          }
+          announce(user);
           return;
         }
         const r = await deps.registrations.of(user);
@@ -359,17 +877,42 @@ function startPipe(deps) {
     })().catch((error) => deps.log(`RPE was not told a page closed: ${words(error)}`));
   });
   const arrivedTold = new Set;
+  const deferred = new Map;
+  const later = deps.later ?? ((run, ms) => {
+    const handle = setTimeout(run, ms);
+    return () => clearTimeout(handle);
+  });
+  function announce(user) {
+    if (stopped || deps.statedHash === null || arrivedTold.has(user))
+      return;
+    arrivedTold.add(user);
+    arrived(user, deps.statedHash);
+  }
   const arrived = (user, hash) => {
     (async () => {
       const road = await deps.registrations.road(user);
-      if (road === null)
+      if (stopped)
         return;
+      if (road === null) {
+        arrivedTold.delete(user);
+        return;
+      }
       const answer = await call(road, ARRIVED_PATH, { hash });
+      if (stopped)
+        return;
+      const delay = refusedDelay(answer.status, answer.body, user, hash);
+      if (delay !== null) {
+        deferred.set(user, later(() => {
+          if (!stopped && deferred.delete(user))
+            arrived(user, hash);
+        }, delay));
+        return;
+      }
       const said = isRecord(answer.body) && typeof answer.body.words === "string" ? answer.body.words : `RPE answered ${answer.status}.`;
       deps.log(`RPE was told the app file this extension carries${isRecord(answer.body) && answer.body.taken === true ? ", and checks it" : ""}: ${said}`);
     })().catch((error) => {
-      arrivedTold.delete(user);
-      deps.log(`RPE was not told the app file this extension carries: ${words(error)}`);
+      if (!stopped)
+        deps.log(`RPE was not told the app file this extension carries: ${words(error)}`);
     });
   };
   const untold = new Map;
@@ -404,6 +947,11 @@ function startPipe(deps) {
       tell(user, record);
     },
     stop() {
+      stopped = true;
+      for (const cancel of deferred.values())
+        cancel();
+      deferred.clear();
+      arrivedTold.clear();
       offMessage();
       offClosed();
     }
@@ -604,197 +1152,6 @@ function promptInterceptor(deps) {
       throw new Error(`RPE stopped this reply before it was sent, because its extension failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
-}
-
-// src/shared/hash.ts
-var C1 = 597399067;
-var C2 = 2869860233;
-var C3 = 951274213;
-var C4 = 2716044179;
-function rotl32(x, r) {
-  return x << r | x >>> 32 - r;
-}
-function fmix32(h) {
-  h ^= h >>> 16;
-  h = Math.imul(h, 2246822507);
-  h ^= h >>> 13;
-  h = Math.imul(h, 3266489909);
-  h ^= h >>> 16;
-  return h;
-}
-function mixK1(k) {
-  return Math.imul(rotl32(Math.imul(k, C1), 15), C2);
-}
-function mixK2(k) {
-  return Math.imul(rotl32(Math.imul(k, C2), 16), C3);
-}
-function mixK3(k) {
-  return Math.imul(rotl32(Math.imul(k, C3), 17), C4);
-}
-function mixK4(k) {
-  return Math.imul(rotl32(Math.imul(k, C4), 18), C1);
-}
-function hashBytes(bytes, seed = 0) {
-  const len = bytes.length;
-  const blocks = len >>> 4;
-  let h1 = seed | 0, h2 = seed | 0, h3 = seed | 0, h4 = seed | 0;
-  const word = (i) => bytes[i] | bytes[i + 1] << 8 | bytes[i + 2] << 16 | bytes[i + 3] << 24 | 0;
-  for (let b = 0;b < blocks; b++) {
-    const o = b << 4;
-    h1 ^= mixK1(word(o));
-    h1 = rotl32(h1, 19);
-    h1 = h1 + h2 | 0;
-    h1 = Math.imul(h1, 5) + 1444728091 | 0;
-    h2 ^= mixK2(word(o + 4));
-    h2 = rotl32(h2, 17);
-    h2 = h2 + h3 | 0;
-    h2 = Math.imul(h2, 5) + 197830471 | 0;
-    h3 ^= mixK3(word(o + 8));
-    h3 = rotl32(h3, 15);
-    h3 = h3 + h4 | 0;
-    h3 = Math.imul(h3, 5) + 2530024501 | 0;
-    h4 ^= mixK4(word(o + 12));
-    h4 = rotl32(h4, 13);
-    h4 = h4 + h1 | 0;
-    h4 = Math.imul(h4, 5) + 850148119 | 0;
-  }
-  const t = blocks << 4;
-  const rem = len & 15;
-  let k1 = 0, k2 = 0, k3 = 0, k4 = 0;
-  for (let i = rem - 1;i >= 12; i--)
-    k4 ^= bytes[t + i] << (i - 12 << 3);
-  for (let i = Math.min(rem, 12) - 1;i >= 8; i--)
-    k3 ^= bytes[t + i] << (i - 8 << 3);
-  for (let i = Math.min(rem, 8) - 1;i >= 4; i--)
-    k2 ^= bytes[t + i] << (i - 4 << 3);
-  for (let i = Math.min(rem, 4) - 1;i >= 0; i--)
-    k1 ^= bytes[t + i] << (i << 3);
-  if (rem > 12)
-    h4 ^= mixK4(k4);
-  if (rem > 8)
-    h3 ^= mixK3(k3);
-  if (rem > 4)
-    h2 ^= mixK2(k2);
-  if (rem > 0)
-    h1 ^= mixK1(k1);
-  h1 ^= len;
-  h2 ^= len;
-  h3 ^= len;
-  h4 ^= len;
-  h1 = h1 + h2 | 0;
-  h1 = h1 + h3 | 0;
-  h1 = h1 + h4 | 0;
-  h2 = h2 + h1 | 0;
-  h3 = h3 + h1 | 0;
-  h4 = h4 + h1 | 0;
-  h1 = fmix32(h1);
-  h2 = fmix32(h2);
-  h3 = fmix32(h3);
-  h4 = fmix32(h4);
-  h1 = h1 + h2 | 0;
-  h1 = h1 + h3 | 0;
-  h1 = h1 + h4 | 0;
-  h2 = h2 + h1 | 0;
-  h3 = h3 + h1 | 0;
-  h4 = h4 + h1 | 0;
-  return [h1 >>> 0, h2 >>> 0, h3 >>> 0, h4 >>> 0];
-}
-function encodeUtf8(s) {
-  const pairAt = (i) => (s.charCodeAt(i) & 64512) === 55296 && i + 1 < s.length && (s.charCodeAt(i + 1) & 64512) === 56320;
-  let size = 0;
-  for (let i = 0;i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 128)
-      size += 1;
-    else if (c < 2048)
-      size += 2;
-    else if (pairAt(i)) {
-      size += 4;
-      i++;
-    } else
-      size += 3;
-  }
-  const out = new Uint8Array(size);
-  let o = 0;
-  for (let i = 0;i < s.length; i++) {
-    let c = s.charCodeAt(i);
-    if (c < 128) {
-      out[o++] = c;
-      continue;
-    }
-    if (c < 2048) {
-      out[o++] = 192 | c >> 6;
-      out[o++] = 128 | c & 63;
-      continue;
-    }
-    if (pairAt(i)) {
-      c = 65536 + (c - 55296 << 10) + (s.charCodeAt(++i) - 56320);
-      out[o++] = 240 | c >> 18;
-      out[o++] = 128 | c >> 12 & 63;
-      out[o++] = 128 | c >> 6 & 63;
-      out[o++] = 128 | c & 63;
-      continue;
-    }
-    if (c >= 55296 && c <= 57343)
-      c = 65533;
-    out[o++] = 224 | c >> 12;
-    out[o++] = 128 | c >> 6 & 63;
-    out[o++] = 128 | c & 63;
-  }
-  return out;
-}
-var TAG_STRING = 115;
-var TAG_NUMBER = 110;
-var TAG_BOOLEAN = 98;
-var TAG_NULL = 122;
-function encodeParts(parts) {
-  const payloads = new Array(parts.length);
-  const tags = new Array(parts.length);
-  let size = 0;
-  for (let i = 0;i < parts.length; i++) {
-    const p = parts[i];
-    let payload;
-    if (typeof p === "string") {
-      tags[i] = TAG_STRING;
-      payload = encodeUtf8(p);
-    } else if (typeof p === "number") {
-      if (!Number.isFinite(p))
-        throw new TypeError(`hash part ${i} must be a finite number, got ${p}`);
-      tags[i] = TAG_NUMBER;
-      payload = encodeUtf8(String(p));
-    } else if (typeof p === "boolean") {
-      tags[i] = TAG_BOOLEAN;
-      payload = new Uint8Array([p ? 1 : 0]);
-    } else if (p === null) {
-      tags[i] = TAG_NULL;
-      payload = new Uint8Array(0);
-    } else
-      throw new TypeError(`hash part ${i} must be a string, number, boolean or null`);
-    payloads[i] = payload;
-    size += 5 + payload.length;
-  }
-  const out = new Uint8Array(size);
-  let o = 0;
-  for (let i = 0;i < parts.length; i++) {
-    const n = payloads[i].length;
-    out[o++] = tags[i];
-    out[o++] = n & 255;
-    out[o++] = n >>> 8 & 255;
-    out[o++] = n >>> 16 & 255;
-    out[o++] = n >>> 24 & 255;
-    out.set(payloads[i], o);
-    o += n;
-  }
-  return out;
-}
-function hashWords(...parts) {
-  return hashBytes(encodeParts(parts));
-}
-function hashParts(...parts) {
-  let s = "";
-  for (const w of hashWords(...parts))
-    s += w.toString(16).padStart(8, "0");
-  return s;
 }
 
 // src/shared/ledger.ts
@@ -1597,14 +1954,15 @@ async function startExtension(spindle2, options = {}) {
     log
   });
   let granted = await spindle2.permissions.getGranted();
+  const recovery = startRecoveryWorker(spindle2);
   const lacking = () => missing(granted);
   const waiting = new Set;
   const pipe = startPipe({
     spindle: spindle2,
     registrations,
     missing: lacking,
-    build: options.build ?? "bcd16b29" ?? "dev",
-    statedHash: options.statedHash !== undefined ? options.statedHash : "702b34a4a8d268dc899ecffaeb21c7502c7c05f3f567b9aaf0ef0f9a96c644fb",
+    build: options.build ?? "3b276328" ?? "dev",
+    statedHash: options.statedHash !== undefined ? options.statedHash : "1ba91d26bd1c494c91b1e7a0b33467cfd97d06c83a42883f78ccb5d528cb25eb",
     log,
     registered: () => notice(),
     refused: (user) => {
@@ -1670,6 +2028,7 @@ async function startExtension(spindle2, options = {}) {
       open(permission);
   const offChanged = spindle2.permissions.onChanged((change) => {
     granted = change.allGranted;
+    recovery.reset(lacking().length === 0);
     if (change.granted)
       open(change.permission);
     notice();
@@ -1678,6 +2037,7 @@ async function startExtension(spindle2, options = {}) {
   return {
     stop() {
       offChanged();
+      recovery.stop();
       pipe.stop();
       for (const off of listening)
         off();

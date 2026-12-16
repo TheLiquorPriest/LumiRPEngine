@@ -9692,6 +9692,34 @@ function stepsIn(v) {
   }
   return out;
 }
+function validProjectSteps(value) {
+  if (!Array.isArray(value) || !value.length)
+    return false;
+  const steps = stepsIn(value);
+  if (steps.length !== value.length)
+    return false;
+  const ids = (xs) => Array.isArray(xs) && xs.every((id) => typeof id === "string" && id.trim() !== "");
+  const numeric = (x) => x === undefined || Number.isFinite(x);
+  const text = (x) => x === undefined || typeof x === "string";
+  return value.every((raw, i) => {
+    const step = steps[i];
+    if (!step || !isRecord(raw) || !text(raw.name) || ![raw.days, raw.business_days, raw.cost].every(numeric))
+      return false;
+    if (raw.paid !== undefined && step.paid === undefined)
+      return false;
+    if (raw.after !== undefined && !ids(raw.after))
+      return false;
+    if ([raw.capitalize, raw.done].some((x) => x !== undefined && typeof x !== "boolean"))
+      return false;
+    if (raw.crew !== undefined && (!isRecord(raw.crew) || !step.crew || !numeric(raw.crew.size) || !text(raw.crew.role) || raw.crew.who !== undefined && !ids(raw.crew.who)))
+      return false;
+    if (raw.inputs !== undefined && (!Array.isArray(raw.inputs) || raw.inputs.length !== (step.inputs?.length ?? 0) || !raw.inputs.every((x) => isRecord(x) && numeric(x.qty) && numeric(x.cents) && text(x.unit))))
+      return false;
+    if (raw.unlocks !== undefined && (!Array.isArray(raw.unlocks) || raw.unlocks.length !== (step.unlocks?.length ?? 0) || !raw.unlocks.every((x) => isRecord(x) && text(x.name) && (x.make === undefined || isRecord(x.make) && text(x.make.kind) && (x.make.fields === undefined || isRecord(x.make.fields)) && numeric(x.make.life_months) && numeric(x.make.salvage) && (x.make.value === "cost" || numeric(x.make.value))))))
+      return false;
+    return true;
+  });
+}
 function stepCost(step) {
   return (step.cost ?? 0) + (step.inputs ?? []).reduce((sum, i) => sum + Math.round(i.qty * (i.cents ?? 0)), 0);
 }
@@ -38974,6 +39002,7 @@ function registerCashRule(r) {
     type: CASH_RULE_EFFECT,
     args: ["atm"],
     gm: true,
+    gmArg: (_key, value) => ruleOf(value) !== undefined,
     resolve: (a) => {
       const atm = ruleOf(a.atm);
       if (atm === undefined)
@@ -39894,13 +39923,60 @@ function registerActions(r) {
   r.action({ id: "apply_credit", pack: "economy", params: { product: { type: "text", choices: "economy.credit_products" }, amount: { type: "money", optional: true }, term: { type: "number", optional: true }, as: asParam("money.borrow", "param_borrowing_as") }, requires: ["level.money >= 3", mayAs("money.borrow")], outcomes: { default: [{ type: "economy.apply_credit", args: { product: "=params.product", cents: "=params.amount", term: "=params.term", who: "self", by: "actor" } }] }, duration: "15", lexicon: ["apply for a credit card", "apply for a loan", "take out a loan"], observable: "fills in an application" });
   r.action({ id: "set_pay_prefs", pack: "economy", params: { tiers: { type: "text", example: [{ use: "debit", max: 100 }, { use: "cash" }] } }, requires: ["money_feature('payment_prefs', self)"], outcomes: { default: [{ type: "economy.set_pay_prefs", args: { tiers: "=params.tiers", who: "self" } }] }, lexicon: ["i'd rather pay with"], ...phone });
 }
+function gmArg(type, key, value) {
+  switch (key) {
+    case "remove":
+    case "story":
+      return typeof value === "boolean";
+    case "elect":
+      return typeof value === "boolean" || typeof value === "string" && ["yes", "on", "true", "start", "no", "off", "false", "stop"].includes(value.trim().toLowerCase());
+    case "steps":
+      return validProjectSteps(value);
+    case "due_day":
+    case "statement_day":
+      return value === null || typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 31;
+    case "cents":
+    case "rate":
+    case "pct":
+    case "hours_per_week":
+    case "year":
+    case "price":
+    case "value":
+    case "asking_price":
+    case "share":
+    case "units":
+    case "votes":
+    case "factor":
+    case "days":
+      return Number.isFinite(value);
+    case "name":
+    case "memo":
+    case "clear":
+    case "label":
+    case "title":
+      return typeof value === "string";
+    case "status":
+      if (type === "economy.tax_status")
+        return value === null || typeof value === "string";
+      break;
+    case "to":
+      if (type === "economy.route")
+        return value === null || typeof value === "string";
+      break;
+  }
+  return typeof value === "string" && value.trim() !== "";
+}
 var economyPack = {
   id: "economy",
   label: "Economy",
   version: 1,
   domain: "money",
   requires: ["space"],
-  register(r) {
+  register(core) {
+    const r = {
+      ...core,
+      effect: (def) => core.effect(def.gm && !def.gmArg ? { ...def, gmArg: (key, value) => gmArg(def.type, key, value) } : def)
+    };
     for (const t of TABLES2)
       r.table({ id: t.id, schema: t.schema, columns: t.columns, defaults: t, shipped: SHIPPED3[t.id] ?? [] });
     for (const def of EVENTS)
@@ -52705,6 +52781,177 @@ var mindsPack = {
 };
 var core_default12 = mindsPack;
 
+// src/shared/org-ops.ts
+var str19 = (v) => typeof v === "string" && v.trim() !== "";
+var num7 = (v) => typeof v === "number" && Number.isFinite(v);
+var opt = (ok, v) => v === undefined || ok(v);
+var strList = (v) => Array.isArray(v) && v.every(str19);
+var rule = (v) => v === undefined || v === null || num7(v);
+function positionInputOf(v) {
+  if (!isRecord(v) || !str19(v.title) || !opt(str19, v.id) || !opt(str19, v.reports_to) || !opt(str19, v.successor) || !opt(num7, v.seats))
+    return null;
+  if (v.powers !== undefined && !(Array.isArray(v.powers) && v.powers.every(isOrgPower)))
+    return null;
+  if (v.scope !== undefined && !POSITION_SCOPES.includes(v.scope))
+    return null;
+  if (v.default !== undefined && typeof v.default !== "boolean")
+    return null;
+  const limits = v.limits;
+  if (limits !== undefined && !(isRecord(limits) && opt(num7, limits.payment) && opt(num7, limits.month) && Object.keys(limits).every((k) => k === "payment" || k === "month")))
+    return null;
+  return {
+    title: v.title.trim(),
+    ...str19(v.id) ? { id: v.id } : {},
+    ...Array.isArray(v.powers) ? { powers: [...new Set(v.powers.filter(isOrgPower))] } : {},
+    ...num7(v.seats) ? { seats: v.seats } : {},
+    ...str19(v.reports_to) ? { reports_to: v.reports_to } : {},
+    ...v.scope === "org" || v.scope === "below" ? { scope: v.scope } : {},
+    ...isRecord(limits) ? { limits: { ...num7(limits.payment) ? { payment: limits.payment } : {}, ...num7(limits.month) ? { month: limits.month } : {} } } : {},
+    ...str19(v.successor) ? { successor: v.successor } : {},
+    ...typeof v.default === "boolean" ? { default: v.default } : {}
+  };
+}
+function parseOrgOp(o) {
+  if (!isRecord(o))
+    return null;
+  switch (o.do) {
+    case "found":
+      if (!str19(o.type) || !["company", "group", "trust", "nonprofit"].includes(o.type) || !str19(o.name) || !str19(o.founder) || !opt(str19, o.kind) || !opt(str19, o.structure) || !opt(num7, o.capital) || !opt(str19, o.from) || !opt(num7, o.units) || !opt(str19, o.trustee) || !opt(str19, o.beneficiary) || !(o.revocable === undefined || typeof o.revocable === "boolean") || !opt(str19, o.purpose) || !opt(str19, o.until))
+        return null;
+      return {
+        do: "found",
+        type: o.type,
+        name: o.name.trim(),
+        founder: o.founder,
+        ...str19(o.kind) ? { kind: o.kind } : {},
+        ...str19(o.structure) ? { structure: o.structure } : {},
+        ...num7(o.capital) ? { capital: o.capital } : {},
+        ...str19(o.from) ? { from: o.from } : {},
+        ...num7(o.units) ? { units: o.units } : {},
+        ...str19(o.trustee) ? { trustee: o.trustee } : {},
+        ...str19(o.beneficiary) ? { beneficiary: o.beneficiary } : {},
+        ...typeof o.revocable === "boolean" ? { revocable: o.revocable } : {},
+        ...str19(o.purpose) ? { purpose: o.purpose.trim() } : {},
+        ...str19(o.until) ? { until: o.until.trim() } : {}
+      };
+    case "admit":
+      if (!str19(o.org) || !str19(o.who) || !str19(o.why) || !opt(str19, o.title) || !opt(str19, o.position))
+        return null;
+      return { do: "admit", org: o.org, who: o.who, why: o.why.trim(), ...str19(o.title) ? { title: o.title.trim() } : {}, ...str19(o.position) ? { position: o.position } : {} };
+    case "remove":
+      return str19(o.org) && str19(o.who) && str19(o.why) ? { do: "remove", org: o.org, who: o.who, why: o.why.trim() } : null;
+    case "appoint":
+      return str19(o.org) && str19(o.who) && str19(o.why) && (o.position === null || str19(o.position)) ? { do: "appoint", org: o.org, who: o.who, position: o.position, why: o.why.trim() } : null;
+    case "title":
+      return str19(o.org) && str19(o.who) && (o.title === null || str19(o.title)) ? { do: "title", org: o.org, who: o.who, title: o.title === null ? null : o.title.trim() } : null;
+    case "position": {
+      const position = positionInputOf(o.position);
+      return str19(o.org) && position ? { do: "position", org: o.org, position } : null;
+    }
+    case "unposition":
+      return str19(o.org) && str19(o.position) ? { do: "unposition", org: o.org, position: o.position } : null;
+    case "delegate":
+      if (!str19(o.org) || !str19(o.to) || !str19(o.by) || !Array.isArray(o.powers) || o.powers.length === 0 || !o.powers.every(isOrgPower) || !opt(num7, o.payment) || !opt(num7, o.month) || !opt(strList, o.accounts) || !opt(str19, o.until))
+        return null;
+      return { do: "delegate", org: o.org, to: o.to, by: o.by, powers: [...new Set(o.powers.filter(isOrgPower))], ...num7(o.payment) ? { payment: o.payment } : {}, ...num7(o.month) ? { month: o.month } : {}, ...strList(o.accounts) ? { accounts: o.accounts } : {}, ...str19(o.until) ? { until: o.until.trim() } : {} };
+    case "revoke":
+      return str19(o.org) && str19(o.to) ? { do: "revoke", org: o.org, to: o.to } : null;
+    case "hire":
+      if (!str19(o.org) || !str19(o.who) || !opt(str19, o.position) || !opt(str19, o.title) || !opt(str19, o.basis) || !opt(num7, o.rate) || !opt(num7, o.hours))
+        return null;
+      return { do: "hire", org: o.org, who: o.who, ...str19(o.position) ? { position: o.position } : {}, ...str19(o.title) ? { title: o.title.trim() } : {}, ...str19(o.basis) ? { basis: o.basis } : {}, ...num7(o.rate) ? { rate: o.rate } : {}, ...num7(o.hours) ? { hours: o.hours } : {} };
+    case "fire":
+      return str19(o.job) && str19(o.why) ? { do: "fire", job: o.job, why: o.why.trim() } : null;
+    case "pay":
+      if (!str19(o.job) || !opt(num7, o.rate) || !opt(num7, o.pct) || o.rate === undefined === (o.pct === undefined))
+        return null;
+      return { do: "pay", job: o.job, ...num7(o.rate) ? { rate: o.rate } : {}, ...num7(o.pct) ? { pct: o.pct } : {} };
+    case "issue":
+      if (!str19(o.org) || !str19(o.to) || !num7(o.units) || !num7(o.price) || !opt(str19, o.class) || !opt(str19, o.from))
+        return null;
+      return { do: "issue", org: o.org, to: o.to, units: o.units, price: o.price, ...str19(o.class) ? { class: o.class } : {}, ...str19(o.from) ? { from: o.from } : {} };
+    case "buy_back":
+      return str19(o.org) && str19(o.from) && num7(o.units) && num7(o.price) ? { do: "buy_back", org: o.org, from: o.from, units: o.units, price: o.price } : null;
+    case "transfer":
+      if (!str19(o.org) || !str19(o.from) || !str19(o.to) || !opt(num7, o.units) || !opt(num7, o.pct) || !opt(num7, o.price))
+        return null;
+      return { do: "transfer", org: o.org, from: o.from, to: o.to, ...num7(o.units) ? { units: o.units } : {}, ...num7(o.pct) ? { pct: o.pct } : {}, ...num7(o.price) ? { price: o.price } : {} };
+    case "list":
+      if (!str19(o.org) || !num7(o.units) || !opt(num7, o.price) || !opt(str19, o.symbol))
+        return null;
+      return { do: "list", org: o.org, units: o.units, ...num7(o.price) ? { price: o.price } : {}, ...str19(o.symbol) ? { symbol: o.symbol.trim() } : {} };
+    case "delist":
+      return str19(o.org) && opt(num7, o.price) ? { do: "delist", org: o.org, ...num7(o.price) ? { price: o.price } : {} } : null;
+    case "trade":
+      if (!str19(o.org) || !str19(o.who) || o.side !== "buy" && o.side !== "sell" || !num7(o.units) || !opt(str19, o.account) || !opt(str19, o.with))
+        return null;
+      return { do: "trade", org: o.org, who: o.who, side: o.side, units: o.units, ...str19(o.account) ? { account: o.account } : {}, ...str19(o.with) ? { with: o.with } : {} };
+    case "entry":
+      if (!str19(o.place) || !(o.entry === null || isAudience(o.entry)) || !opt(strList, o.keys))
+        return null;
+      return { do: "entry", place: o.place, entry: o.entry, ...strList(o.keys) ? { keys: o.keys } : {} };
+    case "dues": {
+      const every = DUES_EVERY.find((e) => e === o.every);
+      if (!str19(o.org) || !(o.cents === null || num7(o.cents)) || o.every !== undefined && every === undefined)
+        return null;
+      return { do: "dues", org: o.org, cents: o.cents, ...every !== undefined ? { every } : {} };
+    }
+    case "tier":
+      return str19(o.who) && (o.tier === null || isPartyTier(o.tier)) ? { do: "tier", who: o.who, tier: o.tier } : null;
+    case "restructure":
+      return str19(o.org) && str19(o.structure) ? { do: "restructure", org: o.org, structure: o.structure } : null;
+    case "wind_up": {
+      const stage = WIND_STAGES.find((s) => s === o.stage);
+      const property = WIND_PROPERTY.find((p) => p === o.property);
+      if (!str19(o.org) || o.stage !== undefined && stage === undefined || o.property !== undefined && property === undefined || !opt(str19, o.to) || !opt(str19, o.why))
+        return null;
+      return { do: "wind_up", org: o.org, ...stage !== undefined ? { stage } : {}, ...property !== undefined ? { property } : {}, ...str19(o.to) ? { to: o.to } : {}, ...str19(o.why) ? { why: o.why.trim() } : {} };
+    }
+    case "merge":
+      if (!str19(o.org) || !str19(o.into) || o.org === o.into || !opt(num7, o.ratio) || !opt(num7, o.cash) || !opt(str19, o.from) || o.keep !== undefined && typeof o.keep !== "boolean" || !opt(str19, o.why))
+        return null;
+      if (num7(o.ratio) && o.ratio < 0 || num7(o.cash) && o.cash < 0)
+        return null;
+      return { do: "merge", org: o.org, into: o.into, ...num7(o.ratio) ? { ratio: o.ratio } : {}, ...num7(o.cash) ? { cash: o.cash } : {}, ...str19(o.from) ? { from: o.from } : {}, ...o.keep === true ? { keep: true } : {}, ...str19(o.why) ? { why: o.why.trim() } : {} };
+    case "rename":
+      return str19(o.org) && str19(o.name) ? { do: "rename", org: o.org, name: o.name.trim() } : null;
+    case "propose": {
+      const change = o.change === undefined || isRecord(o.change) && o.change.do === "propose" ? null : parseOrgOp(o.change);
+      return str19(o.by) && change && opt(str19, o.party) ? { do: "propose", by: o.by, change, ...str19(o.party) ? { party: o.party } : {} } : null;
+    }
+    case "vote":
+      return str19(o.org) && str19(o.motion) && str19(o.who) && isVote(o.vote) ? { do: "vote", org: o.org, motion: o.motion.trim(), who: o.who, vote: o.vote } : null;
+    case "end_motion":
+      return str19(o.org) && str19(o.motion) && (o.how === "close" || o.how === "withdraw") ? { do: "end_motion", org: o.org, motion: o.motion.trim(), how: o.how } : null;
+    case "answer": {
+      const answer = ANSWERS.find((a) => a === o.answer);
+      if (!str19(o.org) || !str19(o.request) || answer === undefined || !opt(str19, o.by) || !opt(str19, o.why))
+        return null;
+      return { do: "answer", org: o.org, request: o.request.trim(), answer, ...str19(o.by) ? { by: o.by } : {}, ...str19(o.why) ? { why: o.why.trim() } : {} };
+    }
+    case "decisions":
+      if (!str19(o.org) || !(o.vote_by === undefined || o.vote_by === null || isVoteBasis(o.vote_by)) || !rule(o.quorum) || !rule(o.pass) || !rule(o.days) || !rule(o.approval_days))
+        return null;
+      return { do: "decisions", org: o.org, ...o.vote_by !== undefined ? { vote_by: o.vote_by } : {}, ...o.quorum !== undefined ? { quorum: o.quorum } : {}, ...o.pass !== undefined ? { pass: o.pass } : {}, ...o.days !== undefined ? { days: o.days } : {}, ...o.approval_days !== undefined ? { approval_days: o.approval_days } : {} };
+    case "tax_status":
+      return str19(o.org) && (o.status === null || str19(o.status)) ? { do: "tax_status", org: o.org, status: o.status === null ? null : o.status.trim() } : null;
+    case "consolidate":
+      return str19(o.org) && typeof o.elect === "boolean" ? { do: "consolidate", org: o.org, elect: o.elect } : null;
+    case "project": {
+      const act = ["start", "pause", "resume", "drop", "note"].find((a) => a === o.act);
+      if (!str19(o.org) || act === undefined || !opt(str19, o.project) || !opt(str19, o.template) || !opt(str19, o.name) || !opt(str19, o.account) || !opt(str19, o.step) || !opt(num7, o.days) || !opt(num7, o.cents) || !opt(str19, o.why))
+        return null;
+      return { do: "project", org: o.org, act, ...str19(o.project) ? { project: o.project } : {}, ...str19(o.template) ? { template: o.template } : {}, ...str19(o.name) ? { name: o.name.trim() } : {}, ...str19(o.account) ? { account: o.account } : {}, ...str19(o.step) ? { step: o.step } : {}, ...num7(o.days) ? { days: o.days } : {}, ...num7(o.cents) ? { cents: o.cents } : {}, ...str19(o.why) ? { why: o.why.trim() } : {} };
+    }
+    case "lend":
+      if (!str19(o.org) || !str19(o.to) || !num7(o.cents) || !opt(num7, o.apr) || !opt(num7, o.months) || !opt(str19, o.from))
+        return null;
+      return { do: "lend", org: o.org, to: o.to, cents: o.cents, ...num7(o.apr) ? { apr: o.apr } : {}, ...num7(o.months) ? { months: o.months } : {}, ...str19(o.from) ? { from: o.from } : {} };
+    default:
+      return null;
+  }
+}
+
 // src/shared/org-view.ts
 var ORGS_LIST_PANEL = "orgs.list";
 var ORGS_ORG_PANEL = "orgs.org";
@@ -52780,7 +53027,7 @@ function orgHistory(state, org) {
     return { at: numOf(l.at), text: strOf(l.text), ...strOf(l.by) !== "" ? { by: strOf(l.by) } : {}, ...names.length > 0 ? { names } : {}, ...power };
   }).reverse();
 }
-function str19(e, key) {
+function str20(e, key) {
   return strOf(e.data[key]);
 }
 function loggedLine(state, data) {
@@ -52795,15 +53042,15 @@ function loggedLine(state, data) {
 var ORG_EVENTS = [
   {
     type: ORGS_LOG,
-    validate: (e) => str19(e, "org") !== "" ? null : { code: "bad_event", reason: say("why_a_history_line_needs_an_organization_and") },
+    validate: (e) => str20(e, "org") !== "" ? null : { code: "bad_event", reason: say("why_a_history_line_needs_an_organization_and") },
     apply: (e, state) => {
-      if (str19(e, "text") === "")
+      if (str20(e, "text") === "")
         return;
       const log = sliceRecord(state, "orgs", "log");
-      const org = str19(e, "org");
-      const line = { at: typeof e.data.at === "number" ? e.data.at : state.clock, text: str19(e, "text") };
-      if (str19(e, "by") !== "")
-        line.by = str19(e, "by");
+      const org = str20(e, "org");
+      const line = { at: typeof e.data.at === "number" ? e.data.at : state.clock, text: str20(e, "text") };
+      if (str20(e, "by") !== "")
+        line.by = str20(e, "by");
       if (Array.isArray(e.data.names) && e.data.names.length > 0)
         line.names = e.data.names;
       if (isOrgPower(e.data.power))
@@ -52811,39 +53058,39 @@ var ORG_EVENTS = [
       const before = log[org];
       log[org] = [...Array.isArray(before) ? before.slice(-(LOG_KEPT - 1)) : [], line];
     },
-    describe: (e) => str19(e, "text"),
-    reverse: (e, _before, now) => loggedLine(now, e.data) === -1 ? [] : [{ type: ORGS_LOG_REMOVED, data: { org: str19(e, "org"), text: str19(e, "text"), ...typeof e.data.at === "number" ? { at: e.data.at } : {}, ...str19(e, "by") !== "" ? { by: str19(e, "by") } : {}, visibility: "secret" } }]
+    describe: (e) => str20(e, "text"),
+    reverse: (e, _before, now) => loggedLine(now, e.data) === -1 ? [] : [{ type: ORGS_LOG_REMOVED, data: { org: str20(e, "org"), text: str20(e, "text"), ...typeof e.data.at === "number" ? { at: e.data.at } : {}, ...str20(e, "by") !== "" ? { by: str20(e, "by") } : {}, visibility: "secret" } }]
   },
   {
     type: ORGS_LOG_REMOVED,
-    validate: (e) => str19(e, "org") !== "" ? null : { code: "bad_event", reason: say("why_a_history_line_needs_an_organization_and") },
+    validate: (e) => str20(e, "org") !== "" ? null : { code: "bad_event", reason: say("why_a_history_line_needs_an_organization_and") },
     apply: (e, state) => {
       const at = loggedLine(state, e.data);
       const log = sliceRecord(state, "orgs", "log");
-      const lines = log[str19(e, "org")];
+      const lines = log[str20(e, "org")];
       if (at === -1 || !Array.isArray(lines))
         return;
       lines.splice(at, 1);
       if (lines.length === 0)
-        delete log[str19(e, "org")];
+        delete log[str20(e, "org")];
     },
     describe: () => ""
   },
   {
     type: ORGS_SPENT,
-    validate: (e) => str19(e, "org") !== "" && str19(e, "who") !== "" && MONTH2.test(str19(e, "month")) && typeof e.data.cents === "number" && Number.isFinite(e.data.cents) ? null : { code: "bad_event", reason: say("why_spending_needs_an_organization_who_spent_a") },
+    validate: (e) => str20(e, "org") !== "" && str20(e, "who") !== "" && MONTH2.test(str20(e, "month")) && typeof e.data.cents === "number" && Number.isFinite(e.data.cents) ? null : { code: "bad_event", reason: say("why_spending_needs_an_organization_who_spent_a") },
     apply: (e, state) => {
       const spent = sliceRecord(state, "orgs", "spent");
-      const org = objOf(spent[str19(e, "org")]);
-      const months = objOf(org[str19(e, "who")]);
-      const month = str19(e, "month");
+      const org = objOf(spent[str20(e, "org")]);
+      const months = objOf(org[str20(e, "who")]);
+      const month = str20(e, "month");
       months[month] = numOf(months[month]) + Math.round(numOf(e.data.cents));
       for (const old of Object.keys(months).sort().slice(0, -SPENT_MONTHS_KEPT))
         delete months[old];
-      org[str19(e, "who")] = months;
-      spent[str19(e, "org")] = org;
+      org[str20(e, "who")] = months;
+      spent[str20(e, "org")] = org;
     },
-    describe: (e, ctx) => say("org_spent", { who: labelOf(ctx, str19(e, "who")), amount: formatMoney(Math.round(numOf(e.data.cents)), ctx.world.currency), org: labelOf(ctx, str19(e, "org")) }),
+    describe: (e, ctx) => say("org_spent", { who: labelOf(ctx, str20(e, "who")), amount: formatMoney(Math.round(numOf(e.data.cents)), ctx.world.currency), org: labelOf(ctx, str20(e, "org")) }),
     reverse: (e) => [{ type: ORGS_SPENT, data: { ...e.data, cents: -Math.round(numOf(e.data.cents)) } }]
   }
 ];
@@ -52931,14 +53178,14 @@ function entryChange(ctx, a) {
   const logs = (org !== "" ? [org] : holdersOf6(ctx, place)).map((o) => orgLog(ctx, o, text, actor !== null ? { by: actor, names: [actor] } : {}));
   return [{ type: ORGS_ENTRY, data }, ...logs];
 }
-function str20(e, key) {
+function str21(e, key) {
   return strOf(e.data[key]);
 }
 var ENTRY_EVENT = {
   type: ORGS_ENTRY,
   validate: (e, ctx) => {
-    if (!own(ctx.world.places, str20(e, "place")))
-      return { code: "missing_place", reason: say("why_no_place_place", { place: labelOf(ctx, str20(e, "place")) }) };
+    if (!own(ctx.world.places, str21(e, "place")))
+      return { code: "missing_place", reason: say("why_no_place_place", { place: labelOf(ctx, str21(e, "place")) }) };
     const entry = e.data.entry;
     const keys = e.data.keys;
     if (entry !== undefined && entry !== null && !isAudience(entry))
@@ -52948,13 +53195,13 @@ var ENTRY_EVENT = {
     return entry === undefined && keys === undefined ? { code: "bad_event", reason: say("why_an_entry_change_changes_who_may_enter") } : null;
   },
   advise: (e, ctx) => {
-    const org = str20(e, "org");
-    const place = str20(e, "place");
+    const org = str21(e, "org");
+    const place = str21(e, "place");
     return org !== "" && !orgPlaces(ctx, org).some((p) => placeWithin(ctx.world, place, p)) ? { code: "not_its_place", values: { org: labelOf(ctx, org), place: labelOf(ctx, place) } } : null;
   },
   apply: (e, state) => {
     const all = sliceRecord(state, "orgs", ENTRY_KEY);
-    const place = str20(e, "place");
+    const place = str21(e, "place");
     const rec = { ...objOf(all[place]) };
     if (e.data.entry === null)
       delete rec.entry;
@@ -52971,33 +53218,33 @@ var ENTRY_EVENT = {
   },
   describe: (e, ctx) => {
     const entry = e.data.entry;
-    return say(isAudience(entry) ? "org_entry_audience" : entry === null ? "org_entry_world" : "org_entry_keys", { place: labelOf(ctx, str20(e, "place")), ...isAudience(entry) ? { what: audienceWords[entry].toLowerCase() } : {} });
+    return say(isAudience(entry) ? "org_entry_audience" : entry === null ? "org_entry_world" : "org_entry_keys", { place: labelOf(ctx, str21(e, "place")), ...isAudience(entry) ? { what: audienceWords[entry].toLowerCase() } : {} });
   }
 };
 var TRESPASS_EVENT = {
   type: ORGS_TRESPASS,
   validate: (e, ctx) => {
-    const who = str20(e, "entity");
-    const place = str20(e, "place");
+    const who = str21(e, "entity");
+    const place = str21(e, "place");
     if (!own(ctx.state.entities, who))
       return { code: "missing_entity", reason: say("why_no_entity_who", { who: labelOf(ctx, who) }) };
     return own(ctx.world.places, place) ? null : { code: "missing_place", reason: say("why_no_place_place", { place: labelOf(ctx, place) }) };
   },
   advise: (e, ctx) => {
-    const who = str20(e, "entity");
-    const place = str20(e, "place");
+    const who = str21(e, "entity");
+    const place = str21(e, "place");
     const at = placeOfEntity(ctx.state, who);
     return at !== null && placeWithin(ctx.world, at, place) ? null : { code: "not_there", values: { who: labelOf(ctx, who), place: labelOf(ctx, place) } };
   },
   apply: (e, state) => {
     const all = sliceRecord(state, "orgs", "trespass");
-    const place = str20(e, "place");
+    const place = str21(e, "place");
     const before = all[place];
-    all[place] = [...Array.isArray(before) ? before.slice(-(TRESPASS_KEPT - 1)) : [], { who: str20(e, "entity"), at: typeof e.data.at === "number" ? e.data.at : state.clock }];
+    all[place] = [...Array.isArray(before) ? before.slice(-(TRESPASS_KEPT - 1)) : [], { who: str21(e, "entity"), at: typeof e.data.at === "number" ? e.data.at : state.clock }];
   },
   describe: (e, ctx, viewer) => {
-    const who = str20(e, "entity");
-    const place = str20(e, "place");
+    const who = str21(e, "entity");
+    const place = str21(e, "place");
     const where = viewer === undefined || canSeePlace(ctx.registry, ctx.world, ctx.state, viewer, place) ? labelOf(ctx, place) : null;
     const name = who === viewer ? say("org_log_you") : viewer === undefined || canSeeEntity(ctx.registry, ctx.world, ctx.state, viewer, who) ? labelOf(ctx, who) : null;
     return say("org_trespass", { ...name !== null ? { name } : {}, ...where !== null ? { place: where } : {} });
@@ -53082,177 +53329,6 @@ function registerAccess(r) {
   r.orgSection({ id: PREMISES_SECTION, label: "Premises", build: (ctx, org, viewer) => buildPremises(ctx, org, viewer) });
   r.query("orgs.place_entry", buildPlaceEntry);
   r.lint({ code: "orgs.entry", check: entryLint });
-}
-
-// src/shared/org-ops.ts
-var str21 = (v) => typeof v === "string" && v.trim() !== "";
-var num7 = (v) => typeof v === "number" && Number.isFinite(v);
-var opt = (ok, v) => v === undefined || ok(v);
-var strList = (v) => Array.isArray(v) && v.every(str21);
-var rule = (v) => v === undefined || v === null || num7(v);
-function positionInputOf(v) {
-  if (!isRecord(v) || !str21(v.title) || !opt(str21, v.id) || !opt(str21, v.reports_to) || !opt(str21, v.successor) || !opt(num7, v.seats))
-    return null;
-  if (v.powers !== undefined && !(Array.isArray(v.powers) && v.powers.every(isOrgPower)))
-    return null;
-  if (v.scope !== undefined && !POSITION_SCOPES.includes(v.scope))
-    return null;
-  if (v.default !== undefined && typeof v.default !== "boolean")
-    return null;
-  const limits = v.limits;
-  if (limits !== undefined && !(isRecord(limits) && opt(num7, limits.payment) && opt(num7, limits.month) && Object.keys(limits).every((k) => k === "payment" || k === "month")))
-    return null;
-  return {
-    title: v.title.trim(),
-    ...str21(v.id) ? { id: v.id } : {},
-    ...Array.isArray(v.powers) ? { powers: [...new Set(v.powers.filter(isOrgPower))] } : {},
-    ...num7(v.seats) ? { seats: v.seats } : {},
-    ...str21(v.reports_to) ? { reports_to: v.reports_to } : {},
-    ...v.scope === "org" || v.scope === "below" ? { scope: v.scope } : {},
-    ...isRecord(limits) ? { limits: { ...num7(limits.payment) ? { payment: limits.payment } : {}, ...num7(limits.month) ? { month: limits.month } : {} } } : {},
-    ...str21(v.successor) ? { successor: v.successor } : {},
-    ...typeof v.default === "boolean" ? { default: v.default } : {}
-  };
-}
-function parseOrgOp(o) {
-  if (!isRecord(o))
-    return null;
-  switch (o.do) {
-    case "found":
-      if (!["company", "group", "trust", "nonprofit"].includes(String(o.type)) || !str21(o.name) || !str21(o.founder) || !opt(str21, o.kind) || !opt(str21, o.structure) || !opt(num7, o.capital) || !opt(str21, o.from) || !opt(num7, o.units) || !opt(str21, o.trustee) || !opt(str21, o.beneficiary) || !(o.revocable === undefined || typeof o.revocable === "boolean") || !opt(str21, o.purpose) || !opt(str21, o.until))
-        return null;
-      return {
-        do: "found",
-        type: o.type,
-        name: o.name.trim(),
-        founder: o.founder,
-        ...str21(o.kind) ? { kind: o.kind } : {},
-        ...str21(o.structure) ? { structure: o.structure } : {},
-        ...num7(o.capital) ? { capital: o.capital } : {},
-        ...str21(o.from) ? { from: o.from } : {},
-        ...num7(o.units) ? { units: o.units } : {},
-        ...str21(o.trustee) ? { trustee: o.trustee } : {},
-        ...str21(o.beneficiary) ? { beneficiary: o.beneficiary } : {},
-        ...typeof o.revocable === "boolean" ? { revocable: o.revocable } : {},
-        ...str21(o.purpose) ? { purpose: o.purpose.trim() } : {},
-        ...str21(o.until) ? { until: o.until.trim() } : {}
-      };
-    case "admit":
-      if (!str21(o.org) || !str21(o.who) || !str21(o.why) || !opt(str21, o.title) || !opt(str21, o.position))
-        return null;
-      return { do: "admit", org: o.org, who: o.who, why: o.why.trim(), ...str21(o.title) ? { title: o.title.trim() } : {}, ...str21(o.position) ? { position: o.position } : {} };
-    case "remove":
-      return str21(o.org) && str21(o.who) && str21(o.why) ? { do: "remove", org: o.org, who: o.who, why: o.why.trim() } : null;
-    case "appoint":
-      return str21(o.org) && str21(o.who) && str21(o.why) && (o.position === null || str21(o.position)) ? { do: "appoint", org: o.org, who: o.who, position: o.position, why: o.why.trim() } : null;
-    case "title":
-      return str21(o.org) && str21(o.who) && (o.title === null || str21(o.title)) ? { do: "title", org: o.org, who: o.who, title: o.title === null ? null : o.title.trim() } : null;
-    case "position": {
-      const position = positionInputOf(o.position);
-      return str21(o.org) && position ? { do: "position", org: o.org, position } : null;
-    }
-    case "unposition":
-      return str21(o.org) && str21(o.position) ? { do: "unposition", org: o.org, position: o.position } : null;
-    case "delegate":
-      if (!str21(o.org) || !str21(o.to) || !str21(o.by) || !Array.isArray(o.powers) || o.powers.length === 0 || !o.powers.every(isOrgPower) || !opt(num7, o.payment) || !opt(num7, o.month) || !opt(strList, o.accounts) || !opt(str21, o.until))
-        return null;
-      return { do: "delegate", org: o.org, to: o.to, by: o.by, powers: [...new Set(o.powers.filter(isOrgPower))], ...num7(o.payment) ? { payment: o.payment } : {}, ...num7(o.month) ? { month: o.month } : {}, ...strList(o.accounts) ? { accounts: o.accounts } : {}, ...str21(o.until) ? { until: o.until.trim() } : {} };
-    case "revoke":
-      return str21(o.org) && str21(o.to) ? { do: "revoke", org: o.org, to: o.to } : null;
-    case "hire":
-      if (!str21(o.org) || !str21(o.who) || !opt(str21, o.position) || !opt(str21, o.title) || !opt(str21, o.basis) || !opt(num7, o.rate) || !opt(num7, o.hours))
-        return null;
-      return { do: "hire", org: o.org, who: o.who, ...str21(o.position) ? { position: o.position } : {}, ...str21(o.title) ? { title: o.title.trim() } : {}, ...str21(o.basis) ? { basis: o.basis } : {}, ...num7(o.rate) ? { rate: o.rate } : {}, ...num7(o.hours) ? { hours: o.hours } : {} };
-    case "fire":
-      return str21(o.job) && str21(o.why) ? { do: "fire", job: o.job, why: o.why.trim() } : null;
-    case "pay":
-      if (!str21(o.job) || !opt(num7, o.rate) || !opt(num7, o.pct) || o.rate === undefined === (o.pct === undefined))
-        return null;
-      return { do: "pay", job: o.job, ...num7(o.rate) ? { rate: o.rate } : {}, ...num7(o.pct) ? { pct: o.pct } : {} };
-    case "issue":
-      if (!str21(o.org) || !str21(o.to) || !num7(o.units) || !num7(o.price) || !opt(str21, o.class) || !opt(str21, o.from))
-        return null;
-      return { do: "issue", org: o.org, to: o.to, units: o.units, price: o.price, ...str21(o.class) ? { class: o.class } : {}, ...str21(o.from) ? { from: o.from } : {} };
-    case "buy_back":
-      return str21(o.org) && str21(o.from) && num7(o.units) && num7(o.price) ? { do: "buy_back", org: o.org, from: o.from, units: o.units, price: o.price } : null;
-    case "transfer":
-      if (!str21(o.org) || !str21(o.from) || !str21(o.to) || !opt(num7, o.units) || !opt(num7, o.pct) || !opt(num7, o.price))
-        return null;
-      return { do: "transfer", org: o.org, from: o.from, to: o.to, ...num7(o.units) ? { units: o.units } : {}, ...num7(o.pct) ? { pct: o.pct } : {}, ...num7(o.price) ? { price: o.price } : {} };
-    case "list":
-      if (!str21(o.org) || !num7(o.units) || !opt(num7, o.price) || !opt(str21, o.symbol))
-        return null;
-      return { do: "list", org: o.org, units: o.units, ...num7(o.price) ? { price: o.price } : {}, ...str21(o.symbol) ? { symbol: o.symbol.trim() } : {} };
-    case "delist":
-      return str21(o.org) && opt(num7, o.price) ? { do: "delist", org: o.org, ...num7(o.price) ? { price: o.price } : {} } : null;
-    case "trade":
-      if (!str21(o.org) || !str21(o.who) || o.side !== "buy" && o.side !== "sell" || !num7(o.units) || !opt(str21, o.account) || !opt(str21, o.with))
-        return null;
-      return { do: "trade", org: o.org, who: o.who, side: o.side, units: o.units, ...str21(o.account) ? { account: o.account } : {}, ...str21(o.with) ? { with: o.with } : {} };
-    case "entry":
-      if (!str21(o.place) || !(o.entry === null || isAudience(o.entry)) || !opt(strList, o.keys))
-        return null;
-      return { do: "entry", place: o.place, entry: o.entry, ...strList(o.keys) ? { keys: o.keys } : {} };
-    case "dues": {
-      const every = DUES_EVERY.find((e) => e === o.every);
-      if (!str21(o.org) || !(o.cents === null || num7(o.cents)) || o.every !== undefined && every === undefined)
-        return null;
-      return { do: "dues", org: o.org, cents: o.cents, ...every !== undefined ? { every } : {} };
-    }
-    case "tier":
-      return str21(o.who) && (o.tier === null || isPartyTier(o.tier)) ? { do: "tier", who: o.who, tier: o.tier } : null;
-    case "restructure":
-      return str21(o.org) && str21(o.structure) ? { do: "restructure", org: o.org, structure: o.structure } : null;
-    case "wind_up": {
-      const stage = WIND_STAGES.find((s) => s === o.stage);
-      const property = WIND_PROPERTY.find((p) => p === o.property);
-      if (!str21(o.org) || o.stage !== undefined && stage === undefined || o.property !== undefined && property === undefined || !opt(str21, o.to) || !opt(str21, o.why))
-        return null;
-      return { do: "wind_up", org: o.org, ...stage !== undefined ? { stage } : {}, ...property !== undefined ? { property } : {}, ...str21(o.to) ? { to: o.to } : {}, ...str21(o.why) ? { why: o.why.trim() } : {} };
-    }
-    case "merge":
-      if (!str21(o.org) || !str21(o.into) || o.org === o.into || !opt(num7, o.ratio) || !opt(num7, o.cash) || !opt(str21, o.from) || o.keep !== undefined && typeof o.keep !== "boolean" || !opt(str21, o.why))
-        return null;
-      if (num7(o.ratio) && o.ratio < 0 || num7(o.cash) && o.cash < 0)
-        return null;
-      return { do: "merge", org: o.org, into: o.into, ...num7(o.ratio) ? { ratio: o.ratio } : {}, ...num7(o.cash) ? { cash: o.cash } : {}, ...str21(o.from) ? { from: o.from } : {}, ...o.keep === true ? { keep: true } : {}, ...str21(o.why) ? { why: o.why.trim() } : {} };
-    case "rename":
-      return str21(o.org) && str21(o.name) ? { do: "rename", org: o.org, name: o.name.trim() } : null;
-    case "propose": {
-      const change = o.change === undefined || isRecord(o.change) && o.change.do === "propose" ? null : parseOrgOp(o.change);
-      return str21(o.by) && change && opt(str21, o.party) ? { do: "propose", by: o.by, change, ...str21(o.party) ? { party: o.party } : {} } : null;
-    }
-    case "vote":
-      return str21(o.org) && str21(o.motion) && str21(o.who) && isVote(o.vote) ? { do: "vote", org: o.org, motion: o.motion.trim(), who: o.who, vote: o.vote } : null;
-    case "end_motion":
-      return str21(o.org) && str21(o.motion) && (o.how === "close" || o.how === "withdraw") ? { do: "end_motion", org: o.org, motion: o.motion.trim(), how: o.how } : null;
-    case "answer": {
-      const answer = ANSWERS.find((a) => a === o.answer);
-      if (!str21(o.org) || !str21(o.request) || answer === undefined || !opt(str21, o.by) || !opt(str21, o.why))
-        return null;
-      return { do: "answer", org: o.org, request: o.request.trim(), answer, ...str21(o.by) ? { by: o.by } : {}, ...str21(o.why) ? { why: o.why.trim() } : {} };
-    }
-    case "decisions":
-      if (!str21(o.org) || !(o.vote_by === undefined || o.vote_by === null || isVoteBasis(o.vote_by)) || !rule(o.quorum) || !rule(o.pass) || !rule(o.days) || !rule(o.approval_days))
-        return null;
-      return { do: "decisions", org: o.org, ...o.vote_by !== undefined ? { vote_by: o.vote_by } : {}, ...o.quorum !== undefined ? { quorum: o.quorum } : {}, ...o.pass !== undefined ? { pass: o.pass } : {}, ...o.days !== undefined ? { days: o.days } : {}, ...o.approval_days !== undefined ? { approval_days: o.approval_days } : {} };
-    case "tax_status":
-      return str21(o.org) && (o.status === null || str21(o.status)) ? { do: "tax_status", org: o.org, status: o.status === null ? null : o.status.trim() } : null;
-    case "consolidate":
-      return str21(o.org) && typeof o.elect === "boolean" ? { do: "consolidate", org: o.org, elect: o.elect } : null;
-    case "project": {
-      const act = ["start", "pause", "resume", "drop", "note"].find((a) => a === o.act);
-      if (!str21(o.org) || act === undefined || !opt(str21, o.project) || !opt(str21, o.template) || !opt(str21, o.name) || !opt(str21, o.account) || !opt(str21, o.step) || !opt(num7, o.days) || !opt(num7, o.cents) || !opt(str21, o.why))
-        return null;
-      return { do: "project", org: o.org, act, ...str21(o.project) ? { project: o.project } : {}, ...str21(o.template) ? { template: o.template } : {}, ...str21(o.name) ? { name: o.name.trim() } : {}, ...str21(o.account) ? { account: o.account } : {}, ...str21(o.step) ? { step: o.step } : {}, ...num7(o.days) ? { days: o.days } : {}, ...num7(o.cents) ? { cents: o.cents } : {}, ...str21(o.why) ? { why: o.why.trim() } : {} };
-    }
-    case "lend":
-      if (!str21(o.org) || !str21(o.to) || !num7(o.cents) || !opt(num7, o.apr) || !opt(num7, o.months) || !opt(str21, o.from))
-        return null;
-      return { do: "lend", org: o.org, to: o.to, cents: o.cents, ...num7(o.apr) ? { apr: o.apr } : {}, ...num7(o.months) ? { months: o.months } : {}, ...str21(o.from) ? { from: o.from } : {} };
-    default:
-      return null;
-  }
 }
 
 // src/packs/orgs/core/ops.ts
@@ -57318,6 +57394,7 @@ var SUCCESSION_EFFECT = {
   type: "orgs.succession",
   args: ["on?"],
   gm: true,
+  gmArg: (_key, value) => value === null || typeof value === "boolean",
   resolve: (a) => [{ type: ORGS_CONFIG, data: { key: "succession", value: typeof a.on === "boolean" ? a.on : null, visibility: "secret" } }]
 };
 
@@ -58186,13 +58263,77 @@ function registerWind(r) {
 }
 
 // src/packs/orgs/core/index.ts
+function gmArg2(type, key, value) {
+  const word = (v) => typeof v === "string" && v.trim() !== "";
+  const list = Array.isArray(value) && value.every(word);
+  if (type === PLAN_EFFECTS.order || type === PLAN_EFFECTS.goal) {
+    if (key === "to")
+      return value === null || typeof value === "string" || list;
+    if (key === "when")
+      return value === null || typeof value === "string" || Number.isFinite(value);
+    if (["window", "lead", "goal", "where", "text"].includes(key))
+      return value === null || typeof value === "string";
+  }
+  switch (key) {
+    case "change":
+      return parseOrgOp(value) !== null;
+    case "default":
+    case "no_report":
+    case "remove":
+    case "revocable":
+    case "keep":
+      return typeof value === "boolean";
+    case "cash":
+    case "ratio":
+    case "payment":
+    case "month":
+    case "seats":
+    case "cents":
+    case "units":
+      return Number.isFinite(value);
+    case "quorum":
+    case "pass":
+    case "days":
+    case "approval_days":
+      return value === "" || value === null || value === "default" || Number.isFinite(value);
+    case "vote_by":
+    case "entry":
+      return value === null || typeof value === "string";
+    case "until":
+      return typeof value === "string" || type === "orgs.delegate" && (value === null || Number.isFinite(value));
+    case "names":
+      return list;
+    case "keys":
+      return value === null || typeof value === "string" || list;
+    case "powers":
+      return type === "orgs.position" && (value === null || value === "") || word(value) || list;
+    case "status":
+      return isPlanStatus(value);
+    case "source":
+      return PLAN_SOURCES.some((source) => source === value);
+    case "classes":
+      return Array.isArray(value) && value.length > 0 && value.every((c) => isRecord(c) && word(c.id) && (c.label === undefined || typeof c.label === "string") && (c.votes === undefined || typeof c.votes === "number" && Number.isFinite(c.votes) && c.votes >= 0)) && classesIn({ share_classes: value }).length === value.length;
+    case "said":
+    case "why":
+    case "note":
+    case "purpose":
+    case "title":
+      return typeof value === "string";
+    default:
+      return word(value);
+  }
+}
 var orgsPack = {
   id: "orgs",
   label: "Organizations",
   version: 1,
   domain: null,
   requires: ["space", "economy", "relationships"],
-  register(r) {
+  register(core) {
+    const r = {
+      ...core,
+      effect: (def) => core.effect(def.gm && !def.gmArg ? { ...def, gmArg: (key, value) => gmArg2(def.type, key, value) } : def)
+    };
     r.relation({
       id: ACTS_FOR,
       label: "Acts for",
@@ -105032,14 +105173,20 @@ var package_default = {
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.2",
-    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-codemode": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/pi-mcp": "1.10.0",
+    "@earendil-works/pi-schema": "1.10.0",
+    "@earendil-works/pi-telemetry": "1.10.0",
     "@lezer/common": "1.5.7",
     "@lezer/highlight": "1.2.5",
     "@lezer/markdown": "1.8.2",
     "bun-types": "^1.4.2",
     "lumiverse-spindle-types": "0.6.81",
     preact: "11.0.1",
-    "rp-harness": "github:TheLiquorPriest/RPHarness#9d0df8c0ec677c9d5584cb787a52c9e2ab345a37",
+    "rp-harness": "github:TheLiquorPriest/RPHarness#e9635835903b7301df15121eb0e6d30164bc499d",
     typescript: "7.0.2"
   },
   exports: {
@@ -105055,10 +105202,10 @@ var package_default = {
     node: ">=22"
   },
   patchedDependencies: {
-    "@earendil-works/pi-durable@1.8.0": "patches/@earendil-works%2Fpi-durable@1.8.0.patch",
-    "@earendil-works/pi-mcp@1.8.0": "patches/@earendil-works%2Fpi-mcp@1.8.0.patch",
-    "@earendil-works/pi-ai@1.8.0": "patches/@earendil-works%2Fpi-ai@1.8.0.patch",
-    "@earendil-works/pi-codemode@1.8.0": "patches/@earendil-works%2Fpi-codemode@1.8.0.patch"
+    "@earendil-works/pi-durable@1.10.0": "patches/@earendil-works%2Fpi-durable@1.10.0.patch",
+    "@earendil-works/pi-mcp@1.10.0": "patches/@earendil-works%2Fpi-mcp@1.10.0.patch",
+    "@earendil-works/pi-ai@1.10.0": "patches/@earendil-works%2Fpi-ai@1.10.0.patch",
+    "@earendil-works/pi-codemode@1.10.0": "patches/@earendil-works%2Fpi-codemode@1.10.0.patch"
   },
   private: true,
   license: "SEE LICENSE IN LICENSE",
@@ -105082,7 +105229,7 @@ var package_default = {
 // src/cli/version.ts
 var CLI_NAME = "lumirpengine";
 var CLI_VERSION = package_default.version;
-var BUILD = "bcd16b29";
+var BUILD = "3b276328";
 function runtimeCannotFollow(bun) {
   if (bun === undefined)
     return null;

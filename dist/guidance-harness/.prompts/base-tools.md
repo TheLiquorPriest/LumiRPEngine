@@ -1,5 +1,5 @@
 ---
-description: The words RPH's base tools answer with - chat_read, chat_search, lore_read, lore_search, gap_check, skill_load, suggest, archive_search and web_search - and how a message of the chat, a lore entry, a thing kept in another store and a search hit are laid out in their answers. A gap check names the places it searched chat, lore, and each other place by the system's own name for it, which is how its saved evidence names them too. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words; on some connections the model is then shown its provider's own note that the tool gave nothing, such as "(no tool output)".
+description: The words RPH's base tools answer with - chat_read, chat_search, lore_read, lore_search, gap_check, skill_load, suggest, archive_search, web_search, web_fetch and bash - and how a message of the chat, a lore entry, a thing kept in another store and a search hit are laid out in their answers. A gap check names the places it searched chat, lore, and each other place by the system's own name for it, which is how its saved evidence names them too. fetch_result gives the response status and text of a page. bash_result gives the command's exitCode and output. In either result, truncated means that some text was left out. lore_refused gives the reason a lore read or search could not return a reliable result. The field retryable says whether the same request may succeed later. One line per name, a name, a colon, then its text. Change the words freely. Delete a line and that answer is given with no words; on some connections the model is then shown its provider's own note that the tool gave nothing, such as "(no tool output)".
 format: lines
 ---
 none_found: Nothing found.
@@ -15,6 +15,7 @@ lore_known_by: Known only to {{names}}.
 lore_gate: Known only to whoever passes its gate, {{gate}}, which {{#open}}holds{{/open}}{{^open}}does not hold{{/open}} now.
 lore_hit: [{{id}}] {{title}} ({{source}}): {{snippet}}{{#meaning}} (found by meaning){{/meaning}}
 no_entry: There is no lore entry {{id}}.
+lore_refused: No lore reading was available ({{reason}}).{{#retryable}} You can ask again against the current sources.{{/retryable}}{{^retryable}} The request or its sources exceeded the read limit. Try a narrower selection.{{/retryable}} The entry may still exist.
 lore_unread: Not read, since one read gives at most {{most}} entries: {{ids}}.
 gap_head: Looked for {{topic}}{{#terms}}, with {{.}}{{/terms}} (look {{id}}).
 gap_place: {{where}}: {{count}} found.
@@ -34,6 +35,8 @@ archive_needs: Give the words to look for, or the ref of something found to read
 no_item: There is nothing to read at {{ref}}.
 no_store: There is no store named {{name}}.{{#stores}} The stores are {{.}}.{{/stores}}
 web_hit: {{title}} - {{ref}}: {{snippet}}
+fetch_result: HTTP {{status}}.{{#truncated}} Only part of the page is shown.{{/truncated}} {{text}}
+bash_result: The command finished with exit code {{exitCode}}.{{#truncated}} Only the end of its output is shown.{{/truncated}} {{output}}
 web_off: Web search is off: no web search provider is set. Nothing was searched.
 web_failed: The web search found nothing, because the provider did not answer it: {{#status}}it answered {{status}}{{/status}}{{#page}}it answered with a web page where results were asked for{{/page}}{{#late}}it gave no answer within {{seconds}} seconds{{/late}}{{#unreachable}}it could not be reached{{/unreachable}}{{#moved}}it sent the search to another address, which is not followed{{/moved}}{{#other}}{{other}}{{/other}}. This is not for you to mend, and asking again will not change it: go on with what you have, and say in your answer that the web could not be searched and why, so that the user can set the provider right.
 sessions_store: sessions

@@ -1,5 +1,5 @@
 ---
-description: The layout of the Author's start, laid before it at each turn (turn:start). The message and how it came; the last reply, where the Author's own work no longer holds it; what changed since its last work, a line each; how far the player's understudy goes; the lore new or changed this turn, whole, and every other entry in play as a line; and a line for each thing it is not handed, with its size and the call that brings it. Each part appears only when there is something to show. Take a part out and it is no longer shown. It lays things out; it asks for nothing.
+description: The layout of the Author’s start, laid before it at each turn (turn:start). It shows the message and how it came, the last reply where the Author’s own work no longer holds it, and any references for this turn’s outline. It gives a line for each change since the last stretch and says how far the player’s understudy goes. It shows new and changed lore in full and gives a line for each other entry in play. For each thing left out it gives the size and the call that brings it. Each part appears only when there is something to show. Take a part out and it is no longer shown. It lays things out and asks for nothing.
 ---
 # This turn
 
@@ -42,6 +42,12 @@ The reply already begins with these words. The chat application puts them in fro
 
 {{last_reply}}
 {{/last_reply}}
+{{#outline_refs}}
+
+## References for this turn’s outline
+
+{{outline_refs}}
+{{/outline_refs}}
 {{#since}}
 
 ## Since your last work
@@ -104,6 +110,9 @@ This turn is not an ordinary one:
 {{#settings}}
 
 ## The player's settings that bear on this turn
+{{#ask_at_outline}}
+- The player wants to see the locked outline in Production and answer before play.
+{{/ask_at_outline}}
 
 {{#parts_at_once}}
 - Parts of one reply may be written at once, up to {{parts_at_once}} (reply.partsAtOnce).

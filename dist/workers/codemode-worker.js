@@ -2212,7 +2212,7 @@ var DEFAULT_SCRIPT_WORDS = {
   waits_on_nothing: "The script is waiting on a promise that can never settle: no tool call is pending, and timers do not exist here.",
   undescribable_throw: "The script threw a value that cannot be described"
 };
-var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, configJson) {
+var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pendingJson, configJson) {
 	"use strict";
 
 	// Freeze every object reachable from the built-in globals, plus the intrinsics that are only
@@ -2363,8 +2363,18 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, conf
 
 	// QuickJS stacks list frames only. Prefix "Name: message" like V8 so the
 	// text reads the same as a Node error, and drop this prelude's frames.
+	// A script that declares a global's name (const api = await api(...)) hides the global from its first line, and
+	// QuickJS only says "api is not initialized".
+	function messageOf(error) {
+		const message = String(error.message);
+		const name = error.name === "ReferenceError" ? /^(\\S+) is not initialized$/.exec(message)?.[1] : undefined;
+		return name !== undefined && name in globalThis
+			? message + ": the script declares its own " + name + ", which hides the global " + name + "; name the variable differently"
+			: message;
+	}
+
 	function errorText(error) {
-		const head = error.message ? error.name + ": " + error.message : String(error.name);
+		const head = error.message ? error.name + ": " + messageOf(error) : String(error.name);
 		const frames =
 			typeof error.stack === "string"
 				? error.stack.split("\\n").filter((line) => line.trim() && !line.includes("codemode-prelude.js"))
@@ -2391,7 +2401,7 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, conf
 	function describeError(error) {
 		try {
 			if (error instanceof ErrorCtor) {
-				return stringify({ name: String(error.name), message: String(error.message), stack: errorText(error) });
+				return stringify({ name: String(error.name), message: messageOf(error), stack: errorText(error) });
 			}
 			return stringify({ message: String(format(error)) });
 		} catch {
@@ -2429,35 +2439,116 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, conf
 	Object.freeze(tools);
 	Object.freeze(allTools);
 
-	// Reading a member that does not exist throws an error that names the close matches, instead of
-	// a later "not a function". \`in\` checks still work.
+	// A member spelled like exactly one member but for case and punctuation is that member: models trained on other
+	// harnesses write tools.Bash for tools.bash. Only then the fallback (a namespace below) is asked. Reading any other
+	// member that does not exist throws an error that names the close matches, instead of a later "not a function".
+	// \`in\` checks still work. \`comparable\` is pi-codemode's \`comparableName\`.
 	const comparable = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
-	function guard(target, label, names, hint) {
+	function guard(target, label, names, hint, fallback, apply) {
 		return new Proxy(target, {
+			apply,
 			get(object, property, receiver) {
 				if (typeof property !== "string" || property in object || property in Object.prototype || property === "then" || property === "toJSON") {
 					return Reflect.get(object, property, receiver);
 				}
 				const wanted = comparable(property);
 				const exact = names.filter((name) => comparable(name) === wanted);
+				if (exact.length === 1) return Reflect.get(object, exact[0], receiver);
+				const found = fallback?.(property);
+				if (found !== undefined) return found;
 				const close = exact.length > 0 ? exact : names.filter((name) => wanted && (comparable(name).includes(wanted) || wanted.includes(comparable(name))));
 				let message = say("member_missing", { label, property });
 				if (close.length > 0) message += " " + say("member_close", { names: close.slice(0, 5).map((name) => label + "." + name).join(", ") });
 				else if (names.length <= 20) message += " " + say("member_available", { names: names.join(", ") });
-				if (hint) message += " " + hint;
+				if (hint) message += " " + hint(property);
 				message += " " + say("member_check", { label, property });
 				throw new TypeErrorCtor(message);
 			},
 		});
 	}
-	const toolsProxy = guard(
-		tools,
-		"tools",
-		allTools.map((tool) => tool.name),
-		say("tools_hint"),
-	);
+	// A host with \`api()\` (pi-codemode's discovery) is pointed at it; it answers a namespace or a search alike.
+	const hasApi = parse(globalsJson).some((global) => global.name === "api");
+	const toolNames = allTools.map((tool) => tool.name);
+	const toolsHint = (prefix) => (property) =>
+		words.tools_hint !== undefined ? say("tools_hint", { name: prefix + property }) : hasApi ? 'await api("' + prefix + property + '") shows the APIs it may mean.' : "ALL_TOOLS lists every tool.";
 
+	// Models often write a namespace as a member: tools.a__b.c (or tools.a.b.c) calls tools.a__b__c. A namespace is a
+	// frozen function holding the tools below it, never listed in tools; calling it, as models also do, says what to call.
+	// Names compare by their \`__\`-separated segments, each but for case and punctuation: \`tools.MCP.Docs.search\` is
+	// \`mcp__docs__search\`.
+	const segmentsOf = (name) => name.split("__").map(comparable);
+	const startsWith = (segments, start) => start.every((segment, index) => segments[index] === segment);
+	const toolSegments = toolNames.map(segmentsOf);
 	const namespaces = new Map();
+	function namespaceOf(prefix) {
+		if (namespaces.has(prefix)) return namespaces.get(prefix);
+		const members = () => {};
+		const keys = [];
+		const segments = segmentsOf(prefix);
+		toolNames.forEach((name, index) => {
+			if (toolSegments[index].length <= segments.length || !startsWith(toolSegments[index], segments)) return;
+			const key = name.split("__").slice(segments.length).join("__");
+			if (keys.includes(key)) return;
+			keys.push(key);
+			Object.defineProperty(members, key, { value: tools[name], enumerable: true });
+		});
+		const label = "tools." + prefix;
+		const called = () => {
+			throw new TypeErrorCtor(
+				words.namespace_called !== undefined ? say("namespace_called", { label, member: keys[0] }) :
+				label + " is a namespace, not a tool: call one of its tools, " + label + "." + keys[0] + "(args). " +
+					(hasApi ? 'await api("' + prefix + '") shows them.' : "ALL_TOOLS lists every tool."),
+			);
+		};
+		const value =
+			keys.length === 0
+				? pendingOf(prefix)
+				: guard(
+						Object.freeze(members),
+						label,
+						keys,
+						toolsHint(prefix + "__"),
+						(property) => namespaceOf(prefix + "__" + property),
+						called,
+					);
+		namespaces.set(prefix, value);
+		return value;
+	}
+	// A name under a pending namespace is a tool that may still arrive: a function calling it by the namespace's name and
+	// the rest as written (the host matches that rest to a tool once there, as members are matched), under the longest
+	// such namespace. It also holds the names below it (\`tools.mcp.a.b\` for a tool \`a__b\`). A namespace on the way to
+	// one (\`mcp\` and \`mcp__docs\` for \`mcp__docs\`) holds such names below it and cannot be called.
+	const pendingNamespaces = parse(pendingJson).map((name) => ({ name, segments: segmentsOf(name) }));
+	function pendingOf(prefix) {
+		const segments = segmentsOf(prefix);
+		let under;
+		for (const namespace of pendingNamespaces) {
+			const below = segments.length > namespace.segments.length && startsWith(segments, namespace.segments);
+			if (below && (under === undefined || namespace.segments.length > under.segments.length)) under = namespace;
+		}
+		if (under === undefined && !pendingNamespaces.some((namespace) => startsWith(namespace.segments, segments))) return undefined;
+		const label = "tools." + prefix;
+		const target =
+			under === undefined
+				? () => {}
+				: caller("call", [under.name, ...prefix.split("__").slice(under.segments.length)].join("__"));
+		return new Proxy(target, {
+			get(object, property, receiver) {
+				if (typeof property !== "string" || property === "then" || property === "toJSON") return undefined;
+				if (under !== undefined && property in object) return Reflect.get(object, property, receiver);
+				const found = namespaceOf(prefix + "__" + property);
+				if (found === undefined) throw new TypeErrorCtor(say("member_missing", { label, property }));
+				return found;
+			},
+			apply(object, self, args) {
+				if (under !== undefined) return Reflect.apply(object, self, args);
+				throw new TypeErrorCtor(words.namespace_called !== undefined ? say("namespace_called", { label, member: "" }) : label + " is a namespace, not a tool: call one of its tools, " + label + ".<tool>(args).");
+			},
+		});
+	}
+	const toolsProxy = guard(tools, "tools", toolNames, toolsHint(""), namespaceOf);
+
+	const globalNamespaces = new Map();
 	for (const { name, spread } of parse(globalsJson)) {
 		const fn = caller("global", name, spread);
 		const dot = name.indexOf(".");
@@ -2466,10 +2557,10 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, conf
 			continue;
 		}
 		const namespace = name.slice(0, dot);
-		if (!namespaces.has(namespace)) namespaces.set(namespace, Object.create(null));
-		namespaces.get(namespace)[name.slice(dot + 1)] = fn;
+		if (!globalNamespaces.has(namespace)) globalNamespaces.set(namespace, Object.create(null));
+		globalNamespaces.get(namespace)[name.slice(dot + 1)] = fn;
 	}
-	for (const [namespace, members] of namespaces) {
+	for (const [namespace, members] of globalNamespaces) {
 		Object.freeze(members);
 		const value = guard(members, namespace, Object.keys(members));
 		Object.defineProperty(globalThis, namespace, { value, enumerable: true });
@@ -2904,7 +2995,7 @@ async function startVm(options) {
       return vm.undefined;
     });
     const config = JSON.stringify({ ...data.limits === undefined ? {} : { limits: data.limits }, ...data.words === undefined ? {} : { words: data.words } });
-    api = vm.withScope((scope) => scope.escape(vm.callFunction(vm.evalCode(PRELUDE_SOURCE, "codemode-prelude.js"), vm.undefined, bridge, vm.newString(JSON.stringify(data.tools)), vm.newString(JSON.stringify(data.globals)), vm.newString(JSON.stringify(data.store)), vm.newString(config))));
+    api = vm.withScope((scope) => scope.escape(vm.callFunction(vm.evalCode(PRELUDE_SOURCE, "codemode-prelude.js"), vm.undefined, bridge, vm.newString(JSON.stringify(data.tools)), vm.newString(JSON.stringify(data.globals)), vm.newString(JSON.stringify(data.store)), vm.newString(JSON.stringify(data.pendingNamespaces)), vm.newString(config))));
     settle = api.getProp("settle");
     const run = api.getProp("run");
     stalled = api.getProp("stalled");

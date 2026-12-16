@@ -730,6 +730,35 @@ function parseJsonRpcMessage(value) {
 // node_modules/@earendil-works/pi-mcp/dist/protocol/types.js
 var LATEST_PROTOCOL_VERSION = "2025-11-25";
 var SUPPORTED_PROTOCOL_VERSIONS = [LATEST_PROTOCOL_VERSION, "2025-06-18", "2025-03-26", "2024-11-05"];
+// node_modules/@earendil-works/pi-codemode/dist/declarations.js
+var LOWER_BOUNDS = new Set(["minimum", "exclusiveMinimum", "minLength", "minItems"]);
+var UPPER_BOUNDS = new Set(["maximum", "exclusiveMaximum", "maxLength", "maxItems"]);
+
+// node_modules/@earendil-works/pi-codemode/dist/ranking.js
+var wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
+var STOP_WORDS = new Set([
+  "a",
+  "an",
+  "and",
+  "are",
+  "as",
+  "at",
+  "be",
+  "by",
+  "for",
+  "from",
+  "in",
+  "is",
+  "it",
+  "of",
+  "on",
+  "or",
+  "that",
+  "the",
+  "this",
+  "to",
+  "with"
+]);
 // package.json
 var package_default = {
   name: "lumi-rp-engine",
@@ -744,14 +773,20 @@ var package_default = {
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.6",
     "@codemirror/view": "6.44.2",
-    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-codemode": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/pi-mcp": "1.10.0",
+    "@earendil-works/pi-schema": "1.10.0",
+    "@earendil-works/pi-telemetry": "1.10.0",
     "@lezer/common": "1.5.7",
     "@lezer/highlight": "1.2.5",
     "@lezer/markdown": "1.8.2",
     "bun-types": "^1.4.2",
     "lumiverse-spindle-types": "0.6.81",
     preact: "11.0.1",
-    "rp-harness": "github:TheLiquorPriest/RPHarness#9d0df8c0ec677c9d5584cb787a52c9e2ab345a37",
+    "rp-harness": "github:TheLiquorPriest/RPHarness#e9635835903b7301df15121eb0e6d30164bc499d",
     typescript: "7.0.2"
   },
   exports: {
@@ -767,10 +802,10 @@ var package_default = {
     node: ">=22"
   },
   patchedDependencies: {
-    "@earendil-works/pi-durable@1.8.0": "patches/@earendil-works%2Fpi-durable@1.8.0.patch",
-    "@earendil-works/pi-mcp@1.8.0": "patches/@earendil-works%2Fpi-mcp@1.8.0.patch",
-    "@earendil-works/pi-ai@1.8.0": "patches/@earendil-works%2Fpi-ai@1.8.0.patch",
-    "@earendil-works/pi-codemode@1.8.0": "patches/@earendil-works%2Fpi-codemode@1.8.0.patch"
+    "@earendil-works/pi-durable@1.10.0": "patches/@earendil-works%2Fpi-durable@1.10.0.patch",
+    "@earendil-works/pi-mcp@1.10.0": "patches/@earendil-works%2Fpi-mcp@1.10.0.patch",
+    "@earendil-works/pi-ai@1.10.0": "patches/@earendil-works%2Fpi-ai@1.10.0.patch",
+    "@earendil-works/pi-codemode@1.10.0": "patches/@earendil-works%2Fpi-codemode@1.10.0.patch"
   },
   private: true,
   license: "SEE LICENSE IN LICENSE",
@@ -802,7 +837,7 @@ var DEFAULT_PLACE_CAPS = Object.freeze({ turn: 2, chat: 64 });
 // src/cli/version.ts
 var CLI_NAME = "lumirpengine";
 var CLI_VERSION = package_default.version;
-var BUILD = "bcd16b29";
+var BUILD = "3b276328";
 function runtimeCannotFollow(bun) {
   if (bun === undefined)
     return null;
