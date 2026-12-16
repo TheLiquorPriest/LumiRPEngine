@@ -13164,9 +13164,21 @@ function possessorOf(ctx, id) {
   return holdersOf2(ctx.state, id).find((h) => isPerson2(ctx, h)) ?? null;
 }
 function residentsAt(ctx, place) {
+  const byHome = passMemo([ctx.state, ctx.state.entities, ctx.world], "things.residents", () => {
+    const homes = new Map;
+    for (const id of Object.keys(ctx.state.entities).sort()) {
+      const at = own(ctx.state.entities, id)?.fields.home;
+      if (typeof at !== "string" || !isPerson2(ctx, id) || isGone(ctx.state, id))
+        continue;
+      const people = homes.get(at) ?? [];
+      people.push(id);
+      homes.set(at, people);
+    }
+    return homes;
+  });
   for (let at = place, guard = 0;at && guard < CHAIN_DEPTH && together(ctx.world, place, at); at = own(ctx.world.places, at)?.parent, guard++) {
     const home = at;
-    const residents = Object.keys(ctx.state.entities).filter((id) => own(ctx.state.entities, id)?.fields.home === home && isPerson2(ctx, id) && !isGone(ctx.state, id)).sort();
+    const residents = byHome.get(home) ?? [];
     if (residents.length > 0)
       return { home, residents };
   }
@@ -16421,20 +16433,30 @@ function placeOwnersOf(ctx, place) {
     const presumed = presumedAt(ctx, place).owners;
     if (presumed.length > 0)
       return presumed;
-    const up = placesUp(ctx, place);
-    const out = new Set;
-    for (const id of Object.keys(ctx.state.entities).sort()) {
-      const e = own(ctx.state.entities, id);
-      if (!e || isGone(ctx.state, id))
-        continue;
-      if (kindIs(ctx.registry, ctx.world, e.kind, "property")) {
-        if (typeof e.fields.place === "string" && up.includes(e.fields.place))
-          for (const o of ownersIn(e.fields))
-            out.add(o.party);
-      } else if (orgTypeOf(ctx, id) !== null && orgPlaces(ctx, id).some((p) => up.includes(p)))
-        out.add(id);
-    }
-    return [...out];
+    const byPlace = passMemo([ctx.state, ctx.state.entities, ctx.world], "entry.holdings", () => {
+      const index = new Map;
+      let order = 0;
+      const add = (at, party) => {
+        const rows = index.get(at) ?? [];
+        rows.push({ party, order: order++ });
+        index.set(at, rows);
+      };
+      for (const id of Object.keys(ctx.state.entities).sort()) {
+        const e = own(ctx.state.entities, id);
+        if (!e || isGone(ctx.state, id))
+          continue;
+        if (kindIs(ctx.registry, ctx.world, e.kind, "property")) {
+          if (typeof e.fields.place === "string")
+            for (const o of ownersIn(e.fields))
+              add(e.fields.place, o.party);
+        } else if (orgTypeOf(ctx, id) !== null)
+          for (const at of orgPlaces(ctx, id))
+            add(at, id);
+      }
+      return index;
+    });
+    const rows = placesUp(ctx, place).flatMap((at) => byPlace.get(at) ?? []);
+    return [...new Set(rows.sort((a, b) => a.order - b.order).map((r) => r.party))];
   });
 }
 function entryPlaceOf(ctx, place) {
@@ -98426,7 +98448,8 @@ var WORLD_PARTS = {
   classifications: (_reg, { world }) => world.classifications,
   places: (_reg, ctx) => {
     const entry = optionalQuery(ctx, "orgs.place_entry");
-    return Object.values(ctx.world.places).map((p) => ({ id: p.id, name: p.name, visibility: p.visibility ?? "public", parent: p.parent ?? null, pins: own(lorePinsOf(ctx.world).places, p.id)?.length ?? 0, ...entry ? { entry: entry(ctx, p.id) } : {} }));
+    const pins = lorePinsOf(ctx.world).places;
+    return Object.values(ctx.world.places).map((p) => ({ id: p.id, name: p.name, visibility: p.visibility ?? "public", parent: p.parent ?? null, pins: own(pins, p.id)?.length ?? 0, ...entry ? { entry: entry(ctx, p.id) } : {} }));
   },
   tracks: (_reg, { world, state }) => Object.values(world.tracks).map((t) => ({
     id: t.id,
@@ -98476,9 +98499,9 @@ function gmWorldPartCount(reg, world, state, part) {
     case "kinds":
       return new Set([...[...reg.kinds.values()].map((k) => k.id), ...Object.values(world.kinds).map((k) => k.id)]).size;
     case "tiers":
-      return tiersInOrder(world).length;
+      return Object.keys(world.tiers ?? {}).reduce((n, id) => n + Number(!!tierOf(world, id)), 0);
     case "lifeStates":
-      return lifeStatesOf(world).length;
+      return new Set([...Object.keys(BUILTIN_LIFE_STATES), ...Object.keys(isRecord(world.lifeStates) ? world.lifeStates : {})]).size;
     case "domains":
       return DOMAINS.length;
     case "places":
@@ -98489,6 +98512,8 @@ function gmWorldPartCount(reg, world, state, part) {
       return Object.keys(ctx.world.classifications).length;
     case "relationTypes":
       return new Set([...[...reg.relations.values()].map((d) => d.id), ...Object.values(world.relations).map((d) => d.id), ...BUILTIN_RELATIONS]).size;
+    case "encounter":
+      return optionalQuery(ctx, "combat.gm") && optionalQuery(ctx, "combat.round_key")?.(ctx) != null ? 1 : 0;
     default: {
       const value = WORLD_PARTS[part](reg, ctx, {});
       return Array.isArray(value) ? value.length : value === null ? 0 : 1;
@@ -105186,7 +105211,7 @@ var package_default = {
     "bun-types": "^1.4.2",
     "lumiverse-spindle-types": "0.6.81",
     preact: "11.0.1",
-    "rp-harness": "github:TheLiquorPriest/RPHarness#7cea01c110818a3248f0fa8db70dfa1dafec4c5b",
+    "rp-harness": "github:TheLiquorPriest/RPHarness#48aa8fd032e393426cbce069934ef51c4f03155b",
     typescript: "7.0.2"
   },
   exports: {
@@ -105229,7 +105254,7 @@ var package_default = {
 // src/cli/version.ts
 var CLI_NAME = "lumirpengine";
 var CLI_VERSION = package_default.version;
-var BUILD = "b804b6ad";
+var BUILD = "57a90a63";
 function runtimeCannotFollow(bun) {
   if (bun === undefined)
     return null;
