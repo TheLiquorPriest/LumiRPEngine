@@ -8121,7 +8121,10 @@ var DURABLE_WORDS;
 var init_durable_words = __esm(() => {
   DURABLE_WORDS = {
     "durable.idleSeconds": { name: "A chat's database kept open", about: "Seconds a chat's database stays open after the last work of any of its sessions ends, so the chat's next turn opens nothing again. The database a job or a talk of no chat has for itself is held to the same. One opened only to be read is let go as soon as the read is done. None keeps every database open while RPH runs." },
-    "durable.restartLimit": { name: "Restarts a task may be cut off by", about: "How many times in a row a piece of stored work (a run, a tool call, a job) may be cut off by RPH stopping before it ends as failed instead of going on. A job that stops RPH each time it goes on would otherwise keep RPH from ever starting. None never ends one for it." },
+    "durable.contextRetentionMs": { name: "Keep an inactive conversation in memory", about: "Milliseconds Pi keeps a parked or idle conversation's context before reading it from its record next time. Zero releases it as soon as work rests." },
+    "durable.contextBytes": { name: "Memory for opening forks", about: "Estimated decoded bytes in simultaneous fork context reads on one database. One larger context opens alone. This does not limit the history a helper can see." },
+    "durable.contextReads": { name: "Fork contexts opening together", about: "How many helper conversations can load their opening context together on one database. Each place is released before a helper starts its own work." },
+    "durable.restartLimit": { name: "Restarts a task may be cut off by", about: "How many times in a row a piece of stored work (a run, a tool call, a job) may be cut off by RPH stopping before it ends as failed instead of going on. A conversation with a waiting message pauses automatic recovery after this many interruptions at the same step. You can send another message or stop the work. None allows any number of restarts." },
     "durable.closeStepSeconds": { name: "Longest a close waits for a step", about: "Seconds a close of the application waits for a read or a write of a chat's database that is under way. Past it the database is closed under that step, and the log says so." },
     "durable.resumeJobs": { name: "Jobs go on after a restart", about: "Whether a job at work when RPH stopped goes on by itself when RPH starts again. Off, it is listed as interrupted, with Resume." },
     "durable.synchronous": { name: "How safely each change is written", about: "normal: what RPH writes survives RPH stopping or crashing, but a power loss or a crash of the machine may lose the last few changes, which may already have been shown. full: nothing is lost to those either, and every change waits on the disk, which is slower." },
@@ -8147,6 +8150,9 @@ var init_durable = __esm(() => {
   PROCESS = ["shipped", "global"];
   DURABLE = worded({
     idle: { key: "durable.idleSeconds", takes: { type: "whole", least: 0 }, default: 600, orNone: true, none: "kept open while RPH runs", perConnection: false, levels: PROCESS, at: "durable.idle", ms: true },
+    contextRetention: { key: "durable.contextRetentionMs", takes: { type: "whole", least: 0 }, default: 0, perConnection: false, levels: PROCESS, at: "durable.contextRetentionMs" },
+    contextBytes: { key: "durable.contextBytes", takes: { type: "whole", least: 1 }, default: 33554432, perConnection: false, levels: PROCESS, at: "durable.contextBytes" },
+    contextReads: { key: "durable.contextReads", takes: { type: "whole", least: 1 }, default: 2, perConnection: false, levels: PROCESS, at: "durable.contextReads" },
     restartLimit: { key: "durable.restartLimit", takes: { type: "whole", least: 1 }, default: 5, orNone: true, none: "no limit", perConnection: false, levels: PROCESS, at: "durable.restartLimit" },
     closeStep: { key: "durable.closeStepSeconds", takes: { type: "whole", least: 1 }, default: 10, perConnection: false, levels: PROCESS, at: "durable.closeStepMs", ms: true },
     resumeJobs: { key: "durable.resumeJobs", takes: { type: "yesNo" }, default: true, perConnection: false, levels: PROCESS, at: "durable.resumeJobs" },
@@ -35332,12 +35338,18 @@ class AgentRunner {
   get asking() {
     return this.#asked !== undefined;
   }
+  releaseContext() {
+    if (this.working || this.asking)
+      return;
+    this.#pi.state.messages = [];
+    this.#context.length = 0;
+  }
   get transcript() {
     return this.#pi.state.messages;
   }
   forkOf(callId) {
     const work = this.#pi.state.messages;
-    const at = work.findIndex((message) => message.role === "assistant" && message.content.some((part) => part.type === "toolCall" && part.id === callId));
+    const at = work.findLastIndex((message) => message.role === "assistant" && message.content.some((part) => part.type === "toolCall" && part.id === callId));
     const answer = work[at];
     if (answer?.role !== "assistant")
       return;
@@ -45326,10 +45338,20 @@ class Read {
         at--;
         text = text.slice(0, -1);
       }
-      while (text && size3(result()) > this.bytes) {
-        const shorter = preview(text, Math.floor(text.length / 2));
-        at -= text.length - shorter.length;
-        text = shorter;
+      if (text && size3(result()) > this.bytes) {
+        const original = text;
+        let low = 0, high = original.length;
+        while (low + 1 < high) {
+          const mid = Math.floor((low + high) / 2);
+          text = preview(original, mid);
+          at = from + text.length;
+          if (size3(result()) <= this.bytes)
+            low = mid;
+          else
+            high = mid;
+        }
+        text = preview(original, low);
+        at = from + text.length;
       }
       if (at === from && end > from)
         return fail("overloaded");
@@ -45424,6 +45446,19 @@ async function interruptedHead(tx, scope, conversation, agent, run, claiming) {
   if (!latest || latest.generation !== scope.generation || head.generation !== latest.generation || head.latestRun !== latest.run || state.ended === latest.run || state.ended === run || head.view.state !== "open" || head.view.session !== scope.session || head.view.chat !== scope.chat || head.indexState !== "ready" || (claiming ? latest.run !== claiming : head.stoppable?.run !== latest.run || head.stoppable.generation !== latest.generation) || latest.run !== run && head.previousRun !== run)
     return;
   return head;
+}
+async function pauseTakeover(tx, scope, run, failures) {
+  const state = await current2(tx, thread(scope));
+  const { head } = state;
+  if (head.latestRun !== run) {
+    head.previousRun = state.beforePrevious;
+    head.latestRun = run;
+    state.latest = { run, generation: scope.generation };
+  }
+  head.stoppable = state.latest;
+  delete head.view.run;
+  head.restartFailures = failures;
+  await save(tx, scope, state);
 }
 async function mirrorHead(tx, scope, store, origin, head) {
   const proof = key2(catalog(scope), "aggregate");
@@ -45556,8 +45591,12 @@ async function beginTalk(tx, scope, view, limits, run, agents = [view.agent], ac
     ...state.closing && { state: "closed", last: Math.max(summary.last, state.head.view.last) }
   };
   if (run && (state.latest?.run !== run || state.latest.generation !== scope.generation)) {
-    if (state.head.latestRun !== run)
+    if (state.head.latestRun !== run) {
+      if (!predecessor)
+        state.beforePrevious = state.head.previousRun;
       state.head.previousRun = predecessor ?? state.head.latestRun;
+    }
+    delete state.head.restartFailures;
     state.latest = { run, generation: scope.generation };
     state.activeAgent = active;
     state.head.latestRun = run;
@@ -45612,6 +45651,7 @@ async function noteRun(tx, scope, run) {
   } else if (run.state === "ended") {
     state.ended = run.run;
     delete head.stoppable;
+    delete head.restartFailures;
     delete head.view.run;
   }
   await save(tx, scope, state);
@@ -46027,6 +46067,14 @@ function talkReads(host, live, newest = false) {
         if (!state)
           return { unavailable: "unknown" };
         const head = present(scope, state.head);
+        const target = state.head.stoppable;
+        if (scope.grant.kind === "local" && head.restartFailures) {
+          const conversation = state.members.find((m) => m.agent === state.activeAgent)?.conversation;
+          if (conversation !== undefined && target?.run && target.run === head.latestRun && target.generation === scope.generation && seat.parkedTalk(conversation, scope, target.run))
+            head.stoppable = target;
+          else
+            delete head.restartFailures;
+        }
         if (!state.order)
           head.indexState = "indexing";
         return head;
@@ -46157,6 +46205,46 @@ async function jobRecorded(tx, target, marks) {
       return false;
   return true;
 }
+function workOf(record, previewBytes) {
+  const { event } = record;
+  switch (event.kind) {
+    case "call_started":
+      return { kind: event.kind, model: event.model };
+    case "call_failed":
+      return { kind: event.kind, failure: event.failure };
+    case "call_ended":
+      if (event.thinkingSummary || record.parent && !event.toolCalls.length && event.text)
+        return;
+      return {
+        kind: event.kind,
+        stop: event.stop,
+        failed: event.error !== undefined,
+        hasTools: !!event.toolCalls.length,
+        cutShort: event.cutShort
+      };
+    case "tool_started": {
+      let operation = event.tool;
+      let args = event.args;
+      while (operation === "tool_use" && args && typeof args === "object" && !Array.isArray(args) && typeof args.name === "string") {
+        operation = args.name;
+        args = args.args ?? null;
+      }
+      const input = args && typeof args === "object" && !Array.isArray(args) ? args : {};
+      const addresses = (operation === "listen" ? [input.from, input.until].flat() : operation.startsWith("job_") || operation === "owner_job_read" ? [input.job] : []).filter((v) => typeof v === "string" && !!v);
+      if (size3([operation, addresses]) > previewBytes)
+        return;
+      return { kind: event.kind, tool: event.tool, operation, addresses };
+    }
+    case "tool_ended":
+      return { kind: event.kind, tool: event.tool, failed: !!event.result.error };
+    case "approval_asked":
+    case "approval_answered": {
+      const { callId, tool, lane, question } = event;
+      const facts = { callId, tool, lane, question };
+      return event.kind === "approval_asked" ? { ...facts, kind: event.kind } : { ...facts, kind: event.kind, go: event.answer.go };
+    }
+  }
+}
 async function appendTraces(tx, records, signal) {
   const trees = new Map;
   const insert = (name, pos, id) => {
@@ -46197,6 +46285,7 @@ async function appendTraces(tx, records, signal) {
       await put2(tx, key2("trace-run", scope.grant, id), run);
     const truncated = [];
     const data = "call" in event && typeof event.call === "number" ? { call: event.call } : {};
+    const work = scope.grant.kind === "local" ? workOf(record, limits.preview) : undefined;
     const summary = {
       run,
       seq,
@@ -46207,6 +46296,7 @@ async function appendTraces(tx, records, signal) {
       lifecycle: lifecycle(event),
       detail,
       truncated,
+      ...work && size3(work) <= limits.preview && { work },
       ...record.parent && { parent: record.parent },
       ...event.kind === "call_ended" ? { usage: event.usage, gist: preview(event.text, limits.preview) } : {}
     };
@@ -46313,6 +46403,7 @@ function traceReads(host) {
             delete copy.detail;
             delete copy.truncated;
             delete copy.gist;
+            delete copy.work;
           }
           return copy;
         }
@@ -48980,6 +49071,9 @@ class Seats {
         ...this.#questionsOf(owner),
         recovery: this.recovery?.(owner),
         restartLimit: settings.restartLimit ?? Number.POSITIVE_INFINITY,
+        contextRetentionMs: settings.contextRetentionMs,
+        contextBytes: settings.contextBytes,
+        contextReads: settings.contextReads,
         progressMs: settings.progressMs,
         persistWithinMs: settings.persistWithinMs,
         ...this.clock !== undefined ? { clock: this.clock } : {},
@@ -49120,6 +49214,9 @@ class Seats {
           beforeResume: (seat) => this.beforeStandingResume(seat, owner, file)
         } : {},
         restartLimit: settings.restartLimit ?? Number.POSITIVE_INFINITY,
+        contextRetentionMs: settings.contextRetentionMs,
+        contextBytes: settings.contextBytes,
+        contextReads: settings.contextReads,
         progressMs: settings.progressMs,
         persistWithinMs: settings.persistWithinMs,
         ...this.clock !== undefined ? { clock: this.clock } : {},
@@ -52046,14 +52143,9 @@ class StandingRecord {
     return Promise.all(index.stretches.map(async (id) => this.#stretch(id, await seat.harness.snapshot(STRETCH, id, seat.own))));
   }
   async#kept(seat, stretch, entries) {
-    const { from, last } = stretch;
-    for (const entry of entries.toReversed()) {
-      if (entry.id <= from || last !== undefined && entry.id > last || entry.kind !== WINDOW2)
-        continue;
-      const kept = isObject6(entry.data) ? entry.data["kept"] : undefined;
-      if (isObject6(kept) && isObject6(entry.data))
-        return keptState(entry.data, textsIn(entries));
-    }
+    const state = standingWindow(entries, textsIn(entries), stretch.from, stretch.last);
+    if (state)
+      return state;
     return readEarlierStretchKept(seat, stretch.id, this.#log, this.session);
   }
   async#lastEntry(seat, conv) {
@@ -52776,14 +52868,7 @@ function replaceUserMessageText(message, nextText) {
   return { ...message, content: [{ type: "text", text: nextText }, ...nonText] };
 }
 function latestKeptOf(entries, texts) {
-  const knownTexts = texts ?? textsIn(entries);
-  for (let i = entries.length - 1;i >= 0; i -= 1) {
-    const entry = entries[i];
-    if (entry.kind !== WINDOW2 || !isObject6(entry.data) || !isObject6(entry.data["kept"]))
-      continue;
-    return keptState(entry.data, knownTexts);
-  }
-  return;
+  return standingWindow(entries, texts ?? textsIn(entries));
 }
 async function readEarlierStretchKept(seat, stretchId, log, session) {
   const doc = await seat.harness.snapshot(WINDOW3, stretchId, seat.own);
@@ -54091,12 +54176,12 @@ var init_inventory = __esm(() => {
 
 // node_modules/rp-harness/src/durable/seat.ts
 import { AsyncLocalStorage } from "async_hooks";
-import { createHash as createHash14 } from "crypto";
+import { createHash as createHash14, randomUUID as randomUUID3 } from "crypto";
 import { isDeepStrictEqual as isDeepStrictEqual3 } from "util";
 function sideKey(session, agent) {
   return `agent:${session}:${agent}`;
 }
-function workOf(at) {
+function workOf2(at) {
   return at.scope.turn !== undefined ? `turn ${at.scope.turn}` : `run ${at.run}`;
 }
 function outsideCall(work) {
@@ -54189,7 +54274,7 @@ class Seat {
   #begins = new WeakMap;
   #carryAtGate = new WeakMap;
   #written = new WeakSet;
-  #texts = new Map;
+  #locating = new Map;
   #tools = new Map;
   #told = new Set;
   #takenDown = new Set;
@@ -54233,6 +54318,40 @@ class Seat {
   #listUnkept = false;
   #listed = 0;
   #restartLimit = Number.POSITIVE_INFINITY;
+  #contextBytes = DEFAULT_SETTINGS.durable.contextBytes;
+  #contextReads = DEFAULT_SETTINGS.durable.contextReads;
+  #reading = 0;
+  #decoding = 0;
+  #readers = new Set;
+  async#readPage(bytes, context, read) {
+    const signal = context.abortSignal;
+    while (this.#reading && (this.#reading >= this.#contextReads || this.#decoding + bytes > this.#contextBytes)) {
+      signal?.throwIfAborted();
+      await new Promise((resolve) => {
+        const wake = () => {
+          this.#readers.delete(wake);
+          signal?.removeEventListener("abort", wake);
+          resolve();
+        };
+        this.#readers.add(wake);
+        signal?.addEventListener("abort", wake, { once: true });
+      });
+    }
+    signal?.throwIfAborted();
+    this.#reading++;
+    this.#decoding += bytes;
+    try {
+      if (this.#readers.size || bytes >= this.#contextBytes / this.#contextReads)
+        await new Promise((resolve) => setImmediate(resolve));
+      signal?.throwIfAborted();
+      return await read();
+    } finally {
+      this.#reading--;
+      this.#decoding -= bytes;
+      for (const wake of this.#readers)
+        wake();
+    }
+  }
   #stoppedAtOpen = new Set;
   #endedEarlier = new Set;
   #stopping = new Map;
@@ -54330,6 +54449,7 @@ class Seat {
         retry: retryPolicy(options.retry?.()),
         compaction: compactionPolicyOf(options.compaction?.()),
         restartLimit: options.restartLimit,
+        contextRetentionMs: options.contextRetentionMs ?? DEFAULT_SETTINGS.durable.contextRetentionMs,
         progress: { partialIntervalMs: options.progressMs, outputIntervalMs: options.progressMs, persistWithinMs: options.persistWithinMs },
         steeringMode: "all",
         followUpMode: "all",
@@ -54355,6 +54475,17 @@ class Seat {
       seat.#recovery = options.recovery;
     }
     seat.#restartLimit = options.restartLimit;
+    seat.#contextBytes = options.contextBytes ?? DEFAULT_SETTINGS.durable.contextBytes;
+    seat.#contextReads = options.contextReads ?? DEFAULT_SETTINGS.durable.contextReads;
+    if (db && !readOnly && storage instanceof SqliteStorage) {
+      const source = db;
+      const sqlite = storage;
+      sqlite.scanEntries = async (query, limit, cursor, context) => {
+        const sample = cursor ? undefined : await source.get("SELECT CASE WHEN json_extract(record, '$.parent') IS NULL THEN (SELECT sum(n) FROM (SELECT octet_length(record) AS n FROM entries WHERE conversation_id=? AND id BETWEEN ? AND ? ORDER BY id " + (query.order === "ascending" ? "ASC" : "DESC") + " LIMIT ?)) END AS bytes FROM conversations WHERE id=?", query.conversationId, query.minEntryId ?? 0, query.maxEntryId ?? Number.MAX_SAFE_INTEGER, Math.min(limit + 1, Number.MAX_SAFE_INTEGER), query.conversationId);
+        const bytes = sample?.bytes ? 4 * sample.bytes : seat.#contextBytes;
+        return seat.#readPage(bytes, context, () => SqliteStorage.prototype.scanEntries.call(sqlite, query, limit, cursor, context));
+      };
+    }
     seat.#misfit = options.misfit;
     holder.dropped = (task) => seat.#dropped.delete(task);
     seat.#unkept = options.unkept;
@@ -54565,7 +54696,8 @@ class Seat {
       if (about !== undefined) {
         const cut = kind !== "rph.job" && cuts.has(conversation);
         const times = cut ? await this.#counted(conversation, generation.record.id, context) : 0;
-        if (times < this.#restartLimit) {
+        const pendingTalk = cut && times >= this.#restartLimit && about.what === "talk" && (await this.harness.snapshot(InboxDoc, conversation, context))?.items.some((i) => i.mode !== "write" && i.entry?.kind === INPUT && i.onAbort === "keep");
+        if (times < this.#restartLimit || pendingTalk) {
           const entryAbout = about;
           this.#entries.set(conversation, { ...entryAbout, conversation, since: now, wait: { on: "taken-up" } });
           surviving.add(conversation);
@@ -54893,7 +55025,20 @@ class Seat {
       item.mode = "steer";
       delete item.startsRun;
     }
-    return { task: live.taskId, input, queued: item.id };
+    const cp = task.state.checkpoint;
+    if (!cp?.phase)
+      return;
+    const phase = JSON.stringify([live.taskId, input, item.id, cp.phase, cp.assistant, cp.tools, inbox.map((i) => i.id)]);
+    return { task: live.taskId, input, queued: item.id, phase };
+  }
+  async takeover(tx, conversation, generation, phase) {
+    const doc = await tx.doc(CUTS, String(conversation), { times: 0 });
+    const previous = doc.generation === generation && doc.phase === phase && typeof doc.takeovers === "number" ? doc.takeovers : 0;
+    if (previous >= this.#restartLimit)
+      return previous;
+    Object.assign(doc, { generation, phase, takeovers: previous + 1 });
+    this.#cut.add(conversation);
+    return 0;
   }
   async liveGeneration(conversation, context) {
     if (this.#deferredOpenings.has(conversation))
@@ -55927,7 +56072,8 @@ class Seat {
     }
     const { record, wanted } = this.#compared(view, loop);
     const spans = spansBetween(record.messages, wanted);
-    const kept = keptData(loop.keptWindow(), await this.#textsKept(loop.conversation, handle));
+    const held = loop.keptWindow();
+    const kept = held && this.#windowChange(loop, held, view.entries);
     const placed = spans.length > 0 ? editsOf(view, record, spans) : { edits: [], appended: [] };
     const fixed = loop.laidNow().fixed.filter(sent).length;
     const data = { ...kept, ...spans.length > 0 || fixed !== fixedCount(view, record) ? { fixed } : {} };
@@ -55938,43 +56084,138 @@ class Seat {
       await handle.submit({ type: "write", entry: { kind: INPUT, model: [message], ...this.#written.has(message) ? {} : { data: { laid: true } } } }, context);
     return wroteBaseline || wrote || placed.appended.length > 0;
   }
-  async#keepWindow(loop) {
-    const handle = await this.#conversation(loop.conversation, this.own);
-    const kept = keptData(loop.keptWindow(), await this.#textsKept(loop.conversation, handle));
-    if (kept === undefined)
-      return;
-    await handle.submit({ type: "write", entry: { kind: WINDOW2, data: kept } }, this.own);
+  #windows = new WeakMap;
+  #windowChange(loop, held, entries) {
+    const known = this.#windows.get(loop);
+    const prior = held.sizesOnly && known && entries.findLast(isWindowState);
+    const sizes = windowObject(held.state.sizes) ? held.state.sizes : {};
+    const revision = randomUUID3();
+    const change = prior && known && prior.data.revision === known.revision ? { ...held.at !== undefined && { at: held.at }, sizesOnly: true, base: prior.id, sized: sizeDelta(known.sizes, sizes) } : windowChange(held, entries);
+    this.#windows.set(loop, { revision, sizes: { ...sizes } });
+    return { ...change, revision };
   }
-  async#textsKept(conversation, handle) {
-    let known = this.#texts.get(conversation);
-    if (known === undefined) {
-      known = new Set(textsIn(await entriesOf(handle, this.own)).keys());
-      this.#texts.set(conversation, known);
+  async#keepWindow(loop) {
+    const held = loop.keptWindow();
+    if (!held)
+      return;
+    const handle = await this.#conversation(loop.conversation, this.own);
+    const data = this.#windowChange(loop, held, (await handle.context(this.own)).entries);
+    await handle.submit({ type: "write", entry: { kind: WINDOW2, data } }, this.own);
+  }
+  async#locate(handle, high, needed, context) {
+    const id = handle.id;
+    const before = await this.harness.snapshot(WINDOW_TEXTS, id, context);
+    let through = before?.through ?? 0;
+    const locations = { ...before?.locations };
+    let dirty = new Map;
+    let slices = 0;
+    while (through < high && [...needed].some((hash) => !locations[hash])) {
+      context.abortSignal?.throwIfAborted();
+      const page = await handle.entries({ order: "ascending", minEntryId: through + 1, maxEntryId: high }, 4, undefined, context);
+      for (const entry of page.items) {
+        for (const [hash, text] of textsIn([entry])) {
+          if (locations[hash] || createHash14("sha256").update(text).digest("hex") !== hash)
+            continue;
+          locations[hash] = entry.id;
+          dirty.set(hash, entry.id);
+        }
+      }
+      through = page.next ? page.items.at(-1).id : high;
+      if (!this.readOnly && (++slices >= 16 || through >= high || [...needed].every((hash) => locations[hash]))) {
+        await this.harness.commit(async (tx) => {
+          const doc = await tx.doc(WINDOW_TEXTS, id);
+          for (const [hash, at] of dirty)
+            doc.locations[hash] = at;
+          doc.through = Math.max(through, doc.through);
+        }, context);
+        dirty.clear();
+        slices = 0;
+      }
+      await new Promise((resolve) => setImmediate(resolve));
     }
-    return known;
+    return locations;
+  }
+  async#selectedTexts(handle, entries, state, high, context) {
+    const needed = new Set;
+    for (const item of Array.isArray(state.things) ? state.things : []) {
+      if (windowObject(item) && typeof item.textHash === "string")
+        needed.add(item.textHash);
+    }
+    const texts = new Map;
+    const take = (entry) => {
+      for (const [hash, text] of textsIn([entry])) {
+        if (needed.has(hash) && createHash14("sha256").update(text).digest("hex") === hash) {
+          texts.set(hash, text);
+          needed.delete(hash);
+        }
+      }
+    };
+    for (let i = entries.length - 1;i >= 0 && needed.size; i--)
+      if (entries[i].id <= high)
+        take(entries[i]);
+    if (!needed.size)
+      return texts;
+    const id = handle.id;
+    let locations;
+    if (this.readOnly)
+      locations = await this.#locate(handle, high, needed, context);
+    else {
+      for (;; ) {
+        context.abortSignal?.throwIfAborted();
+        const other = this.#locating.get(id);
+        if (other) {
+          await other;
+          continue;
+        }
+        const scan = this.#locate(handle, high, needed, this.own);
+        const waiting = scan.then(() => {});
+        this.#locating.set(id, waiting);
+        try {
+          await waiting;
+          locations = await scan;
+        } finally {
+          this.#locating.delete(id);
+        }
+        break;
+      }
+    }
+    for (const at of new Set([...needed].map((hash) => locations[hash]))) {
+      if (!at || at > high)
+        continue;
+      const entry = (await handle.entries({ minEntryId: at, maxEntryId: at }, 1, undefined, context)).items[0];
+      if (entry)
+        take(entry);
+    }
+    return texts;
   }
   async windowKept(conversation, upTo, context) {
     const handle = await this.#conversation(conversation, context);
     const view = await handle.context(context);
-    const kept = [];
-    for (const entry of view.entries) {
-      const data = entry.kind === WINDOW2 ? entry.data : undefined;
-      if (typeof data === "object" && data !== null && !Array.isArray(data) && typeof data.kept === "object" && data.kept !== null && !Array.isArray(data.kept))
-        kept.push({ data, at: typeof data.at === "number" ? data.at : undefined, sizesOnly: data.sizesOnly === true });
-    }
-    const newest = kept.at(-1);
-    if (newest === undefined)
+    const entries = view.entries;
+    const newest = entries.findLast(isWindowState);
+    if (!newest)
       return;
-    const texts = textsIn(await entriesOf(handle, context));
-    const last = keptState(newest.data, texts);
-    if (upTo === undefined || (newest.at ?? 0) <= upTo)
-      return last;
+    const byId = new Map(entries.map((entry) => [Number(entry.id), entry]));
+    let first = newest;
+    while (windowObject(first.data) && typeof first.data.base === "number") {
+      const at = first.data.base;
+      if (at >= first.id)
+        throw new Error("Invalid window checkpoint order");
+      const prior = byId.get(at) ?? (await handle.entries({ minEntryId: at, maxEntryId: at }, 1, undefined, context)).items[0];
+      if (!prior || !isWindowState(prior))
+        throw new Error(`Missing window checkpoint ${at}`);
+      byId.set(at, prior);
+      first = prior;
+    }
+    const last = windowState(newest, byId);
     const sizes = last.sizes;
-    const stood = kept.findLast((one) => !one.sizesOnly && (one.at ?? 0) <= upTo);
-    if (stood === undefined)
-      return sizes !== undefined ? { things: [], sizes } : undefined;
-    const state = keptState(stood.data, texts);
-    return { ...state, ...sizes !== undefined || state.sizes !== undefined ? { sizes: { ...sizes, ...state.sizes } } : {} };
+    const selected = upTo === undefined || (Number(newest.data.at) || 0) <= upTo ? newest : entries.findLast((entry) => isWindowState(entry) && !entry.data.sizesOnly && (Number(entry.data.at) || 0) <= upTo);
+    if (!selected)
+      return sizes ? { things: [], sizes } : undefined;
+    const state = selected === newest ? last : windowState(selected, byId);
+    const texts = await this.#selectedTexts(handle, entries, state, newest.id, context);
+    const restored = keptState({ kept: state }, texts);
+    return selected === newest || !sizes ? restored : { ...restored, sizes: { ...sizes, ...restored.sizes } };
   }
   async laid(loop) {
     const view = await (await this.#conversation(loop.conversation, this.own)).context(this.own);
@@ -56056,27 +56297,52 @@ class Seat {
       return await call.api.memo(`rph.child.${slot}`, id, call.context);
     return id;
   }
+  async#forkPoint(call, callId, memo) {
+    const caller = call.loop.conversation;
+    const input = await call.api.commit(async (tx) => {
+      const task = await tx.task(call.api.taskId);
+      if (task?.kind !== "pi.tool" || task.conversationId !== caller)
+        return;
+      const source = task.input;
+      if (source.kind !== "model" || source.callId !== callId)
+        return;
+      if (memo) {
+        const child = await tx.conversation(memo.conversation);
+        if (child?.parent?.conversationId !== caller || child.parent.at !== source.assistant || child.owner?.conversationId !== caller || child.owner.taskId !== (memo.reporter ?? task.id))
+          return;
+      }
+      return source;
+    }, call.context);
+    if (!input)
+      return;
+    return call.fork ??= (async () => {
+      const issued = (message) => message.role === "assistant" && message.content.some((part) => part.type === "toolCall" && part.id === callId);
+      const messages = call.loop.state.messages.filter((message) => !isEmptyAnswer(message));
+      const index = messages.findLastIndex(issued);
+      if (index < 0)
+        return;
+      if (!memo) {
+        const entry = await call.api.commit((tx) => tx.entry(input.assistant), call.context);
+        if (entry?.conversationId !== caller || entry.kind !== "pi.assistant" || !entry.model?.some(issued))
+          return;
+      }
+      return { at: input.assistant, work: messages.slice(0, index + 1) };
+    })();
+  }
   async fork(callId, slot) {
     const call = this.#call();
     if (call === undefined)
       return;
     const caller = call.loop;
-    const entries = await entriesOf(await this.#conversation(caller.conversation, call.context), call.context);
-    const answer = entries.findLast((entry) => entry.kind === "pi.assistant" && (entry.model?.[0]?.role === "assistant" ? entry.model[0].content.some((part) => part.type === "toolCall" && part.id === callId) : false));
-    if (answer === undefined)
+    const known = slot === undefined ? undefined : await call.api.memo(`rph.child.${slot}`, call.context);
+    const point = await this.#forkPoint(call, callId, known === undefined ? undefined : { conversation: known });
+    if (!point)
       return;
-    const work = caller.state.messages.filter((message) => !isEmptyAnswer(message));
-    const at = work.findIndex((message) => message.role === "assistant" && message.content.some((part) => part.type === "toolCall" && part.id === callId));
-    if (at < 0)
-      return;
-    if (slot !== undefined) {
-      const known = await call.api.memo(`rph.child.${slot}`, call.context);
-      if (known !== undefined)
-        return { conversation: known, work: work.slice(0, at + 1) };
-    }
-    const conversation = await call.api.commit(async (tx) => (await tx.forkConversation(caller.conversation, answer.id, { ownership: { kind: "task", taskId: call.api.taskId } })).id, call.context);
+    if (known !== undefined)
+      return { conversation: known, work: point.work.slice() };
+    const conversation = await call.api.commit(async (tx) => (await tx.forkConversation(caller.conversation, point.at, { ownership: { kind: "task", taskId: call.api.taskId } })).id, call.context);
     const kept = slot !== undefined ? await call.api.memo(`rph.child.${slot}`, conversation, call.context) : conversation;
-    return { conversation: kept, work: work.slice(0, at + 1) };
+    return { conversation: kept, work: point.work.slice() };
   }
   async#sameHelper(memo, input, context) {
     return this.harness.commit(async (tx) => {
@@ -56118,35 +56384,28 @@ class Seat {
     if (call === undefined || call.loop.conversation !== input.callerConversation || input.callId !== callId)
       return;
     const caller = call.loop;
-    const entries = await entriesOf(await this.#conversation(caller.conversation, call.context), call.context);
-    const answer = entries.findLast((entry) => entry.kind === "pi.assistant" && (entry.model?.[0]?.role === "assistant" ? entry.model[0].content.some((part) => part.type === "toolCall" && part.id === callId) : false));
-    if (answer === undefined)
+    const known = slot === undefined ? undefined : await call.api.memo(`rph.async.${slot}`, call.context);
+    if (known && !await this.#sameHelper(known, input, call.context))
       return;
-    const work = caller.state.messages.filter((message) => !isEmptyAnswer(message));
-    const at = work.findIndex((message) => message.role === "assistant" && message.content.some((part) => part.type === "toolCall" && part.id === callId));
-    if (at < 0)
+    const point = await this.#forkPoint(call, callId, known);
+    if (!point)
       return;
-    if (slot !== undefined) {
-      const known = await call.api.memo(`rph.async.${slot}`, call.context);
-      if (known !== undefined && !await this.#sameHelper(known, input, call.context))
-        return;
-      if (known !== undefined)
-        return { conversation: known.conversation, reporterTaskId: known.reporter, work: work.slice(0, at + 1) };
-    }
+    if (known)
+      return { conversation: known.conversation, reporterTaskId: known.reporter, work: point.work.slice() };
     const made = await call.api.commit(async (tx) => {
       const reporterTaskId = await tx.createTask(HELPER_REPORTER, input, {
         ownership: { kind: "conversation" },
         background: true,
         abandonOnRestart: false
       });
-      const owned = await tx.forkConversation(caller.conversation, answer.id, { ownership: { kind: "task", taskId: reporterTaskId } });
+      const owned = await tx.forkConversation(caller.conversation, point.at, { ownership: { kind: "task", taskId: reporterTaskId } });
       return { conversation: owned.id, reporterTaskId };
     }, call.context);
     if (slot !== undefined) {
       const kept = await call.api.memo(`rph.async.${slot}`, { conversation: made.conversation, reporter: made.reporterTaskId }, call.context);
-      return { conversation: kept.conversation, reporterTaskId: kept.reporter, work: work.slice(0, at + 1) };
+      return { conversation: kept.conversation, reporterTaskId: kept.reporter, work: point.work.slice() };
     }
-    return { ...made, work: work.slice(0, at + 1) };
+    return { ...made, work: point.work.slice() };
   }
   isTaken(conversation) {
     return this.#taken.has(conversation);
@@ -56318,7 +56577,7 @@ class Seat {
     if (this.#taken.has(conversation))
       return;
     this.#loops.delete(conversation);
-    this.#texts.delete(conversation);
+    this.#locating.delete(conversation);
     this.#takenRun.delete(conversation);
     const entry = this.#entries.get(conversation);
     if (entry === undefined || entry.wait?.on !== "taken-up") {
@@ -56328,7 +56587,7 @@ class Seat {
   }
   forget() {
     this.#loops.clear();
-    this.#texts.clear();
+    this.#locating.clear();
     this.#wraps.clear();
     this.#sections.clear();
     this.#told.clear();
@@ -56360,6 +56619,9 @@ class Seat {
       return [];
     const rows = await this.#db.all(`SELECT key_value FROM documents WHERE kind = ? AND scope_kind = 'session'${all ? "" : " AND retired_at IS NULL"} GROUP BY key_value ORDER BY MIN(id)`, kind);
     return rows.map((row) => row.key_value);
+  }
+  docPage(kind, limit, cursor) {
+    return this.#storage.scanDocuments({ scope: { kind: "session" }, at: "current", kind }, limit, cursor, this.own);
   }
   async scanDocKeys(kind, context = this.own) {
     if (this.#db !== undefined)
@@ -56483,6 +56745,10 @@ class Seat {
       if (entry.wait?.on === "taken-up" && entry.run === run)
         return true;
     return false;
+  }
+  parkedTalk(conversation, scope, run) {
+    const entry = this.#entries.get(conversation);
+    return entry?.what === "talk" && entry.wait?.on === "taken-up" && entry.run === run && entry.scope.user === scope.user && entry.scope.chat === scope.chat && entry.scope.session === scope.session && !this.#taken.has(conversation) && !this.#stopping.has(conversation);
   }
   async settleParked(conversation, takenUp, context) {
     await awaitWithContext(this.#recovered, context);
@@ -57609,9 +57875,9 @@ class Seat {
     };
     return {
       todo: {
-        now: (at) => list.work === workOf(at) ? list.items : [],
+        now: (at) => list.work === workOf2(at) ? list.items : [],
         write: async (at, items) => {
-          list = { work: workOf(at), items: items.map((item) => ({ text: item.text, done: item.done })) };
+          list = { work: workOf2(at), items: items.map((item) => ({ text: item.text, done: item.done })) };
           const kept = list;
           await commit(async (tx) => {
             const doc = await tx.doc(TODO, conversation);
@@ -57621,9 +57887,9 @@ class Seat {
         }
       },
       workflow: {
-        now: (at) => followed.work === workOf(at) ? { ...followed.chosen !== null ? { chosen: followed.chosen } : {}, loaded: followed.loaded, skills: followed.skills } : { loaded: [], skills: [] },
+        now: (at) => followed.work === workOf2(at) ? { ...followed.chosen !== null ? { chosen: followed.chosen } : {}, loaded: followed.loaded, skills: followed.skills } : { loaded: [], skills: [] },
         write: async (at, value) => {
-          followed = { work: workOf(at), chosen: value.chosen ?? null, loaded: [...value.loaded], skills: [...value.skills] };
+          followed = { work: workOf2(at), chosen: value.chosen ?? null, loaded: [...value.loaded], skills: [...value.skills] };
           const kept = followed;
           await commit(async (tx) => {
             const doc = await tx.doc(WORKFLOW, conversation);
@@ -57884,7 +58150,7 @@ class Seat {
             this.#cut.delete(conversation);
             await this.harness.commit(async (tx) => {
               const doc = await tx.doc(CUTS, String(conversation), { times: 0 });
-              Object.assign(doc, { times: 0 });
+              Object.assign(doc, { times: 0, takeovers: 0 });
             }, this.own);
           },
           afterTools: async (_assistant, results, api, hookContext) => {
@@ -58175,6 +58441,72 @@ function keptData(held, known) {
     return { ...rest, textHash: hash };
   });
   return { kept: { ...held.state, things }, ...Object.keys(texts).length > 0 ? { texts } : {}, ...held.at !== undefined ? { at: held.at } : {}, ...held.sizesOnly ? { sizesOnly: true } : {} };
+}
+function windowObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isWindowState(entry) {
+  return entry.kind === WINDOW2 && windowObject(entry.data) && (windowObject(entry.data.kept) || typeof entry.data.base === "number" && windowObject(entry.data.sized));
+}
+function windowState(entry, byId) {
+  const deltas = [];
+  let at = entry;
+  while (at && isWindowState(at)) {
+    const data = at.data;
+    if (windowObject(data.kept)) {
+      if (!deltas.length)
+        return data.kept;
+      const sizes = windowObject(data.kept.sizes) ? { ...data.kept.sizes } : {};
+      for (const patch of deltas.reverse())
+        for (const [key, value] of Object.entries(patch)) {
+          if (value === null)
+            delete sizes[key];
+          else
+            sizes[key] = value;
+        }
+      const { sizes: _, ...rest } = data.kept;
+      return Object.keys(sizes).length ? { ...rest, sizes } : rest;
+    }
+    deltas.push(data.sized);
+    at = typeof data.base === "number" && data.base < at.id ? byId.get(data.base) : undefined;
+  }
+  throw new Error(`Broken window checkpoint for entry ${entry.id}`);
+}
+function sizeDelta(a, b) {
+  return Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].filter((key) => a[key] !== b[key]).map((key) => [key, b[key] ?? null]));
+}
+function windowChange(held, entries) {
+  const prior = held.sizesOnly && entries.findLast(isWindowState);
+  const known = new Set;
+  for (const entry of entries)
+    if (entry.kind === WINDOW2 && windowObject(entry.data) && windowObject(entry.data.texts)) {
+      for (const hash of Object.keys(entry.data.texts))
+        known.add(hash);
+    }
+  const data = keptData(held, known);
+  if (!prior)
+    return data;
+  const byId = new Map(entries.map((entry) => [Number(entry.id), entry]));
+  let base = prior;
+  while (typeof base.data.base === "number") {
+    const parent = byId.get(base.data.base);
+    if (!parent || parent.id >= base.id || !isWindowState(parent))
+      return data;
+    base = parent;
+  }
+  const { sizes: old, ...before } = windowState(prior, byId);
+  const { sizes: current, ...next } = data.kept;
+  if (!isDeepStrictEqual3(before, next))
+    return data;
+  const a = windowObject(old) ? old : {};
+  const b = windowObject(current) ? current : {};
+  const sized = sizeDelta(a, b);
+  const { kept: _, ...meta } = data;
+  return { ...meta, base: prior.id, sized };
+}
+function standingWindow(entries, texts, from = -1, last = Infinity) {
+  const latest = entries.findLast((entry) => entry.id > from && entry.id <= last && isWindowState(entry));
+  return latest && keptState({ kept: windowState(latest, new Map(entries.map((entry) => [Number(entry.id), entry]))) }, texts);
 }
 function textsIn(entries) {
   const texts = new Map;
@@ -58507,7 +58839,7 @@ function alignToolResults(messages) {
   }
   return ordered;
 }
-var EARLIER = "rph", RPH = "rph", FOUND = "found", APPROVAL, TOOLS2, REPEATS, TODO, WORKFLOW, SECTION_KEYS, KEYS2, ABOUT, SIDES, RUN_META, MADE_UP, CUTS, TAKEN_UP, HOLD, PLACE, MEMBERS2, END2, CALLS2, UNCLAIMED = "No agent of this process works on this conversation.", RESTARTED = "rph.restarted.", RESTARTED_POLL = "rph.restarted.poll.", RESTARTED_INFO = "rph.restarted.info.", ROW_PAGE = 16;
+var EARLIER = "rph", RPH = "rph", FOUND = "found", APPROVAL, TOOLS2, REPEATS, TODO, WORKFLOW, SECTION_KEYS, KEYS2, ABOUT, SIDES, RUN_META, MADE_UP, CUTS, TAKEN_UP, HOLD, PLACE, WINDOW_TEXTS, MEMBERS2, END2, CALLS2, UNCLAIMED = "No agent of this process works on this conversation.", RESTARTED = "rph.restarted.", RESTARTED_POLL = "rph.restarted.poll.", RESTARTED_INFO = "rph.restarted.info.", ROW_PAGE = 16;
 var init_seat = __esm(() => {
   init_context();
   init_dist4();
@@ -58636,6 +58968,15 @@ var init_seat = __esm(() => {
   TAKEN_UP = defineSignal({ name: "rph.taken-up", version: 1, schema: obj({}) });
   HOLD = defineSignal({ name: "rph.hold", version: 1, schema: obj({}) });
   PLACE = defineSignal({ name: "rph.place", version: 1, schema: obj({}) });
+  WINDOW_TEXTS = defineDoc({
+    kind: "rph.window-locations",
+    version: 1,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    checkpointWhen: () => true,
+    initial: () => ({ through: 0, locations: {} })
+  });
   MEMBERS2 = defineDoc({
     kind: "rph.members",
     version: 1,
@@ -58940,7 +59281,7 @@ class Places {
   }
 }
 function draftOf(entry, places) {
-  const data = entry.kind === VIEW && isObject7(entry.data) && Array.isArray(entry.data["items"]) ? { ...entry.data, items: entry.data["items"].map((item) => ("e" in item) ? { e: places.get(item.e) ?? item.e, i: item.i } : item) } : entry.data;
+  const data = entry.kind === "rph.window" && isObject7(entry.data) && typeof entry.data.base === "number" ? { ...entry.data, base: places.get(entry.data.base) ?? entry.data.base } : entry.kind === VIEW && isObject7(entry.data) && Array.isArray(entry.data["items"]) ? { ...entry.data, items: entry.data["items"].map((item) => ("e" in item) ? { e: places.get(item.e) ?? item.e, i: item.i } : item) } : entry.data;
   return {
     kind: entry.kind,
     ...entry.model !== undefined ? { model: entry.model } : {},
@@ -58952,7 +59293,7 @@ function draftOf(entry, places) {
 function isObject7(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-async function* workOf2(seat, handle, context, reading) {
+async function* workOf3(seat, handle, context, reading) {
   const bound = reading.bound;
   let view;
   let fresh;
@@ -59333,7 +59674,7 @@ async function carryFrom(seat, earlier, options, root, keys, file, before, appen
       } else {
         const handle = await earlier.harness.conversation(id, from);
         if (handle !== undefined)
-          for await (const piece of workOf2(earlier, handle, from, reading))
+          for await (const piece of workOf3(earlier, handle, from, reading))
             await commits.add(pieceBytes(piece), async (tx, note) => writePiece(tx, await target.in(seat, tx, note), piece));
         if (target.id === undefined)
           await commits.add(0, async (tx, note) => void await target.in(seat, tx, note));
@@ -59393,7 +59734,7 @@ async function carryFrom(seat, earlier, options, root, keys, file, before, appen
       });
       const handle = await earlier.harness.conversation(kept.conversation, from);
       if (handle !== undefined)
-        for await (const piece of workOf2(earlier, handle, from, reading))
+        for await (const piece of workOf3(earlier, handle, from, reading))
           await commits.add(pieceBytes(piece), (tx) => writePiece(tx, owned, piece));
     }
   }
@@ -60583,6 +60924,48 @@ class PiSessionStore {
       rec.lastEntryId = Math.max(rec.lastEntryId, appended.id);
       rec.spent = { id, at, ...spent };
     }, { ...seat !== undefined ? { seat } : {} });
+  }
+  async* candidatePages(user, chat, limit) {
+    const prefix = `${ROOTS2}/${chatSegment(chat)}/`;
+    let after;
+    for (;; ) {
+      const keys = await this.#d.store.list({ user }, prefix, { after, limit });
+      if (keys.length)
+        yield keys.map((key) => idOfSegment(key.slice(prefix.length)));
+      if (keys.length < limit || keys.at(-1) === after)
+        break;
+      after = keys.at(-1);
+    }
+    const owner = { user, chat, session: "" };
+    if (!await this.#d.seats.stored(owner))
+      return;
+    try {
+      let cursor;
+      do {
+        const held = await this.#d.seats.hold(owner, this.#d.settings());
+        const page = await held.seat.docPage(SESSION_DOC.definition.kind, limit, cursor).finally(() => held.release());
+        if (page.items.length)
+          yield page.items.flatMap((item) => item.key ? [item.key] : []);
+        cursor = page.next;
+      } while (cursor);
+      for (const record of (await this.#d.seats.carried(user, chat, this.#d.settings())).values()) {
+        const sessions = record.carried?.sessions;
+        let chunk = [];
+        for (const key in sessions) {
+          chunk.push(key);
+          if (chunk.length >= limit) {
+            yield chunk;
+            chunk = [];
+          }
+        }
+        if (chunk.length)
+          yield chunk;
+      }
+    } catch (error) {
+      if (!this.#d.seats.heldElsewhere(error))
+        throw error;
+      throw new Error("The session index cannot be rebuilt while its database is held.", { cause: error });
+    }
   }
   async seatedIds(user, chat) {
     const out = new Set;
@@ -63783,7 +64166,7 @@ var init_tools3 = __esm(() => {
 });
 
 // node_modules/rp-harness/src/hosts/disk.ts
-import { randomUUID as randomUUID3 } from "crypto";
+import { randomUUID as randomUUID4 } from "crypto";
 import { basename as basename4, dirname as dirname6, join as join5 } from "path";
 function machineEnv(options = {}) {
   const watch = process.platform === "darwin" && options.watch?.mode === undefined ? { ...options.watch, mode: "polling" } : options.watch;
@@ -63941,7 +64324,7 @@ function hostDisk(env, options) {
     },
     async replace(path, data, mode) {
       const folder = dirname6(path);
-      const temp = join5(folder, `.${randomUUID3()}.tmp`);
+      const temp = join5(folder, `.${randomUUID4()}.tmp`);
       try {
         getOrThrow(await env.writeFile(temp, data, context2, { mode: mode ?? 420 }));
         getOrThrow(await env.flushFile(temp, context2));
@@ -65843,6 +66226,8 @@ function limitsOf(read, log = null) {
       idleSeconds: read.value(s.threadIdle),
       backlog: read.value(s.backlog),
       readTimeoutSeconds: read.value(s.readTimeout),
+      decodedBytes: read.value(s.decodedBytes),
+      siblings: read.value(s.siblings),
       readBytes: read.value(s.readBytes),
       readSources: read.value(s.readSources)
     },
@@ -66148,7 +66533,7 @@ var init_config = __esm(() => {
     commandLine: { waitMs: 3000, signInMs: 30000, startMs: 30000, askEveryMs: 250 },
     service: { portLast: 7899, memory: "1G", restartWait: 2, drainWaitMs: 5 * 60000, stopWaitMs: 20000, managerStopMs: 30000, heartbeatMs: 2000, lossMs: 30000, cooldownMs: 60000, receipts: 1024, recoveryRequestsPerSecond: 4, sessionRows: 128, monitorMemory: "512M", logLines: 2000, timingsTurns: 100 },
     switches: { nameLength: 200 },
-    workers: { threads: null, idleSeconds: 300, backlog: null, readTimeoutSeconds: 30, readBytes: 8 * 1024 * 1024, readSources: 100 },
+    workers: { threads: null, idleSeconds: 300, backlog: null, decodedBytes: 64 * 1024 * 1024, siblings: 8, readTimeoutSeconds: 30, readBytes: 8 * 1024 * 1024, readSources: 100 },
     index: { batch: 500 }
   });
   CONFIG_ENV = Object.freeze({ port: "RPE_PORT", lumiverseUrl: "RPE_LUMIVERSE_URL", lumiverseUser: "RPE_LUMIVERSE_USER" });
@@ -66209,8 +66594,10 @@ var init_config = __esm(() => {
     nameLength: { key: "switches.maxNameChars", default: D.switches.nameLength, takes: whole2(1), advice: [{ above: 1e4, says: "A name this long is kept for every switch." }], levels: GLOBAL2, perConnection: false, name: "The longest name a switch takes", about: "Characters in the longest name of a hook, a command, an MCP server or a connection's place that RPE's registry of what is switched on takes; a longer name is refused.", effect: "start" },
     workerParseBytes: { key: "server.workerParseBytes", default: D.server.workerParseBytes, takes: whole2(1), advice: [{ below: 1024, says: "Nearly every request's body is parsed on a worker, which costs more than it saves." }, { above: GIB, says: "No request's body is parsed on a worker: a long prompt's parse holds up the others." }], levels: GLOBAL2, perConnection: false, name: "Parsed on a worker from", about: "Bytes from which a request's body is parsed on a worker thread, so that a long prompt's parse never holds up another request.", effect: "start" },
     threads: { key: "workers.threads", default: D.workers.threads, takes: whole2(1), advice: [{ above: 256, says: "Over 256 worker threads at once, more than a machine has cores." }], orNone: true, none: "the machine's cores less one, at least one", levels: GLOBAL2, perConnection: false, name: "Worker threads", about: "The most worker threads RPE runs its heavy work on at once: parsing very large requests, searching.", effect: "start" },
-    backlog: { key: "workers.backlog", default: D.workers.backlog, takes: whole2(0), orNone: true, none: "two waiting tasks per thread", levels: GLOBAL2, perConnection: false, name: "Waiting worker tasks", about: "How many tasks each pool may queue while its threads are busy. Zero refuses new work at once. A fold has one extra place and Stop and approval requests have their own parser.", effect: "start" },
+    backlog: { key: "workers.backlog", default: D.workers.backlog, takes: whole2(0), orNone: true, none: "two waiting tasks per thread", levels: GLOBAL2, perConnection: false, name: "Waiting worker tasks", about: "How many tasks each pool may queue while busy. Related reads have extra room for one batch per sibling. Zero refuses waiting reads. A fold has one reserved place and Stop and approval requests have their own parser.", effect: "start" },
     readTimeout: { key: "workers.readTimeoutSeconds", default: D.workers.readTimeoutSeconds, takes: whole2(1), orNone: true, none: "wait until the read finishes or is stopped", levels: GLOBAL2, perConnection: false, name: "Seconds for one world or lore read", about: "Time for a single read including its wait and source lookups. On expiry the reader releases the caller and ends its worker. An outstanding book lookup may still occupy a place until it returns.", effect: "start" },
+    decodedBytes: { key: "workers.decodedBytes", default: D.workers.decodedBytes, takes: whole2(1), levels: GLOBAL2, perConnection: false, name: "Memory for concurrent reads", about: "Estimated decoded bytes that reader threads can hold together. A single larger read runs alone. Waiting reads keep their original deadline.", effect: "start" },
+    siblings: { key: "workers.siblings", default: D.workers.siblings, takes: whole2(1), levels: GLOBAL2, perConnection: false, name: "Simultaneous related reads", about: "How many related searches and projections may run together, within the thread and memory settings. The rest wait for room.", effect: "start" },
     readBytes: { key: "workers.readBytes", default: D.workers.readBytes, takes: whole2(1), levels: GLOBAL2, perConnection: false, name: "Bytes per world or lore read", about: "Total budget for data sent to and from reader threads for one request, including source rows, wording and repeated passes. A read that cannot fit is refused whole. Larger budgets use more memory for each simultaneous read.", effect: "start" },
     readSources: { key: "workers.readSources", default: D.workers.readSources, takes: whole2(1), levels: GLOBAL2, perConnection: false, name: "Sources per world or lore read", about: "The most books, original entries, group members or bound sources a reader may consult in each set. A read that needs more is refused whole.", effect: "start" },
     threadIdle: { key: "workers.idleSeconds", default: D.workers.idleSeconds, takes: whole2(1), advice: [{ below: 10, says: "A thread may end between two tasks of one turn, and each start takes about a fifth of a second." }, { above: 86400, says: "A thread with nothing to do keeps its memory over a day." }], orNone: true, none: "a thread is kept until RPE stops", levels: GLOBAL2, perConnection: false, name: "Idle worker thread ended after", about: "Seconds a worker thread with no task is kept before it ends and lets go of its memory, about 50 MB for each; the next task starts one again, which takes about a fifth of a second.", effect: "start" },
@@ -66390,7 +66777,9 @@ async function admitted(reads, scope, signal, work, version = {}) {
     try {
       active.throwIfAborted();
       authorized();
-      release = workers.admitRead(scope.user);
+      release = await workers.waitRead(scope.user, active);
+      active.throwIfAborted();
+      authorized();
       const mark = readMark(store, scope, version);
       const levels = files && await portTexts({
         layers: (at) => files.layers(at),
@@ -66405,6 +66794,8 @@ async function admitted(reads, scope, signal, work, version = {}) {
       limits.readBytes = reads.readBytes ?? limits.readBytes;
       limits.readSources = reads.readSources ?? limits.readSources;
       const brief = { path: store.db.filename, settings: reads.settings ?? {}, mark, limits, remaining: limits.readBytes, ...version };
+      release();
+      release = undefined;
       const result = await work(brief, active);
       active.throwIfAborted();
       authorized();
@@ -66421,7 +66812,7 @@ async function admitted(reads, scope, signal, work, version = {}) {
       if (active.aborted || error instanceof WorkersClosed)
         throw unavailable();
       if (error instanceof WorkersBusy)
-        throw new ReadRefused("overload");
+        throw new ReadRefused("overload", error);
       if (error instanceof ReadRefused)
         throw error;
       throw new ReadRefused("unavailable");
@@ -66452,10 +66843,12 @@ var init_reads = __esm(() => {
   verification = new WeakMap;
   ReadRefused = class ReadRefused extends Error {
     reason;
+    busy;
     name = "ReadRefused";
-    constructor(reason) {
+    constructor(reason, busy) {
       super(reason);
       this.reason = reason;
+      this.busy = busy;
     }
   };
 });
@@ -104008,7 +104401,7 @@ function workBetween(cal, from, to, business) {
   }
   return sum;
 }
-function workOf3(s, r) {
+function workOf4(s, r) {
   return (stepDays(s) + (r?.delay ?? 0)) * MINUTES_PER_DAY;
 }
 function stepEventProblem(ctx, e) {
@@ -104200,7 +104593,7 @@ function doDue(api, run, due) {
   }
   const money = { paid: cents, built: paid.built, capex: paid.capex };
   if (!ending) {
-    const end = addWork(cal, due.at, workOf3(s, r), s.business_days !== undefined);
+    const end = addWork(cal, due.at, workOf4(s, r), s.business_days !== undefined);
     return run.emit(unitOf2([...paid.events, { type: PROJECT_EVENTS.step, data: { project: p.def.id, step: s.id, phase: "start", at: due.at, end, ...money } }], key)).length > 0;
   }
   const unlocked = unlocksAt(ctx, p, s, due.at, paid);
@@ -104442,7 +104835,7 @@ function dayOf(cal, p, s, now) {
     return null;
   const of = Math.max(1, stepDays(s) + (r.delay ?? 0));
   const business = s.business_days !== undefined;
-  const whole = workOf3(s, r);
+  const whole = workOf4(s, r);
   const left = typeof r.left === "number" ? r.left : typeof r.end === "number" ? workBetween(cal, Math.min(now, r.end), r.end, business) : whole;
   const done = Math.max(0, whole - left);
   return { day: Math.min(of, Math.floor(done / MINUTES_PER_DAY) + 1), of };
@@ -104470,7 +104863,7 @@ function dueEnds(cal, p, now) {
     let start = Math.max(now, p.started);
     for (const a of s.after ?? [])
       start = Math.max(start, ends.get(a) ?? start);
-    ends.set(s.id, addWork(cal, start, workOf3(s, r), s.business_days !== undefined));
+    ends.set(s.id, addWork(cal, start, workOf4(s, r), s.business_days !== undefined));
   }
   return ends;
 }
@@ -180584,8 +180977,28 @@ function scoreThing(t, said, whole) {
   }
   return best === 0 ? null : { ref: t.ref, name: t.name, what: t.what, ...t.where !== undefined ? { where: t.where } : {}, matched, score: best };
 }
+function consider(page, hit, limit) {
+  if (limit < 1 || page.length >= limit && compareFound(hit, page[page.length - 1]) >= 0)
+    return;
+  let low = 0, high = page.length;
+  while (low < high) {
+    const mid = low + high >>> 1;
+    if (compareFound(hit, page[mid]) < 0)
+      high = mid;
+    else
+      low = mid + 1;
+  }
+  page.splice(low, 0, hit);
+  if (page.length > limit)
+    page.pop();
+}
 function ordered(found, limit) {
-  return found.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name) || a.ref.localeCompare(b.ref)).slice(0, Math.max(0, limit));
+  if (limit >= found.length)
+    return found.sort(compareFound);
+  const page = [];
+  for (const hit of found)
+    consider(page, hit, limit);
+  return page;
 }
 function changedRefs(before, after) {
   const out = new Set;
@@ -180617,6 +181030,7 @@ class StateIndex {
   #index;
   #log;
   #candidates;
+  #parallel;
   #settle;
   #followed = new Map;
   #chains = new Map;
@@ -180629,6 +181043,7 @@ class StateIndex {
     this.#log = options.log ?? (() => {
       return;
     });
+    this.#parallel = options.parallel ?? 1;
     this.#candidates = Math.max(1, Math.floor(options.candidates ?? STATE_SEARCH_DEFAULTS.candidates));
     this.#settle = Math.max(0, Math.floor(options.settle ?? STATE_SEARCH_DEFAULTS.settle));
   }
@@ -180652,53 +181067,59 @@ class StateIndex {
   }
   follow(user, chat, state, env = this.#store.env) {
     const key = `${user}\x00${chat}`;
-    return this.#chain(key, async () => {
-      await this.#ready();
-      let followed = this.#followed.get(key);
-      if (followed === undefined) {
-        followed = { state: null, seen: new Map((await this.#index.rows(STATE_SEEN, user, chat)).map((r) => [r.id, r.revision])) };
-        this.#followed.set(key, followed);
-      }
-      const r = readingOf2(state, env);
-      const before = followed.state?.deref();
-      const full = before === undefined || r === null || before.world.revision !== state.world.revision;
-      const refs = r === null ? [] : full ? refsOf2(r) : [...changedRefs(before, state)];
-      const target = new Map;
-      const touched = new Set;
-      for (const ref of refs) {
-        for (const part of [NAMES, REST])
-          touched.add(docId(chat, part, ref));
-        const t = r === null ? null : thingOf2(r, ref);
-        if (t === null)
+    return this.#chain(key, () => this.#follow(key, user, chat, state, env));
+  }
+  async#follow(key, user, chat, state, env) {
+    await this.#ready();
+    let followed = this.#followed.get(key);
+    if (followed === undefined) {
+      followed = { state: null, seen: new Map((await this.#index.rows(STATE_SEEN, user, chat)).map((r) => [r.id, r.revision])) };
+      this.#followed.set(key, followed);
+    }
+    const before = followed.state?.deref();
+    if (before === state)
+      return { put: 0, dropped: 0 };
+    const r = readingOf2(state, env);
+    const full = before === undefined || r === null || before.world.revision !== state.world.revision;
+    const refs = r === null ? [] : full ? refsOf2(r) : [...changedRefs(before, state)];
+    const target = new Map;
+    const touched = new Set;
+    let visited = 0;
+    for (const ref of refs) {
+      if (++visited % this.#candidates === 0)
+        await new Promise((resolve) => setImmediate(resolve));
+      for (const part of [NAMES, REST])
+        touched.add(docId(chat, part, ref));
+      const t = r === null ? null : thingOf2(r, ref);
+      if (t === null)
+        continue;
+      const names = t.names.join(`
+`);
+      const rest = t.said.map(([, text]) => text).filter((text) => text !== "").join(`
+`);
+      for (const [part, text] of [[NAMES, names], [REST, rest]]) {
+        if (text === "")
           continue;
-        const names = t.names.join(`
-`);
-        const rest = t.said.map(([, text]) => text).filter((text) => text !== "").join(`
-`);
-        for (const [part, text] of [[NAMES, names], [REST, rest]]) {
-          if (text === "")
-            continue;
-          const id = docId(chat, part, ref);
-          target.set(id, { id, revision: hashParts("rpe.state-search", text), scope: scopeOf3(chat, part), text });
-        }
+        const id = docId(chat, part, ref);
+        target.set(id, { id, revision: hashParts("rpe.state-search", text), scope: scopeOf3(chat, part), text });
       }
-      const puts = [...target.values()].filter((d) => followed.seen.get(d.id) !== d.revision);
-      const drops = (full ? [...followed.seen.keys()] : [...touched]).filter((id) => followed.seen.has(id) && !target.has(id));
-      if (puts.length > 0) {
-        await this.#index.put("facts", user, puts);
-        await this.#index.putRows(STATE_SEEN, user, puts.map((d) => ({ id: d.id, revision: d.revision, scope: chat, values: {} })));
-      }
-      if (drops.length > 0) {
-        await this.#index.drop("facts", user, drops);
-        await this.#index.dropRows(STATE_SEEN, user, drops);
-      }
-      for (const d of puts)
-        followed.seen.set(d.id, d.revision);
-      for (const id of drops)
-        followed.seen.delete(id);
-      followed.state = new WeakRef(state);
-      return { put: puts.length, dropped: drops.length };
-    });
+    }
+    const puts = [...target.values()].filter((d) => followed.seen.get(d.id) !== d.revision);
+    const drops = (full ? [...followed.seen.keys()] : [...touched]).filter((id) => followed.seen.has(id) && !target.has(id));
+    if (puts.length > 0) {
+      await this.#index.put("facts", user, puts);
+      await this.#index.putRows(STATE_SEEN, user, puts.map((d) => ({ id: d.id, revision: d.revision, scope: chat, values: {} })));
+    }
+    if (drops.length > 0) {
+      await this.#index.drop("facts", user, drops);
+      await this.#index.dropRows(STATE_SEEN, user, drops);
+    }
+    for (const d of puts)
+      followed.seen.set(d.id, d.revision);
+    for (const id of drops)
+      followed.seen.delete(id);
+    followed.state = new WeakRef(state);
+    return { put: puts.length, dropped: drops.length };
   }
   forget(user, chat) {
     const key = `${user}\x00${chat}`;
@@ -180755,34 +181176,50 @@ class StateIndex {
     if (r === null)
       return [];
     const key = `${user}\x00${chat}`;
-    let held = this.#followed.get(key)?.state?.deref();
-    if (held === undefined || held.world.revision !== state.world.revision) {
-      await this.follow(user, chat, state, env);
-      held = state;
-    }
-    const different = held === state ? new Set : changedRefs(held, state);
-    const whole = said.join(" ");
-    const ask = (part, query) => this.#index.search("facts", user, query, { scope: scopeOf3(chat, part), limit: this.#candidates });
-    const asked = [ask(NAMES, said.map((w) => `"${w}"`).join(" ")), ...said.flatMap((w) => [ask(NAMES, `"${w}"`), ask(REST, `"${w}"`)])];
-    const refs = new Set;
-    for (const hits of await Promise.all(asked))
-      for (const h of hits)
-        refs.add(refOfDoc(h.id));
-    for (const ref of different)
-      refs.add(ref);
-    const found = [];
-    for (const ref of refs) {
-      const t = thingOf2(r, ref);
-      if (t === null || t.gone || opts.kind !== undefined && t.kind !== opts.kind)
-        continue;
-      const hit = scoreThing(t, said, whole);
-      if (hit !== null)
-        found.push(hit);
-    }
-    return ordered(found, opts.limit);
+    return this.#chain(key, async () => {
+      opts.signal?.throwIfAborted();
+      let held = this.#followed.get(key)?.state?.deref();
+      if (held === undefined || held.world.revision !== state.world.revision) {
+        await this.#follow(key, user, chat, state, env);
+        held = state;
+      }
+      const different = held === state ? new Set : changedRefs(held, state);
+      const whole = said.join(" ");
+      const terms = [...new Set(said)];
+      const queries = [[NAMES, terms.map((w) => `"${w}"`).join(" ")], ...terms.flatMap((w) => [[NAMES, `"${w}"`], [REST, `"${w}"`]])];
+      const refs = new Set;
+      for (let i = 0;i < queries.length; i += this.#parallel) {
+        opts.signal?.throwIfAborted();
+        const batch = queries.slice(i, i + this.#parallel).map(([part, query]) => this.#index.search("facts", user, query, { scope: scopeOf3(chat, part), limit: this.#candidates, signal: opts.signal }));
+        for (const hits of await Promise.all(batch))
+          for (const hit of hits)
+            refs.add(refOfDoc(hit.id));
+        if (i + this.#parallel < queries.length)
+          await new Promise((resolve) => setImmediate(resolve));
+      }
+      for (const ref of different)
+        refs.add(ref);
+      const found = [];
+      let count = 0, visited = 0;
+      for (const ref of refs) {
+        if (++visited % this.#candidates === 0)
+          await new Promise((resolve) => setImmediate(resolve));
+        opts.signal?.throwIfAborted();
+        const t = thingOf2(r, ref);
+        if (t === null || t.gone || opts.kind !== undefined && t.kind !== opts.kind)
+          continue;
+        const hit = scoreThing(t, said, whole);
+        if (hit !== null) {
+          count++;
+          consider(found, hit, opts.limit);
+        }
+      }
+      opts.count?.(count);
+      return found;
+    });
   }
 }
-var STATE_SEARCH_DEFAULTS, wordsOf11 = (s) => s.toLowerCase().replace(/['\u2019]s\b/g, "").split(/[^\p{L}\p{N}]+/u).filter((w) => w !== ""), factsOf2 = (state, ref) => standing3(state, ref).map((f) => ["fact", f.value]), STATE_SEEN, NAMES = "n", REST = "s", scopeOf3 = (chat, part) => `${chat}\x00${part}`, docId = (chat, part, ref) => `state\x00${chat}\x00${part}\x00${ref}`, refOfDoc = (id) => id.slice(id.indexOf("\x00", id.indexOf("\x00", 6) + 1) + 1);
+var STATE_SEARCH_DEFAULTS, wordsOf11 = (s) => s.toLowerCase().replace(/['\u2019]s\b/g, "").split(/[^\p{L}\p{N}]+/u).filter((w) => w !== ""), factsOf2 = (state, ref) => standing3(state, ref).map((f) => ["fact", f.value]), compareFound = (a, b) => b.score - a.score || a.name.localeCompare(b.name) || a.ref.localeCompare(b.ref), STATE_SEEN, NAMES = "n", REST = "s", scopeOf3 = (chat, part) => `${chat}\x00${part}`, docId = (chat, part, ref) => `state\x00${chat}\x00${part}\x00${ref}`, refOfDoc = (id) => id.slice(id.indexOf("\x00", id.indexOf("\x00", 6) + 1) + 1);
 var init_search = __esm(() => {
   init_place_names();
   init_scope();
@@ -182362,7 +182799,7 @@ function castClock(store, user, chat, turn) {
   return { now: state.clock, text: (at) => shown ? formatClock(cal, at, placeOffset(world, at, here)) : null, day: (at) => shown ? formatDay(cal, at, placeOffset(world, at, here)) : null };
 }
 function castClockOffThread(store, user, chat, turn) {
-  return store.offThread(() => castClock(store, user, chat, turn));
+  return store.afar(() => castClock(store, user, chat, turn));
 }
 function datedAt(clock, at) {
   const text = at === null || clock === null ? null : clock.text(at);
@@ -189056,7 +189493,7 @@ async function castViews(names, input) {
   const character = findCharacter(db, input.user, chats, input.character);
   if (character === null)
     return asked.map((name) => ({ name, text: "" }));
-  const { record, clock } = await input.store.offThread(() => ({
+  const { record, clock } = await input.store.afar(() => ({
     record: CastRecord.read(input.store, input.user, castAt(user, input.chat, input.turn), input.job ?? null),
     clock: castClock(input.store, input.user, input.chat, input.turn)
   }));
@@ -190017,7 +190454,7 @@ function castFacts(deps) {
         };
       }
       const at = castAt(user, scope.chat, scope.turn ?? null);
-      const record = await deps.store.offThread(() => CastRecord.read(deps.store, scope.user, at));
+      const record = await deps.store.afar(() => CastRecord.read(deps.store, scope.user, at));
       const played = user.playedOf([...at.turns, ...scope.turn === undefined ? [] : [scope.turn]]);
       const turn = scope.turn !== undefined && played.has(scope.turn) ? scope.turn : null;
       const earlier = at.turns.filter((t) => t !== scope.turn && played.has(t));
@@ -190127,7 +190564,7 @@ function castFacts(deps) {
         values["cast.growth.waiting"] = growthWaiting(record, characters, at, played, scope.turn ?? null, groupOf);
       if (wanted.lacking) {
         const pm = await deps.playerMind(scope);
-        values["cast.base.lacking"] = await deps.store.offThread(() => baseLacking(deps.store, scope, turn, onStageNow, groupOf, pm));
+        values["cast.base.lacking"] = await deps.store.afar(() => baseLacking(deps.store, scope, turn, onStageNow, groupOf, pm));
       }
       if (wanted.history)
         values["scene.history.owed"] = historyOwed(record, turn === null || deps.closedIn === undefined ? [] : await deps.closedIn({ user: scope.user, chat: scope.chat }, turn), characterNamed, groupOf);
@@ -190200,7 +190637,7 @@ async function dreamDue(input) {
   const { deps, scope, at, played, waiting, groupOf } = input;
   const u = deps.store.user(scope.user);
   const hours = (await deps.settings(scope)).dreamAfterHours;
-  const { now, ctx } = await deps.store.offThread(() => ({
+  const { now, ctx } = await deps.store.afar(() => ({
     now: castClock(deps.store, scope.user, scope.chat, scope.turn ?? null)?.now ?? null,
     ctx: worldAt(deps.store, scope.user, scope.turn ?? null, null, scope.chat)
   }));
@@ -190269,7 +190706,7 @@ async function sceneOpenedCarried(input) {
   }
   const group = playsGroup(agent) ? groupsOn(record, characters).get(groupKey2(agent.plays)) : undefined;
   const members = !group ? [] : agent.job === undefined ? group.members : await deps.jobMembers?.(scope, agent.job, group) ?? [];
-  const names = await deps.store.offThread(() => {
+  const names = await deps.store.afar(() => {
     if (obsoletePersonal(deps.store, scope, agent))
       return [];
     const reading = {
@@ -190559,11 +190996,11 @@ var init_build_identity = __esm(() => {
 
 // src/app/build-identity-running.ts
 function embedded() {
-  const id = "dccf38fc";
+  const id = "48e58383";
   if (false)
     ;
   try {
-    return decodeBuild(JSON.parse('{"state":"verified","id":"dccf38fc","identity":{"version":"3.2.2.5.11","type":"alpha","commit":"dccf38fc7141ed170eb997506d60f7ed38c30d37","series":"Yavanna","release":"Estolad","build":"Esmeralda","harness":{"version":"1.2.2.5.05","type":"alpha","series":"E\xF6nw\xEB","release":"Brithombar","build":"Stock","commit":"2a771cc77a8e662845f2c1d9df79dab43b04cb4c","tag":"v1.2.2.5.05-alpha"}},"engine":[{"version":"3.2.2.5.11","type":"alpha","date":"17 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.05 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- If RPE stopped while the Assistant was waiting for helpers, a message you had already sent could sit unanswered. On startup the Assistant now picks it up, keeps the replies that arrived and finishes the outstanding work.\\n- The Assistant shows what helpers did before a restart even when the earlier run spans several pages of activity.\\n- On Linux, `rpe up --systemd` can bring a stopped or failed service back after a switch without importing your old data again. The extension can confirm its connection while the service is starting."}]},{"version":"3.2.2.5.10","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.04 \\"Stock\\" on Pi 1.10.0."},{"kind":"changed","text":"- The Assistant opens a turn with an overview and can read the records of one run at a time.\\n- RPE now keeps six worked-out world states per chat in memory by default. Your own setting still applies."},{"kind":"mended","text":"- Asking which organizations someone belongs to or who can act for one could freeze RPE, even when the Assistant was continuing interrupted work after a restart.\\n- Long chats stay responsive while helpers read the cast, story, places, messages and Tidy up together. The Assistant shows live tool activity while grouping refreshes of the thread and its work."}]},{"version":"3.2.2.5.09","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.04 \\"Stock\\" on Pi 1.10.0."},{"kind":"changed","text":"- Assistant thread previews show up to two lines. In an open thread, the title stays on one line and the full message stays in the conversation. On a phone, Choose a record and Write at length share a row."},{"kind":"mended","text":"- Idle threads no longer show an empty Work panel with an unknown activity warning. Saved work and helper results stay available.\\n- On a phone, the drawer keeps the connection and Recovery on one line even while connecting or checking the service. Open Recovery for details.\\n- After a refresh, the drawer checks again if the service monitor was still starting. When a direct connection is slow to open, the drawer can switch back from Lumiverse after the page loads or when you reopen the drawer."}]},{"version":"3.2.2.5.08","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.04 \\"Stock\\" on Pi 1.10.0."},{"kind":"changed","text":"- On a phone, the drawer shows the connection, a healthy service and Recovery on one line. The pages fit in one scrollable row. Live opens on the scene, with Scene, Outline, Waiting, Operators and Steer within reach.\\n- The Assistant has more room for your message. Buttons, tabs and forms across the drawer and the web app are easier to use on a narrow screen."},{"kind":"mended","text":"- A quiet chat stays current while connected. Live keeps gaps in older history separate from what\u2019s happening now.\\n- The Assistant\u2019s Work panel shows what it and its helpers are doing, including waits, results and failures. If a detail arrives late, you can still see confirmed progress. Service memory shows the measured amount and the limit when one is set.\\n- A pending Assistant approval survives a service restart. RPE checks the original request and your current permissions before continuing.\\n- When Lumiverse updates the extension, RPE can restore an enrolled service\u2019s pairing after verifying the new build and the same account. The drawer checks again if it opened before the monitor was ready."}]},{"version":"3.2.2.5.07","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.03 \\"Stock\\" on Pi 1.10.0."},{"kind":"changed","text":"- Turns loads older carried turns on request. The Turns list and the World turn picker still use `pages.turnsPage` (30 as shipped). Requests that leave the page size to the server now get 10 entries by default, down from 50. This also applies to Rules and Prompts. Your own `turns.page` setting stays in effect."},{"kind":"mended","text":"- Live and the chat\u2019s activity line share their first Board read. Opening a long chat no longer waits for every standing session\u2019s history. A gap in older records no longer hides verified current activity.\\n- Stop recognizes the standing Author\u2019s current turn. RPE checks the turn attempt and the session you saw before acting.\\n- A hidden drawer pauses its reads and keeps your drafts. Visible pinned panes and the chat keep working.\\n- Opening the GM outline, World or Turns leaves RPE free to answer other requests."}]},{"version":"3.2.2.5.06","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- You can read and continue Assistant threads from before Build 5 in the Lumiverse drawer and the web app. This works for threads of a chat and threads of no chat, including ones you closed."}]},{"version":"3.2.2.5.05","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- The Assistant opens on a standard RPE server even when you have no threads yet. Threads of no chat and threads of the current chat now appear in their own lists after a restart, without the \u201CAssistant is not available here: unknown\u201D banner."}]},{"version":"3.2.2.5.04","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- Remote recovery now recognizes the installed extension when Lumiverse adds cache keys and asset paths to its manifest response. This fixes \u201CCannot verify the installed manifest.\u201D during setup and lets the monitor verify the extension after an update."},{"kind":"upgrade","text":"If setup failed with that message, retry `rpe allow --recovery` from the updated extension with the same service name, account and data folder."}]},{"version":"3.2.2.5.03","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- On Linux, Update and service startup now accept files and folders writable by the service account\u2019s private or primary group. RPE removes group and world write access from the copy it stages and leaves the extension\u2019s files alone."},{"kind":"upgrade","text":"If the older service still reports \u201CUnsafe build entry.\u201D after you update the extension in Lumiverse, run `rpe up --systemd` from the updated extension as the service account. Use the same Bun, service name and data folder as before."}]},{"version":"3.2.2.5.02","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- After a restart, an off-screen job can read the queue as it resumes without freezing the Jobs page or the end of a turn.\\n- Updates and recovery can tell when RPE is idle while the queue is loading. Running jobs still count as busy. Queued jobs count only when jobs are enabled and the queue is free to run.\\n- Local commands stay connected when RPE takes more than ten seconds to answer."}]},{"version":"3.2.2.5.01","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.01 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- Lumiverse staging can install the extension again without a \u201Cblocked frontend capabilities\u201D error. The drawer and widgets now use Lumiverse\u2019s `ctx.uuid.v4()` for operation IDs when available. The standalone web app and views without that helper use `crypto.getRandomValues`, which works over HTTP on a local network.\\n- The build now checks both the drawer and widget bundles for blocked UUID calls before shipping."}]},{"version":"3.2.2.5.00","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.01 \\"Stock\\" on Pi 1.10.0."},{"kind":"added","text":"- Open **Live** on a phone or a desktop to see who is working, who is waiting and what each helper was asked to do. Follow the conversation at the table or inspect a window, the draft reply and the revisions of the outline.\\n- You can answer a question from an agent, choose **Go on** to leave the decision to them, or ask the Assistant to answer a particular question for you. Turn on **Ask at outline** if you want the Author to check with you before playing out a plan.\\n- You can retry a call or change the connection, model or effort for the next one. You can pause a lane, stop a session or send a message to a particular run.\\n- Select a saved record and ask the Assistant privately what a correction might affect. The preview leaves the story alone and says where the record runs out."},{"kind":"changed","text":"- The production workflow checks which version of the outline the company agreed on. When the plan changes, the Author locks the new version before releasing the reply.\\n- The status page identifies the running builds of both RPE and RPH. With your permission, a separate monitor can help you start a stopped service from Lumiverse."},{"kind":"mended","text":"- After a restart, a saved answer stays with the question that asked for it. Reopening an old question cannot answer a newer one.\\n- Undo on the GM\u2019s desk checks the saved change and its receipt together. If someone has changed the same record since, Undo leaves their work in place.\\n- An out-of-character ruling can settle as soon as the Author records the answer. The Keeper still follows up when play changes the story, cast or world.\\n- A crowded scene can include many people and objects without losing the cast\u2019s views from the turn folder."},{"kind":"upgrade","text":"Remote recovery needs a one-time enrollment for each account. As the service account, run `rpe status --data <folder>` and check the running service and account ID. Then run `rpe allow --recovery --name <name> --user <account-id> --data <folder>`, using the name between `rpe-` and `.service`. Check the recovery connection in Lumiverse. See [the installation guide](docs/install.md) for the checks and how to withdraw permission."}]},{"version":"3.2.2.4.13","type":"alpha","date":"15 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.21, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"changed","text":"- In the Assistant, you can follow each helper separately, live or when you come back. Where the record includes them, you can see the request, who or what the helper is waiting for, how long it has waited, and its answer or failure. A thinking summary appears only if the model provider supplied one. If you missed words while the answer was coming in, the live answer is marked incomplete until the saved answer arrives. You can answer an approval request only while that same question is still waiting in the saved record.\\n- A helper may get an outline of a long attachment instead of a full copy. The new guidance tells it to open the passages it needs and ask for anything missing. Update leaves your local guidance in place, so your own versions may still give the old instructions."},{"kind":"mended","text":"- The Assistant acknowledges your messages when they are saved, not when they are answered. Messages sent while it is busy keep their order across a restart. An agent waiting for a particular helper keeps waiting for that helper after a restart and can tell an interruption from an answer. Silence does not count as an answer.\\n- If a job repeats the same request for help with work still owed, it rejoins the work or gets the saved answer or refusal instead of starting a second job. The request counts once against the daily limit. If it never resumes, its reserved place can still count until it expires.\\n- When two people share a name, an edit must single one out before either record changes. A missing name no longer creates someone by mistake.\\n- When a reply changes, the Keeper corrects what each witness heard against the saved reply. Discarded words are not passed on to bystanders, and changing a line does not take away something a witness learned elsewhere.\\n- After an interruption, a missing answer need not mean that a story change or payment failed. The Assistant and Clerk can check the receipts for what was recorded. One payment listed under several replies is still one payment. If the books do not settle which debt it paid, the Clerk is told to flag it for checking rather than pay again.\\n- **Older changes** in World and **Older firings** in Rules now show the next page instead of repeating the first, and disappear at the end. Changing the value, turn or rule filter starts a fresh list."}]},{"version":"3.2.2.4.12","type":"alpha","date":"14 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.20, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- In a long chat, asking what came due on a turn or looking up the history of a change could leave RPE unresponsive. You can now keep using RPE while it reads back through the chat, even just after a restart. If it cannot finish the read, you can try again without restarting RPE.\\n- When several things finished at once, RPE could still show work as owed after an agent had finished it."}]},{"version":"3.2.2.4.11","type":"alpha","date":"13 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.20, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"changed","text":"- **Updated built-in model catalogs (`GPT-6.3 Astra` and latest provider entries):** backported the `@earendil-works/pi-ai` `1.10.0` model catalogs onto RPH\'s `1.8.0` runtime so `gpt-6.3-astra` (\\"GPT-6.3 Astra\\", with its context limits and thinking-effort choices) appears natively in model dropdowns for **OpenAI**, **OpenAI Codex** (ChatGPT Plus/Pro OAuth), **Azure**, **OpenRouter**, and **Vercel AI Gateway**, alongside updated **OpenRouter**, **Bedrock**, **Fireworks**, **MiniMax**, **OpenCode**, **Radius**, **Together**, **Hugging Face**, **NVIDIA**, and **Baseten** model lists."}]},{"version":"3.2.2.4.10","type":"alpha","date":"13 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.19, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"added","text":"- **Connection model dropdowns, live model loading, and effort pickers across the UI:** every model-name field across Connections, Pictures, Agents (bulk edit, profile rows, agent settings, and key overrides), Settings (`agents.<definition>.model`, `profiles.<profile>.<selector>.model`, `embedding.model`, `pictures.model`, `rules.classifier.model`, and `rules.classifier.connection`), and Turn and Job **Resume on\u2026** controls now pairs a connection-populated model dropdown and **Load models** button with direct manual typed input and thinking-effort choices.\\n- **Live provider `/models` discovery merged with built-in model catalogs:** loading models for a saved connection or unsaved connection draft queries the provider\'s live `/models` endpoint where available, merges newly discovered models with Pi\'s built-in catalog and per-model supported thinking-effort hints, and falls back cleanly to the built-in catalog when offline, keyless, or using OAuth sign-ins."}]},{"version":"3.2.2.4.09","type":"alpha","date":"13 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.18, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"changed","text":"- **Ledger-first mobile-safe Live page:** rebuilt the Live turn view around the turn ledger, lazy disclosure mounting, animation-frame scroll following, and bounded on-demand piece and job trace slices so watching long multi-agent turns and post-reply settling stays responsive and no longer crashes mobile browsers.\\n- **Dialogue craft guidance and balanced post-reply cast upkeep:** tightened `WRITING.md` against buried dialogue summaries, echoed player rulings, status-report replies, and muted scene regulars, declared `for.owed` on `co-writer`, and kept post-reply cast perception and memory passes at medium effort by default."},{"kind":"mended","text":"- **Standing narrator `for.part` context and `reply:part` voice fallbacks:** `write_reply` now wakes the standing narrator with `purpose: \\"part\\"` so `reply:part`, style, and instructions load over `as.session`, and `reply:part` falls back to on-stage characters, `told` notes, and compact `seed` temperament cues whenever a turn or swipe omits an `outline` window.\\n- **Post-reply main-thread fold elimination, canonical `owed` character keys, and bounded shutdown:** preserved turn-node fold caches across background job writes, moved remaining `Lore`, draft-answer, ledger-trace, and stage lookups off RPE\'s main thread, deduplicated `owed` character items to canonical `c-*` IDs, and bounded area stopping hooks during `app.close()` so self-restarts on Update complete cleanly."}]},{"version":"3.2.2.4.08","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.17, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"added","text":"- **In-flight Author steering and resume-with-steer:** added inline **Steer the Author** controls in the Play drawer and Turn detail view alongside Live, and an optional steer instruction box inside **Resume as it stood** so a stopped or failed turn can be given course-correction directions as it resumes."},{"kind":"changed","text":"- **Reply-first priority, promised-room play, and post-reply record gating:** updated shipped guidance across the company so pre-reply work covers only what the prose directly stands on, non-spatial `campfire` tables and spoken `line` turns play directly in staged or promised places without pre-reply 2D floorplan build-outs, and bulk `@keeper` and `@clerk` sweeps and deliveries stay strictly after `reply_release`."},{"kind":"mended","text":"- **Owner steers waking parked `listen` waits:** urgent owner messages to `@author` (or any working standing session) now wake parked `listen` calls immediately even when `from` or `until` filters wait on busy lanes or helpers.\\n- **Narrator `window:reply` drafts preserved over closing commentary:** when the narrator writes or edits a reply part through `window_write` on `reply` during `write_reply`, its closing summary message no longer overwrites the drafted prose.\\n- **Bounded `file_find` glob walks, off-thread `Lore` and `Ledger` promise folds, and `Seat.laid` alignment:** bounded `file_find` glob traversal by time, entry count and abort signal, moved `Lore` world-state lookups and `Ledger` promise reads onto worker-thread folds, and aligned `rph.said` inbox formatting and empty `toolsAdded` system entries across compaction and stretches."}]},{"version":"3.2.2.4.07","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.16, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"changed","text":"- **Leaf `task` helpers and inline query reads:** disposable `task` helpers now run as true leaf workers without `task` or `delegate` and read query answers up to `tools.readerInlineTokens` (32,000 tokens as shipped) inline in one call rather than paging through the 6,000-token standing-session door."},{"kind":"mended","text":"- **Parent-session helper deadlocks and helper-only `listen` wakes:** helpers started by a standing session can no longer deadlock waiting on their own parked parent session through `task`, `delegate`, `say` (`wait: true`), or `listen` (`until`), and `listen` with helper-only `until` targets returns as soon as those helpers finish rather than waiting on other busy sessions in the chat."}]},{"version":"3.2.2.4.06","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.15, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- **Concurrent `listen` calls across agents in the same chat:** concurrent `listen` calls across two or more agents in the same chat (such as the Author waiting on company heads while a head waits on its own helpers) no longer enter a mutual wake loop that stalls the turn and RPE\'s HTTP loop."}]},{"version":"3.2.2.4.05","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.14, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"added","text":"- **Reader controls and low default reader effort:** shipped `tools.readerMinTokens` (2,500 tokens), `tools.readerInTasks` (`false`), `tools.readerInlineTokens` (32,000 tokens), `tools.readerMaxCalls` (6), `tools.readersAtOnce` (3), and `tools.readersPerStretch` (8) alongside low default reader effort, so short answers return directly without starting a reader, task helpers read in their own disposable window, readers up to 32,000 tokens answer in one tool-less call, and concurrent readers queue cleanly.\\n- **The `mend` purpose for character and supporting-group sessions:** added a `mend` purpose so standing character and supporting-group sessions can receive targeted repair passes without falling back to general settings.\\n- **`MemoryHigh` systemd soft memory bound:** emitted `MemoryHigh` at 80% of `MemoryMax` in RPE\'s generated systemd service unit so Linux reclaims memory smoothly before hitting the hard limit."},{"kind":"mended","text":"- **Chunked run traces and throttled Play/Live polling:** chunked stored run traces into 128-record pages and throttled Play and Live trace polling (with lightweight `trace=line` and `trace=none` turn reads) so long multi-agent turns no longer stall RPE\'s event loop or re-fetch full turn traces on reconnect.\\n- **Sub-agent seat eviction and byte-capped file and reader caches:** evicted finished sub-agents from seat memory immediately and byte-capped file and reader caches so long sessions keep memory bounded.\\n- **Direct worker-pool grep matching and enqueue-based timeouts:** ran pool `file_find` matching directly without nested regex worker round-trips and started worker-pool timeouts at enqueue so queued jobs cannot linger silently.\\n- **Off-main-thread cast and chat-range reads with cached historical folds:** offloaded cast, interface, and chat-range reads off RPE\'s main thread, cached costly settled historical folds, and sped up warm Lumiverse path checks without missing revision updates.\\n- **Pre-first-call abort classification:** classified external aborts that arrive before an agent\'s first model call as stopped rather than empty model failures."}]},{"version":"3.2.2.4.04","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.13, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- **Parallel read queries, compact multi-person cast reads and fast Lumiverse database reads:** pure read-only host tools (such as `cast_query`, `world_query` and `story_query`) issued together in one response now run concurrently rather than one by one (while mutating reads such as `recall` stay serialized), parked `question:` reads reuse their fetched source across reader wakes instead of running the underlying query twice, multi-character `cast_query` calls with no specific `part` bound oversized carried files, base sections and verbose perception, history and knowledge lists so the `reader` receives a compact payload (while single-character and explicit-`part` calls remain verbatim), and Lumiverse SQLite message and breakdown reads avoid unnecessary full scans.\\n- **Bounded `turn:start` summaries, By-hand housekeeping and hidden stopped attempts:** large batches of recent world edits, ended jobs or lore notes on `turn:start` are capped inline with pointers to read the full records on demand rather than swelling the Author\'s prompt, **Housekeeping now \u2192 By hand** tidies character sessions and post-update older stretches cleanly while surfacing updated last-ordered timestamps on the Sessions page, and discarded turn folders left by stopped or unreleased attempts (along with off-path window calls) are hidden from agents\' file tools while remaining intact on disk and leaving the live turn\'s own folder untouched.\\n- **Reader spilled-query access, 50-message chat stretches, quota cooldowns and deduplicated notices:** `reader` sub-runs can read spilled query attachments cleanly, standing chat stretches accommodate 50-message spans cleanly, long provider rate-limit quota cooldowns trip a circuit breaker instead of retrying repeatedly against an exhausted quota, retired-setting warnings are logged once per setting rather than repeating on every config read, and duplicate `.rules/consent.md` move notices between RPE and RPH are deduplicated."}]},{"version":"3.2.2.4.03","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.12, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- **Standing cast sessions across swipes, housekeeping and off-turn upkeep:** swiping a turn after **Housekeeping now \u2192 By hand** or off-turn upkeep no longer drops the manual housekeeping checkpoint or fails to start cast sessions forked across conversations (and automatically heals sessions already left in that state on their next wake), off-turn stretches keep their place after the chat\'s active turn line without passing empty turn ids into file paths, stretch startup failures report their real cause to callers and the Turn ledger instead of `\\"it was stopped\\"`, **Housekeeping now \u2192 By hand** preserves post-update open scenes on upgraded chats, `play_carry` refuses pre-watermark turns cleanly while carrying `scene`-life shared windows on watermarked turns, and `@<CharacterName>` routes to active ensemble or understudy sessions.\\n- **Reader confinement, large JSON reads and tool reach:** removed default call caps from `reader` and `director`, confined `reader` in code strictly to its handed source paths while hiding unreachable `into` and nested `question` fields, hashed long tool-call cache filenames so large raw-JSON reads never hit OS filename limits, unlocked `reader` and doored/rescued query reads for ensemble and cast sessions without leaking `cache/given/` into lasting cast folders, pretty-printed structured JSON answers from `cast_query` and `story_query` so `reader` and `file_read` read bounded line ranges cleanly, and taught `file_find` (`grep`) to scan across lines longer than `grepLineChars`.\\n- **Where things live, `turn:start`, context views and precision:** added an explicit store-and-window routing guide across `ALL-AGENTS.md`, `LORE-INDEX.md`, `world_query`, `gap_check`, `window` and lane prompts (plus character-voice tool descriptions for `ensemble`), fixed `turn:start` so post-history preset injections never replace your message, capped ended-job report previews with `job_read` pointers, surfaced `cast.line` and `chat_read`/`chat_search` pointers on `turn:start`, wired live `briefing:lore-map` for `co-writer` (`for: lore`) and `reply:part` for delegated `editor`, placed `sandbox` at hand for table referees and `turn:owed(director)` on off-stage owed wakes, added `WORLD` to `co-gm` and `author/notebook/course` to `clerk`, supported `who` lists across `cast_query`, filtered stopwords and ranked top matches on `story_record` `near`, woke `co-writer` on `cast.objections: \\"revise\\"`, gated post-reply Clerk wakes on actual world movement, kept targeted `dream` fades from dimming unrelated weak memories, fixed `summary.usage` double-counting and compaction-save piece states, and updated Agents-page tool-right inspection for `reply_edit` and `session`.\\n- **Main-thread folds and turn-start responsiveness:** offloaded `sceneOpenedCarried`, `scenesOf`, `stagesAt`, `dreamDue`, `castClock`, `worldAt`, `build-further`, `promises` and `roll` off RPE\'s main thread (preserving untouched historical worker folds across concurrent tip writes without main-thread stalls), and cached watched definition and guidance reads across RPE and RPH (`FOLD_VERSION` unchanged at 8)."}]},{"version":"3.2.2.4.02","type":"alpha","date":"11 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.11, a patch of \\"Michel Delving\\". Supersedes `3.2.2.4.01` with its source tag aligned across both repositories (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- **Organization links on promised entities** now check `acts_for` (the organization pack\'s representation relation) alongside `member_of`, `employed_by`, `leads` and `owns` when judging whether a promised person\'s organization ties are already recorded.\\n- **Publishing a cut** pushes the source repository before the install repository so a refused source check leaves both repositories unpushed."}]},{"version":"3.2.2.4.01","type":"alpha","date":"11 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.11, a patch of \\"Michel Delving\\"."},{"kind":"added","text":"- **Each agent is a folder of small files, and its own files are the one home of its settings.** Every shipped agent under `guidance/.agents/` (and yours under `files/.agents/`, a character\'s `agents/` or a chat\'s `agents/`) splits into six YAML files (`agent.yml`, `config.yml`, `context.yml`, `tools.yml`, `permissions.yml`, `skills.yml`) and plain markdown parts (`identity.md`, `system-prompt.md`, scenario parts, and your own additive `<name>.md`), with shared defaults in `_all`, `_tier.head`, `_tier.cast`, `_lane.gm` and `_lane.build`, and multi-agent profiles in `.profiles/<slug>/`. Changing one key on the **Agents** or **Settings** page writes only that key, leaving our prose and future updates untouched. Scenario sections (`as.<way>`, `for.<purpose>`, `playing.user`, `session.<key>`) let one agent run with different models, tools, rights or context views by how and why it was started.\\n- **The Author now stands across turns, joined by the Co-writer and the Clerk.** The Author (`author`) is a standing session of the chat that keeps its plans in `author/notebook` and `author/scene` and wakes from a compact `turn:start` rather than re-reading the full prompt and briefing every turn. Two new standing lane heads join the GM, the director, the keeper and the narrator: the **Co-writer** (`co-writer`, formerly `author-assistant`), keeping story shape, lore, told beats (`plot` and `told`), raised improvisations and objections; and the **Clerk** (`clerk`), settling the world\'s record after a reply, delivering Promises, checking the books and building places further (`clerk/desk`). The GM\'s helper is now **Co-GM** (`co-gm`).\\n- **Played tables (`play/<name>`) and `look`.** The director and its referee helpers run played beats in turn windows `play/<name>` (with nested `play/<name>/<name>` windows for private knots and asides, using the skill `table`, which replaces `campfire`). Each character\'s session reads its spot through `look`, filtered in code by visibility rules and grid line-of-sight, and can reopen what reached it moment by moment after take-in with `self_read` `lived` (by scene, day or turn). `perceive` with `table` records an entire table\'s beats in one call while keeping asides private, and `perceive` with `landed` tells a window\'s members alone how a changed or dropped line landed.\\n- **Post-reply owed work, `turn.onNextMessage`, and the structured Turn page.** Once `reply_release` sends the reply, your chat is free while the keeper, Clerk and director settle what the turn owes in the background (`turn:owed`, `turn:staged`). Sending a new message while they are still working follows **When you write before the last turn is recorded** (`turn.onNextMessage`: `ask` as shipped, `wait`, or `go on`, which pauses owed work at its next call, keeps what it recorded, and finishes the rest after the new reply \u2014 nothing owed is ever dropped). The **Turn** page is now backed by a structured turn ledger (**Waiting on**, **The message**, **The outline**, **Work**, **The reply**, **Improvised**, **Trials**, **Promises**, **Owed**, **What landed otherwise**, **Said to each person**, **Written over a later turn** and **The engine\'s faults**), with **Go on**, **Record now** and **Stop what is owed**.\\n- **Look before making, six `improvise.*` boxes, trials, spots, Promises and building places further.** Agents check `near: true` before making new people, places or things (searching world records, place-bound lore, lore search and story records without writing anything) and mark what they make up as `improvised`, governed by `improvise.detail`, `improvise.things`, `improvise.past`, `improvise.lore`, `improvise.commitments` and `improvise.facts` (with **Accept**, **Mend** and **Strike** on the Turn page and under the reply when set to `asked`). Named `trial` sandboxes let the GM and referees run table beats or time spans without touching settled state (`keep` with `until` replays up to a beat with the same dice draws; `drop` leaves settled state untouched). `world:spot` and `stage` inspect and lay out a beat\'s spot (including spots along a route and interior grids on vehicles), marking unfinished detail as a **Promise** (`promise` / `deliver`) rather than guessing. **World \u2192 Overview** lists **Promised, and not yet built** (**Deliver now**), **Could be built further** (`worldState.buildFurther`, **Build further** and **Leave it**), and **Check the books**, and agents can log engine rough edges with `friction`.\\n- **Your character\'s understudy (`cast.understudy`), objections, and Cast upkeep presses.** `cast.understudy` (`spirit` as shipped; also `off`, `mind`, `free`) governs how far your own character is played when your message leaves room, carrying any earlier `cast.playerMind` choice and marking anything played for you on the reply and Turn page. `cast.objections` (`kept`, `ask`, `revise`) handles a character\'s objection to a told beat. The **Cast** page adds **Weigh what is carried** (each thing on a mind now keeps its `because` reason), **Go over what is known**, and **Prepare the understudy**.\\n- **Keeping played outcomes across a swipe (`play_carry`) and bounding off-stage tables (`offscreen.atOnce`).** On an `another-telling` swipe, `play_carry` carries the earlier attempt\'s pre-reply staged world state, dice draws, turn windows, table perceptions and cast play up to release without carrying the earlier prose or post-reply recording. `offscreen.atOnce` (1 as shipped) bounds concurrent off-stage tables while **Jobs at once** (`jobs.atOnce`) rises to 4.\\n- **Sessions page controls and Housekeeping now.** **Sessions** names every standing session by whom it plays or its lane (linking to Cast sheets), shows its held tokens against `sizes.tellTokens` and its largest items, offers **Speak to it**, **Ask it to put itself in order**, **Let go\u2026**, **Hand off\u2026**, **Pause**, **Resume** and **Stop**, and adds **Housekeeping now** for the whole chat: **By hand** folds earlier pieces (including pre-update pieces after an upgrade) down to named retrievable lines with zero model calls, and **By each session** asks each session to tidy itself in order (people first, heads next, the Author last).\\n- **One database per chat, full provider catalogue, money tracking, drawn pictures, deferred calls, code mode and MCP sign-in.** Built on Pi 1.8.0:\\n  - Every chat now keeps its sessions, standing sessions, jobs, talks and durable approvals in one SQLite database (`chats/<character>-<id>/<chat>-<id>/rph.sqlite`), carrying earlier per-session databases automatically on first open without modifying them; **Storage** adds **Compact database** and **Prune carried earlier databases**.\\n  - **Connections** offers every provider in the harness\'s catalogue dynamically with provider sign-in flows, per-connection price overrides and provenance, and a **Pictures** section (`pictures.*`) so agents granted the `draw` right can draw pictures for replies and the Turn page.\\n  - **Money in USD** (split into **Cached** and **Uncached**, **billed** vs **reckoned**, with **Pre-build** and **Unpriced** marked plainly) appears beside weighted tokens on **Turns**, **Usage**, **Live** and **Jobs**.\\n  - Background jobs and post-reply owed work can opt into lower-price deferred provider calls (`calls.deferred*`), external HTTP MCP servers support OAuth 2.1 browser and pasted-URL sign-in under **Server and service**, sandboxed **code mode** (`code-mode`, `codemode.*`) can be allowed via `rpe allow`, and `history.windowTokens` can bound prompt history in tokens alongside `history.window`."},{"kind":"changed","text":"- **Explicit rights on every writing tool** (`permissions.yml`): closing a right (`records.world`, `records.story`, `records.cast`, `reply.mend`, `reply.release`, `sessions.*`, `speak`, `start`, `windows`, `draw`) removes its tools from the agent\'s list and from `tool_search`, enforced in code.\\n- **The door on large answers and attachments** (`results.doorTokens`, 6,000 tokens as shipped): oversized reads enter context as one line and a short outline while the whole text stays in `cache/results/` for `file_read`, `question` (the reader now holds `file_read` and `file_find` to read large files in parts), `into` (writing straight into a shared window) or `whole: true`.\\n- **Part-by-part reply writing and streaming hold:** `write_reply` takes `beats`, `reply.partsAtOnce` (1 as shipped) bounds concurrent part writers, `reply.releaseParts` can stream finished parts out early, and when streaming is off `reply.wholeHoldSeconds` (540 seconds as shipped, replacing `lumiverse.reply.holdSeconds`) releases the chat connection cleanly with a notice while the turn keeps running (**Go on** on the Turn page brings the reply). `secrets.narrator.knowledge` and `secrets.narrator.secrets` now bind every writer of the telling \u2014 the narrator, the Author or a character.\\n- **Agents at once in a chat** (`limits.chat.agentsAtOnce`) is 16 as shipped (was 8), and an agent waiting on another holds no place meanwhile.\\n- **Weather, money and vehicles:** `weather_set` holds multi-stage weather patterns (`temp`, `until`, `stages`) and `weather_read` reads current and upcoming weather; `pay` reports the exact account and owner on line 1 and flags cross-party charges (`money_move`, `money_journal`, `order`, `calc`); vehicle reads support `tier`, tires, fluids, service history and `item_merge`.\\n- **Agents page inspector and Skills press:** opening an agent inspects all six folder parts by scenario, lists runs that fell back to general keys, offers **Add your own words** (`<name>.md`) ahead of **Replace ours**, and adds a one-press button on **Skills** (**Lay it before everyone who plays, leads, settles, tells or reads people**)."},{"kind":"mended","text":"- **Interrupted turns, post-reply owed work, jobs and owner approvals survive restarts** in the chat\'s `rph.sqlite` database: open turns (standing-lead turns included) wait for **Go on** / **Resume** without replaying finished work or losing their Resume chip, post-reply owed work and resumable jobs continue automatically (deferring job startup until recovery completes so views calling `jobs.list()` never block recovery, and cleaning up pre-aborted job tasks), stopping or ending a resumed standing job after a restart aborts it cleanly, standing context windows reconcile across parallel tool-call restarts and multi-entry window edits without message mismatches, and approvals can be answered after a restart from the drawer, web app or CLI.\\n- **Live and Turn pages read directly from durable harness watches**, so opening a page after a restart shows active runs, parked waits and traces without writing duplicate `trace.jsonl` files.\\n- **Displaced off-stage jobs on a swipe or delete** are stopped as off-path rather than marked cancelled by you.\\n- **Standing window reads and `Housekeeping now` by hand** work immediately after an update or restart on carried earlier-build standing sessions before any new turn runs, and starting the next turn preserves the handoff instead of re-expanding pre-update views.\\n- **Standing failure notices, batched inbox turns, swipe answers, parked `listen`, stop controls, single-delivery `turn:start`, pure `ruling` turns, whole-range `file_read` slices, and off-thread folds:** `say` calls that fork a standing session onto a new conversation on a swipe or branch return the session\'s full answer, concurrent Pi Durable `listen` calls track resting state without mutual waits, a standing stretch that fails while handling a failure notice never wakes the notifying session back in a loop (and account-wide `402`/`401` errors or stopped helpers and stretches record their notice passively without waking resting sessions), post-reply closing lines to the resting Author wait passively for your next message while `turn:start` is delivered at most once per turn run, out-of-character `ruling` turns with no world, story or cast changes open no owed items and settle immediately on release, older unplaced inbox items batched with a new turn\'s words never cause the live turn or waited `say` calls to be dropped as off-path, **Turn \u2192 Stop** and **Sessions \u2192 Stop** halt turn-spawned jobs and disarm queued inbox waves cleanly without follow-up stretches, `take-in` items (carried-forward ones on the path included) close cleanly when a character has nothing new to write, promised rooms count built-in drawn fixtures, `file_read` with `how: \\"whole\\"` honors `start` and `end` line ranges, and `world:since`, `world:spot`, `offscreen:due` and `world_query` fold long historical fact chains off RPE\'s main thread without cache thrashing."},{"kind":"upgrade","text":"- Three forward database migrations (files, world trials and turn ledger / call pricing), with RPE\'s database backed up automatically first. **No chat is folded again** (`FOLD_VERSION` is unchanged), and no world pack version moved.\\n- **Per-agent settings are carried automatically on install** from `RPE-global.yml` and each character\'s or chat\'s `RPE.yml` into `.agents/<name>/` (or `agents/<name>/`) YAML files and `.profiles/<slug>/`. If any agent and scenario resolved differently, RPE shows a carry report with **Open the Agents page**. Your `cast.playerMind` choice is carried to `cast.understudy` (`spirit` when on, `off` when set off).\\n- **Whole-file agent definitions (`<name>.md` with a YAML header) you copied in an earlier build are never overwritten or deleted automatically.** Until you split them, they run on their earlier single-file text without the new company\'s standing Author, Co-writer, Clerk or `look`. At your first message in a chat that holds one, RPE names each such file and offers **Bring the files up to date** or **Play as they are**; on the **Files** and **Agents** pages you can press **Split into its own files** on one definition or **Bring all up to date**. If you added your own section to `ALL-AGENTS.md`, move your section into your own `files/ALL-AGENTS.md` and list `ALL-AGENTS` under `stack.layered` in `files/RPE-global.yml` so your words layer after the updated shipped file on every future update.\\n- **Shipped files and names that moved** (`author-assistant` \u2192 `co-writer`, `gm-assistant` \u2192 `co-gm`, `skills/campfire` \u2192 `skills/table`, `rules/consent` \u2192 `rules/improvising`, `invented` \u2192 `improvised`, `near` naming someone \u2192 `beside`) keep working through `guidance/moves/rpe.yml` until you carry your copies under **Updates under your own files** on the **Files** page.\\n- **Chats played on build 4 carry large standing session windows.** Each chat\'s earlier per-session databases are carried into its single `rph.sqlite` automatically when the chat opens (leaving the earlier files untouched until you press **Prune carried earlier databases** on **Storage**). Before sending your first message in a long build-4 chat, open **Sessions** and press **Housekeeping now \u2192 By hand**: it folds every pre-update piece (the open scene\'s among them) down to named retrievable lines with zero model calls so every person and head starts light on the new build."}]},{"version":"3.2.2.4.00","type":"alpha","date":"6 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.03, a patch of \\"Michel Delving\\"."},{"kind":"added","text":"- **A turn is played by a company.** The Author leads. The GM (the world), the director (the story\'s shape), the keeper (the record) and the narrator (the telling) each keep a session of the chat that goes on from its own work across turns. Assistants and an editor are started for one piece of work.\\n- **Five ways to run a turn**, which the composer\'s **Depth** offers: `line` (one character you trust answers in its own words), `scene` (something in the reply must be right, and nobody who matters makes a choice), `production` (the story turns: an outline, the characters playing what is theirs to decide, the narrator\'s telling, an editor\'s read), `skip` (time passes) and `ruling` (a question out of character).\\n- **The Cast page is a character\'s sheet**: who they are, how they look, how they speak, what they want, whom they know, what they remember, their casting, the notes kept on them, and the session that plays them, with its state, its own profile, your trust for `line`, and how their life off stage is kept.\\n- **Groups.** Supporting characters are played together by their group\'s session. One who comes to matter moves up to a session of their own, and a principal the story has left can be parked.\\n- **Off-screen life.** People out of the scene spend the same time: played with their own sessions, told in a few lines, left to the world\'s own step, or not kept. The settings under `offscreen` say which, and each character\'s sheet can say otherwise.\\n- **Realities linked.** A reality can be linked to another world or revision. The HUD and the Map name the reality you are in, and the World and GM pages mark a person who is away.\\n- **Revising a past turn** through the Assistant: the Author writes that turn again with your change, and its reply is added as a new swipe. Nothing is edited or deleted, and flipping the swipe back undoes it. The setting `turn.revise.reply` says where the text goes.\\n- **A character\'s mind is what is on it now.** Each thing on a character\'s mind has an id, and the character changes it or takes it off when it is no longer so; what happened to it is kept as a memory and nowhere else. It is shown the newest of its mind whole and a line for each of the rest (the setting `cast.mindTokens`), and reads the rest back when it needs it.\\n- **Put in order**, on the Cast page and through the Assistant: one job in which the agent that plays a character brings its whole record in order. It takes in what the character has perceived and not taken in, files what an earlier build left with it and marks each file filed, and goes through everything on its mind, keeping what is live, keeping what happened as memories and taking the rest off. One character, or every character with something waiting; the members of a group together, by their group\'s session. The Cast page says what waits for each. It runs as a job on your account, and only on your press.\\n- **One record for each character.** What a character knows is one list, the same for the Author, for the character itself and on the Cast page. What an earlier build recorded that it knows is in that list, marked carried until its record is put in order, when each such statement becomes an entry of its own and the plans that build still held open are closed. A character\'s history in the story is written when a scene closes, for each principal it changed something for, and the keeper is reminded of it in the turn that closes the scene. A character on stage whose base lacks a part (how they look, a few lines of their own) is named to the keeper, which draws it. A memory can say when it happened, so one filed from the past stands in the past.\\n- **Things at hand.** A definition can give its agent a thing as one line (what it is, its size, how to bring it whole) in place of laying it whole: `at-hand:` before its name in `given:`. The shipped character and ensemble are given your preset\'s style parts so, and read the parts on speech before their first words.\\n- **A Test press for the web search provider** on the Connections page, which says whether it answers and, where it does not, why.\\n- `cast_query` reads what was written in one turn (`turn`), for one character or for the whole cast in one call.\\n- The Assistant can free RPE\'s memory and start a chat\'s lore indexing, on your word."},{"kind":"changed","text":"- The depths `direct`, `assisted` and `full` are withdrawn; the five workflows stand in their place. A copy of your own of one of them stays yours, and the Files page lists it under **Updates under your own files**.\\n- The reminders of the record (perceptions, memory work, dreams, messages about to leave the prompt) go to the keeper, and the engine\'s to the GM.\\n- A take-in is refused only while a job is already taking in for that character or putting its record in order. On the Cast page the take-in press is for a character a session of its own plays (a principal, or a supporting character in no group); a member of a group is taken in by its group\'s session, never by a session of its own. In a turn the keeper is told which session plays each character that has something to take in, and the memory work of a group\'s members goes to their group\'s session when the scene closes.\\n- GM \u2192 Edits follows changes without Refresh, and the drawer\'s row of pages wraps.\\n- **A character is handed only what changed.** Each time a character is called on within its session it is handed what has reached it since, which stays with it from then on, and who is with it, what is on its mind, how it feels about them and what it has only where one of them changed; a thing that changed takes the place of the one before it. The GM, the director and the keeper are handed what is new since they last worked in the same way. Before, all of it was laid again at every call, and a session filled in a turn.\\n- Your preset\'s style parts no longer stand whole in a character\'s or an ensemble\'s opening on every call; a job in which a character takes in, settles its mind or dreams is not sent them at all.\\n- The Author holds `file_read` among its own tools. The mark on an agent\'s tool list (`tools.fixedTokens`) is 10,000 tokens as shipped, where it was 9,500; a value you set yourself stands.\\n- A reader\'s request is no longer written to the provider\'s cache, which nothing read.\\n- The Live page\'s caption for the Author, its assistants and the readers is \\"The Author and its staff\\".\\n- Play \u2192 Story no longer has the tab **What you know**: it showed the record of the build before this series, which nothing has written since.\\n- Every shipped text an agent reads says \\"the user\\" and \\"they\\" of you."},{"kind":"mended","text":"- Build\'s job view said Running after its job had ended.\\n- A stretch of a session\'s work that failed now says why on the Live page and on the sheet.\\n- **A character named by its name is one session.** Saying a name to a character\'s session, or naming it a member of a window, reached a second session keyed by the name, with none of its memory. A name now reaches the session of the character it names, and a name of nobody is answered with the nearest names.\\n- **Web search against a SearXNG provider** failed on every call: RPE now asks it for JSON and reads its results\' excerpts, and a search that fails tells the agent and the log why.\\n- **Searching by meaning** failed on a chat that held one text longer than the embedding model takes: such a text is embedded from its start (the setting `embedding.inputTokens`), and where the model still refuses it, it is cut again and sent again.\\n- The narrator\'s second part of a reply found the provider\'s cache lapsed and sent its whole prompt again; the narrator is kept warm between parts. Its records name its tier and lane.\\n- A job\'s report was its answer to a reminder that reached it as it ended; an agent now ends again on its report.\\n- **A session grew by one more copy of anything its agent brought back into its window**, at every later call. It is there once.\\n- Taking in for a member of a group, from the Cast page or through the Assistant, started a session of that member\'s own beside its group\'s.\\n- An agent that spoke into a shared window with nobody else in it, and waited for an answer, waited until you spoke there or stopped the turn. It is told at once that its words woke nobody.\\n- The reminder of a write that names no source reached every agent of a turn for one agent\'s write, and each then worked again for nothing. An agent is told of its own writes alone."},{"kind":"upgrade","text":"- Two migrations (the cast\'s records and the turns\'), with the database copied first. No chat is folded again.\\n- Copies of your own of shipped definitions keep the wording they were made from: the company reaches a chat only once the Files page\'s update of each copy is taken.\\n- **A chat played on earlier builds has records to put in order, and they stay as they are until you press Put in order.** Each character still carries the mind files and notes of the build before this series, never filed, and everything its agent ever set down as on its mind. From this build a character keeps its mind true as it plays; the Cast page says what waits for each and has the press. Until you press it, nothing of theirs is changed. A record is put in order by the session that plays the character: a principal\'s own, a supporting character\'s group\'s, or, for a supporting character in no group, the session of its own that has played it.\\n- **A supporting character in no group goes on being played by a session of its own**, the one earlier builds gave it: its reminders and its presses go to that session. Give it a group on the Cast page and its group\'s session plays it from then on. Known, and for the next build: once such a character has a group, an agent may still speak to its old session out of habit, and nothing yet sends those words to its group\'s session.\\n- **A session that began on an earlier build keeps what that build laid in it**, each view again at every call, until it is compacted or opened afresh. From this build on nothing is laid twice.\\n- **The Assistant no longer edits a character\'s mind through the GM page\'s tools** (`gm_mind_edit` is gone, from the command line and the MCP server too). That tool wrote a record of the build before this series, which no character has read since. On the Cast page, or by asking the Assistant, a thing on a character\'s mind, a memory, a knowledge entry or a feeling for someone is struck, and brought back the same way. The words of a thing on a mind or of a memory are the character\'s own, and nothing else rewrites them.\\n- **A SearXNG provider** answers at `/search`, with the JSON format switched on in its own settings. The Connections page\'s Test says whether yours does."}]},{"version":"3.2.2.3.02","type":"alpha","date":"3 Dec 2026","build":"Camellia","sections":[{"kind":"mended","text":"- RPE\'s pages in Lumiverse\'s drawer, and the way to update RPE on the **Runtime** page, work while RPE on the server still runs an older build than the extension. Runtime names both builds at its top; a page that needs the newer build says so in its place, and the other pages keep working."}]},{"version":"3.2.2.3.01","type":"alpha","date":"3 Dec 2026","build":"Camellia","sections":[{"kind":"mended","text":"- Someone who travels back to a reality comes back as the same person, never as a second one."}]},{"version":"3.2.2.3.00","type":"alpha","date":"3 Dec 2026","build":"Camellia","sections":[{"kind":"text","text":"Carries RPH 1.2.2.3.00 \\"Bucklebury\\"."},{"kind":"added","text":"- **Each character has a session of its own.** A character the Author calls goes on from its own work, remembers the last time, and is given what is new. Its work follows the chat\'s path: a swipe or a delete takes back what it lived in that attempt. A restart loses nothing of it.\\n- **Agents speak to each other** and share named windows; the reply\'s draft is one of them.\\n- **Realities.** A chat can hold more than one reality, each with the world\'s whole state and its own clock. People travel between them, and the World, GM and Map pages look into any of them.\\n- Passing time can run the world\'s full step: routines, the world\'s processes, rules and tracks.\\n- **The Live page by session and lane**, with Pause, Let go, Stop and \\"Say to it\\" for a session.\\n- The Storage and Sessions pages list a chat\'s standing sessions and shared windows.\\n- The setting `limits.chat.agentsAtOnce`: how many agents work at once across a chat."},{"kind":"changed","text":"- The Author holds `agent_message` from its first call.\\n- The mark on an agent\'s own tools is 9,500 tokens, and the reply\'s tools do not count against it."},{"kind":"mended","text":"- A depth\'s workflow is loaded before it is followed, and each of its phases is marked.\\n- A turn\'s working files are named by their whole path.\\n- An open job\'s page reads the job again when its run ends.\\n- Files the operating system drops into folders are left out of every listing."},{"kind":"upgrade","text":"- Two migrations (the store\'s and the files\'), with the database copied first; every chat\'s files are measured again once. No chat is folded again."}]},{"version":"3.2.2.2.00","type":"alpha","date":"3 Dec 2026","build":"Balbo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.2.00 \\"Tuckborough\\"."},{"kind":"added","text":"- **How a turn is run is a workflow**, a file of its own that you can read and change. The composer\'s **Depth** names one, and a turn that is not an ordinary one (a swipe, an edit, a deletion) has its own.\\n- **The Agents page by tier and lane**: what each agent is handed, a definition\'s whole form, one chat\'s own parts, and a grid of skills. A profile\'s rows pick agents by tier and lane.\\n- **The Rules and Files pages** say what each thing is for and where it is used, and a rule can name several agents.\\n- **Skills in brief.** A skill can stand before an agent as a short brief and be loaded whole when the work needs it.\\n- **Shipped files that moved are carried.** A copy of your own of a file an update moved is offered carried to its new name, at your press."},{"kind":"changed","text":"- Tool descriptions are short, and each tool\'s guide is read when it is needed.\\n- A long answer comes back as a receipt and a file.\\n- Work that can be done apart is given to parts, the mapper\'s and Build\'s jobs among it.\\n- A definition\'s header is written whole when you save it."},{"kind":"mended","text":"- What build 3.2.2.1.00\'s play found on the Agents, Turn and Play views."}]},{"version":"3.2.2.1.00","type":"alpha","date":"3 Dec 2026","build":"Adalgrim","sections":[{"kind":"text","text":"Carries RPH 1.2.2.1.00 \\"Bywater\\"."},{"kind":"added","text":"- **Going on with a stopped turn.** A turn that a failure, a stop or a restart cut short is kept, and can be gone on with from where it stopped.\\n- **Profiles**: a named set of connection, model and effort that agents run on, with a Profiles page and a bulk edit of agents.\\n- **The Update checks first.** The Runtime page says how much room an update needs and how much the disk has; the new build is tried on a copy of your data before RPE restarts onto it; and the Files page lists your own files that stand behind a shipped file an update changed."},{"kind":"changed","text":"- The spoiler gates are gone from the pages.\\n- A lead is told when its guidance changed since its session opened."},{"kind":"mended","text":"- The heaviest folds no longer run on RPE\'s own thread.\\n- The Turn page\'s list of a turn\'s files failed while the turn was writing.\\n- Messages hidden inside the open scene were handed to agents.\\n- A Timelapse press carries its own stops and routine, and finds a stop anywhere in what falls due.\\n- A chat\'s prune of closed sessions keeps as many as the setting says, and says so.\\n- A character\'s agent can read its own answers that were cut short.\\n- A job whose agent\'s start is larger than its model has room for says so.\\n- The chat\'s reply box on a phone, and a crash of the browser tab."},{"kind":"upgrade","text":"- One migration (the files\'), with the database copied first."}]}],"harness":[{"version":"1.2.2.5.05","type":"alpha","date":"17 Dec 2026","build":"Stock","sections":[{"kind":"mended","text":"- A conversation interrupted while waiting for helpers can continue after a restart. It keeps the answers already delivered and resumes the unfinished helper, even when that helper was reading several things at once.\\n- A second interruption before the conversation takes up your message keeps the link to the original work."},{"kind":"host","text":"- On startup, a local host can call `talks.recover` for an interrupted thread with a message already stored. Pass the original scope, run and agent, the reply sink and a check that the owner and thread are still current. Track the returned promise through shutdown. Settings and shipped guidance are unchanged."}]},{"version":"1.2.2.5.04","type":"alpha","date":"16 Dec 2026","build":"Stock","sections":[{"kind":"mended","text":"- A host can show which call started a helper, even when the same helper returns for another task. The live view picks up the next model call and waiting questions sooner.\\n- A conversation can return to the same approval after a restart. The harness checks the original task, tool, arguments and permissions again before it allows the write."},{"kind":"host","text":"- `watches.tracePage` includes the recorded parent run, agent and call in the optional `TraceSummary.parent` field. Older summaries may lack it. Settings and shipped guidance are unchanged."}]},{"version":"1.2.2.5.03","type":"alpha","date":"16 Dec 2026","build":"Stock","sections":[{"kind":"added","text":"- A host can show a page of standing sessions and check a single session again when you press a control. Opening the page no longer requires reading every session\'s history."},{"kind":"host","text":"- Use `sessions.standingPage` with the page\'s row and byte budgets. Follow `next` even after an empty page. Use `sessions.standingSummary` with the exact key before acting and compare both `incarnation` and `rev` alongside your current access and run checks. The existing `sessions.standing` read, settings and shipped guidance are unchanged."}]},{"version":"1.2.2.5.02","type":"alpha","date":"16 Dec 2026","build":"Stock","sections":[{"kind":"mended","text":"- A job can now read the queue while the host prepares it after a restart. Previously that read could wait forever for the same job to finish loading, leaving the Jobs page stuck."},{"kind":"host","text":"- Pin this build to pick up the fix. Calls from outside recovery still wait for the queue to be restored. The host contract, settings and shipped guidance are unchanged."}]},{"version":"1.2.2.5.01","type":"alpha","date":"16 Dec 2026","build":"Stock","sections":[{"kind":"added","text":"- Hosts can page talks, run watches and shared windows and fetch long fields by range. Evidence records which sources reached a recipient and how far delivery got.\\n- An assignment can contain smaller pieces of work, each with its own attempt and result. Artifacts keep earlier revisions. A workflow can require a particular revision, lock or approval before a phase, draft change or reply proceeds.\\n- Agents can ask `@player` a question. The owner can answer a waiting call, retry a failed call or choose a connection, model and effort with `runOn`. When several agents are thinking, the next waiting stretch in the same lane goes first."},{"kind":"changed","text":"- RPH now runs on Pi 1.10.0. Outside tools keep their declared permissions and recovery policy. Pi\u2019s `ContextView` supplies the history of a request. A host can display the exact running version and source revision with `buildIdentity`."},{"kind":"mended","text":"- On reopening a session, the harness reconciles waiting and running tasks with Pi\u2019s records. An answer belongs to the question that was open when the player sent it."},{"kind":"host","text":"- Install the pinned Pi packages and the matching patches in `package.json`. Bundle the Stock guidance with the tools. When packaging a pinned build, pass the verified commit and tag target to `buildIdentity` from `rp-harness/contract`.\\n- `createHarness(env)` mounts the local services by default. Authenticate the user in the app and call `localScope(env.id, scope)` from `rp-harness` with the session and turn the app selected. Keep grants, paths and generations out of request bodies. Hosts supplying an explicit authority still supply its matching ports.\\n- Keep each cursor with its original scope and query. Use the revision from the window head for every section of that snapshot. A missing coverage record leaves delivery unknown. Existing talk reads and live subscriptions remain available."}]},{"version":"1.2.2.4.21","type":"alpha","date":"15 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- A wait for a named helper follows that helper across a restart. It distinguishes an answer from an interruption and no longer takes silence for completion. Messages stored while a talk is busy keep their order across a restart.\\n- When a job asks another agent to do owed work, replaying the same `say` request rejoins the job or returns its saved result or refusal instead of starting it twice. The request counts once against the daily limit. If it never resumes, its reserved place can still count until it expires.\\n- Closing the harness waits for job starts already under way to reach the queue. Jobs released as it closes wait for restart. A child job\u2019s first call still needs a call left in its parent\u2019s allowance, even if the parent has finished.\\n- A job now logs missing items from its first agent\u2019s starting window together as information. Other missing attachments still draw warnings. The job record keeps both."},{"kind":"host","text":"- The contract additions are optional. Pass `talk`\u2019s `options.stored` to acknowledge storage, not an answer. Match approval requests and answers by `question` (`ApprovalAsk.id`), including after restart. Follow `resumed.previousRun` to the talk that continued. Older records may have neither field.\\n- Keep replay in the order delivered and resume by `seq` per run. A live interruption at close may not be in the saved record. Show only `call_ended.thinkingSummary` as a provider summary; if absent, never substitute raw thinking or streamed text.\\n- Bundle the updated `guidance/.tools/` files for `delegate`, `delegate.guide`, `job_start` and `say`. Update any overrides of their attachment labels and guide: a helper may get an outline rather than the full text."}]},{"version":"1.2.2.4.20","type":"alpha","date":"13 Dec 2026","build":"Michel Delving","sections":[{"kind":"changed","text":"- Backported the `@earendil-works/pi-ai` `1.10.0` built-in model catalogues onto `@earendil-works/pi-ai@1.8.0` via `patches/@earendil-works%2Fpi-ai@1.8.0.patch`, adding `gpt-6.3-astra` (\\"GPT-6.3 Astra\\") on `OpenAI`, `OpenAI Codex`, `Azure`, `OpenRouter`, and `Vercel AI Gateway` alongside updated `OpenRouter`, `Bedrock`, `Fireworks`, `MiniMax`, `OpenCode`, `Radius`, `Together`, `Hugging Face`, `NVIDIA`, and `Baseten` entries while keeping all Pi packages pinned on `1.8.0`."},{"kind":"host","text":"- A host bundling RPH with its own `@earendil-works/pi-ai@1.8.0` patch in `patchedDependencies` should copy `patches/@earendil-works%2Fpi-ai@1.8.0.patch`."}]},{"version":"1.2.2.4.19","type":"alpha","date":"13 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- `ModelsApi.models` now resolves saved connections by `id`, exact or case-insensitive `name`, `\\"default\\"`, or `null` (and `ModelsApi.limits` accepts `id`, `name`, `\\"default\\"`, or `null`), and accepts an unsaved/edited connection draft (`ModelPreviewAsk`) to preview models before saving while keeping stored keys and headers strictly bound to their saved provider and address.\\n- Built-in providers now query live `/models` endpoints (using provider-appropriate headers, `redirect: \\"error\\"`, bounded timeout, and `calls.maxModelListMiB`) and merge newly discovered models with Pi\'s catalogue while falling back cleanly to Pi\'s catalogue when no key is set, on OAuth sign-ins, or when `/models` is unavailable.\\n- `ModelChoice` now includes per-model supported thinking `efforts` read from Pi (`getSupportedThinkingLevels`) for known catalogue models (omitted for unknown live-only models so all efforts remain selectable), and `of: \\"embedding\\"` (`ModelListPurpose`) discovers live embedding models sorted first and merges well-known provider defaults for offline use."},{"kind":"host","text":"- Backward-compatible contract extension (`src/contract/models.ts`): `ModelListPurpose` and `ModelPreviewAsk` are exported, `ModelChoice.efforts` is optional, and `ModelsApi.models` widens its second argument to `string | null | ModelPreviewAsk` and third argument to `ModelListPurpose`."}]},{"version":"1.2.2.4.18","type":"alpha","date":"13 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- `write_reply` to a standing writer (`Turn.#writeStanding` and `Team.writeTo`) now passes `purpose: \\"part\\"` when waking the writer session, so folder-agent `for.part` settings and context (`given: { \\"reply:part\\": \\"on\\" }`, style instructions, and `chat:since`) take precedence over `as.session` (`given: { \\"*\\": \\"off\\" }`) instead of starving the writer of part context."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.17","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Urgent owner steers (`LiveApi.tell` / `Standing.tell` with `wake: true, urgent: true`) now immediately wake standing sessions parked in `listen` (including `listen({ from })`, `listen({ until: [\\"@peer\\"] })`, and helper-only `listen({ until: [\\"helper\\"] })`) before waited peers or helpers finish, without `HEARD_SIGNAL` ping-pong: `Standing.#give` now calls `#notifyHeard` before returning `at-work` for active steered stretches, `Standing.#unheard` marks urgent owner `rph.said` items as `steered` ahead of turn and `from` filters in both session-level and chat-level scans, and `Team.listen` passes `helpersPending` into `Standing.pollListen` so queued steers short-circuit before re-parking.\\n- `Turn.#writeStanding` and `Turn.#writeTurnWriter` now track `ReplyDraft` per-part revisions across each `write_reply` call and preserve prose written directly via `window_write(window: \\"reply\\", part)` (adopting its writer, beats, `reply_part` trace event, and `reply:<part>` window entry) instead of overwriting the draft part with the writer\'s final commentary or failing on an empty closing message.\\n- `Seat.adoptCompaction` and `CompactionTask.beforeCompact` now pass `inbox: loop.inboxPart` into `requestLaid` (and `adoptCompaction` marks kept `rph.said` entries as seen so `#adoptExternalSaid` never duplicates them while `newSaidEntries` matches `requestLaid`\'s consecutive same-`byTaskId` grouping), and empty-content `role: \\"system\\"` `toolsAdded`/`toolsRemoved` declarations are filtered consistently across `sent`, `#compared`, `adoptCompaction`, `beforeCompact`, `workLaid`, and `fixedContext` (delegating fresh declarations to Pi Durable\'s `pi.system` layer while still emitting legacy pre-`4.17` `rph.input` tool declarations in `Seat.laid()`), eliminating `Seat.laid()` record-vs-work mismatches after compaction, mid-stretch `rph.said`, and `window(let_go)`."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.16","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- `Team.#reach` now resolves a helper\'s owning standing session via `#starterKey(caller)` (not `d.key` alone) and `task`/`delegate` strip leading `@` from bare definition names, so standing-session `task` helpers naming their own standing definition spawn local sub-agent instances instead of routing back into their parked parent standing session and deadlocking.\\n- `Team.listen` with helper-only `until` targets now parks directly while named helpers remain active and polls with `onlyUnheard: true` once they have ended (never falling through into `#busyFor` on open ancestor standing sessions), filters a helper\'s ancestor standing session out of `until` and `ignoreBusy`, and `Team.say` / `Team.#toSession` auto-downgrade `wait: true` calls targeting a helper\'s own ancestor standing session to passive inbox delivery (`wait: false, wake: false`) while leaving `ask_author` intact.\\n- Disposable unkept `task` pieces under `tools.readerInTasks: false` now strip `task` and `delegate` (refusing direct calls via `not_allowed`) and raise their default result door floor to `tools.readerInlineTokens` when configured, letting leaf `task` workers read large query results inline in one call while standing leads retain their configured `results.doorTokens`."},{"kind":"host","text":"- Nothing to do: the contract did not change, and all bare RPH defaults (`tools.readerInTasks: true`) preserve existing behavior."}]},{"version":"1.2.2.4.15","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Concurrent parked `listen()` calls across multiple agents in the same chat no longer enter an infinite `HEARD_SIGNAL` ping-pong wake loop while another peer or helper is still working: `Team.parkListen` and `Standing.enterParkedListen` now register and notify only on a task\'s first park (tracking all parked `listen` task IDs per chat across both standing sessions and helpers), `Seat.notifyHeard` with `onlyOpenBusy: true` skips tasks waiting on explicit `until` / `untilHelpers` targets, and restart hydration (`resumeParked`) registers already-sleeping `listen` tasks with `notify: false`."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.14","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- Six backward-compatible reader controls under `tools.*` (`tools.readerMinTokens`, `tools.readerInTasks`, `tools.readerInlineTokens`, `tools.readerMaxCalls`, `tools.readersAtOnce`, and `tools.readersPerStretch`) so hosts can short-circuit small reader payloads inline, omit `question` inside disposable `task` pieces, run single-shot tool-less inline readers up to a token ceiling, cap tool-using reader calls, gate concurrent readers across a chat or team (default `3`), and cap readers per piece/stretch with clean direct fallback."},{"kind":"mended","text":"- Durable trace storage now writes records into immutable 128-record `rph.trace-chunk` pages with coalesced flushes and range-skipping reads (preserving full backward compatibility with pre-`4.14` inline `rph.trace-run` records) and removes full-turn `JSON.parse(JSON.stringify(...))` deep-clones on `readRun`/`readTurn`, eliminating quadratic SQLite base rewrites and main-thread stalls on large turns.\\n- Completed one-shot `reader` and finished ephemeral sub-agent conversations are now evicted immediately from `Seat.#loops` and per-conversation caches, `Seat.forget()` clears idle seat maps without disturbing recovered `taken-up` entries, `LiveHub` replaces $O(Q)$ queue `shift()` with a head pointer, and `runPattern` bounds its worker regex cache to 256 entries and terminates idle regex workers after 30 seconds.\\n- Pre-Call-1 external or cascaded aborts now settle as `status: \\"stopped\\"` instead of `status: \\"failed\\", failure: \\"model\\", error: \\"\\"`, and aborted tool calls no longer emit a duplicate reworded `tool_ended` claiming invalid arguments after `CUT_OFF`."},{"kind":"host","text":"- Nothing to do: the contract did not change, and all bare RPH defaults preserve existing behavior until a host configures the new `tools.reader*` settings."}]},{"version":"1.2.2.4.13","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- HTTP `429` responses asking for a wait (`Retry-After`) longer than `calls.maxRetryWaitSeconds` now classify as `credit` instead of `overloaded` (while short or un-asked `429` bursts keep retrying), and a shared per-connection cooldown circuit breaker keyed by `(user, connection.id, credentialFingerprint)` short-circuits queued calls in milliseconds with zero network spam until the reset window elapses (capped at one hour) or credentials change.\\n- Confined `reader` agents can now read and search their own spilled `queries/` and `cache/` output files while still refusing every other path or traversal in the tree, `gateToolSchemas` strips `question` (and unreachable `into`) from every tool\'s `properties` and `required` when running as a `reader`, and reader-backed `chat_read` calls with `question` read up to `Math.max(tools.perCall, 50)` messages per call while non-question `chat_read` keeps `tools.perCall`.\\n- Resumed standing conversations now hydrate still-allowed `AgentDoc.modelTools` tools into `AgentRunner` (and filter out tools cleared by a handoff/reset or no longer allowed) so Pi Durable and the runner agree on callable tools and `call_started.tools`, while unheld or aborted early returns from `AgentRunner.#execute` are marked errors so `Seat.#misfitOf` never logs false-positive `dataSchema` warnings.\\n- `window()` and standing handoff/holding views now exclude `call:*`, `piece:*`, `thinking:*`, and `work:*` items belonging to discarded off-path turns so standing sessions are not offered bring-back candidates from stopped swipes."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.12","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Cross-conversation `StandingRecord.begin`, `seat.byReference`, and `giveBackSaid` resolution now locate pre-fork entries across conversations and preserve `needsFork` and `carry-view` on `isEarlierBuild` sessions, automatically healing standing sessions left forked across conversations on swipe without manual database edits.\\n- `handoffWindow` now records its own decoupled housekeeping stretch (`handoff: true`, stopping both `requiredCoverOf` and `buildPastPieces` walks at the reset checkpoint) so swiping the preceding turn preserves manual housekeeping, while post-turn off-turn stretches (`turn === \\"\\"`) stay ordered at the tip after their base turn and `Scope` normalization omits empty `turn: \\"\\"` before reaching host ports.\\n- Standing setup and piece failures now emit `SAID_UPDATE` (`failed`) with the real failure reason before aborting the task and log visible trace fault events instead of reporting `\\"it was stopped\\"`; `SharedWindows.write` now honors `writeGranted`, turn-scoped scene/campfire window `carry` uses release-point watermarks, `closed-scenes` markers are scoped to their closing turn and reverted on `turnLeft`, and `@<CharacterName>` / `@character:<Name>` route via `NamesPort.played` to active ensemble and understudy sessions.\\n- Code-enforced `reader` path confinement now guards `file_read`, `file_find`, and `file_write` against out-of-scope access, the gate now exposes `into` only when `window` reach is granted and omits `question` inside `reader`, `keptName` hashes long names with bounded SHA-256 filenames (`< 100` bytes, preventing `ENAMETOOLONG`), and delegated `reply:part` references resolve through the host `ContextPort`.\\n- Standing-lead turns now match two-step `#writing`/`#written`/`#watch`/`#late` intent parity, watcher-backed guidance and settings caching with cold-open coalescing eliminates redundant startup reads, per-contentHash config warnings are deduplicated, and `window.guide.md` and `gap_check.md` clarify store boundaries."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.11","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- `SAID_REPORTER` now reads settled answers from `settled.conversationId` (and tracks `nextConversation` across `SAID_UPDATE` `retry` signals when `StandingRecord.begin` forks a standing session onto a new conversation on swipe or branch), fixing silently dropped empty answers (`\\"@gm answered:\\"`) across conversation forks.\\n- Pi Durable parked `listen()` calls now register and clear parked-listen task IDs on the caller\'s standing session, notify sleeping peers via `HEARD_SIGNAL` after the tool task commits `sleeping`, and consult durable parked `listen` and `say` tool states during `pollListen` / `#resting`, eliminating mutual-wait deadlocks between concurrent listening or waiting agents.\\n- Standing-lead turns now record `#leadOn` before `#playStandingLead` so orderly closes (`SIGTERM` / `harness.close()`) persist `halted` records, leave mid-setup and in-flight stretches cleanly without `\\"Session is closed\\"` error logs, report `parked: true` in `Harness.resumable` for standing-lead work, and resume both the standing lead and its parked peer stretches on `TurnRequest.resume` without replaying completed calls or duplicating the turn\'s input."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.10","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- `Jobs.#recover` now defers starting recovered jobs until recovery finishes and marks the user recovered before calling `#next()`, preventing a mutual-await deadlock whenever a resumed job\'s `given` view or tool calls `jobs.list()` during startup; sibling standing jobs sharing a `(chat, key)` no longer clobber a resumed job\'s `standingRestartRun`, pre-aborted `rph.job` tasks whose `pi.generation` already ended `\\"aborted\\"` are cleaned up and marked `\\"interrupted\\"`, and `Seat.close()` now releases waiting `rph.job` anchors so `Seats.close()` never hangs.\\n- Standing-session context reconciliation no longer fails with `\\"record differs from the agent\'s work\\"` after parallel tool-call restarts or window edits: `StandingRecord.begin` reads context up to `fromEntry` (`liveNow.first - 1`) to include recovery `pi.tool-result` entries written after `base.last`, `editsOf` splits multi-entry replacement spans across `assistant`/`toolResult`/`user` boundaries so `pi.assistant` messages are never merged into earlier entries, `Seat.#compared` aligns `wanted` to Pi Durable\'s `orderToolResults` invariant, and `buildPastPieces` guards against pre-existing merged `replace` entries.\\n- Stopped `wait: false` async helpers (`HELPER_REPORTER`) and stopped standing stretches (`Standing.#answer`) now deliver `helper_failed` and `said_failed` notices passively (`wake: false`, `urgent: false`) so stopping a turn, job, or session never wakes resting sessions back up.\\n- Non-waiting, unpurposed agent `say` calls to a resting standing turn lead after its turn has ended/released now land passively in the lead\'s inbox for the next player turn instead of waking a ghost turn between player messages."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.09","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Standing sessions that batch an older unplaced inbox item with a newer child turn\'s waking words now anchor their chat-line check and waking cause on the newest active standing-lead waiter or waking item rather than the oldest item, preventing live child turns and waited calls (`say` with `wait: true`) from being dropped as off-path.\\n- Dropped, off-path, stopped, or failed standing-generation items now always settle pending standing-lead waiters and parked `say` (`wait: true`) callers immediately instead of leaving turns or agents blocked indefinitely.\\n- Standing-lead turns now race their wait against the turn\'s halt signal so stopping a turn or hitting its time limit exits promptly even while the standing lead\'s piece is still queued behind earlier work.\\n- `LiveApi.stopTurn` now stops standing work in both owed-only (`only: \\"owed\\"`) and full-turn stop modes, halts turn-spawned jobs alongside standing stretches on a full stop without waking the lead with a failure notice, and disarms queued waking inbox waves before and after stopping active generations.\\n- `LiveApi.stopSession` now clears queued waking items and disarms queued inbox waves on the session even while an active stretch is running, settling any parked `say` (`wait: true`) waiters and bringing the session completely to rest with zero follow-up stretches."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.08","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Standing-session failure notices no longer trigger ping-pong wake loops when a failure-handling stretch itself fails: terminal answer and failure notices are never answered with further failure notices, stretches woken solely by terminal notices never trigger second-hop failure wakes, and account-wide credit or authentication failures (`402`, `401`, `403`) deliver failure notices passively into the recipient\'s inbox without waking resting sessions into doomed calls.\\n- `file_read` now honors `start` and `end` line ranges when `how: \\"whole\\"` is requested, returning the requested line slice unclipped without falling back to reading the entire file from line 1."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.07","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- `StandingWindowView.lastHandAt`: optional timestamp of the latest `letGo` or `handoff` performed by another\'s hand on a standing session (`SessionsApi.holding`), persisted in the session\'s `rph.standing` index."},{"kind":"mended","text":"- `Standing.#windowKey` now resolves a non-empty standing session id before calling `FilesPort` (`guidance` and `windowRatio`) whenever the chat has no known `\\"scene\\"` head session (`head().session === \\"\\"`), so `SessionsApi.holding`, `letGo`, and `handoff` never fail strict host `safeId` validation after a restart or update before Turn 1.\\n- `StandingRecord.begin` now stops classifying a carried earlier-build standing session as an un-reset `rph.view` stretch once a newer `pi.reset` exists after `rph.view` (such as from `SessionsApi.handoff`), and records the post-reset context in `laidAt` so the next piece starts cleanly from the handoff note instead of re-expanding the pre-handoff Build-4 window.\\n- `StandingRecords.holding`, `letGoWindow`, and `handoffWindow` now fall back to earlier-build `rph.stretch-window` and `rph.window-text` records when no native `rph.window` entry exists yet, restrict un-reset earlier-build reads to the active `rph.view` slice so dropped pre-`rph.view` tool results are never resurrected, report true context token counts after handoff, and immediately update the tip stretch\'s `window.tokens` so `SessionsApi.standing` and `SessionsApi.holding` agree without waiting for a model call."},{"kind":"host","text":"- Optional additive field `StandingWindowView.lastHandAt?: number`; no breaking contract changes."}]},{"version":"1.2.2.4.06","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Stopping or ending a resumed standing-session job after a restart (including answering `{ go: \\"end\\" }` to an `\\"asking\\"` job) now propagates its abort signal into `Standing.resumeJobStretch`, stops stretches whose cause aborted during asynchronous setup, aborts any surviving parked `pi.generation` task cleanly without keeping it live, and prevents `Seat.run` / `AgentRunner` from starting a fresh `continue` run or waking a `HOLD` gate after an abort."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.05","type":"alpha","date":"10 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Detached background jobs (`job_start` and `say` with `for: \\"owed\\"` and `wait: false`), background and parked helpers, and standing session generations no longer inherit the caller tool\'s Pi Durable call context, and `Seat` clears a tool call\'s active handle as soon as the call finishes so late background work never fails with `\\"Task <n> invocation has ended\\"`.\\n- `Images.processor()` now validates and locates `pi-images.wasm` without compiling the WebAssembly module on the harness\'s own thread, caching validated and compiled modules by file identity across harness instances.\\n- `NodeFileWatcher` in the patched `@earendil-works/pi-durable` environment now detects renames and recreations of watched ancestor folders on macOS and schedules multi-step FSEvents settle rescans under heavy load."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.04","type":"alpha","date":"10 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- **Agent definitions and profiles as folders.** An agent definition may be a folder (`<agents>/<name>/`: `agent.yml`, `PROMPT.md`, `config.yml`, `tools.yml`, `skills.yml`, `permissions.yml`, `context.yml`) merged key by key across `_all/`, `_tier.<tier>/`, `_lane.<lane>/` and the four levels, with scenario and purpose overrides (`as.<scenario>.*`, `for.<purpose>.*`); a profile is a folder under `.profiles/<slug>/` (`profile.yml` and `<row>/config.yml`). Single-file `<name>.md` definitions keep working alongside them.\\n- **Rights on tools, speech, starts, windows, replies and sessions.** `permissions.yml` governs whom an agent speaks to and starts, whether it draws, which shared windows it reads, writes or owns, whether it mends or releases a reply, which standing sessions it reads, pauses, stops or tidies, and host tool rights (`HostTool.right`). Tools whose right is `no` are neither offered nor found.\\n- **Standing leads, work owed and async helpers.** A turn\'s lead may itself be a standing session (`standing: true`), releasing the reply as soon as prose is ready while post-release housekeeping and owed work (`JobsApi.owe`, `say { for: \\"owed\\" }`) finish in the background (`TurnEvents.settled`). `delegate` and `task` accept `wait: false` on a session\'s seat, delivering finished answers as passive words (`listen { until }`).\\n- **Four-tier speech, mid-work hearing and helper speech.** `say` reports true delivery status (`at_work`, `woken`, `queued`, `window`), numbers lines in shared windows, steers waited-on questions into a working session when `hearsAtWork` is on, tells non-waiting speakers and the lead when a target\'s piece fails with why, lets helpers with `permissions.speak` speak to sessions and windows, and routes `ask_author` across four durable tiers.\\n- **Reply parts in flight and the `session` tool.** Any tagged piece holding `reply.mend` or `reply.release` may write, mend or release the turn\'s reply; `write_reply` takes `beats` and writes up to `reply.partsAtOnce` parts concurrently; `reply_release { through }` streams parts out one at a time when `reply.releaseParts` is on (`TurnEvents.partReleased`). The `session` tool lets permitted agents read, pause, stop, or apply zero-call `let_go` and `handoff` edits directly on another standing session\'s conversation.\\n- **The door on large answers, `into`, named session past and the net.** Reading tools (`HostTool.reading` and RPH\'s own) and attachments pass `results.doorTokens` (default `6000`), laying oversized texts as one line and an outline (`whole: true` brings the whole; `into: \\"<window>/<part>\\"` writes straight into a shared window). In standing sessions, `window` names `piece:<turn>`, `scene:<id>`, `thinking:<turn>` and `work:<n>..<m>`, and Pi Durable\'s net summarizes older pieces past `sizes.compactAtWorkTokens` or `sizes.compactAtCloseTokens` while keeping them recoverable by `bring_back`.\\n- **Code mode, picture drawing, classifier rules, deferred background calls and MCP sign-in.** Built on Pi 1.8.0: `codemode` runs sandboxed JavaScript over an agent\'s tools once switched on (`codemode.*`); `picture_draw` draws and fits images (`pictures.*`, `calls.pictureFitSeconds`); rule questions can run on a classifier model (`rules.classifier.*`); background jobs and owed work can ask for lower-price deferred execution (`calls.deferred*`); and HTTP MCP servers support OAuth 2.1 + PKCE sign-in (`external.signIn`, `mcp__<server>__<tool>`)."},{"kind":"changed","text":"- **Complete Pi 1.8.0 runtime foundation, one database per chat and one session record.** Every chat keeps one SQLite database (`DurablePort.file({ user, chat })`) carrying earlier root-session databases on first open without modifying them (`SessionsApi.earlier`), forgetting sessions cleanly (`SessionsApi.forget`, `compactStore`), and backing up via `copyStore`. Each session\'s record, cache, window edits (`rph.window`, `pi.reset`), approvals, parked waits, run compaction and swipes/forks live natively in Pi Durable entries and documents; legacy `.jsonl` session files are still read and never written again.\\n- **Cached opening threshold.** Each agent\'s opening block lives in Pi `SystemEntry` prompt sections; changes within `sessions.openingChangedShare` (`0.25`) preserve the cached opening prefix and lay section updates after the briefing.\\n- **List coercion and spend recovery.** Any tool schema expecting a list accepts a JSON-encoded list sent as text; cut runs record per-call spend (`jobs/spent/<job>`) and make up unrecorded call ends across restarts without double-counting; RPH requires Bun `1.4.4` or later where `durable` is given (`bun_too_old`)."},{"kind":"mended","text":"- `.rules/consent.md` is now `.rules/improvising.md` (`guidance/moves/rph.yml`), grounding improvisation in looking first with `gap_check`.\\n- Per-agent settings (`agents.*`), profile tables (`profiles.*`) and session profiles (`standing.<key>.profile`) moved out of `config.yml` into agent and profile folders, with `DefinitionsApi.unread` and `DefinitionsApi.compare` / `compareAll` supporting lossless host migration."},{"kind":"host","text":"- Require Bun `>= 1.4.4`, carry RPH\'s `patchedDependencies` and `patches/` (`pi-ai`, `pi-durable`, `pi-codemode`), allow `rp-harness/pi` (MCP protocol types and BM25 `rankDocuments`), and pass `{ codemode, pictures }` worker paths to `createHarness` in bundled builds.\\n- Update `DurablePort` (`file({ user, chat } | { user, session })`, `earlier`, `earlierSessions`), `FilesPort` (`readBytes` span, optional `watch`, `moved`, `carried`, `Layer.folders.profiles`), `ApprovalsPort` (`asked`, `settled`, `harness.approvals.answer`), `StorePort.jobs.delete`, `TurnEvents` (`partReleased`, `settled`, `picture`, `forgotten`), `SwitchesPort` (`code-mode`, `mcp-sign-in`), and `NamesPort` (`played.user`, `canRead`), and await `live` pause/letGo/stop promises.\\n- Use `harness.watches` (`watchConversation`, `watchLive`, `transcript`, `watchTaskGraph`, `runRecords`, `turnRecords`, `watchTrace`) and `harness.telemetry` instead of reading legacy transcript or trace files by path."}]},{"version":"1.2.2.4.03","type":"alpha","date":"6 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- **A wait into a shared window holds every member it wakes.** Since 1.2.2.4.01 each member\'s name was looked up just before that member was given the words, and a member whose stretch ended while a later name was still being found ended the wait with its own answer alone. Every name is now found first, every member found is put on the wait together, and only then are the words given.\\n- **A name among a window\'s members that finds nobody is told to the speaker.** That member is given nothing and makes no session; the others are given the words and answer as before; and after their answers the speaker reads, for each such name, the line a `say` to that name alone is answered with (`said_off`, with the nearest names where the host gives them). Where every name finds nobody, the answer is those lines alone and nobody is waited on.\\n- A wait into a window whose words could be given to no member answers at once that no member was woken (the `none` form of `said_window`). It used to wait until other words came into the window, which in a window with no other member meant the owner\'s.\\n- A wait is taken back when its words cannot be given (a lookup or a session\'s store that fails): the speaker\'s call fails with the cause, and the sessions it would have waited on are no longer held as busy."},{"kind":"host","text":"- Nothing to do: the contract did not change. `say` into a window may now answer with one line more for each name `names.played` finds nobody for.\\n- Known, and unchanged by this patch: a wait into a window that is given to members and wakes none of them (leads only, or `wake` false or left out) waits on the window\'s next words. Where the only other member is itself waiting on the speaker, both wait until the turn is stopped."}]},{"version":"1.2.2.4.02","type":"alpha","date":"6 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- **What is new since a session last worked stays in its work.** In 1.2.2.4.01 every item handed again took the place of the one before it. That is right for an item that says how things stand, and wrong for one that says what has happened since: a session lost what it had been handed a stretch earlier. A host\'s view now says which of the two it gives, and a standing session keeps every copy of an item that adds where it was laid: the newest as `given:<name>`, each earlier one as a thing of its own, `earlier:<n>:given:<name>`, which its agent lets go and brings back like any other."},{"kind":"host","text":"- `ContextBlock` may carry `adds: true`: what the block gives is added to what was handed under its name before, and never takes its place. A host marks so each view that gives what is new since a stretch (`AttachMoment.stretch`). A block without it is a state, replaced as in 1.2.2.4.01.\\n- A session played on 1.2.2.4.01 reads as it is: a copy that build replaced stays replaced, and the copy it kept becomes the first earlier one when the next piece comes.\\n- An item that adds and is also given at hand writes the provider\'s cache again from the stretch before at each new piece, because the earlier copy\'s line is made again under its new name. Given whole, nothing before the newest copy moves."}]},{"version":"1.2.2.4.01","type":"alpha","date":"6 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- **Things at hand.** A name in a definition\'s `given:`, `purposes:` or `opening:` written `at-hand:<name>` is found as any other and never laid whole: it stands in the agent\'s window as one line (what it is, its size, the call that brings it whole), and the agent brings it whole with `window` when its work needs it. `at-hand:prompt:kind(<kind>)` gives each slice of the kind as a thing of its own. An agent that holds no `window` is given such an item whole.\\n- **A web search that fails says why.** `WebSearchPort.search` may fail with a cause (a status, a web page where results were asked for, no answer in time, unreachable, sent elsewhere), and `web_search` tells the agent that cause in the words of `.prompts/base-tools.md`.\\n- The setting `embedding.inputTokens`: how much of one text is sent to the embedding model."},{"kind":"changed","text":"- **What a standing session\'s stretch is handed is a thing of its window**, `given:<name>`, which its agent lets go and brings back. An item handed again because its text changed takes the place of the one before it, so a session holds each item once.\\n- A request of an agent that holds no tool is not written to the provider\'s cache: it makes one call, and nothing reads it again. The lead, a turn\'s writer and a standing session\'s stretch are read again and ask what the settings say, tools or none; an agent\'s own `agents.<definition>.cacheRetention` stands over this.\\n- A turn\'s writer is kept warm between the parts of a reply for as long as the reply is not released, as an agent that waits on others is.\\n- `repeat: once per session` counts for a standing session alone: a rule that fired for one character\'s session still fires once for another\'s."},{"kind":"mended","text":"- **A session named by a name.** `say`, `listen` and a shared window\'s members resolve `@<definition>:<name>` through the host to the session\'s key, as `delegate` does. A name the host finds nobody for makes no session and is answered with the nearest names.\\n- An embedding call no longer fails on one text longer than the model takes: the text is embedded from its start, and where the model still refuses it, it is cut again and sent again.\\n- A writer\'s records in the trace name its tier and lane.\\n- **A thing brought back into a window was laid again at every later stretch** of a standing session, and at each restart of a lead whose session is kept on a seat: one copy more each time. It is in the session\'s work once.\\n- A thing let go in an earlier stretch is found again by what stood in its place when it was kept, whatever the words of its line are now; one that cannot be found is listed as gone and still comes back."},{"kind":"host","text":"- `NamesPort` may give the nearest names (`near`); a host that gives none is answered without them.\\n- A host that names a definition\'s items with `firstOff` names them with `marksOff`, which takes off `at-hand:` as well; both are in `rp-harness/helpers`, with `AT_HAND_MARK`.\\n- A host\'s web searcher fails with one of the contract\'s causes where it can tell one (`WebSearchCause`, as the error\'s `cause`); any other failure is worded as before.\\n- The trace\'s `window` event has one more action, `replaced`: the copy of a handed item that left when a newer one took its place.\\n- A host that replaces one of these files by name brings its copy up: in `.prompts/window.md` the lines `at_hand`, `replaced`, `unreadable` and `shared_no_member`, and `at_hand` in `item`; in `.prompts/delegation.md` the line `listen_nobody`, and `near` in `said_off`; in `.prompts/base-tools.md` the line `web_failed`; in `.tools/window.md` the sentences on handed items and on things at hand.\\n- A standing session\'s seat keeps each text its window holds once, in a document of a new kind (`rph.window-text`). Nothing an earlier build stored is changed or removed. A text that cannot be read from the store leaves its thing listed, answered with the line `unreadable`, and it comes back once the text can be read. A session this build has played is not for an earlier build to go on with.\\n- **A session an earlier build stored keeps the copies that build laid in it.** They are not things of its window, and where such an item later changes the older copy stays beside the new one until the session is compacted or opened afresh.\\n- A seat\'s record of each stretch still stores whole every message the window itself laid (a thing brought back after the work among them), once for each stretch. The requests carry it once."}]}]}'), id);
+    return decodeBuild(JSON.parse('{"state":"verified","id":"48e58383","identity":{"version":"3.2.2.5.12","type":"alpha","commit":"48e5838394710f551989e7308b67ad4216563b15","series":"Yavanna","release":"Estolad","build":"Esmeralda","harness":{"version":"1.2.2.5.06","type":"alpha","series":"E\xF6nw\xEB","release":"Brithombar","build":"Stock","commit":"b5e4c26c8e526d9fb03a212d89752f96e5ddabbe","tag":"v1.2.2.5.06-alpha"}},"engine":[{"version":"3.2.2.5.12","type":"alpha","date":"17 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.06 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- The Assistant can start several helpers together in a long thread without each one reading the entire thread again. Work shows earlier helpers across restarts, even when one tool call takes several pages. Stop stays available while Work catches up.\\n- Searches can share a read and wait their turn when several helpers look at the same world or chat. A busy search tells you it can be tried again. Saving a story item keeps its receipt even if the updated view cannot be read.\\n- If recovery keeps stopping at the same step, the Assistant pauses at the restart limit. Send another message to continue with the waiting one, or use Stop.\\n- RPE can reconnect to chat events after a stall while you are still signed in. The connection notice shows events and relay separately and tells you when to sign in again.\\n- Recovery offers Start when the service has stopped after too many starts. A service still answering and busy with your work can wait for idle."}]},{"version":"3.2.2.5.11","type":"alpha","date":"17 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.05 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- If RPE stopped while the Assistant was waiting for helpers, a message you had already sent could sit unanswered. On startup the Assistant now picks it up, keeps the replies that arrived and finishes the outstanding work.\\n- The Assistant shows what helpers did before a restart even when the earlier run spans several pages of activity.\\n- On Linux, `rpe up --systemd` can bring a stopped or failed service back after a switch without importing your old data again. The extension can confirm its connection while the service is starting."}]},{"version":"3.2.2.5.10","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.04 \\"Stock\\" on Pi 1.10.0."},{"kind":"changed","text":"- The Assistant opens a turn with an overview and can read the records of one run at a time.\\n- RPE now keeps six worked-out world states per chat in memory by default. Your own setting still applies."},{"kind":"mended","text":"- Asking which organizations someone belongs to or who can act for one could freeze RPE, even when the Assistant was continuing interrupted work after a restart.\\n- Long chats stay responsive while helpers read the cast, story, places, messages and Tidy up together. The Assistant shows live tool activity while grouping refreshes of the thread and its work."}]},{"version":"3.2.2.5.09","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.04 \\"Stock\\" on Pi 1.10.0."},{"kind":"changed","text":"- Assistant thread previews show up to two lines. In an open thread, the title stays on one line and the full message stays in the conversation. On a phone, Choose a record and Write at length share a row."},{"kind":"mended","text":"- Idle threads no longer show an empty Work panel with an unknown activity warning. Saved work and helper results stay available.\\n- On a phone, the drawer keeps the connection and Recovery on one line even while connecting or checking the service. Open Recovery for details.\\n- After a refresh, the drawer checks again if the service monitor was still starting. When a direct connection is slow to open, the drawer can switch back from Lumiverse after the page loads or when you reopen the drawer."}]},{"version":"3.2.2.5.08","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.04 \\"Stock\\" on Pi 1.10.0."},{"kind":"changed","text":"- On a phone, the drawer shows the connection, a healthy service and Recovery on one line. The pages fit in one scrollable row. Live opens on the scene, with Scene, Outline, Waiting, Operators and Steer within reach.\\n- The Assistant has more room for your message. Buttons, tabs and forms across the drawer and the web app are easier to use on a narrow screen."},{"kind":"mended","text":"- A quiet chat stays current while connected. Live keeps gaps in older history separate from what\u2019s happening now.\\n- The Assistant\u2019s Work panel shows what it and its helpers are doing, including waits, results and failures. If a detail arrives late, you can still see confirmed progress. Service memory shows the measured amount and the limit when one is set.\\n- A pending Assistant approval survives a service restart. RPE checks the original request and your current permissions before continuing.\\n- When Lumiverse updates the extension, RPE can restore an enrolled service\u2019s pairing after verifying the new build and the same account. The drawer checks again if it opened before the monitor was ready."}]},{"version":"3.2.2.5.07","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.03 \\"Stock\\" on Pi 1.10.0."},{"kind":"changed","text":"- Turns loads older carried turns on request. The Turns list and the World turn picker still use `pages.turnsPage` (30 as shipped). Requests that leave the page size to the server now get 10 entries by default, down from 50. This also applies to Rules and Prompts. Your own `turns.page` setting stays in effect."},{"kind":"mended","text":"- Live and the chat\u2019s activity line share their first Board read. Opening a long chat no longer waits for every standing session\u2019s history. A gap in older records no longer hides verified current activity.\\n- Stop recognizes the standing Author\u2019s current turn. RPE checks the turn attempt and the session you saw before acting.\\n- A hidden drawer pauses its reads and keeps your drafts. Visible pinned panes and the chat keep working.\\n- Opening the GM outline, World or Turns leaves RPE free to answer other requests."}]},{"version":"3.2.2.5.06","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- You can read and continue Assistant threads from before Build 5 in the Lumiverse drawer and the web app. This works for threads of a chat and threads of no chat, including ones you closed."}]},{"version":"3.2.2.5.05","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- The Assistant opens on a standard RPE server even when you have no threads yet. Threads of no chat and threads of the current chat now appear in their own lists after a restart, without the \u201CAssistant is not available here: unknown\u201D banner."}]},{"version":"3.2.2.5.04","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- Remote recovery now recognizes the installed extension when Lumiverse adds cache keys and asset paths to its manifest response. This fixes \u201CCannot verify the installed manifest.\u201D during setup and lets the monitor verify the extension after an update."},{"kind":"upgrade","text":"If setup failed with that message, retry `rpe allow --recovery` from the updated extension with the same service name, account and data folder."}]},{"version":"3.2.2.5.03","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- On Linux, Update and service startup now accept files and folders writable by the service account\u2019s private or primary group. RPE removes group and world write access from the copy it stages and leaves the extension\u2019s files alone."},{"kind":"upgrade","text":"If the older service still reports \u201CUnsafe build entry.\u201D after you update the extension in Lumiverse, run `rpe up --systemd` from the updated extension as the service account. Use the same Bun, service name and data folder as before."}]},{"version":"3.2.2.5.02","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- After a restart, an off-screen job can read the queue as it resumes without freezing the Jobs page or the end of a turn.\\n- Updates and recovery can tell when RPE is idle while the queue is loading. Running jobs still count as busy. Queued jobs count only when jobs are enabled and the queue is free to run.\\n- Local commands stay connected when RPE takes more than ten seconds to answer."}]},{"version":"3.2.2.5.01","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.01 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- Lumiverse staging can install the extension again without a \u201Cblocked frontend capabilities\u201D error. The drawer and widgets now use Lumiverse\u2019s `ctx.uuid.v4()` for operation IDs when available. The standalone web app and views without that helper use `crypto.getRandomValues`, which works over HTTP on a local network.\\n- The build now checks both the drawer and widget bundles for blocked UUID calls before shipping."}]},{"version":"3.2.2.5.00","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.01 \\"Stock\\" on Pi 1.10.0."},{"kind":"added","text":"- Open **Live** on a phone or a desktop to see who is working, who is waiting and what each helper was asked to do. Follow the conversation at the table or inspect a window, the draft reply and the revisions of the outline.\\n- You can answer a question from an agent, choose **Go on** to leave the decision to them, or ask the Assistant to answer a particular question for you. Turn on **Ask at outline** if you want the Author to check with you before playing out a plan.\\n- You can retry a call or change the connection, model or effort for the next one. You can pause a lane, stop a session or send a message to a particular run.\\n- Select a saved record and ask the Assistant privately what a correction might affect. The preview leaves the story alone and says where the record runs out."},{"kind":"changed","text":"- The production workflow checks which version of the outline the company agreed on. When the plan changes, the Author locks the new version before releasing the reply.\\n- The status page identifies the running builds of both RPE and RPH. With your permission, a separate monitor can help you start a stopped service from Lumiverse."},{"kind":"mended","text":"- After a restart, a saved answer stays with the question that asked for it. Reopening an old question cannot answer a newer one.\\n- Undo on the GM\u2019s desk checks the saved change and its receipt together. If someone has changed the same record since, Undo leaves their work in place.\\n- An out-of-character ruling can settle as soon as the Author records the answer. The Keeper still follows up when play changes the story, cast or world.\\n- A crowded scene can include many people and objects without losing the cast\u2019s views from the turn folder."},{"kind":"upgrade","text":"Remote recovery needs a one-time enrollment for each account. As the service account, run `rpe status --data <folder>` and check the running service and account ID. Then run `rpe allow --recovery --name <name> --user <account-id> --data <folder>`, using the name between `rpe-` and `.service`. Check the recovery connection in Lumiverse. See [the installation guide](docs/install.md) for the checks and how to withdraw permission."}]},{"version":"3.2.2.4.13","type":"alpha","date":"15 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.21, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"changed","text":"- In the Assistant, you can follow each helper separately, live or when you come back. Where the record includes them, you can see the request, who or what the helper is waiting for, how long it has waited, and its answer or failure. A thinking summary appears only if the model provider supplied one. If you missed words while the answer was coming in, the live answer is marked incomplete until the saved answer arrives. You can answer an approval request only while that same question is still waiting in the saved record.\\n- A helper may get an outline of a long attachment instead of a full copy. The new guidance tells it to open the passages it needs and ask for anything missing. Update leaves your local guidance in place, so your own versions may still give the old instructions."},{"kind":"mended","text":"- The Assistant acknowledges your messages when they are saved, not when they are answered. Messages sent while it is busy keep their order across a restart. An agent waiting for a particular helper keeps waiting for that helper after a restart and can tell an interruption from an answer. Silence does not count as an answer.\\n- If a job repeats the same request for help with work still owed, it rejoins the work or gets the saved answer or refusal instead of starting a second job. The request counts once against the daily limit. If it never resumes, its reserved place can still count until it expires.\\n- When two people share a name, an edit must single one out before either record changes. A missing name no longer creates someone by mistake.\\n- When a reply changes, the Keeper corrects what each witness heard against the saved reply. Discarded words are not passed on to bystanders, and changing a line does not take away something a witness learned elsewhere.\\n- After an interruption, a missing answer need not mean that a story change or payment failed. The Assistant and Clerk can check the receipts for what was recorded. One payment listed under several replies is still one payment. If the books do not settle which debt it paid, the Clerk is told to flag it for checking rather than pay again.\\n- **Older changes** in World and **Older firings** in Rules now show the next page instead of repeating the first, and disappear at the end. Changing the value, turn or rule filter starts a fresh list."}]},{"version":"3.2.2.4.12","type":"alpha","date":"14 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.20, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- In a long chat, asking what came due on a turn or looking up the history of a change could leave RPE unresponsive. You can now keep using RPE while it reads back through the chat, even just after a restart. If it cannot finish the read, you can try again without restarting RPE.\\n- When several things finished at once, RPE could still show work as owed after an agent had finished it."}]},{"version":"3.2.2.4.11","type":"alpha","date":"13 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.20, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"changed","text":"- **Updated built-in model catalogs (`GPT-6.3 Astra` and latest provider entries):** backported the `@earendil-works/pi-ai` `1.10.0` model catalogs onto RPH\'s `1.8.0` runtime so `gpt-6.3-astra` (\\"GPT-6.3 Astra\\", with its context limits and thinking-effort choices) appears natively in model dropdowns for **OpenAI**, **OpenAI Codex** (ChatGPT Plus/Pro OAuth), **Azure**, **OpenRouter**, and **Vercel AI Gateway**, alongside updated **OpenRouter**, **Bedrock**, **Fireworks**, **MiniMax**, **OpenCode**, **Radius**, **Together**, **Hugging Face**, **NVIDIA**, and **Baseten** model lists."}]},{"version":"3.2.2.4.10","type":"alpha","date":"13 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.19, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"added","text":"- **Connection model dropdowns, live model loading, and effort pickers across the UI:** every model-name field across Connections, Pictures, Agents (bulk edit, profile rows, agent settings, and key overrides), Settings (`agents.<definition>.model`, `profiles.<profile>.<selector>.model`, `embedding.model`, `pictures.model`, `rules.classifier.model`, and `rules.classifier.connection`), and Turn and Job **Resume on\u2026** controls now pairs a connection-populated model dropdown and **Load models** button with direct manual typed input and thinking-effort choices.\\n- **Live provider `/models` discovery merged with built-in model catalogs:** loading models for a saved connection or unsaved connection draft queries the provider\'s live `/models` endpoint where available, merges newly discovered models with Pi\'s built-in catalog and per-model supported thinking-effort hints, and falls back cleanly to the built-in catalog when offline, keyless, or using OAuth sign-ins."}]},{"version":"3.2.2.4.09","type":"alpha","date":"13 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.18, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"changed","text":"- **Ledger-first mobile-safe Live page:** rebuilt the Live turn view around the turn ledger, lazy disclosure mounting, animation-frame scroll following, and bounded on-demand piece and job trace slices so watching long multi-agent turns and post-reply settling stays responsive and no longer crashes mobile browsers.\\n- **Dialogue craft guidance and balanced post-reply cast upkeep:** tightened `WRITING.md` against buried dialogue summaries, echoed player rulings, status-report replies, and muted scene regulars, declared `for.owed` on `co-writer`, and kept post-reply cast perception and memory passes at medium effort by default."},{"kind":"mended","text":"- **Standing narrator `for.part` context and `reply:part` voice fallbacks:** `write_reply` now wakes the standing narrator with `purpose: \\"part\\"` so `reply:part`, style, and instructions load over `as.session`, and `reply:part` falls back to on-stage characters, `told` notes, and compact `seed` temperament cues whenever a turn or swipe omits an `outline` window.\\n- **Post-reply main-thread fold elimination, canonical `owed` character keys, and bounded shutdown:** preserved turn-node fold caches across background job writes, moved remaining `Lore`, draft-answer, ledger-trace, and stage lookups off RPE\'s main thread, deduplicated `owed` character items to canonical `c-*` IDs, and bounded area stopping hooks during `app.close()` so self-restarts on Update complete cleanly."}]},{"version":"3.2.2.4.08","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.17, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"added","text":"- **In-flight Author steering and resume-with-steer:** added inline **Steer the Author** controls in the Play drawer and Turn detail view alongside Live, and an optional steer instruction box inside **Resume as it stood** so a stopped or failed turn can be given course-correction directions as it resumes."},{"kind":"changed","text":"- **Reply-first priority, promised-room play, and post-reply record gating:** updated shipped guidance across the company so pre-reply work covers only what the prose directly stands on, non-spatial `campfire` tables and spoken `line` turns play directly in staged or promised places without pre-reply 2D floorplan build-outs, and bulk `@keeper` and `@clerk` sweeps and deliveries stay strictly after `reply_release`."},{"kind":"mended","text":"- **Owner steers waking parked `listen` waits:** urgent owner messages to `@author` (or any working standing session) now wake parked `listen` calls immediately even when `from` or `until` filters wait on busy lanes or helpers.\\n- **Narrator `window:reply` drafts preserved over closing commentary:** when the narrator writes or edits a reply part through `window_write` on `reply` during `write_reply`, its closing summary message no longer overwrites the drafted prose.\\n- **Bounded `file_find` glob walks, off-thread `Lore` and `Ledger` promise folds, and `Seat.laid` alignment:** bounded `file_find` glob traversal by time, entry count and abort signal, moved `Lore` world-state lookups and `Ledger` promise reads onto worker-thread folds, and aligned `rph.said` inbox formatting and empty `toolsAdded` system entries across compaction and stretches."}]},{"version":"3.2.2.4.07","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.16, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"changed","text":"- **Leaf `task` helpers and inline query reads:** disposable `task` helpers now run as true leaf workers without `task` or `delegate` and read query answers up to `tools.readerInlineTokens` (32,000 tokens as shipped) inline in one call rather than paging through the 6,000-token standing-session door."},{"kind":"mended","text":"- **Parent-session helper deadlocks and helper-only `listen` wakes:** helpers started by a standing session can no longer deadlock waiting on their own parked parent session through `task`, `delegate`, `say` (`wait: true`), or `listen` (`until`), and `listen` with helper-only `until` targets returns as soon as those helpers finish rather than waiting on other busy sessions in the chat."}]},{"version":"3.2.2.4.06","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.15, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- **Concurrent `listen` calls across agents in the same chat:** concurrent `listen` calls across two or more agents in the same chat (such as the Author waiting on company heads while a head waits on its own helpers) no longer enter a mutual wake loop that stalls the turn and RPE\'s HTTP loop."}]},{"version":"3.2.2.4.05","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.14, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"added","text":"- **Reader controls and low default reader effort:** shipped `tools.readerMinTokens` (2,500 tokens), `tools.readerInTasks` (`false`), `tools.readerInlineTokens` (32,000 tokens), `tools.readerMaxCalls` (6), `tools.readersAtOnce` (3), and `tools.readersPerStretch` (8) alongside low default reader effort, so short answers return directly without starting a reader, task helpers read in their own disposable window, readers up to 32,000 tokens answer in one tool-less call, and concurrent readers queue cleanly.\\n- **The `mend` purpose for character and supporting-group sessions:** added a `mend` purpose so standing character and supporting-group sessions can receive targeted repair passes without falling back to general settings.\\n- **`MemoryHigh` systemd soft memory bound:** emitted `MemoryHigh` at 80% of `MemoryMax` in RPE\'s generated systemd service unit so Linux reclaims memory smoothly before hitting the hard limit."},{"kind":"mended","text":"- **Chunked run traces and throttled Play/Live polling:** chunked stored run traces into 128-record pages and throttled Play and Live trace polling (with lightweight `trace=line` and `trace=none` turn reads) so long multi-agent turns no longer stall RPE\'s event loop or re-fetch full turn traces on reconnect.\\n- **Sub-agent seat eviction and byte-capped file and reader caches:** evicted finished sub-agents from seat memory immediately and byte-capped file and reader caches so long sessions keep memory bounded.\\n- **Direct worker-pool grep matching and enqueue-based timeouts:** ran pool `file_find` matching directly without nested regex worker round-trips and started worker-pool timeouts at enqueue so queued jobs cannot linger silently.\\n- **Off-main-thread cast and chat-range reads with cached historical folds:** offloaded cast, interface, and chat-range reads off RPE\'s main thread, cached costly settled historical folds, and sped up warm Lumiverse path checks without missing revision updates.\\n- **Pre-first-call abort classification:** classified external aborts that arrive before an agent\'s first model call as stopped rather than empty model failures."}]},{"version":"3.2.2.4.04","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.13, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- **Parallel read queries, compact multi-person cast reads and fast Lumiverse database reads:** pure read-only host tools (such as `cast_query`, `world_query` and `story_query`) issued together in one response now run concurrently rather than one by one (while mutating reads such as `recall` stay serialized), parked `question:` reads reuse their fetched source across reader wakes instead of running the underlying query twice, multi-character `cast_query` calls with no specific `part` bound oversized carried files, base sections and verbose perception, history and knowledge lists so the `reader` receives a compact payload (while single-character and explicit-`part` calls remain verbatim), and Lumiverse SQLite message and breakdown reads avoid unnecessary full scans.\\n- **Bounded `turn:start` summaries, By-hand housekeeping and hidden stopped attempts:** large batches of recent world edits, ended jobs or lore notes on `turn:start` are capped inline with pointers to read the full records on demand rather than swelling the Author\'s prompt, **Housekeeping now \u2192 By hand** tidies character sessions and post-update older stretches cleanly while surfacing updated last-ordered timestamps on the Sessions page, and discarded turn folders left by stopped or unreleased attempts (along with off-path window calls) are hidden from agents\' file tools while remaining intact on disk and leaving the live turn\'s own folder untouched.\\n- **Reader spilled-query access, 50-message chat stretches, quota cooldowns and deduplicated notices:** `reader` sub-runs can read spilled query attachments cleanly, standing chat stretches accommodate 50-message spans cleanly, long provider rate-limit quota cooldowns trip a circuit breaker instead of retrying repeatedly against an exhausted quota, retired-setting warnings are logged once per setting rather than repeating on every config read, and duplicate `.rules/consent.md` move notices between RPE and RPH are deduplicated."}]},{"version":"3.2.2.4.03","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.12, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- **Standing cast sessions across swipes, housekeeping and off-turn upkeep:** swiping a turn after **Housekeeping now \u2192 By hand** or off-turn upkeep no longer drops the manual housekeeping checkpoint or fails to start cast sessions forked across conversations (and automatically heals sessions already left in that state on their next wake), off-turn stretches keep their place after the chat\'s active turn line without passing empty turn ids into file paths, stretch startup failures report their real cause to callers and the Turn ledger instead of `\\"it was stopped\\"`, **Housekeeping now \u2192 By hand** preserves post-update open scenes on upgraded chats, `play_carry` refuses pre-watermark turns cleanly while carrying `scene`-life shared windows on watermarked turns, and `@<CharacterName>` routes to active ensemble or understudy sessions.\\n- **Reader confinement, large JSON reads and tool reach:** removed default call caps from `reader` and `director`, confined `reader` in code strictly to its handed source paths while hiding unreachable `into` and nested `question` fields, hashed long tool-call cache filenames so large raw-JSON reads never hit OS filename limits, unlocked `reader` and doored/rescued query reads for ensemble and cast sessions without leaking `cache/given/` into lasting cast folders, pretty-printed structured JSON answers from `cast_query` and `story_query` so `reader` and `file_read` read bounded line ranges cleanly, and taught `file_find` (`grep`) to scan across lines longer than `grepLineChars`.\\n- **Where things live, `turn:start`, context views and precision:** added an explicit store-and-window routing guide across `ALL-AGENTS.md`, `LORE-INDEX.md`, `world_query`, `gap_check`, `window` and lane prompts (plus character-voice tool descriptions for `ensemble`), fixed `turn:start` so post-history preset injections never replace your message, capped ended-job report previews with `job_read` pointers, surfaced `cast.line` and `chat_read`/`chat_search` pointers on `turn:start`, wired live `briefing:lore-map` for `co-writer` (`for: lore`) and `reply:part` for delegated `editor`, placed `sandbox` at hand for table referees and `turn:owed(director)` on off-stage owed wakes, added `WORLD` to `co-gm` and `author/notebook/course` to `clerk`, supported `who` lists across `cast_query`, filtered stopwords and ranked top matches on `story_record` `near`, woke `co-writer` on `cast.objections: \\"revise\\"`, gated post-reply Clerk wakes on actual world movement, kept targeted `dream` fades from dimming unrelated weak memories, fixed `summary.usage` double-counting and compaction-save piece states, and updated Agents-page tool-right inspection for `reply_edit` and `session`.\\n- **Main-thread folds and turn-start responsiveness:** offloaded `sceneOpenedCarried`, `scenesOf`, `stagesAt`, `dreamDue`, `castClock`, `worldAt`, `build-further`, `promises` and `roll` off RPE\'s main thread (preserving untouched historical worker folds across concurrent tip writes without main-thread stalls), and cached watched definition and guidance reads across RPE and RPH (`FOLD_VERSION` unchanged at 8)."}]},{"version":"3.2.2.4.02","type":"alpha","date":"11 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.11, a patch of \\"Michel Delving\\". Supersedes `3.2.2.4.01` with its source tag aligned across both repositories (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- **Organization links on promised entities** now check `acts_for` (the organization pack\'s representation relation) alongside `member_of`, `employed_by`, `leads` and `owns` when judging whether a promised person\'s organization ties are already recorded.\\n- **Publishing a cut** pushes the source repository before the install repository so a refused source check leaves both repositories unpushed."}]},{"version":"3.2.2.4.01","type":"alpha","date":"11 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.11, a patch of \\"Michel Delving\\"."},{"kind":"added","text":"- **Each agent is a folder of small files, and its own files are the one home of its settings.** Every shipped agent under `guidance/.agents/` (and yours under `files/.agents/`, a character\'s `agents/` or a chat\'s `agents/`) splits into six YAML files (`agent.yml`, `config.yml`, `context.yml`, `tools.yml`, `permissions.yml`, `skills.yml`) and plain markdown parts (`identity.md`, `system-prompt.md`, scenario parts, and your own additive `<name>.md`), with shared defaults in `_all`, `_tier.head`, `_tier.cast`, `_lane.gm` and `_lane.build`, and multi-agent profiles in `.profiles/<slug>/`. Changing one key on the **Agents** or **Settings** page writes only that key, leaving our prose and future updates untouched. Scenario sections (`as.<way>`, `for.<purpose>`, `playing.user`, `session.<key>`) let one agent run with different models, tools, rights or context views by how and why it was started.\\n- **The Author now stands across turns, joined by the Co-writer and the Clerk.** The Author (`author`) is a standing session of the chat that keeps its plans in `author/notebook` and `author/scene` and wakes from a compact `turn:start` rather than re-reading the full prompt and briefing every turn. Two new standing lane heads join the GM, the director, the keeper and the narrator: the **Co-writer** (`co-writer`, formerly `author-assistant`), keeping story shape, lore, told beats (`plot` and `told`), raised improvisations and objections; and the **Clerk** (`clerk`), settling the world\'s record after a reply, delivering Promises, checking the books and building places further (`clerk/desk`). The GM\'s helper is now **Co-GM** (`co-gm`).\\n- **Played tables (`play/<name>`) and `look`.** The director and its referee helpers run played beats in turn windows `play/<name>` (with nested `play/<name>/<name>` windows for private knots and asides, using the skill `table`, which replaces `campfire`). Each character\'s session reads its spot through `look`, filtered in code by visibility rules and grid line-of-sight, and can reopen what reached it moment by moment after take-in with `self_read` `lived` (by scene, day or turn). `perceive` with `table` records an entire table\'s beats in one call while keeping asides private, and `perceive` with `landed` tells a window\'s members alone how a changed or dropped line landed.\\n- **Post-reply owed work, `turn.onNextMessage`, and the structured Turn page.** Once `reply_release` sends the reply, your chat is free while the keeper, Clerk and director settle what the turn owes in the background (`turn:owed`, `turn:staged`). Sending a new message while they are still working follows **When you write before the last turn is recorded** (`turn.onNextMessage`: `ask` as shipped, `wait`, or `go on`, which pauses owed work at its next call, keeps what it recorded, and finishes the rest after the new reply \u2014 nothing owed is ever dropped). The **Turn** page is now backed by a structured turn ledger (**Waiting on**, **The message**, **The outline**, **Work**, **The reply**, **Improvised**, **Trials**, **Promises**, **Owed**, **What landed otherwise**, **Said to each person**, **Written over a later turn** and **The engine\'s faults**), with **Go on**, **Record now** and **Stop what is owed**.\\n- **Look before making, six `improvise.*` boxes, trials, spots, Promises and building places further.** Agents check `near: true` before making new people, places or things (searching world records, place-bound lore, lore search and story records without writing anything) and mark what they make up as `improvised`, governed by `improvise.detail`, `improvise.things`, `improvise.past`, `improvise.lore`, `improvise.commitments` and `improvise.facts` (with **Accept**, **Mend** and **Strike** on the Turn page and under the reply when set to `asked`). Named `trial` sandboxes let the GM and referees run table beats or time spans without touching settled state (`keep` with `until` replays up to a beat with the same dice draws; `drop` leaves settled state untouched). `world:spot` and `stage` inspect and lay out a beat\'s spot (including spots along a route and interior grids on vehicles), marking unfinished detail as a **Promise** (`promise` / `deliver`) rather than guessing. **World \u2192 Overview** lists **Promised, and not yet built** (**Deliver now**), **Could be built further** (`worldState.buildFurther`, **Build further** and **Leave it**), and **Check the books**, and agents can log engine rough edges with `friction`.\\n- **Your character\'s understudy (`cast.understudy`), objections, and Cast upkeep presses.** `cast.understudy` (`spirit` as shipped; also `off`, `mind`, `free`) governs how far your own character is played when your message leaves room, carrying any earlier `cast.playerMind` choice and marking anything played for you on the reply and Turn page. `cast.objections` (`kept`, `ask`, `revise`) handles a character\'s objection to a told beat. The **Cast** page adds **Weigh what is carried** (each thing on a mind now keeps its `because` reason), **Go over what is known**, and **Prepare the understudy**.\\n- **Keeping played outcomes across a swipe (`play_carry`) and bounding off-stage tables (`offscreen.atOnce`).** On an `another-telling` swipe, `play_carry` carries the earlier attempt\'s pre-reply staged world state, dice draws, turn windows, table perceptions and cast play up to release without carrying the earlier prose or post-reply recording. `offscreen.atOnce` (1 as shipped) bounds concurrent off-stage tables while **Jobs at once** (`jobs.atOnce`) rises to 4.\\n- **Sessions page controls and Housekeeping now.** **Sessions** names every standing session by whom it plays or its lane (linking to Cast sheets), shows its held tokens against `sizes.tellTokens` and its largest items, offers **Speak to it**, **Ask it to put itself in order**, **Let go\u2026**, **Hand off\u2026**, **Pause**, **Resume** and **Stop**, and adds **Housekeeping now** for the whole chat: **By hand** folds earlier pieces (including pre-update pieces after an upgrade) down to named retrievable lines with zero model calls, and **By each session** asks each session to tidy itself in order (people first, heads next, the Author last).\\n- **One database per chat, full provider catalogue, money tracking, drawn pictures, deferred calls, code mode and MCP sign-in.** Built on Pi 1.8.0:\\n  - Every chat now keeps its sessions, standing sessions, jobs, talks and durable approvals in one SQLite database (`chats/<character>-<id>/<chat>-<id>/rph.sqlite`), carrying earlier per-session databases automatically on first open without modifying them; **Storage** adds **Compact database** and **Prune carried earlier databases**.\\n  - **Connections** offers every provider in the harness\'s catalogue dynamically with provider sign-in flows, per-connection price overrides and provenance, and a **Pictures** section (`pictures.*`) so agents granted the `draw` right can draw pictures for replies and the Turn page.\\n  - **Money in USD** (split into **Cached** and **Uncached**, **billed** vs **reckoned**, with **Pre-build** and **Unpriced** marked plainly) appears beside weighted tokens on **Turns**, **Usage**, **Live** and **Jobs**.\\n  - Background jobs and post-reply owed work can opt into lower-price deferred provider calls (`calls.deferred*`), external HTTP MCP servers support OAuth 2.1 browser and pasted-URL sign-in under **Server and service**, sandboxed **code mode** (`code-mode`, `codemode.*`) can be allowed via `rpe allow`, and `history.windowTokens` can bound prompt history in tokens alongside `history.window`."},{"kind":"changed","text":"- **Explicit rights on every writing tool** (`permissions.yml`): closing a right (`records.world`, `records.story`, `records.cast`, `reply.mend`, `reply.release`, `sessions.*`, `speak`, `start`, `windows`, `draw`) removes its tools from the agent\'s list and from `tool_search`, enforced in code.\\n- **The door on large answers and attachments** (`results.doorTokens`, 6,000 tokens as shipped): oversized reads enter context as one line and a short outline while the whole text stays in `cache/results/` for `file_read`, `question` (the reader now holds `file_read` and `file_find` to read large files in parts), `into` (writing straight into a shared window) or `whole: true`.\\n- **Part-by-part reply writing and streaming hold:** `write_reply` takes `beats`, `reply.partsAtOnce` (1 as shipped) bounds concurrent part writers, `reply.releaseParts` can stream finished parts out early, and when streaming is off `reply.wholeHoldSeconds` (540 seconds as shipped, replacing `lumiverse.reply.holdSeconds`) releases the chat connection cleanly with a notice while the turn keeps running (**Go on** on the Turn page brings the reply). `secrets.narrator.knowledge` and `secrets.narrator.secrets` now bind every writer of the telling \u2014 the narrator, the Author or a character.\\n- **Agents at once in a chat** (`limits.chat.agentsAtOnce`) is 16 as shipped (was 8), and an agent waiting on another holds no place meanwhile.\\n- **Weather, money and vehicles:** `weather_set` holds multi-stage weather patterns (`temp`, `until`, `stages`) and `weather_read` reads current and upcoming weather; `pay` reports the exact account and owner on line 1 and flags cross-party charges (`money_move`, `money_journal`, `order`, `calc`); vehicle reads support `tier`, tires, fluids, service history and `item_merge`.\\n- **Agents page inspector and Skills press:** opening an agent inspects all six folder parts by scenario, lists runs that fell back to general keys, offers **Add your own words** (`<name>.md`) ahead of **Replace ours**, and adds a one-press button on **Skills** (**Lay it before everyone who plays, leads, settles, tells or reads people**)."},{"kind":"mended","text":"- **Interrupted turns, post-reply owed work, jobs and owner approvals survive restarts** in the chat\'s `rph.sqlite` database: open turns (standing-lead turns included) wait for **Go on** / **Resume** without replaying finished work or losing their Resume chip, post-reply owed work and resumable jobs continue automatically (deferring job startup until recovery completes so views calling `jobs.list()` never block recovery, and cleaning up pre-aborted job tasks), stopping or ending a resumed standing job after a restart aborts it cleanly, standing context windows reconcile across parallel tool-call restarts and multi-entry window edits without message mismatches, and approvals can be answered after a restart from the drawer, web app or CLI.\\n- **Live and Turn pages read directly from durable harness watches**, so opening a page after a restart shows active runs, parked waits and traces without writing duplicate `trace.jsonl` files.\\n- **Displaced off-stage jobs on a swipe or delete** are stopped as off-path rather than marked cancelled by you.\\n- **Standing window reads and `Housekeeping now` by hand** work immediately after an update or restart on carried earlier-build standing sessions before any new turn runs, and starting the next turn preserves the handoff instead of re-expanding pre-update views.\\n- **Standing failure notices, batched inbox turns, swipe answers, parked `listen`, stop controls, single-delivery `turn:start`, pure `ruling` turns, whole-range `file_read` slices, and off-thread folds:** `say` calls that fork a standing session onto a new conversation on a swipe or branch return the session\'s full answer, concurrent Pi Durable `listen` calls track resting state without mutual waits, a standing stretch that fails while handling a failure notice never wakes the notifying session back in a loop (and account-wide `402`/`401` errors or stopped helpers and stretches record their notice passively without waking resting sessions), post-reply closing lines to the resting Author wait passively for your next message while `turn:start` is delivered at most once per turn run, out-of-character `ruling` turns with no world, story or cast changes open no owed items and settle immediately on release, older unplaced inbox items batched with a new turn\'s words never cause the live turn or waited `say` calls to be dropped as off-path, **Turn \u2192 Stop** and **Sessions \u2192 Stop** halt turn-spawned jobs and disarm queued inbox waves cleanly without follow-up stretches, `take-in` items (carried-forward ones on the path included) close cleanly when a character has nothing new to write, promised rooms count built-in drawn fixtures, `file_read` with `how: \\"whole\\"` honors `start` and `end` line ranges, and `world:since`, `world:spot`, `offscreen:due` and `world_query` fold long historical fact chains off RPE\'s main thread without cache thrashing."},{"kind":"upgrade","text":"- Three forward database migrations (files, world trials and turn ledger / call pricing), with RPE\'s database backed up automatically first. **No chat is folded again** (`FOLD_VERSION` is unchanged), and no world pack version moved.\\n- **Per-agent settings are carried automatically on install** from `RPE-global.yml` and each character\'s or chat\'s `RPE.yml` into `.agents/<name>/` (or `agents/<name>/`) YAML files and `.profiles/<slug>/`. If any agent and scenario resolved differently, RPE shows a carry report with **Open the Agents page**. Your `cast.playerMind` choice is carried to `cast.understudy` (`spirit` when on, `off` when set off).\\n- **Whole-file agent definitions (`<name>.md` with a YAML header) you copied in an earlier build are never overwritten or deleted automatically.** Until you split them, they run on their earlier single-file text without the new company\'s standing Author, Co-writer, Clerk or `look`. At your first message in a chat that holds one, RPE names each such file and offers **Bring the files up to date** or **Play as they are**; on the **Files** and **Agents** pages you can press **Split into its own files** on one definition or **Bring all up to date**. If you added your own section to `ALL-AGENTS.md`, move your section into your own `files/ALL-AGENTS.md` and list `ALL-AGENTS` under `stack.layered` in `files/RPE-global.yml` so your words layer after the updated shipped file on every future update.\\n- **Shipped files and names that moved** (`author-assistant` \u2192 `co-writer`, `gm-assistant` \u2192 `co-gm`, `skills/campfire` \u2192 `skills/table`, `rules/consent` \u2192 `rules/improvising`, `invented` \u2192 `improvised`, `near` naming someone \u2192 `beside`) keep working through `guidance/moves/rpe.yml` until you carry your copies under **Updates under your own files** on the **Files** page.\\n- **Chats played on build 4 carry large standing session windows.** Each chat\'s earlier per-session databases are carried into its single `rph.sqlite` automatically when the chat opens (leaving the earlier files untouched until you press **Prune carried earlier databases** on **Storage**). Before sending your first message in a long build-4 chat, open **Sessions** and press **Housekeeping now \u2192 By hand**: it folds every pre-update piece (the open scene\'s among them) down to named retrievable lines with zero model calls so every person and head starts light on the new build."}]},{"version":"3.2.2.4.00","type":"alpha","date":"6 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.03, a patch of \\"Michel Delving\\"."},{"kind":"added","text":"- **A turn is played by a company.** The Author leads. The GM (the world), the director (the story\'s shape), the keeper (the record) and the narrator (the telling) each keep a session of the chat that goes on from its own work across turns. Assistants and an editor are started for one piece of work.\\n- **Five ways to run a turn**, which the composer\'s **Depth** offers: `line` (one character you trust answers in its own words), `scene` (something in the reply must be right, and nobody who matters makes a choice), `production` (the story turns: an outline, the characters playing what is theirs to decide, the narrator\'s telling, an editor\'s read), `skip` (time passes) and `ruling` (a question out of character).\\n- **The Cast page is a character\'s sheet**: who they are, how they look, how they speak, what they want, whom they know, what they remember, their casting, the notes kept on them, and the session that plays them, with its state, its own profile, your trust for `line`, and how their life off stage is kept.\\n- **Groups.** Supporting characters are played together by their group\'s session. One who comes to matter moves up to a session of their own, and a principal the story has left can be parked.\\n- **Off-screen life.** People out of the scene spend the same time: played with their own sessions, told in a few lines, left to the world\'s own step, or not kept. The settings under `offscreen` say which, and each character\'s sheet can say otherwise.\\n- **Realities linked.** A reality can be linked to another world or revision. The HUD and the Map name the reality you are in, and the World and GM pages mark a person who is away.\\n- **Revising a past turn** through the Assistant: the Author writes that turn again with your change, and its reply is added as a new swipe. Nothing is edited or deleted, and flipping the swipe back undoes it. The setting `turn.revise.reply` says where the text goes.\\n- **A character\'s mind is what is on it now.** Each thing on a character\'s mind has an id, and the character changes it or takes it off when it is no longer so; what happened to it is kept as a memory and nowhere else. It is shown the newest of its mind whole and a line for each of the rest (the setting `cast.mindTokens`), and reads the rest back when it needs it.\\n- **Put in order**, on the Cast page and through the Assistant: one job in which the agent that plays a character brings its whole record in order. It takes in what the character has perceived and not taken in, files what an earlier build left with it and marks each file filed, and goes through everything on its mind, keeping what is live, keeping what happened as memories and taking the rest off. One character, or every character with something waiting; the members of a group together, by their group\'s session. The Cast page says what waits for each. It runs as a job on your account, and only on your press.\\n- **One record for each character.** What a character knows is one list, the same for the Author, for the character itself and on the Cast page. What an earlier build recorded that it knows is in that list, marked carried until its record is put in order, when each such statement becomes an entry of its own and the plans that build still held open are closed. A character\'s history in the story is written when a scene closes, for each principal it changed something for, and the keeper is reminded of it in the turn that closes the scene. A character on stage whose base lacks a part (how they look, a few lines of their own) is named to the keeper, which draws it. A memory can say when it happened, so one filed from the past stands in the past.\\n- **Things at hand.** A definition can give its agent a thing as one line (what it is, its size, how to bring it whole) in place of laying it whole: `at-hand:` before its name in `given:`. The shipped character and ensemble are given your preset\'s style parts so, and read the parts on speech before their first words.\\n- **A Test press for the web search provider** on the Connections page, which says whether it answers and, where it does not, why.\\n- `cast_query` reads what was written in one turn (`turn`), for one character or for the whole cast in one call.\\n- The Assistant can free RPE\'s memory and start a chat\'s lore indexing, on your word."},{"kind":"changed","text":"- The depths `direct`, `assisted` and `full` are withdrawn; the five workflows stand in their place. A copy of your own of one of them stays yours, and the Files page lists it under **Updates under your own files**.\\n- The reminders of the record (perceptions, memory work, dreams, messages about to leave the prompt) go to the keeper, and the engine\'s to the GM.\\n- A take-in is refused only while a job is already taking in for that character or putting its record in order. On the Cast page the take-in press is for a character a session of its own plays (a principal, or a supporting character in no group); a member of a group is taken in by its group\'s session, never by a session of its own. In a turn the keeper is told which session plays each character that has something to take in, and the memory work of a group\'s members goes to their group\'s session when the scene closes.\\n- GM \u2192 Edits follows changes without Refresh, and the drawer\'s row of pages wraps.\\n- **A character is handed only what changed.** Each time a character is called on within its session it is handed what has reached it since, which stays with it from then on, and who is with it, what is on its mind, how it feels about them and what it has only where one of them changed; a thing that changed takes the place of the one before it. The GM, the director and the keeper are handed what is new since they last worked in the same way. Before, all of it was laid again at every call, and a session filled in a turn.\\n- Your preset\'s style parts no longer stand whole in a character\'s or an ensemble\'s opening on every call; a job in which a character takes in, settles its mind or dreams is not sent them at all.\\n- The Author holds `file_read` among its own tools. The mark on an agent\'s tool list (`tools.fixedTokens`) is 10,000 tokens as shipped, where it was 9,500; a value you set yourself stands.\\n- A reader\'s request is no longer written to the provider\'s cache, which nothing read.\\n- The Live page\'s caption for the Author, its assistants and the readers is \\"The Author and its staff\\".\\n- Play \u2192 Story no longer has the tab **What you know**: it showed the record of the build before this series, which nothing has written since.\\n- Every shipped text an agent reads says \\"the user\\" and \\"they\\" of you."},{"kind":"mended","text":"- Build\'s job view said Running after its job had ended.\\n- A stretch of a session\'s work that failed now says why on the Live page and on the sheet.\\n- **A character named by its name is one session.** Saying a name to a character\'s session, or naming it a member of a window, reached a second session keyed by the name, with none of its memory. A name now reaches the session of the character it names, and a name of nobody is answered with the nearest names.\\n- **Web search against a SearXNG provider** failed on every call: RPE now asks it for JSON and reads its results\' excerpts, and a search that fails tells the agent and the log why.\\n- **Searching by meaning** failed on a chat that held one text longer than the embedding model takes: such a text is embedded from its start (the setting `embedding.inputTokens`), and where the model still refuses it, it is cut again and sent again.\\n- The narrator\'s second part of a reply found the provider\'s cache lapsed and sent its whole prompt again; the narrator is kept warm between parts. Its records name its tier and lane.\\n- A job\'s report was its answer to a reminder that reached it as it ended; an agent now ends again on its report.\\n- **A session grew by one more copy of anything its agent brought back into its window**, at every later call. It is there once.\\n- Taking in for a member of a group, from the Cast page or through the Assistant, started a session of that member\'s own beside its group\'s.\\n- An agent that spoke into a shared window with nobody else in it, and waited for an answer, waited until you spoke there or stopped the turn. It is told at once that its words woke nobody.\\n- The reminder of a write that names no source reached every agent of a turn for one agent\'s write, and each then worked again for nothing. An agent is told of its own writes alone."},{"kind":"upgrade","text":"- Two migrations (the cast\'s records and the turns\'), with the database copied first. No chat is folded again.\\n- Copies of your own of shipped definitions keep the wording they were made from: the company reaches a chat only once the Files page\'s update of each copy is taken.\\n- **A chat played on earlier builds has records to put in order, and they stay as they are until you press Put in order.** Each character still carries the mind files and notes of the build before this series, never filed, and everything its agent ever set down as on its mind. From this build a character keeps its mind true as it plays; the Cast page says what waits for each and has the press. Until you press it, nothing of theirs is changed. A record is put in order by the session that plays the character: a principal\'s own, a supporting character\'s group\'s, or, for a supporting character in no group, the session of its own that has played it.\\n- **A supporting character in no group goes on being played by a session of its own**, the one earlier builds gave it: its reminders and its presses go to that session. Give it a group on the Cast page and its group\'s session plays it from then on. Known, and for the next build: once such a character has a group, an agent may still speak to its old session out of habit, and nothing yet sends those words to its group\'s session.\\n- **A session that began on an earlier build keeps what that build laid in it**, each view again at every call, until it is compacted or opened afresh. From this build on nothing is laid twice.\\n- **The Assistant no longer edits a character\'s mind through the GM page\'s tools** (`gm_mind_edit` is gone, from the command line and the MCP server too). That tool wrote a record of the build before this series, which no character has read since. On the Cast page, or by asking the Assistant, a thing on a character\'s mind, a memory, a knowledge entry or a feeling for someone is struck, and brought back the same way. The words of a thing on a mind or of a memory are the character\'s own, and nothing else rewrites them.\\n- **A SearXNG provider** answers at `/search`, with the JSON format switched on in its own settings. The Connections page\'s Test says whether yours does."}]},{"version":"3.2.2.3.02","type":"alpha","date":"3 Dec 2026","build":"Camellia","sections":[{"kind":"mended","text":"- RPE\'s pages in Lumiverse\'s drawer, and the way to update RPE on the **Runtime** page, work while RPE on the server still runs an older build than the extension. Runtime names both builds at its top; a page that needs the newer build says so in its place, and the other pages keep working."}]},{"version":"3.2.2.3.01","type":"alpha","date":"3 Dec 2026","build":"Camellia","sections":[{"kind":"mended","text":"- Someone who travels back to a reality comes back as the same person, never as a second one."}]},{"version":"3.2.2.3.00","type":"alpha","date":"3 Dec 2026","build":"Camellia","sections":[{"kind":"text","text":"Carries RPH 1.2.2.3.00 \\"Bucklebury\\"."},{"kind":"added","text":"- **Each character has a session of its own.** A character the Author calls goes on from its own work, remembers the last time, and is given what is new. Its work follows the chat\'s path: a swipe or a delete takes back what it lived in that attempt. A restart loses nothing of it.\\n- **Agents speak to each other** and share named windows; the reply\'s draft is one of them.\\n- **Realities.** A chat can hold more than one reality, each with the world\'s whole state and its own clock. People travel between them, and the World, GM and Map pages look into any of them.\\n- Passing time can run the world\'s full step: routines, the world\'s processes, rules and tracks.\\n- **The Live page by session and lane**, with Pause, Let go, Stop and \\"Say to it\\" for a session.\\n- The Storage and Sessions pages list a chat\'s standing sessions and shared windows.\\n- The setting `limits.chat.agentsAtOnce`: how many agents work at once across a chat."},{"kind":"changed","text":"- The Author holds `agent_message` from its first call.\\n- The mark on an agent\'s own tools is 9,500 tokens, and the reply\'s tools do not count against it."},{"kind":"mended","text":"- A depth\'s workflow is loaded before it is followed, and each of its phases is marked.\\n- A turn\'s working files are named by their whole path.\\n- An open job\'s page reads the job again when its run ends.\\n- Files the operating system drops into folders are left out of every listing."},{"kind":"upgrade","text":"- Two migrations (the store\'s and the files\'), with the database copied first; every chat\'s files are measured again once. No chat is folded again."}]},{"version":"3.2.2.2.00","type":"alpha","date":"3 Dec 2026","build":"Balbo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.2.00 \\"Tuckborough\\"."},{"kind":"added","text":"- **How a turn is run is a workflow**, a file of its own that you can read and change. The composer\'s **Depth** names one, and a turn that is not an ordinary one (a swipe, an edit, a deletion) has its own.\\n- **The Agents page by tier and lane**: what each agent is handed, a definition\'s whole form, one chat\'s own parts, and a grid of skills. A profile\'s rows pick agents by tier and lane.\\n- **The Rules and Files pages** say what each thing is for and where it is used, and a rule can name several agents.\\n- **Skills in brief.** A skill can stand before an agent as a short brief and be loaded whole when the work needs it.\\n- **Shipped files that moved are carried.** A copy of your own of a file an update moved is offered carried to its new name, at your press."},{"kind":"changed","text":"- Tool descriptions are short, and each tool\'s guide is read when it is needed.\\n- A long answer comes back as a receipt and a file.\\n- Work that can be done apart is given to parts, the mapper\'s and Build\'s jobs among it.\\n- A definition\'s header is written whole when you save it."},{"kind":"mended","text":"- What build 3.2.2.1.00\'s play found on the Agents, Turn and Play views."}]},{"version":"3.2.2.1.00","type":"alpha","date":"3 Dec 2026","build":"Adalgrim","sections":[{"kind":"text","text":"Carries RPH 1.2.2.1.00 \\"Bywater\\"."},{"kind":"added","text":"- **Going on with a stopped turn.** A turn that a failure, a stop or a restart cut short is kept, and can be gone on with from where it stopped.\\n- **Profiles**: a named set of connection, model and effort that agents run on, with a Profiles page and a bulk edit of agents.\\n- **The Update checks first.** The Runtime page says how much room an update needs and how much the disk has; the new build is tried on a copy of your data before RPE restarts onto it; and the Files page lists your own files that stand behind a shipped file an update changed."},{"kind":"changed","text":"- The spoiler gates are gone from the pages.\\n- A lead is told when its guidance changed since its session opened."},{"kind":"mended","text":"- The heaviest folds no longer run on RPE\'s own thread.\\n- The Turn page\'s list of a turn\'s files failed while the turn was writing.\\n- Messages hidden inside the open scene were handed to agents.\\n- A Timelapse press carries its own stops and routine, and finds a stop anywhere in what falls due.\\n- A chat\'s prune of closed sessions keeps as many as the setting says, and says so.\\n- A character\'s agent can read its own answers that were cut short.\\n- A job whose agent\'s start is larger than its model has room for says so.\\n- The chat\'s reply box on a phone, and a crash of the browser tab."},{"kind":"upgrade","text":"- One migration (the files\'), with the database copied first."}]}],"harness":[{"version":"1.2.2.5.06","type":"alpha","date":"17 Dec 2026","build":"Stock","sections":[{"kind":"mended","text":"- Starting several helpers together in a long conversation no longer reads the entire conversation for each helper. A change in the size of a window item saves just the size change. Earlier windows still open.\\n- When a session list needs rebuilding, the work runs a page at a time. A conversation that repeatedly stops at the same point during recovery pauses at the configured restart limit. You can continue it or stop it without losing the waiting message or the replies already received."},{"kind":"host","text":"- RPE 3.2.2.5.12 uses the optional work facts on trace summaries and the restart failure count on a paused conversation. Older traces still have their full details.\\n- Honor `after` on file listings and the optional ordered page on `StorePort.list`. Follow `sessions.list` through an empty page with `next` while the index rebuilds.\\n- The durable settings now include `contextReads`, `contextBytes` and `contextRetentionMs` for simultaneous reads, their estimated size and how long Pi keeps idle contexts. Shipped guidance is unchanged."}]},{"version":"1.2.2.5.05","type":"alpha","date":"17 Dec 2026","build":"Stock","sections":[{"kind":"mended","text":"- A conversation interrupted while waiting for helpers can continue after a restart. It keeps the answers already delivered and resumes the unfinished helper, even when that helper was reading several things at once.\\n- A second interruption before the conversation takes up your message keeps the link to the original work."},{"kind":"host","text":"- On startup, a local host can call `talks.recover` for an interrupted thread with a message already stored. Pass the original scope, run and agent, the reply sink and a check that the owner and thread are still current. Track the returned promise through shutdown. Settings and shipped guidance are unchanged."}]},{"version":"1.2.2.5.04","type":"alpha","date":"16 Dec 2026","build":"Stock","sections":[{"kind":"mended","text":"- A host can show which call started a helper, even when the same helper returns for another task. The live view picks up the next model call and waiting questions sooner.\\n- A conversation can return to the same approval after a restart. The harness checks the original task, tool, arguments and permissions again before it allows the write."},{"kind":"host","text":"- `watches.tracePage` includes the recorded parent run, agent and call in the optional `TraceSummary.parent` field. Older summaries may lack it. Settings and shipped guidance are unchanged."}]},{"version":"1.2.2.5.03","type":"alpha","date":"16 Dec 2026","build":"Stock","sections":[{"kind":"added","text":"- A host can show a page of standing sessions and check a single session again when you press a control. Opening the page no longer requires reading every session\'s history."},{"kind":"host","text":"- Use `sessions.standingPage` with the page\'s row and byte budgets. Follow `next` even after an empty page. Use `sessions.standingSummary` with the exact key before acting and compare both `incarnation` and `rev` alongside your current access and run checks. The existing `sessions.standing` read, settings and shipped guidance are unchanged."}]},{"version":"1.2.2.5.02","type":"alpha","date":"16 Dec 2026","build":"Stock","sections":[{"kind":"mended","text":"- A job can now read the queue while the host prepares it after a restart. Previously that read could wait forever for the same job to finish loading, leaving the Jobs page stuck."},{"kind":"host","text":"- Pin this build to pick up the fix. Calls from outside recovery still wait for the queue to be restored. The host contract, settings and shipped guidance are unchanged."}]},{"version":"1.2.2.5.01","type":"alpha","date":"16 Dec 2026","build":"Stock","sections":[{"kind":"added","text":"- Hosts can page talks, run watches and shared windows and fetch long fields by range. Evidence records which sources reached a recipient and how far delivery got.\\n- An assignment can contain smaller pieces of work, each with its own attempt and result. Artifacts keep earlier revisions. A workflow can require a particular revision, lock or approval before a phase, draft change or reply proceeds.\\n- Agents can ask `@player` a question. The owner can answer a waiting call, retry a failed call or choose a connection, model and effort with `runOn`. When several agents are thinking, the next waiting stretch in the same lane goes first."},{"kind":"changed","text":"- RPH now runs on Pi 1.10.0. Outside tools keep their declared permissions and recovery policy. Pi\u2019s `ContextView` supplies the history of a request. A host can display the exact running version and source revision with `buildIdentity`."},{"kind":"mended","text":"- On reopening a session, the harness reconciles waiting and running tasks with Pi\u2019s records. An answer belongs to the question that was open when the player sent it."},{"kind":"host","text":"- Install the pinned Pi packages and the matching patches in `package.json`. Bundle the Stock guidance with the tools. When packaging a pinned build, pass the verified commit and tag target to `buildIdentity` from `rp-harness/contract`.\\n- `createHarness(env)` mounts the local services by default. Authenticate the user in the app and call `localScope(env.id, scope)` from `rp-harness` with the session and turn the app selected. Keep grants, paths and generations out of request bodies. Hosts supplying an explicit authority still supply its matching ports.\\n- Keep each cursor with its original scope and query. Use the revision from the window head for every section of that snapshot. A missing coverage record leaves delivery unknown. Existing talk reads and live subscriptions remain available."}]},{"version":"1.2.2.4.21","type":"alpha","date":"15 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- A wait for a named helper follows that helper across a restart. It distinguishes an answer from an interruption and no longer takes silence for completion. Messages stored while a talk is busy keep their order across a restart.\\n- When a job asks another agent to do owed work, replaying the same `say` request rejoins the job or returns its saved result or refusal instead of starting it twice. The request counts once against the daily limit. If it never resumes, its reserved place can still count until it expires.\\n- Closing the harness waits for job starts already under way to reach the queue. Jobs released as it closes wait for restart. A child job\u2019s first call still needs a call left in its parent\u2019s allowance, even if the parent has finished.\\n- A job now logs missing items from its first agent\u2019s starting window together as information. Other missing attachments still draw warnings. The job record keeps both."},{"kind":"host","text":"- The contract additions are optional. Pass `talk`\u2019s `options.stored` to acknowledge storage, not an answer. Match approval requests and answers by `question` (`ApprovalAsk.id`), including after restart. Follow `resumed.previousRun` to the talk that continued. Older records may have neither field.\\n- Keep replay in the order delivered and resume by `seq` per run. A live interruption at close may not be in the saved record. Show only `call_ended.thinkingSummary` as a provider summary; if absent, never substitute raw thinking or streamed text.\\n- Bundle the updated `guidance/.tools/` files for `delegate`, `delegate.guide`, `job_start` and `say`. Update any overrides of their attachment labels and guide: a helper may get an outline rather than the full text."}]},{"version":"1.2.2.4.20","type":"alpha","date":"13 Dec 2026","build":"Michel Delving","sections":[{"kind":"changed","text":"- Backported the `@earendil-works/pi-ai` `1.10.0` built-in model catalogues onto `@earendil-works/pi-ai@1.8.0` via `patches/@earendil-works%2Fpi-ai@1.8.0.patch`, adding `gpt-6.3-astra` (\\"GPT-6.3 Astra\\") on `OpenAI`, `OpenAI Codex`, `Azure`, `OpenRouter`, and `Vercel AI Gateway` alongside updated `OpenRouter`, `Bedrock`, `Fireworks`, `MiniMax`, `OpenCode`, `Radius`, `Together`, `Hugging Face`, `NVIDIA`, and `Baseten` entries while keeping all Pi packages pinned on `1.8.0`."},{"kind":"host","text":"- A host bundling RPH with its own `@earendil-works/pi-ai@1.8.0` patch in `patchedDependencies` should copy `patches/@earendil-works%2Fpi-ai@1.8.0.patch`."}]},{"version":"1.2.2.4.19","type":"alpha","date":"13 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- `ModelsApi.models` now resolves saved connections by `id`, exact or case-insensitive `name`, `\\"default\\"`, or `null` (and `ModelsApi.limits` accepts `id`, `name`, `\\"default\\"`, or `null`), and accepts an unsaved/edited connection draft (`ModelPreviewAsk`) to preview models before saving while keeping stored keys and headers strictly bound to their saved provider and address.\\n- Built-in providers now query live `/models` endpoints (using provider-appropriate headers, `redirect: \\"error\\"`, bounded timeout, and `calls.maxModelListMiB`) and merge newly discovered models with Pi\'s catalogue while falling back cleanly to Pi\'s catalogue when no key is set, on OAuth sign-ins, or when `/models` is unavailable.\\n- `ModelChoice` now includes per-model supported thinking `efforts` read from Pi (`getSupportedThinkingLevels`) for known catalogue models (omitted for unknown live-only models so all efforts remain selectable), and `of: \\"embedding\\"` (`ModelListPurpose`) discovers live embedding models sorted first and merges well-known provider defaults for offline use."},{"kind":"host","text":"- Backward-compatible contract extension (`src/contract/models.ts`): `ModelListPurpose` and `ModelPreviewAsk` are exported, `ModelChoice.efforts` is optional, and `ModelsApi.models` widens its second argument to `string | null | ModelPreviewAsk` and third argument to `ModelListPurpose`."}]},{"version":"1.2.2.4.18","type":"alpha","date":"13 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- `write_reply` to a standing writer (`Turn.#writeStanding` and `Team.writeTo`) now passes `purpose: \\"part\\"` when waking the writer session, so folder-agent `for.part` settings and context (`given: { \\"reply:part\\": \\"on\\" }`, style instructions, and `chat:since`) take precedence over `as.session` (`given: { \\"*\\": \\"off\\" }`) instead of starving the writer of part context."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.17","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Urgent owner steers (`LiveApi.tell` / `Standing.tell` with `wake: true, urgent: true`) now immediately wake standing sessions parked in `listen` (including `listen({ from })`, `listen({ until: [\\"@peer\\"] })`, and helper-only `listen({ until: [\\"helper\\"] })`) before waited peers or helpers finish, without `HEARD_SIGNAL` ping-pong: `Standing.#give` now calls `#notifyHeard` before returning `at-work` for active steered stretches, `Standing.#unheard` marks urgent owner `rph.said` items as `steered` ahead of turn and `from` filters in both session-level and chat-level scans, and `Team.listen` passes `helpersPending` into `Standing.pollListen` so queued steers short-circuit before re-parking.\\n- `Turn.#writeStanding` and `Turn.#writeTurnWriter` now track `ReplyDraft` per-part revisions across each `write_reply` call and preserve prose written directly via `window_write(window: \\"reply\\", part)` (adopting its writer, beats, `reply_part` trace event, and `reply:<part>` window entry) instead of overwriting the draft part with the writer\'s final commentary or failing on an empty closing message.\\n- `Seat.adoptCompaction` and `CompactionTask.beforeCompact` now pass `inbox: loop.inboxPart` into `requestLaid` (and `adoptCompaction` marks kept `rph.said` entries as seen so `#adoptExternalSaid` never duplicates them while `newSaidEntries` matches `requestLaid`\'s consecutive same-`byTaskId` grouping), and empty-content `role: \\"system\\"` `toolsAdded`/`toolsRemoved` declarations are filtered consistently across `sent`, `#compared`, `adoptCompaction`, `beforeCompact`, `workLaid`, and `fixedContext` (delegating fresh declarations to Pi Durable\'s `pi.system` layer while still emitting legacy pre-`4.17` `rph.input` tool declarations in `Seat.laid()`), eliminating `Seat.laid()` record-vs-work mismatches after compaction, mid-stretch `rph.said`, and `window(let_go)`."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.16","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- `Team.#reach` now resolves a helper\'s owning standing session via `#starterKey(caller)` (not `d.key` alone) and `task`/`delegate` strip leading `@` from bare definition names, so standing-session `task` helpers naming their own standing definition spawn local sub-agent instances instead of routing back into their parked parent standing session and deadlocking.\\n- `Team.listen` with helper-only `until` targets now parks directly while named helpers remain active and polls with `onlyUnheard: true` once they have ended (never falling through into `#busyFor` on open ancestor standing sessions), filters a helper\'s ancestor standing session out of `until` and `ignoreBusy`, and `Team.say` / `Team.#toSession` auto-downgrade `wait: true` calls targeting a helper\'s own ancestor standing session to passive inbox delivery (`wait: false, wake: false`) while leaving `ask_author` intact.\\n- Disposable unkept `task` pieces under `tools.readerInTasks: false` now strip `task` and `delegate` (refusing direct calls via `not_allowed`) and raise their default result door floor to `tools.readerInlineTokens` when configured, letting leaf `task` workers read large query results inline in one call while standing leads retain their configured `results.doorTokens`."},{"kind":"host","text":"- Nothing to do: the contract did not change, and all bare RPH defaults (`tools.readerInTasks: true`) preserve existing behavior."}]},{"version":"1.2.2.4.15","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Concurrent parked `listen()` calls across multiple agents in the same chat no longer enter an infinite `HEARD_SIGNAL` ping-pong wake loop while another peer or helper is still working: `Team.parkListen` and `Standing.enterParkedListen` now register and notify only on a task\'s first park (tracking all parked `listen` task IDs per chat across both standing sessions and helpers), `Seat.notifyHeard` with `onlyOpenBusy: true` skips tasks waiting on explicit `until` / `untilHelpers` targets, and restart hydration (`resumeParked`) registers already-sleeping `listen` tasks with `notify: false`."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.14","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- Six backward-compatible reader controls under `tools.*` (`tools.readerMinTokens`, `tools.readerInTasks`, `tools.readerInlineTokens`, `tools.readerMaxCalls`, `tools.readersAtOnce`, and `tools.readersPerStretch`) so hosts can short-circuit small reader payloads inline, omit `question` inside disposable `task` pieces, run single-shot tool-less inline readers up to a token ceiling, cap tool-using reader calls, gate concurrent readers across a chat or team (default `3`), and cap readers per piece/stretch with clean direct fallback."},{"kind":"mended","text":"- Durable trace storage now writes records into immutable 128-record `rph.trace-chunk` pages with coalesced flushes and range-skipping reads (preserving full backward compatibility with pre-`4.14` inline `rph.trace-run` records) and removes full-turn `JSON.parse(JSON.stringify(...))` deep-clones on `readRun`/`readTurn`, eliminating quadratic SQLite base rewrites and main-thread stalls on large turns.\\n- Completed one-shot `reader` and finished ephemeral sub-agent conversations are now evicted immediately from `Seat.#loops` and per-conversation caches, `Seat.forget()` clears idle seat maps without disturbing recovered `taken-up` entries, `LiveHub` replaces $O(Q)$ queue `shift()` with a head pointer, and `runPattern` bounds its worker regex cache to 256 entries and terminates idle regex workers after 30 seconds.\\n- Pre-Call-1 external or cascaded aborts now settle as `status: \\"stopped\\"` instead of `status: \\"failed\\", failure: \\"model\\", error: \\"\\"`, and aborted tool calls no longer emit a duplicate reworded `tool_ended` claiming invalid arguments after `CUT_OFF`."},{"kind":"host","text":"- Nothing to do: the contract did not change, and all bare RPH defaults preserve existing behavior until a host configures the new `tools.reader*` settings."}]},{"version":"1.2.2.4.13","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- HTTP `429` responses asking for a wait (`Retry-After`) longer than `calls.maxRetryWaitSeconds` now classify as `credit` instead of `overloaded` (while short or un-asked `429` bursts keep retrying), and a shared per-connection cooldown circuit breaker keyed by `(user, connection.id, credentialFingerprint)` short-circuits queued calls in milliseconds with zero network spam until the reset window elapses (capped at one hour) or credentials change.\\n- Confined `reader` agents can now read and search their own spilled `queries/` and `cache/` output files while still refusing every other path or traversal in the tree, `gateToolSchemas` strips `question` (and unreachable `into`) from every tool\'s `properties` and `required` when running as a `reader`, and reader-backed `chat_read` calls with `question` read up to `Math.max(tools.perCall, 50)` messages per call while non-question `chat_read` keeps `tools.perCall`.\\n- Resumed standing conversations now hydrate still-allowed `AgentDoc.modelTools` tools into `AgentRunner` (and filter out tools cleared by a handoff/reset or no longer allowed) so Pi Durable and the runner agree on callable tools and `call_started.tools`, while unheld or aborted early returns from `AgentRunner.#execute` are marked errors so `Seat.#misfitOf` never logs false-positive `dataSchema` warnings.\\n- `window()` and standing handoff/holding views now exclude `call:*`, `piece:*`, `thinking:*`, and `work:*` items belonging to discarded off-path turns so standing sessions are not offered bring-back candidates from stopped swipes."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.12","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Cross-conversation `StandingRecord.begin`, `seat.byReference`, and `giveBackSaid` resolution now locate pre-fork entries across conversations and preserve `needsFork` and `carry-view` on `isEarlierBuild` sessions, automatically healing standing sessions left forked across conversations on swipe without manual database edits.\\n- `handoffWindow` now records its own decoupled housekeeping stretch (`handoff: true`, stopping both `requiredCoverOf` and `buildPastPieces` walks at the reset checkpoint) so swiping the preceding turn preserves manual housekeeping, while post-turn off-turn stretches (`turn === \\"\\"`) stay ordered at the tip after their base turn and `Scope` normalization omits empty `turn: \\"\\"` before reaching host ports.\\n- Standing setup and piece failures now emit `SAID_UPDATE` (`failed`) with the real failure reason before aborting the task and log visible trace fault events instead of reporting `\\"it was stopped\\"`; `SharedWindows.write` now honors `writeGranted`, turn-scoped scene/campfire window `carry` uses release-point watermarks, `closed-scenes` markers are scoped to their closing turn and reverted on `turnLeft`, and `@<CharacterName>` / `@character:<Name>` route via `NamesPort.played` to active ensemble and understudy sessions.\\n- Code-enforced `reader` path confinement now guards `file_read`, `file_find`, and `file_write` against out-of-scope access, the gate now exposes `into` only when `window` reach is granted and omits `question` inside `reader`, `keptName` hashes long names with bounded SHA-256 filenames (`< 100` bytes, preventing `ENAMETOOLONG`), and delegated `reply:part` references resolve through the host `ContextPort`.\\n- Standing-lead turns now match two-step `#writing`/`#written`/`#watch`/`#late` intent parity, watcher-backed guidance and settings caching with cold-open coalescing eliminates redundant startup reads, per-contentHash config warnings are deduplicated, and `window.guide.md` and `gap_check.md` clarify store boundaries."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.11","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- `SAID_REPORTER` now reads settled answers from `settled.conversationId` (and tracks `nextConversation` across `SAID_UPDATE` `retry` signals when `StandingRecord.begin` forks a standing session onto a new conversation on swipe or branch), fixing silently dropped empty answers (`\\"@gm answered:\\"`) across conversation forks.\\n- Pi Durable parked `listen()` calls now register and clear parked-listen task IDs on the caller\'s standing session, notify sleeping peers via `HEARD_SIGNAL` after the tool task commits `sleeping`, and consult durable parked `listen` and `say` tool states during `pollListen` / `#resting`, eliminating mutual-wait deadlocks between concurrent listening or waiting agents.\\n- Standing-lead turns now record `#leadOn` before `#playStandingLead` so orderly closes (`SIGTERM` / `harness.close()`) persist `halted` records, leave mid-setup and in-flight stretches cleanly without `\\"Session is closed\\"` error logs, report `parked: true` in `Harness.resumable` for standing-lead work, and resume both the standing lead and its parked peer stretches on `TurnRequest.resume` without replaying completed calls or duplicating the turn\'s input."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.10","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- `Jobs.#recover` now defers starting recovered jobs until recovery finishes and marks the user recovered before calling `#next()`, preventing a mutual-await deadlock whenever a resumed job\'s `given` view or tool calls `jobs.list()` during startup; sibling standing jobs sharing a `(chat, key)` no longer clobber a resumed job\'s `standingRestartRun`, pre-aborted `rph.job` tasks whose `pi.generation` already ended `\\"aborted\\"` are cleaned up and marked `\\"interrupted\\"`, and `Seat.close()` now releases waiting `rph.job` anchors so `Seats.close()` never hangs.\\n- Standing-session context reconciliation no longer fails with `\\"record differs from the agent\'s work\\"` after parallel tool-call restarts or window edits: `StandingRecord.begin` reads context up to `fromEntry` (`liveNow.first - 1`) to include recovery `pi.tool-result` entries written after `base.last`, `editsOf` splits multi-entry replacement spans across `assistant`/`toolResult`/`user` boundaries so `pi.assistant` messages are never merged into earlier entries, `Seat.#compared` aligns `wanted` to Pi Durable\'s `orderToolResults` invariant, and `buildPastPieces` guards against pre-existing merged `replace` entries.\\n- Stopped `wait: false` async helpers (`HELPER_REPORTER`) and stopped standing stretches (`Standing.#answer`) now deliver `helper_failed` and `said_failed` notices passively (`wake: false`, `urgent: false`) so stopping a turn, job, or session never wakes resting sessions back up.\\n- Non-waiting, unpurposed agent `say` calls to a resting standing turn lead after its turn has ended/released now land passively in the lead\'s inbox for the next player turn instead of waking a ghost turn between player messages."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.09","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Standing sessions that batch an older unplaced inbox item with a newer child turn\'s waking words now anchor their chat-line check and waking cause on the newest active standing-lead waiter or waking item rather than the oldest item, preventing live child turns and waited calls (`say` with `wait: true`) from being dropped as off-path.\\n- Dropped, off-path, stopped, or failed standing-generation items now always settle pending standing-lead waiters and parked `say` (`wait: true`) callers immediately instead of leaving turns or agents blocked indefinitely.\\n- Standing-lead turns now race their wait against the turn\'s halt signal so stopping a turn or hitting its time limit exits promptly even while the standing lead\'s piece is still queued behind earlier work.\\n- `LiveApi.stopTurn` now stops standing work in both owed-only (`only: \\"owed\\"`) and full-turn stop modes, halts turn-spawned jobs alongside standing stretches on a full stop without waking the lead with a failure notice, and disarms queued waking inbox waves before and after stopping active generations.\\n- `LiveApi.stopSession` now clears queued waking items and disarms queued inbox waves on the session even while an active stretch is running, settling any parked `say` (`wait: true`) waiters and bringing the session completely to rest with zero follow-up stretches."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.08","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Standing-session failure notices no longer trigger ping-pong wake loops when a failure-handling stretch itself fails: terminal answer and failure notices are never answered with further failure notices, stretches woken solely by terminal notices never trigger second-hop failure wakes, and account-wide credit or authentication failures (`402`, `401`, `403`) deliver failure notices passively into the recipient\'s inbox without waking resting sessions into doomed calls.\\n- `file_read` now honors `start` and `end` line ranges when `how: \\"whole\\"` is requested, returning the requested line slice unclipped without falling back to reading the entire file from line 1."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.07","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- `StandingWindowView.lastHandAt`: optional timestamp of the latest `letGo` or `handoff` performed by another\'s hand on a standing session (`SessionsApi.holding`), persisted in the session\'s `rph.standing` index."},{"kind":"mended","text":"- `Standing.#windowKey` now resolves a non-empty standing session id before calling `FilesPort` (`guidance` and `windowRatio`) whenever the chat has no known `\\"scene\\"` head session (`head().session === \\"\\"`), so `SessionsApi.holding`, `letGo`, and `handoff` never fail strict host `safeId` validation after a restart or update before Turn 1.\\n- `StandingRecord.begin` now stops classifying a carried earlier-build standing session as an un-reset `rph.view` stretch once a newer `pi.reset` exists after `rph.view` (such as from `SessionsApi.handoff`), and records the post-reset context in `laidAt` so the next piece starts cleanly from the handoff note instead of re-expanding the pre-handoff Build-4 window.\\n- `StandingRecords.holding`, `letGoWindow`, and `handoffWindow` now fall back to earlier-build `rph.stretch-window` and `rph.window-text` records when no native `rph.window` entry exists yet, restrict un-reset earlier-build reads to the active `rph.view` slice so dropped pre-`rph.view` tool results are never resurrected, report true context token counts after handoff, and immediately update the tip stretch\'s `window.tokens` so `SessionsApi.standing` and `SessionsApi.holding` agree without waiting for a model call."},{"kind":"host","text":"- Optional additive field `StandingWindowView.lastHandAt?: number`; no breaking contract changes."}]},{"version":"1.2.2.4.06","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Stopping or ending a resumed standing-session job after a restart (including answering `{ go: \\"end\\" }` to an `\\"asking\\"` job) now propagates its abort signal into `Standing.resumeJobStretch`, stops stretches whose cause aborted during asynchronous setup, aborts any surviving parked `pi.generation` task cleanly without keeping it live, and prevents `Seat.run` / `AgentRunner` from starting a fresh `continue` run or waking a `HOLD` gate after an abort."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.05","type":"alpha","date":"10 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Detached background jobs (`job_start` and `say` with `for: \\"owed\\"` and `wait: false`), background and parked helpers, and standing session generations no longer inherit the caller tool\'s Pi Durable call context, and `Seat` clears a tool call\'s active handle as soon as the call finishes so late background work never fails with `\\"Task <n> invocation has ended\\"`.\\n- `Images.processor()` now validates and locates `pi-images.wasm` without compiling the WebAssembly module on the harness\'s own thread, caching validated and compiled modules by file identity across harness instances.\\n- `NodeFileWatcher` in the patched `@earendil-works/pi-durable` environment now detects renames and recreations of watched ancestor folders on macOS and schedules multi-step FSEvents settle rescans under heavy load."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.04","type":"alpha","date":"10 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- **Agent definitions and profiles as folders.** An agent definition may be a folder (`<agents>/<name>/`: `agent.yml`, `PROMPT.md`, `config.yml`, `tools.yml`, `skills.yml`, `permissions.yml`, `context.yml`) merged key by key across `_all/`, `_tier.<tier>/`, `_lane.<lane>/` and the four levels, with scenario and purpose overrides (`as.<scenario>.*`, `for.<purpose>.*`); a profile is a folder under `.profiles/<slug>/` (`profile.yml` and `<row>/config.yml`). Single-file `<name>.md` definitions keep working alongside them.\\n- **Rights on tools, speech, starts, windows, replies and sessions.** `permissions.yml` governs whom an agent speaks to and starts, whether it draws, which shared windows it reads, writes or owns, whether it mends or releases a reply, which standing sessions it reads, pauses, stops or tidies, and host tool rights (`HostTool.right`). Tools whose right is `no` are neither offered nor found.\\n- **Standing leads, work owed and async helpers.** A turn\'s lead may itself be a standing session (`standing: true`), releasing the reply as soon as prose is ready while post-release housekeeping and owed work (`JobsApi.owe`, `say { for: \\"owed\\" }`) finish in the background (`TurnEvents.settled`). `delegate` and `task` accept `wait: false` on a session\'s seat, delivering finished answers as passive words (`listen { until }`).\\n- **Four-tier speech, mid-work hearing and helper speech.** `say` reports true delivery status (`at_work`, `woken`, `queued`, `window`), numbers lines in shared windows, steers waited-on questions into a working session when `hearsAtWork` is on, tells non-waiting speakers and the lead when a target\'s piece fails with why, lets helpers with `permissions.speak` speak to sessions and windows, and routes `ask_author` across four durable tiers.\\n- **Reply parts in flight and the `session` tool.** Any tagged piece holding `reply.mend` or `reply.release` may write, mend or release the turn\'s reply; `write_reply` takes `beats` and writes up to `reply.partsAtOnce` parts concurrently; `reply_release { through }` streams parts out one at a time when `reply.releaseParts` is on (`TurnEvents.partReleased`). The `session` tool lets permitted agents read, pause, stop, or apply zero-call `let_go` and `handoff` edits directly on another standing session\'s conversation.\\n- **The door on large answers, `into`, named session past and the net.** Reading tools (`HostTool.reading` and RPH\'s own) and attachments pass `results.doorTokens` (default `6000`), laying oversized texts as one line and an outline (`whole: true` brings the whole; `into: \\"<window>/<part>\\"` writes straight into a shared window). In standing sessions, `window` names `piece:<turn>`, `scene:<id>`, `thinking:<turn>` and `work:<n>..<m>`, and Pi Durable\'s net summarizes older pieces past `sizes.compactAtWorkTokens` or `sizes.compactAtCloseTokens` while keeping them recoverable by `bring_back`.\\n- **Code mode, picture drawing, classifier rules, deferred background calls and MCP sign-in.** Built on Pi 1.8.0: `codemode` runs sandboxed JavaScript over an agent\'s tools once switched on (`codemode.*`); `picture_draw` draws and fits images (`pictures.*`, `calls.pictureFitSeconds`); rule questions can run on a classifier model (`rules.classifier.*`); background jobs and owed work can ask for lower-price deferred execution (`calls.deferred*`); and HTTP MCP servers support OAuth 2.1 + PKCE sign-in (`external.signIn`, `mcp__<server>__<tool>`)."},{"kind":"changed","text":"- **Complete Pi 1.8.0 runtime foundation, one database per chat and one session record.** Every chat keeps one SQLite database (`DurablePort.file({ user, chat })`) carrying earlier root-session databases on first open without modifying them (`SessionsApi.earlier`), forgetting sessions cleanly (`SessionsApi.forget`, `compactStore`), and backing up via `copyStore`. Each session\'s record, cache, window edits (`rph.window`, `pi.reset`), approvals, parked waits, run compaction and swipes/forks live natively in Pi Durable entries and documents; legacy `.jsonl` session files are still read and never written again.\\n- **Cached opening threshold.** Each agent\'s opening block lives in Pi `SystemEntry` prompt sections; changes within `sessions.openingChangedShare` (`0.25`) preserve the cached opening prefix and lay section updates after the briefing.\\n- **List coercion and spend recovery.** Any tool schema expecting a list accepts a JSON-encoded list sent as text; cut runs record per-call spend (`jobs/spent/<job>`) and make up unrecorded call ends across restarts without double-counting; RPH requires Bun `1.4.4` or later where `durable` is given (`bun_too_old`)."},{"kind":"mended","text":"- `.rules/consent.md` is now `.rules/improvising.md` (`guidance/moves/rph.yml`), grounding improvisation in looking first with `gap_check`.\\n- Per-agent settings (`agents.*`), profile tables (`profiles.*`) and session profiles (`standing.<key>.profile`) moved out of `config.yml` into agent and profile folders, with `DefinitionsApi.unread` and `DefinitionsApi.compare` / `compareAll` supporting lossless host migration."},{"kind":"host","text":"- Require Bun `>= 1.4.4`, carry RPH\'s `patchedDependencies` and `patches/` (`pi-ai`, `pi-durable`, `pi-codemode`), allow `rp-harness/pi` (MCP protocol types and BM25 `rankDocuments`), and pass `{ codemode, pictures }` worker paths to `createHarness` in bundled builds.\\n- Update `DurablePort` (`file({ user, chat } | { user, session })`, `earlier`, `earlierSessions`), `FilesPort` (`readBytes` span, optional `watch`, `moved`, `carried`, `Layer.folders.profiles`), `ApprovalsPort` (`asked`, `settled`, `harness.approvals.answer`), `StorePort.jobs.delete`, `TurnEvents` (`partReleased`, `settled`, `picture`, `forgotten`), `SwitchesPort` (`code-mode`, `mcp-sign-in`), and `NamesPort` (`played.user`, `canRead`), and await `live` pause/letGo/stop promises.\\n- Use `harness.watches` (`watchConversation`, `watchLive`, `transcript`, `watchTaskGraph`, `runRecords`, `turnRecords`, `watchTrace`) and `harness.telemetry` instead of reading legacy transcript or trace files by path."}]},{"version":"1.2.2.4.03","type":"alpha","date":"6 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- **A wait into a shared window holds every member it wakes.** Since 1.2.2.4.01 each member\'s name was looked up just before that member was given the words, and a member whose stretch ended while a later name was still being found ended the wait with its own answer alone. Every name is now found first, every member found is put on the wait together, and only then are the words given.\\n- **A name among a window\'s members that finds nobody is told to the speaker.** That member is given nothing and makes no session; the others are given the words and answer as before; and after their answers the speaker reads, for each such name, the line a `say` to that name alone is answered with (`said_off`, with the nearest names where the host gives them). Where every name finds nobody, the answer is those lines alone and nobody is waited on.\\n- A wait into a window whose words could be given to no member answers at once that no member was woken (the `none` form of `said_window`). It used to wait until other words came into the window, which in a window with no other member meant the owner\'s.\\n- A wait is taken back when its words cannot be given (a lookup or a session\'s store that fails): the speaker\'s call fails with the cause, and the sessions it would have waited on are no longer held as busy."},{"kind":"host","text":"- Nothing to do: the contract did not change. `say` into a window may now answer with one line more for each name `names.played` finds nobody for.\\n- Known, and unchanged by this patch: a wait into a window that is given to members and wakes none of them (leads only, or `wake` false or left out) waits on the window\'s next words. Where the only other member is itself waiting on the speaker, both wait until the turn is stopped."}]},{"version":"1.2.2.4.02","type":"alpha","date":"6 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- **What is new since a session last worked stays in its work.** In 1.2.2.4.01 every item handed again took the place of the one before it. That is right for an item that says how things stand, and wrong for one that says what has happened since: a session lost what it had been handed a stretch earlier. A host\'s view now says which of the two it gives, and a standing session keeps every copy of an item that adds where it was laid: the newest as `given:<name>`, each earlier one as a thing of its own, `earlier:<n>:given:<name>`, which its agent lets go and brings back like any other."},{"kind":"host","text":"- `ContextBlock` may carry `adds: true`: what the block gives is added to what was handed under its name before, and never takes its place. A host marks so each view that gives what is new since a stretch (`AttachMoment.stretch`). A block without it is a state, replaced as in 1.2.2.4.01.\\n- A session played on 1.2.2.4.01 reads as it is: a copy that build replaced stays replaced, and the copy it kept becomes the first earlier one when the next piece comes.\\n- An item that adds and is also given at hand writes the provider\'s cache again from the stretch before at each new piece, because the earlier copy\'s line is made again under its new name. Given whole, nothing before the newest copy moves."}]},{"version":"1.2.2.4.01","type":"alpha","date":"6 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- **Things at hand.** A name in a definition\'s `given:`, `purposes:` or `opening:` written `at-hand:<name>` is found as any other and never laid whole: it stands in the agent\'s window as one line (what it is, its size, the call that brings it whole), and the agent brings it whole with `window` when its work needs it. `at-hand:prompt:kind(<kind>)` gives each slice of the kind as a thing of its own. An agent that holds no `window` is given such an item whole.\\n- **A web search that fails says why.** `WebSearchPort.search` may fail with a cause (a status, a web page where results were asked for, no answer in time, unreachable, sent elsewhere), and `web_search` tells the agent that cause in the words of `.prompts/base-tools.md`.\\n- The setting `embedding.inputTokens`: how much of one text is sent to the embedding model."},{"kind":"changed","text":"- **What a standing session\'s stretch is handed is a thing of its window**, `given:<name>`, which its agent lets go and brings back. An item handed again because its text changed takes the place of the one before it, so a session holds each item once.\\n- A request of an agent that holds no tool is not written to the provider\'s cache: it makes one call, and nothing reads it again. The lead, a turn\'s writer and a standing session\'s stretch are read again and ask what the settings say, tools or none; an agent\'s own `agents.<definition>.cacheRetention` stands over this.\\n- A turn\'s writer is kept warm between the parts of a reply for as long as the reply is not released, as an agent that waits on others is.\\n- `repeat: once per session` counts for a standing session alone: a rule that fired for one character\'s session still fires once for another\'s."},{"kind":"mended","text":"- **A session named by a name.** `say`, `listen` and a shared window\'s members resolve `@<definition>:<name>` through the host to the session\'s key, as `delegate` does. A name the host finds nobody for makes no session and is answered with the nearest names.\\n- An embedding call no longer fails on one text longer than the model takes: the text is embedded from its start, and where the model still refuses it, it is cut again and sent again.\\n- A writer\'s records in the trace name its tier and lane.\\n- **A thing brought back into a window was laid again at every later stretch** of a standing session, and at each restart of a lead whose session is kept on a seat: one copy more each time. It is in the session\'s work once.\\n- A thing let go in an earlier stretch is found again by what stood in its place when it was kept, whatever the words of its line are now; one that cannot be found is listed as gone and still comes back."},{"kind":"host","text":"- `NamesPort` may give the nearest names (`near`); a host that gives none is answered without them.\\n- A host that names a definition\'s items with `firstOff` names them with `marksOff`, which takes off `at-hand:` as well; both are in `rp-harness/helpers`, with `AT_HAND_MARK`.\\n- A host\'s web searcher fails with one of the contract\'s causes where it can tell one (`WebSearchCause`, as the error\'s `cause`); any other failure is worded as before.\\n- The trace\'s `window` event has one more action, `replaced`: the copy of a handed item that left when a newer one took its place.\\n- A host that replaces one of these files by name brings its copy up: in `.prompts/window.md` the lines `at_hand`, `replaced`, `unreadable` and `shared_no_member`, and `at_hand` in `item`; in `.prompts/delegation.md` the line `listen_nobody`, and `near` in `said_off`; in `.prompts/base-tools.md` the line `web_failed`; in `.tools/window.md` the sentences on handed items and on things at hand.\\n- A standing session\'s seat keeps each text its window holds once, in a document of a new kind (`rph.window-text`). Nothing an earlier build stored is changed or removed. A text that cannot be read from the store leaves its thing listed, answered with the line `unreadable`, and it comes back once the text can be read. A session this build has played is not for an earlier build to go on with.\\n- **A session an earlier build stored keeps the copies that build laid in it.** They are not things of its window, and where such an item later changes the older copy stays beside the new one until the session is compacted or opened afresh.\\n- A seat\'s record of each stretch still stores whole every message the window itself laid (a thing brought back after the work among them), once for each stretch. The requests carry it once."}]}]}'), id);
   } catch {
     return Object.freeze({ state: "unverified", id });
   }
@@ -190981,7 +191418,8 @@ class HealthHistory {
     const readiness = !valid ? "unknown" : reachable ? "ready" : !grace && at - prev.ready >= lost ? "lost" : "missed";
     const work = reachable && (ready.work === "idle" || ready.work === "busy") ? ready.work : "unknown";
     const issue = state === "running" && valid && (!prev.answered || !prev.seen) ? "unverified" : sample.issue;
-    const action = issue && issue !== "timeout" || blocked || maintenance !== "none" ? null : state === "stopped" ? "start" : heartbeat === "advancing" && readiness === "ready" && work === "idle" ? "restart" : sample.issue === "timeout" && heartbeat === "lost" && readiness === "lost" ? "interrupt" : null;
+    const limited = issue === "limit" && (state === "failed" || state === "stopped") && sample.pid === 0 && !boot && !!sample.generation && work !== "busy";
+    const action = blocked || maintenance !== "none" ? null : limited ? "start" : issue && issue !== "timeout" ? null : state === "stopped" ? "start" : heartbeat === "advancing" && readiness === "ready" && work === "idle" ? "restart" : sample.issue === "timeout" && heartbeat === "lost" && readiness === "lost" ? "interrupt" : null;
     const risk = sha256(JSON.stringify([key, issue, heartbeat, readiness, work, maintenance, action]));
     if (risk !== this.last) {
       this.last = risk;
@@ -191238,8 +191676,13 @@ async function sampleRuntime(ctl, service, text, config, data, bun, uid, hold, p
   const state = get("ActiveState");
   if (get("Job") && get("Job") !== "0")
     return { ...sample, maintenance: "unknown", issue: "job" };
-  if (get("Result") === "start-limit-hit")
-    return { ...sample, state: "failed", issue: "limit" };
+  if (get("Result") === "start-limit-hit") {
+    const stopped = stoppedState(get);
+    const generation = get("InactiveEnterTimestampMonotonic");
+    if (!stopped || !/^\d+$/.test(generation))
+      return { ...sample, issue: "limit" };
+    return { ...sample, state: stopped === "failed" ? "failed" : "stopped", generation, issue: "limit" };
+  }
   if (state === "inactive" && get("SubState") === "dead" && get("MainPID") === "0")
     return {
       ...sample,
@@ -191299,7 +191742,9 @@ async function arm(ctl, service, action, sample) {
   const before = await progress(ctl, service);
   requireFact(["", "0"].includes(before.job) && Number.isSafeInteger(before.restarts));
   if (action === "start") {
-    requireFact(before.active === "inactive" && before.sub === "dead" && before.pid === "0" && /^\d+$/.test(before.generation) && before.generation === sample.generation);
+    const stopped = sample.state === "stopped" && before.active === "inactive" && before.sub === "dead";
+    const limited = sample.state === "failed" && sample.issue === "limit" && before.active === "failed" && before.sub === "failed";
+    requireFact((stopped || limited) && before.pid === "0" && /^\d+$/.test(before.generation) && before.generation === sample.generation);
   } else {
     requireFact(before.active === "active" && before.sub === "running" && before.pid === String(sample.pid) && before.invocation === sample.invocation);
   }
@@ -191318,7 +191763,7 @@ async function submit(ctl, service, config, data, request) {
   const end = performance.now() + config.service.managerStopMs + config.commandLine.startMs;
   let anchor;
   if (action === "start") {
-    if (sample.state !== "stopped" || !sample.generation || !valid() || Date.now() >= until)
+    if (sample.state !== "stopped" && !(sample.state === "failed" && sample.issue === "limit") || sample.pid !== 0 || !sample.generation || !valid() || Date.now() >= until)
       return "refused";
     const result = await ctl(["--job-mode=fail", "--show-transaction", "--no-block", "start", service.unit]);
     if (result.code)
@@ -191624,7 +192069,11 @@ async function pinned(manifest, binding) {
   return matches.length === 1 && matches[0].publicKey === pin.publicKey && matches[0].scope === pin.scope;
 }
 function permitted2(state) {
-  if (state.maintenance !== "none" || state.issue && state.issue !== "timeout")
+  if (state.maintenance !== "none")
+    return null;
+  if (state.issue === "limit")
+    return (state.service === "failed" || state.service === "stopped") && !state.boot && state.action === "start" && state.work !== "busy" ? "start" : null;
+  if (state.issue && state.issue !== "timeout")
     return null;
   if (state.service === "stopped" && state.action === "start" && state.work !== "busy")
     return "start";
@@ -191753,6 +192202,7 @@ function createChatReads(deps) {
       const limit = Math.max(0, Math.floor(query.limit ?? settings.limit));
       if (wanted.length === 0 || limit === 0)
         return [];
+      const revision = await deps.reads.chatRevision?.();
       const found = await deps.feed.searchChat(chat, query.text);
       if (found === null)
         throw new NoSuchChat(chat);
@@ -191778,6 +192228,11 @@ function createChatReads(deps) {
       const hits = [...word.map((h) => ({ ...h, how: "words" })), ...near.map((h) => ({ ...h, how: "meaning" }))];
       const [read, outside] = await Promise.all([deps.reads.messagesById(chat, hits.map((h) => h.id)), repliesAlone(chat)]);
       const texts = new Map(read.map((m) => [m.id, m]));
+      if (revision && revision !== await deps.reads.chatRevision?.() || hits.some((hit) => !texts.has(hit.id)))
+        throw new Error("Chat search could not verify every matching message at the original revision.");
+      const [stillReadable, hidden] = await Promise.all([deps.hiddenReadable(chat), deps.rpeHidden(chat)]);
+      if (hits.some((hit) => !readableOf({ id: hit.id, hidden: path[hit.i].hidden }, stillReadable, hidden)))
+        throw new Error("Message visibility changed during chat search.");
       return hits.flatMap(({ id, i, how }) => {
         const m = texts.get(id);
         return m === undefined ? [] : [{ id, index: i, role: m.role, name: m.name, snippet: snippetOf(m.text, how === "words" ? matchAt(m.text, wanted) ?? 0 : 0, settings.snippetChars), how, ...outside && m.role !== "assistant" ? { story: false } : {} }];
@@ -191833,6 +192288,7 @@ function preferDatabase(database, http) {
     get kind() {
       return database.state().off === null ? database.kind : http.kind;
     },
+    chatRevision: () => ask(async (source) => source.chatRevision?.()),
     bookFile(user) {
       try {
         const local = database.bookFile?.(user);
@@ -192450,6 +192906,7 @@ function projectChat({ path, user, chat, dev, ino, query }) {
   }
 }
 function createDbReader(deps) {
+  let epoch = 0;
   let open = null;
   let off = null;
   let checked = null;
@@ -192457,6 +192914,7 @@ function createDbReader(deps) {
   const release = () => {
     open?.db.close();
     open = null;
+    epoch++;
     memo.clear();
     stepsKept.clear();
   };
@@ -192507,11 +192965,11 @@ function createDbReader(deps) {
     for (let tried = 1;; tried++) {
       try {
         const began = performance.now();
-        const out = await run(file().db);
+        const out = run(file().db);
         const took = performance.now() - began;
         if (took >= slowMs)
           deps.log(`Reading ${what} from Lumiverse's database held RPE for ${Math.round(took)} ms.`);
-        return out;
+        return await out;
       } catch (error) {
         if (error instanceof SourceOff || error instanceof Unreadable)
           throw error;
@@ -192539,7 +192997,7 @@ function createDbReader(deps) {
     }
   }
   const memo = new Memo({ most: () => deps.settings?.().kept ?? KEPT3, now: () => Date.now() });
-  const version = () => step("the file's version", (db) => String(row2(db.query(Q.version).get()).data_version));
+  const version = () => step("the file's version", (db) => `${epoch}.${row2(db.query(Q.version).get()).data_version}`);
   const ofChat = async (chat, part, fill) => memo.get(KEEP.chat(chat), await version(), Infinity, part, fill);
   const stepsKept = new Map;
   async function away(chat, query) {
@@ -192556,6 +193014,7 @@ function createDbReader(deps) {
   }
   const reader = {
     kind: "database",
+    chatRevision: version,
     bookFile(asker) {
       if (asker !== user)
         return null;
@@ -193969,6 +194428,8 @@ class LumiverseSession {
       return this.current;
     const res = await this.exchange("GET", "/api/auth/get-session", kept.token);
     const body = res.status === 200 ? parse2(await res.text()) : null;
+    if (this.kept !== kept)
+      return this.current;
     if (res.status === 401 || res.status === 200 && (!isRecord5(body) || !isRecord5(body.user)))
       throw this.lost(kept);
     if (res.status !== 200)
@@ -196325,6 +196786,7 @@ function newFrontendSession() {
 class LumiverseSocket {
   deps;
   socket = null;
+  epoch = 0;
   current = { state: "stopped" };
   handlers = new Set;
   opened = new Set;
@@ -196392,6 +196854,7 @@ class LumiverseSocket {
   }
   stop() {
     this.running = false;
+    this.epoch++;
     this.offSession?.();
     this.offSession = null;
     this.clearTimers();
@@ -196429,13 +196892,14 @@ class LumiverseSocket {
     if (!this.running)
       return;
     this.clearTimers();
+    const epoch = ++this.epoch;
     this.authError = null;
     this.set({ state: "opening", since: this.deps.clock.now() });
     let ticket;
     try {
       ticket = await this.ticket();
     } catch (error) {
-      if (!this.running)
+      if (!this.running || epoch !== this.epoch)
         return;
       if (error instanceof LumiverseError && (error.problem === "lost" || error.problem === "signed-out")) {
         this.set({ state: "lost", since: this.deps.clock.now(), why: error.message });
@@ -196444,7 +196908,7 @@ class LumiverseSocket {
       this.retry(error instanceof Error ? error.message : String(error));
       return;
     }
-    if (!this.running)
+    if (!this.running || epoch !== this.epoch)
       return;
     const socket = this.deps.open(this.url(ticket), {
       message: (text) => this.received(socket, text),
@@ -196529,25 +196993,30 @@ class LumiverseSocket {
     this.clearTimers();
     if (!this.running)
       return;
+    const epoch = this.epoch;
     let state;
     try {
       state = await this.deps.session.check();
     } catch (error) {
-      if (!this.running)
+      if (!this.running || epoch !== this.epoch)
         return;
-      if (error instanceof LumiverseError && error.problem === "lost")
+      if (error instanceof LumiverseError && (error.problem === "lost" || error.problem === "signed-out"))
         this.set({ state: "lost", since: this.deps.clock.now(), why: error.message });
       else
         this.retry(`Lumiverse refused the socket (${why}), and RPE could not ask it about its session: ${error instanceof Error ? error.message : String(error)}`);
       return;
     }
-    if (!this.running)
+    if (!this.running || epoch !== this.epoch)
       return;
     if (state.state !== "signed-in") {
       this.set({ state: "lost", since: this.deps.clock.now(), why: state.state === "lost" ? state.why : `RPE is not signed in to Lumiverse at ${this.deps.session.base}.` });
       return;
     }
-    const words = `Lumiverse refused this socket's sign-in (${why}), though RPE's session holds. RPE does not open it again by itself: it does when RPE signs in to Lumiverse again, or restarts. Until then it does not hear your chats' changes as they happen.`;
+    if (!this.deps.frontendSession) {
+      this.retry("Lumiverse refused the event ticket. The session is verified and RPE will request a fresh ticket");
+      return;
+    }
+    const words = "Lumiverse refused the relay session. Sign in again to reconnect the relay.";
     this.deps.log(words);
     this.set({ state: "refused", since: this.deps.clock.now(), why: words, under: state.signedInAt });
   }
@@ -201499,7 +201968,7 @@ function treeFiles(deps) {
     const gen = cacheGen;
     const loc = location(scope);
     const limit = query.limit ?? (await cachedTreeSettings(loc)).findLimit;
-    const listCacheKey = query.by === "list" ? `${namesChat(scope) ? "c" : "u"}\x00${locKeyOf(loc)}\x00${query.path ?? ""}\x00${query.depth ?? 1}\x00${limit}` : undefined;
+    const listCacheKey = query.by === "list" ? `${namesChat(scope) ? "c" : "u"}\x00${locKeyOf(loc)}\x00${query.path ?? ""}\x00${query.depth ?? 1}\x00${limit}\x00${query.after ?? ""}` : undefined;
     if (listCacheKey !== undefined) {
       const cached = listCache.get(listCacheKey);
       if (cached !== undefined) {
@@ -201566,6 +202035,8 @@ function treeFiles(deps) {
         for await (const e of walk3(loc, at.level, at.rest, at.disk, depth, d)) {
           if (hits.length >= room)
             break;
+          if (query.after && viewPath(at.level, e.rest) + (e.folder ? "/" : "") <= query.after)
+            continue;
           if (e.folder) {
             if (depth > 1)
               walkedDirs.push({ disk: e.disk, stamp: statStamp(await d.info(e.disk).catch(() => {
@@ -214527,7 +214998,7 @@ var init_unit_install = __esm(() => {
 import { lstatSync as lstatSync12, realpathSync as realpathSync6, readFileSync as readFileSync5, linkSync as linkSync2, renameSync as renameSync7, unlinkSync as unlinkSync3, writeFileSync as writeFileSync2, fsyncSync as fsyncSync4, closeSync as closeSync7, openSync as openSync6 } from "fs";
 import { mkdir as mkdir13 } from "fs/promises";
 import { basename as basename13, dirname as dirname25 } from "path";
-import { randomUUID as randomUUID4 } from "crypto";
+import { randomUUID as randomUUID5 } from "crypto";
 function requireFact(ok) {
   if (!ok)
     throw new Error("Cannot verify the managed service.");
@@ -214714,7 +215185,7 @@ function unchanged(file, expected) {
   requireFact(now?.stamp === expected?.stamp && now?.text === expected?.text);
 }
 function publish2(file, previous, text, mode = 420, prepared) {
-  const temp = file + "." + randomUUID4();
+  const temp = file + "." + randomUUID5();
   writeFileSync2(temp, text, { mode, flag: "wx" });
   try {
     const fd = openSync6(temp, "r");
@@ -216125,6 +216596,7 @@ function gatherSettings(areas) {
 // src/app/index-file/index-file.ts
 class IndexFile {
   made;
+  #revision = 0;
   #closing = null;
   #at;
   #expired = new Int32Array(new SharedArrayBuffer(4));
@@ -216165,15 +216637,28 @@ class IndexFile {
   }
   async put(index, user, docs) {
     this.#checkOpen();
-    return await this.#writer.run("indexPut", { ...this.#at, index, user, docs, batch: this.#batch });
+    try {
+      return await this.#writer.run("indexPut", { ...this.#at, index, user, docs, batch: this.#batch });
+    } finally {
+      this.#revision++;
+    }
   }
   async drop(index, user, ids) {
     this.#checkOpen();
-    return await this.#writer.run("indexDrop", { ...this.#at, index, user, ids, batch: this.#batch });
+    try {
+      return await this.#writer.run("indexDrop", { ...this.#at, index, user, ids, batch: this.#batch });
+    } finally {
+      this.#revision++;
+    }
   }
   async search(index, user, query, options) {
     this.#checkOpen();
-    return await this.#workers.run("indexSearch", { ...this.#at, index, user, query, scope: options.scope ?? null, limit: options.limit, prefix: options.prefix === true });
+    const input = { ...this.#at, index, user, query, scope: options.scope ?? null, limit: options.limit, prefix: options.prefix === true };
+    const key = JSON.stringify(["indexSearch", this.#revision, input.path, index, user, query, input.scope, input.limit, input.prefix]);
+    const read = (signal) => this.#workers.run("indexSearch", input, [], { signal });
+    const signal = options.signal ?? this.#workers.closed;
+    const hits = this.#writer.pending ? await read(signal) : await this.#workers.shared(key, signal, read);
+    return hits.map((hit) => ({ ...hit }));
   }
   async held(index, user, scope) {
     this.#checkOpen();
@@ -217372,7 +217857,7 @@ async function openApp(options) {
   for (const step of migrated.applied)
     log.info("migrated", { area: step.area, version: step.version });
   const writes = new WriteQueue(db, config.database.sliceMs);
-  const workers = new Workers({ threads: config.workers.threads ?? defaultThreads(), ...config.workers.backlog === null ? {} : { backlog: config.workers.backlog }, name: "RPE's worker threads", log, idleMs: config.workers.idleSeconds === null ? null : config.workers.idleSeconds * 1000 });
+  const workers = new Workers({ decodedBytes: config.workers.decodedBytes, siblings: config.workers.siblings, readBytes: config.workers.readBytes, threads: config.workers.threads ?? defaultThreads(), ...config.workers.backlog === null ? {} : { backlog: config.workers.backlog }, name: "RPE's worker threads", log, idleMs: config.workers.idleSeconds === null ? null : config.workers.idleSeconds * 1000 });
   let index;
   try {
     index = await IndexFile.open({ path: paths.index, busyMs: config.database.busyMs, workers, batch: config.index.batch, log });
@@ -223373,18 +223858,30 @@ async function storyLanes(args) {
   return [{ lane: STORY_LANE, args: { operations: writing } }];
 }
 async function recordOperations(args, call) {
+  for (;; ) {
+    call.signal?.throwIfAborted();
+    const result = await planStory(args, call);
+    if (result !== moved3)
+      return result;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+async function planStory(args, call) {
   const reply = call.reply();
   const list = args.operations;
   if (!Array.isArray(list) || list.length === 0)
     return reply.line("no_operations", {}).fail();
   const turn = call.scope.turn ?? null;
   const { store, writes } = call.deps;
-  const record = await store.offThread(() => recordOr(call, reply));
+  const mark = () => store.user(call.scope.user).stateKey(call.scope.chat, turn);
+  const pinned = store.markOf(call.scope.user, call.scope.chat);
+  const record = await store.afar(() => recordOr(call, reply));
   if (record === null)
     return reply;
   let view;
   const placeRef = (words) => placeRefOf(view ??= treeOf(call), words);
-  const preState = await store.offThread(() => storyPreState(call));
+  const before = mark();
+  const preState = await store.afar(() => storyPreState(call));
   const nearOnlyIdx = new Set;
   for (const [i, raw] of list.entries()) {
     if (isRecord5(raw) && typeof raw.op === "string" && isStoryNearLook(raw.op.trim(), raw))
@@ -223407,7 +223904,7 @@ async function recordOperations(args, call) {
   }
   const reading = {
     record,
-    clock: await store.offThread(() => storyClock(store, call.scope.user, call.scope.chat, turn)),
+    clock: await store.afar(() => storyClock(store, call.scope.user, call.scope.chat, turn)),
     turn,
     lines: call.lines,
     agent: call.agent,
@@ -223437,7 +223934,7 @@ async function recordOperations(args, call) {
   const laterCtx = laterPathContext(store.user(call.scope.user), call.scope.chat, turn);
   const storyOverwrites = [];
   if (laterCtx !== null && read.length > 0) {
-    const headStory = StoryRecord.read(store, call.scope.user, storyAt(store.user(call.scope.user), call.scope.chat, null));
+    const headStory = await store.afar(() => StoryRecord.read(store, call.scope.user, storyAt(store.user(call.scope.user), call.scope.chat, null)));
     for (const r of read) {
       if (r.op === OVERLAY2)
         continue;
@@ -223464,6 +223961,9 @@ async function recordOperations(args, call) {
   let recorded;
   try {
     recorded = read.length === 0 ? [] : await writes.run((db) => {
+      call.signal?.throwIfAborted();
+      if (pinned !== store.markOf(call.scope.user, call.scope.chat) || before !== mark())
+        return moved3;
       for (const r of read) {
         if (r.op !== OVERLAY2)
           continue;
@@ -223494,8 +223994,33 @@ async function recordOperations(args, call) {
     reply.line("overlay_unknown", { n: error.n, entry: error.entry, near: textOf4(error.near) });
     return reply.line("nothing_recorded", {}).fail();
   }
+  if (recorded === moved3)
+    return moved3;
   const written = new Map(read.map((r, i) => [r.n, recorded[i]]));
-  const after = recordOr(call, reply);
+  const receipt = [];
+  for (const { read: r } of ops) {
+    if (!r)
+      continue;
+    const row = written.get(r.n);
+    const { n, op } = r;
+    if (op === OVERLAY2)
+      receipt.push({ n, op, entry: r.entry, ...row ? { overlay: row.change } : { recorded: false } });
+    else if (r.stands)
+      receipt.push({ n, op, id: r.item, stands: true });
+    else
+      receipt.push({ n, op, id: row?.item ?? null });
+  }
+  if (call.keepChanges !== undefined && recorded.length > 0)
+    reply.details = { ...reply.details, changes: recorded.map((row) => row.change) };
+  reply.receipt({ operations: receipt });
+  let after;
+  try {
+    after = await store.afar(() => recordOr(call, reply));
+  } catch (error) {
+    if (!(error instanceof FoldAwayFailed) || !recorded.length)
+      throw error;
+    return reply.data({ operations: receipt, projection: { unavailable: error.reason } });
+  }
   if (after === null)
     return reply;
   if (laterCtx !== null && storyOverwrites.length > 0) {
@@ -223508,7 +224033,6 @@ async function recordOperations(args, call) {
   }
   const spans = allSpans(after);
   const operations = [];
-  const receipt = [];
   for (const [idx, o] of ops.entries()) {
     if (nearOnlyIdx.has(idx)) {
       const given = list[idx];
@@ -223552,7 +224076,6 @@ async function recordOperations(args, call) {
         });
       }
       operations.push({ n: ov.n, op: ov.op, entry: ov.entry, wrote: { text: ov.note }, ...ov.prov !== undefined ? provenanceData(ov.prov) : {}, ...done !== undefined ? { written: { overlay: done.change, entry: ov.entry, note: ov.note } } : { recorded: false } });
-      receipt.push({ n: ov.n, op: ov.op, entry: ov.entry, ...done !== undefined ? { overlay: done.change } : { recorded: false } });
       continue;
     }
     const p = r;
@@ -223560,7 +224083,6 @@ async function recordOperations(args, call) {
       const held = after.items.get(p.item);
       reply.report("stands_already", { n: p.n, op: p.op, id: p.item });
       operations.push({ n: p.n, op: p.op, id: p.item, stands: true, now: held === undefined ? null : itemView2(after, held, reading.clock, spans) });
-      receipt.push({ n: p.n, op: p.op, id: p.item, stands: true });
       continue;
     }
     const row = written.get(p.n);
@@ -223595,13 +224117,10 @@ async function recordOperations(args, call) {
       });
     }
     operations.push({ n: p.n, op: p.op, id: row?.item ?? null, wrote: valueView(after, p.value, reading.clock), ...p.prov !== undefined ? provenanceData(p.prov) : {}, ...nearPayload !== undefined ? { near: nearPayload } : {}, now: item === undefined ? null : itemView2(after, item, reading.clock, spans) });
-    receipt.push({ n: p.n, op: p.op, id: row?.item ?? null });
   }
-  if (call.keepChanges !== undefined && recorded.length > 0)
-    reply.details = { ...reply.details, changes: recorded.map((row) => row.change) };
-  return reply.data({ operations }).receipt({ operations: receipt });
+  return reply.data({ operations });
 }
-var STORY_LANE = "story", THREAD_KINDS, THREAD_ENDS, PLAYER_KINDS, DROP2, PLACED, OPS2, OVERLAY2 = "overlay", STORY_OPERATIONS, BY_NAME, NAMES3, MESSAGE_REF, WORDS_OR_SHAPED, RECORD_PROPERTIES, PROVENANCE_KEYS, STAND_IN = "new:", RECORD_ID, stampOn2 = (prov) => prov === undefined ? {} : { stamp: stampOf2(prov) }, OverlayRefused, STORY_RECORD;
+var STORY_LANE = "story", THREAD_KINDS, THREAD_ENDS, PLAYER_KINDS, DROP2, PLACED, OPS2, OVERLAY2 = "overlay", STORY_OPERATIONS, BY_NAME, NAMES3, MESSAGE_REF, WORDS_OR_SHAPED, RECORD_PROPERTIES, PROVENANCE_KEYS, STAND_IN = "new:", RECORD_ID, stampOn2 = (prov) => prov === undefined ? {} : { stamp: stampOf2(prov) }, OverlayRefused, moved3, STORY_RECORD;
 var init_write3 = __esm(() => {
   init_helpers2();
   init_kit2();
@@ -223615,6 +224134,7 @@ var init_write3 = __esm(() => {
   init_json_patch();
   init_session_name();
   init_store4();
+  init_away();
   init_read2();
   init_kit4();
   init_record4();
@@ -223707,6 +224227,7 @@ var init_write3 = __esm(() => {
       this.near = near;
     }
   };
+  moved3 = Symbol("story path moved");
   STORY_RECORD = {
     name: "story_record",
     family: "story",
@@ -224067,7 +224588,7 @@ function storyFacts(deps) {
     async read(scope, names) {
       const user = deps.store.user(scope.user);
       const messages = user.chat(scope.chat) === null ? [] : user.path(scope.chat);
-      const { covered, unsummarized } = messages.length === 0 ? { covered: new Set, unsummarized: new Set } : storyCoverage({ store: deps.store, user: scope.user, chat: scope.chat, turn: scope.turn ?? null });
+      const { covered, unsummarized } = messages.length === 0 ? { covered: new Set, unsummarized: new Set } : await deps.store.afar(() => storyCoverage({ store: deps.store, user: scope.user, chat: scope.chat, turn: scope.turn ?? null }));
       const { window: window2, hiddenReadable, rpeHidden } = await deps.history(scope);
       const isCovered = (place) => covered.has(messages[place]?.message ?? "");
       const places = messages.flatMap((m, i) => m.hidden ? [] : [i]);
@@ -224909,6 +225430,1284 @@ var init_book_snapshot = __esm(() => {
   init_rows();
 });
 
+// src/turn/runs.ts
+var exports_runs = {};
+__export(exports_runs, {
+  CARRIED_SESSION: () => CARRIED_SESSION,
+  Runs: () => Runs,
+  bestUsage: () => bestUsage,
+  endedError: () => endedError2,
+  keepCarriedRun: () => keepCarriedRun,
+  listedRuns: () => listedRuns,
+  playedUnder: () => playedUnder
+});
+function bestUsage(current, incoming) {
+  if (current === null || current === undefined)
+    return incoming;
+  if (current.cost !== undefined && incoming.cost === undefined) {
+    return current.calls >= incoming.calls ? current : { ...incoming, cost: current.cost };
+  }
+  return incoming.calls >= current.calls ? incoming : current;
+}
+function endedError2(outcome, had) {
+  if (outcome.error !== undefined)
+    return outcome.error;
+  if (had !== null)
+    return had;
+  return outcome.status === "limit" && outcome.limit !== undefined ? { code: "limit", limit: outcome.limit } : null;
+}
+function listedOf(r) {
+  return {
+    id: r.id,
+    traceRun: r.trace_run,
+    turn: r.turn,
+    kind: r.kind,
+    status: r.status,
+    received: r.received,
+    started: r.started,
+    firstWord: r.first_word,
+    released: r.released,
+    finished: r.finished,
+    ended: r.ended,
+    intent: r.intent_time === null ? null : JSON.parse(r.intent_time),
+    thinking: r.thinking === null ? [] : JSON.parse(r.thinking),
+    intake: r.intake === null ? null : JSON.parse(r.intake),
+    wait: r.wait === null ? null : JSON.parse(r.wait),
+    usage: r.calls === null ? null : {
+      calls: r.calls,
+      input: r.input ?? 0,
+      cacheRead: r.cache_read ?? 0,
+      cacheWrite: r.cache_write ?? 0,
+      output: r.output ?? 0,
+      ...r.reasoning !== null ? { reasoning: r.reasoning } : {},
+      ...r.image_output ? { imageOutput: r.image_output } : {},
+      ...r.cost !== null ? { cost: JSON.parse(r.cost) } : {},
+      ...r.estimated !== null ? { estimated: JSON.parse(r.estimated) } : {}
+    },
+    error: r.error === null ? null : JSON.parse(r.error),
+    held: r.held,
+    usageCostKnown: r.calls === null ? true : r.cost_known === 1
+  };
+}
+function recordOf3(user, r) {
+  return {
+    ...listedOf(r),
+    user,
+    chat: r.chat,
+    session: r.session,
+    generation: r.generation,
+    target: r.target,
+    swipe: r.swipe,
+    withoutIntent: r.without_intent === 1,
+    folder: r.folder === null ? null : JSON.parse(r.folder),
+    lookups: { searches: r.lore_searches ?? 0, reads: r.lore_reads ?? 0 },
+    reply: r.reply,
+    progress: JSON.parse(r.progress),
+    stoppedBy: r.stopped_by === null ? null : JSON.parse(r.stopped_by),
+    lastText: r.last_text === 1,
+    notGiven: r.not_given === null ? [] : JSON.parse(r.not_given),
+    base: r.base,
+    saved: r.saved,
+    settled: r.settled,
+    mark: r.mark,
+    intentRecord: r.intent_record,
+    lvConnection: r.lv_connection
+  };
+}
+function pageOf3(db, user, chat, limit, before) {
+  const from = before === undefined ? null : db.query("SELECT received,rowid AS tie FROM turn_run WHERE user=? AND turn=? AND chat=? ORDER BY received DESC,rowid DESC LIMIT 1").get(user, before, chat);
+  const where = ` WHERE r.user=? AND r.chat=? ${from ? "AND (r.received,r.rowid)<(?,?)" : ""}
+    AND r.rowid=(SELECT n.rowid FROM turn_run n WHERE n.user=r.user AND n.turn=r.turn ORDER BY n.received DESC,n.rowid DESC LIMIT 1)
+    AND EXISTS (SELECT 1 FROM turn t WHERE t.user=r.user AND t.id=r.turn)
+    ORDER BY r.received DESC,r.rowid DESC LIMIT ?`;
+  return { where, args: [user, chat, ...from ? [from.received, from.tie] : [], limit] };
+}
+function listedRuns(db, user, chat, limit, before, live) {
+  const { where, args } = pageOf3(db, user, chat, limit + 1, before);
+  const kept = db.query("SELECT r.turn FROM turn_run r" + where).all(...args);
+  const ids = kept.slice(0, limit).map((r) => r.turn);
+  const active = new Map(live.map((r) => [r.turn, r]));
+  const rows = db.query(`SELECT r.id,r.trace_run,r.turn,r.held,r.kind,r.status,r.error,
+    r.received,r.started,r.first_word,r.released,r.finished,r.ended,r.intent_time,r.thinking,r.intake,r.wait
+    ${WITH_USAGE} WHERE r.user=? AND r.turn IN (SELECT value FROM json_each(?)) ORDER BY r.received,r.rowid`).all(user, JSON.stringify(ids));
+  const runs = Map.groupBy(rows.map((r) => {
+    const current = active.get(r.turn);
+    return r.status === "running" && current?.id === r.id ? current : listedOf(r);
+  }), (r) => r.turn);
+  return { ids, runs, more: kept.length > limit };
+}
+function keepCarriedRun(db, run) {
+  db.run("INSERT OR REPLACE INTO turn_run (user, id, turn, chat, session, kind, status, received, released, finished, ended, settled, reply, base, saved) VALUES (?, ?, ?, ?, ?, 'new', 'released', ?, ?, ?, ?, ?, ?, '', ?)", [
+    run.user,
+    `carried-${run.turn}`,
+    run.turn,
+    run.chat,
+    CARRIED_SESSION,
+    run.at,
+    run.at,
+    run.at,
+    run.at,
+    run.at,
+    run.released,
+    run.saved
+  ]);
+}
+function playedUnder(turn, runs) {
+  return [...new Set([turn, ...runs.flatMap((r) => r.held !== null ? [r.held] : [])])];
+}
+
+class Runs {
+  db;
+  writes;
+  observed;
+  #running = new Map;
+  #live = new Set;
+  constructor(db, writes, observed) {
+    this.db = db;
+    this.writes = writes;
+    this.observed = observed;
+  }
+  get going() {
+    return this.#live.size;
+  }
+  put(into, r) {
+    const settling = this.observed && r.kind === "new" && r.settled !== null && r.traceRun && into.query("SELECT 1 FROM turn_run WHERE user=? AND id=? AND settled IS NULL AND generation=? AND trace_run=?").get(r.user, r.id, r.generation, r.traceRun);
+    into.run(`INSERT INTO turn_run (user, id, trace_run, turn, chat, session, generation, target, swipe, kind, status, received, started, first_word, released, finished, ended, intent_time, thinking, without_intent, intake, wait, folder, reply, progress, error, stopped_by, last_text, not_given, base, saved, settled, held, mark, intent_record, lv_connection)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (user, id) DO UPDATE SET trace_run = excluded.trace_run, session = excluded.session, generation = excluded.generation, target = excluded.target, swipe = excluded.swipe, kind = excluded.kind,
+         status = excluded.status, received = excluded.received, started = excluded.started, first_word = excluded.first_word, released = excluded.released, finished = excluded.finished, ended = excluded.ended,
+         intent_time = excluded.intent_time, thinking = excluded.thinking, without_intent = excluded.without_intent, intake = excluded.intake, wait = excluded.wait, folder = excluded.folder,
+         reply = excluded.reply, progress = excluded.progress, error = excluded.error, stopped_by = excluded.stopped_by, last_text = excluded.last_text, not_given = excluded.not_given, base = excluded.base, saved = excluded.saved,
+         settled = COALESCE(turn_run.settled, excluded.settled), mark = excluded.mark, intent_record = COALESCE(excluded.intent_record, turn_run.intent_record), lv_connection = COALESCE(excluded.lv_connection, turn_run.lv_connection)`, [
+      r.user,
+      r.id,
+      r.traceRun,
+      r.turn,
+      r.chat,
+      r.session,
+      r.generation,
+      r.target,
+      r.swipe,
+      r.kind,
+      r.status,
+      r.received,
+      r.started,
+      r.firstWord,
+      r.released,
+      r.finished,
+      r.ended,
+      r.intent === null ? null : JSON.stringify(r.intent),
+      JSON.stringify(r.thinking),
+      r.withoutIntent ? 1 : 0,
+      r.intake === null ? null : JSON.stringify(r.intake),
+      r.wait === null ? null : JSON.stringify(r.wait),
+      r.folder === null ? null : JSON.stringify(r.folder),
+      r.reply,
+      JSON.stringify(r.progress),
+      r.error === null ? null : JSON.stringify(r.error),
+      r.stoppedBy === null ? null : JSON.stringify(r.stoppedBy),
+      r.lastText ? 1 : 0,
+      JSON.stringify(r.notGiven),
+      r.base,
+      r.saved,
+      r.settled,
+      r.held,
+      r.mark,
+      r.intentRecord,
+      r.lvConnection ?? null
+    ]);
+    if (settling)
+      this.observed?.(into, r);
+    const { usage } = r;
+    if (usage === null)
+      return;
+    into.run(`INSERT OR REPLACE INTO usage (user, run, turn, chat, at, calls, input, cache_read, cache_write, output, reasoning, lore_searches, lore_reads, image_output, cost, estimated, cost_known) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+      r.user,
+      r.id,
+      r.turn,
+      r.chat,
+      r.ended ?? r.received,
+      usage.calls,
+      usage.input,
+      usage.cacheRead,
+      usage.cacheWrite,
+      usage.output,
+      usage.reasoning ?? null,
+      r.lookups.searches,
+      r.lookups.reads,
+      usage.imageOutput ?? 0,
+      usage.cost === undefined ? null : JSON.stringify(usage.cost),
+      usage.estimated === undefined ? null : JSON.stringify(usage.estimated),
+      1
+    ]);
+  }
+  join(into, r, to) {
+    into.run("UPDATE turn_run SET turn = ? WHERE user = ? AND id = ?", [to, r.user, r.id]);
+    into.run("UPDATE usage SET turn = ? WHERE user = ? AND run = ?", [to, r.user, r.id]);
+    const live = this.#running.get(key4(r.user, r.turn));
+    if (live?.id === r.id) {
+      this.#running.delete(key4(r.user, r.turn));
+      live.turn = to;
+      this.#running.set(key4(r.user, to), live);
+    }
+    r.turn = to;
+  }
+  keepIntent(into, r, text) {
+    into.run("UPDATE turn_run SET intent_record = ? WHERE user = ? AND id = ?", [text, r.user, r.id]);
+    const live = this.#running.get(key4(r.user, r.turn));
+    if (live?.id === r.id)
+      live.intentRecord = text;
+    r.intentRecord = text;
+  }
+  byHeld(user, turn) {
+    for (const r of this.#running.values())
+      if (r.user === user && r.held === turn)
+        return r;
+    const row = this.db.query(`${RUN_ROWS} WHERE r.user = ? AND r.held = ? ORDER BY r.received DESC LIMIT 1`).get(user, turn);
+    return row === null ? null : recordOf3(user, row);
+  }
+  async save(r, label) {
+    const copy = { ...r, progress: [...r.progress], lookups: { ...r.lookups } };
+    await this.writes.run((into) => this.put(into, copy), label);
+  }
+  recordUsage(r) {
+    const { usage } = r;
+    if (usage === null || usage.calls <= 0)
+      return;
+    const copy = { ...usage, ...usage.cost !== undefined ? { cost: { ...usage.cost } } : {}, ...usage.estimated !== undefined ? { estimated: { ...usage.estimated } } : {} };
+    const lookups = { ...r.lookups };
+    this.writes.run((into) => {
+      into.run(`INSERT OR REPLACE INTO usage (user, run, turn, chat, at, calls, input, cache_read, cache_write, output, reasoning, lore_searches, lore_reads, image_output, cost, estimated, cost_known) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+        r.user,
+        r.id,
+        r.turn,
+        r.chat,
+        r.ended ?? r.received,
+        copy.calls,
+        copy.input,
+        copy.cacheRead,
+        copy.cacheWrite,
+        copy.output,
+        copy.reasoning ?? null,
+        lookups.searches,
+        lookups.reads,
+        copy.imageOutput ?? 0,
+        copy.cost === undefined ? null : JSON.stringify(copy.cost),
+        copy.estimated === undefined ? null : JSON.stringify(copy.estimated),
+        1
+      ]);
+    }, "recording run usage").catch(() => {
+      return;
+    });
+  }
+  hold(run) {
+    this.#running.set(key4(run.user, run.turn), run);
+    this.#live.add(run);
+    const ended = () => {
+      this.#live.delete(run);
+      if (this.#running.get(key4(run.user, run.turn)) === run)
+        this.#running.delete(key4(run.user, run.turn));
+    };
+    run.over.then(ended, ended);
+  }
+  running(user, turn) {
+    return this.#running.get(key4(user, turn));
+  }
+  ofChat(user, chat) {
+    return [...this.#running.values()].filter((r) => r.user === user && r.chat === chat);
+  }
+  chatsGoing() {
+    return [...new Set([...this.#live].map((r) => r.chat))];
+  }
+  async settled() {
+    await Promise.allSettled([...this.#live].map((r) => r.over));
+  }
+  started(record) {
+    const turn = record.scope.turn;
+    if (record.event.kind !== "run_started" || turn === undefined)
+      return;
+    const run = this.running(record.scope.user, turn);
+    if (run === undefined)
+      return;
+    if (record.event.run === "turn" || record.event.run === "stretch" && run.traceRun === null && (run.lead == null || record.event.lead === run.lead)) {
+      run.traceRun = record.run;
+    }
+  }
+  record(user, turn) {
+    const live = this.running(user, turn);
+    if (live !== undefined)
+      return live;
+    const row = this.db.query(`${RUN_ROWS} WHERE r.user = ? AND r.turn = ? ORDER BY r.received DESC, r.rowid DESC LIMIT 1`).get(user, turn);
+    return row === null ? null : recordOf3(user, row);
+  }
+  reply(user, turn) {
+    return this.ofTurn(user, turn).findLast((r) => r.kind !== "settle") ?? null;
+  }
+  ofTurn(user, turn) {
+    const live = this.running(user, turn);
+    return this.db.query(`${RUN_ROWS} WHERE r.user = ? AND r.turn = ? ORDER BY r.received, r.rowid`).all(user, turn).map((r) => live !== undefined && live.id === r.id ? live : recordOf3(user, r));
+  }
+  byGeneration(user, generation) {
+    for (const r of this.#running.values())
+      if (r.user === user && r.generation === generation)
+        return r;
+    const row = this.db.query(`${RUN_ROWS} WHERE r.user = ? AND r.generation = ? ORDER BY r.received DESC LIMIT 1`).get(user, generation);
+    return row === null ? null : recordOf3(user, row);
+  }
+  ofChatKept(user, chat, limit, before) {
+    const { where, args } = pageOf3(this.db, user, chat, limit, before);
+    const rows = this.db.query(RUN_ROWS + where).all(...args);
+    return rows.map((r) => this.running(user, r.turn) ?? recordOf3(user, r));
+  }
+  chats(user) {
+    return this.db.query("SELECT chat, max(received) AS last FROM turn_run WHERE user = ? AND session <> ? GROUP BY chat ORDER BY last DESC").all(user, CARRIED_SESSION);
+  }
+  newestPlayed(user, count, within = {}) {
+    return Runs.newestPlayed(this.db, user, count, within);
+  }
+  static newestPlayed(db, user, count, within) {
+    const where = ["user = ?", "session <> ?"];
+    const args = [user, CARRIED_SESSION];
+    if (within.chat !== undefined) {
+      where.push("chat = ?");
+      args.push(within.chat);
+    }
+    const having = [];
+    if (within.from !== undefined) {
+      having.push("min(received) >= ?");
+      args.push(within.from);
+    }
+    if (within.to !== undefined) {
+      having.push("min(received) < ?");
+      args.push(within.to);
+    }
+    return db.query(`SELECT turn, min(received) AS received, COALESCE(json_group_array(held) FILTER (WHERE held IS NOT NULL), '[]') AS held FROM turn_run WHERE ${where.join(" AND ")} GROUP BY turn${having.length === 0 ? "" : ` HAVING ${having.join(" AND ")}`} ORDER BY 2 DESC, turn DESC LIMIT ?`).all(...args, count).map((r) => ({ turn: r.turn, received: r.received, under: [...new Set([r.turn, ...JSON.parse(r.held)])] }));
+  }
+  playedFolders(user) {
+    return this.db.query("SELECT r.chat AS chat, r.session AS session, COALESCE(r.held, r.turn) AS turn, SUM(u.calls) AS told FROM turn_run r LEFT JOIN usage u ON u.user = r.user AND u.run = r.id WHERE r.user = ? AND r.session <> ? GROUP BY r.chat, r.session, COALESCE(r.held, r.turn) ORDER BY min(r.received), 3").all(user, CARRIED_SESSION);
+  }
+  unsettled(user, chat) {
+    return this.db.query(`${RUN_ROWS} WHERE r.user = ? AND r.chat = ? AND r.settled IS NULL AND r.generation IS NOT NULL ORDER BY r.received, r.rowid`).all(user, chat).filter((r) => this.running(user, r.turn)?.id !== r.id).map((r) => recordOf3(user, r));
+  }
+  leftGoing() {
+    return this.db.query(`${RUN_ROWS} WHERE r.status = 'running' ORDER BY r.received, r.rowid`).all().filter((r) => this.running(r.user, r.turn)?.id !== r.id).map((r) => recordOf3(r.user, r));
+  }
+}
+var WITH_USAGE = ", u.calls, u.input, u.cache_read, u.cache_write, u.output, u.reasoning, u.lore_searches, u.lore_reads, u.image_output, u.cost, u.estimated, u.cost_known FROM turn_run r LEFT JOIN usage u ON u.user = r.user AND u.run = r.id", RUN_ROWS, CARRIED_SESSION = "", key4 = (user, id) => `${user}\x00${id}`;
+var init_runs = __esm(() => {
+  RUN_ROWS = "SELECT r.*" + WITH_USAGE;
+});
+
+// src/shared/usage-sum.ts
+function emptyUsage2() {
+  return { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+}
+function billedCallsOf(usage, calls = usage.calls) {
+  const { cost } = usage;
+  if (cost === undefined)
+    return 0;
+  return cost.billed ?? (cost.totalFromProvider === true ? calls : 0);
+}
+function addUsage3(into, usage, ended = into.calls) {
+  const { cost } = usage;
+  if (cost !== undefined) {
+    const was = into.cost;
+    const unpriced = (was === undefined ? ended : was.unpriced ?? 0) + (cost.unpriced ?? 0);
+    const billed = (was === undefined ? 0 : billedCallsOf(into, ended)) + billedCallsOf(usage, usage.calls);
+    into.cost = {
+      input: (was?.input ?? 0) + cost.input,
+      output: (was?.output ?? 0) + cost.output,
+      cacheRead: (was?.cacheRead ?? 0) + cost.cacheRead,
+      cacheWrite: (was?.cacheWrite ?? 0) + cost.cacheWrite,
+      total: (was?.total ?? 0) + cost.total,
+      ...billed > 0 && billed === ended + usage.calls ? { totalFromProvider: true } : {},
+      ...billed > 0 ? { billed } : {},
+      ...unpriced > 0 ? { unpriced } : {}
+    };
+  } else if (into.cost !== undefined && usage.calls > 0) {
+    const { totalFromProvider: _allBilled, ...was } = into.cost;
+    const billed = billedCallsOf(into, ended);
+    into.cost = {
+      ...was,
+      ...billed > 0 ? { billed } : {},
+      unpriced: (into.cost.unpriced ?? 0) + usage.calls
+    };
+  }
+  into.calls += usage.calls;
+  into.input += usage.input;
+  into.cacheRead += usage.cacheRead;
+  into.cacheWrite += usage.cacheWrite;
+  into.output += usage.output;
+  if (usage.reasoning !== undefined)
+    into.reasoning = (into.reasoning ?? 0) + usage.reasoning;
+  if (usage.imageOutput !== undefined)
+    into.imageOutput = (into.imageOutput ?? 0) + usage.imageOutput;
+  if (usage.estimated !== undefined) {
+    into.estimated = {
+      calls: (into.estimated?.calls ?? 0) + usage.estimated.calls,
+      input: (into.estimated?.input ?? 0) + usage.estimated.input,
+      output: (into.estimated?.output ?? 0) + usage.estimated.output
+    };
+  }
+}
+
+// src/turn/evidence/scope.ts
+import { createHash as createHash32 } from "crypto";
+function requireEvidence(ok, code = "invalid") {
+  if (!ok)
+    throw new EvidenceError(code);
+}
+function encode4(value) {
+  return JSON.stringify(value, function(_, item) {
+    if (typeof item === "number")
+      requireEvidence(Number.isFinite(item));
+    requireEvidence(typeof item !== "function" && typeof item !== "symbol" && typeof item !== "bigint" && !(item === undefined && Array.isArray(this)));
+    if (!item || typeof item !== "object" || Array.isArray(item))
+      return item;
+    requireEvidence(Object.getPrototypeOf(item) === Object.prototype || Object.getPrototypeOf(item) === null);
+    return Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+  });
+}
+function digest8(value) {
+  return createHash32("sha256").update(encode4(value)).digest("hex");
+}
+function same6(a, b) {
+  return encode4(a) === encode4(b);
+}
+function slot2(ref) {
+  return digest8([ref.space, ref.kind, ref.id, ref.part ?? null]);
+}
+function sequence3(n) {
+  requireEvidence(Number.isSafeInteger(n) && n >= 0);
+  return `${BigInt(n)}`;
+}
+function validSequence(n) {
+  return typeof n === "string" && /^(0|[1-9][0-9]*)$/.test(n);
+}
+function sources2(basis) {
+  return [...basis.sources, ...basis.contracts, ...basis.reads.flatMap((r) => [r.query, r.collection, r.visibility])];
+}
+
+class ReadBudget {
+  rows;
+  bytes;
+  constructor(host) {
+    this.rows = host.rows;
+    this.bytes = host.bytes;
+  }
+  take(body, rows = 1) {
+    requireEvidence(body !== null && rows <= this.rows, "unavailable");
+    this.rows -= rows;
+    this.bytes -= Buffer.byteLength(body);
+    requireEvidence(this.bytes >= 0, "unavailable");
+    return body;
+  }
+}
+function freeze4(value) {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const item of Object.values(value))
+      freeze4(item);
+  }
+}
+
+class EvidenceScope {
+  host;
+  scope;
+  user;
+  owner;
+  path;
+  space;
+  db;
+  constructor(host) {
+    this.host = host;
+    const { host: installation, user, chat, principal, path, generation } = host.scope;
+    requireEvidence([installation, user, principal, path.space, path.branch, path.epoch, generation, host.recipient, host.store].every(Boolean));
+    for (const limit of [host.rows, host.bytes])
+      requireEvidence(Number.isSafeInteger(limit) && limit > 0);
+    requireEvidence(Object.hasOwn(host.scope, "chat") && (chat === undefined || typeof chat === "string" && !!chat.trim() && chat.isWellFormed() && !chat.includes("\x00")));
+    this.scope = structuredClone(host.scope);
+    freeze4(this.scope);
+    this.host = Object.freeze({ ...host, scope: this.scope });
+    this.user = user;
+    this.db = host.db;
+    this.space = digest8([installation, user, chat ?? null, path.space]);
+    this.owner = digest8([this.space, principal]);
+    this.path = digest8([this.owner, path.branch, path.reality ?? null, path.epoch]);
+  }
+  check(action, scope = this.scope, signal, witness) {
+    signal?.throwIfAborted();
+    requireEvidence(same6(scope, this.scope) && this.host.authorize(this.db, this.scope, action, witness) === true, "forbidden");
+    requireEvidence(!unplaced2(this.db, this.user), "unavailable");
+  }
+  retain(db, origin, row) {
+    requireEvidence(db === this.db && db.inTransaction);
+    requireEvidence(!removing(db, this.user), "unresolved");
+    const proof = this.host.provenance(db, this.host.scope, origin);
+    requireEvidence(proof?.complete === true && Array.isArray(proof.sources) && Array.isArray(proof.peers), "unavailable");
+    this.bounded(proof, proof.sources.length + proof.peers.length);
+    const valid = (value) => typeof value === "string" && !!value.trim() && value.isWellFormed() && !value.includes("\x00");
+    const pin = db.query("INSERT OR IGNORE INTO evidence_retention(user,destination,origin,kind,item) VALUES(?,?,?,?,?)");
+    const place = (chat, kind, item = "") => {
+      requireEvidence(chat === undefined || valid(chat), "unavailable");
+      pin.run(this.user, this.path, chat ?? "", kind, item);
+    };
+    place(this.scope.chat, "placement");
+    if (this.scope.path.turn !== undefined) {
+      requireEvidence(valid(this.scope.path.turn), "unavailable");
+      place(this.scope.chat, "turn", this.scope.path.turn);
+    }
+    for (const source of proof.sources) {
+      requireEvidence(source && Object.hasOwn(source, "chat"), "unavailable");
+      if ("item" in source) {
+        requireEvidence(["turn", "session", "job", "run"].includes(source.kind) && valid(source.item), "unavailable");
+        place(source.chat, source.kind, source.item);
+      } else {
+        requireEvidence(["scope", "notes", "suggestions", "files"].includes(source.kind), "unavailable");
+        place(source.chat, source.kind);
+      }
+    }
+    if (origin.table === "work_claim") {
+      const { scope, store, session, seat } = origin.value.binding;
+      requireEvidence(same6(scope, this.scope) && valid(session) && valid(origin.claim) && proof.peers.some((p) => p.store === store && p.generation === scope.generation && p.chat === scope.chat && p.session === session), "unavailable");
+      place(scope.chat, "session", session);
+      if (seat.kind === "job")
+        place(scope.chat, "job", seat.job);
+      if (seat.kind === "turn")
+        place(scope.chat, "run", seat.run);
+    }
+    if (origin.table === "event_inbox") {
+      requireEvidence(proof.peers.some((peer) => peer.store === origin.value.sourceStore && peer.generation === origin.value.generation), "unavailable");
+    }
+    if (origin.table === "delivery" || origin.table === "evidence_cut" || origin.table === "effect_intent" && (origin.value.mode === "peer" || origin.value.mode === "paired")) {
+      requireEvidence(proof.peers.length > 0, "unavailable");
+    }
+    for (const peer of proof.peers) {
+      requireEvidence(valid(peer.store) && valid(peer.generation) && valid(peer.session) && Object.hasOwn(peer, "chat"), "unavailable");
+      place(peer.chat, "session", peer.session);
+      db.run("INSERT OR IGNORE INTO evidence_peer VALUES(?,?,?)", [this.user, peer.store, peer.generation]);
+    }
+    requireEvidence(db.run("DELETE FROM evidence_unplaced WHERE user=? AND source=? AND record=?", [this.user, origin.table, row]).changes === 1, "unavailable");
+  }
+  write(db, signal) {
+    requireEvidence(db === this.db && db.inTransaction);
+    this.check("write", this.scope, signal);
+  }
+  addressed(ref) {
+    return ref.space === this.scope.path.space && !!ref.id && !!ref.kind && !!ref.rev && !!ref.digest;
+  }
+  visible(ref, recipient = this.host.recipient) {
+    return this.addressed(ref) && this.host.visible(this.db, this.scope, recipient, ref) === true;
+  }
+  bounded(value, rows = 1) {
+    requireEvidence(rows <= this.host.rows && Buffer.byteLength(encode4(value)) <= this.host.bytes, "unavailable");
+  }
+  guard(db, resources, own, readOnly = false) {
+    this.write(db);
+    const query = "SELECT 1 FROM effect_pin WHERE user=? AND space=? AND resource=? AND intent<>?";
+    const pin = db.query(readOnly ? query + " AND exclusive=1 LIMIT 1" : query + " LIMIT 1");
+    for (const resource of resources) {
+      requireEvidence(!pin.get(this.user, this.space, resource, own ?? -1), "unresolved");
+    }
+  }
+  guardBranch(db) {
+    this.write(db);
+    requireEvidence(!db.query("SELECT 1 FROM effect_pin WHERE user=? AND space=? LIMIT 1").get(this.user, this.space), "unresolved");
+  }
+  intentKey(intent) {
+    requireEvidence(!!intent.op && Number.isSafeInteger(intent.index) && intent.index >= 0);
+    return [this.user, this.owner, intent.op, intent.index];
+  }
+}
+var EvidenceError;
+var init_scope2 = __esm(() => {
+  init_retained();
+  EvidenceError = class EvidenceError extends Error {
+    code;
+    constructor(code) {
+      super(code);
+      this.code = code;
+    }
+  };
+});
+
+// src/turn/trace-projection.ts
+import { AsyncLocalStorage as AsyncLocalStorage3 } from "async_hooks";
+function traceScope({ store, scope: trusted }, { scope, path, generation }) {
+  const key = JSON.stringify([scope.user, scope.chat ?? null, scope.session, scope.turn ?? null]);
+  return digest8([store, trusted.host, trusted.principal, key, path, generation]);
+}
+function scopedTraces(db) {
+  if (migrated.has(db))
+    return true;
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trace_projection'").get())
+    return false;
+  migrated.add(db);
+  return true;
+}
+function traceKey2(db, partition) {
+  if (partition === undefined && !scopedTraces(db))
+    return unfiltered;
+  return { column: ", trace_scope", slot: ", ?", where: " AND trace_scope = ?", args: [partition ?? ""] };
+}
+function traceSelection(db, user, turns, partition) {
+  if (partition !== undefined)
+    return traceKey2(db, partition);
+  if (scopedTraces(db) && db.query(`
+    WITH selected AS (SELECT value FROM json_each(?1)), sources AS (
+      SELECT run, trace_scope FROM call WHERE user = ?2 AND turn IN selected
+      UNION ALL SELECT run, trace_scope FROM agent_sent WHERE user = ?2 AND turn IN selected
+      UNION ALL SELECT run, trace_scope FROM turn_ledger_piece WHERE user = ?2 AND turn IN selected
+      UNION ALL SELECT run, trace_scope FROM turn_ledger_call WHERE user = ?2 AND turn IN selected
+      UNION ALL SELECT run, trace_scope FROM turn_ledger_speech WHERE user = ?2 AND turn IN selected
+    )
+    SELECT 1 FROM sources GROUP BY run HAVING min(trace_scope) <> max(trace_scope) LIMIT 1`).get(turns, user)) {
+    throw new Error("ambiguous");
+  }
+  return unfiltered;
+}
+
+class Projection {
+  failed = false;
+  #pending = 0;
+  #idle;
+  account(work) {
+    try {
+      current6.run(this, work);
+    } catch (error) {
+      this.failed = true;
+      throw error;
+    }
+  }
+  track(work) {
+    this.#pending++;
+    const done = () => {
+      if (--this.#pending === 0) {
+        this.#idle?.resolve();
+        this.#idle = undefined;
+      }
+    };
+    work.then(done, () => {
+      this.failed = true;
+      done();
+    });
+  }
+  async settled() {
+    while (this.#pending)
+      await (this.#idle ??= Promise.withResolvers()).promise;
+  }
+}
+function projected(work) {
+  current6.getStore()?.track(work);
+  return work;
+}
+function projectionFailed() {
+  const projection = current6.getStore();
+  if (projection)
+    projection.failed = true;
+}
+var migrated, unfiltered, current6;
+var init_trace_projection = __esm(() => {
+  init_scope2();
+  migrated = new WeakSet;
+  unfiltered = { column: "", slot: "", where: "", args: [] };
+  current6 = new AsyncLocalStorage3;
+});
+
+// src/turn/usage.ts
+var exports_usage = {};
+__export(exports_usage, {
+  CallRows: () => CallRows,
+  spentBy: () => spentBy,
+  weighedCall: () => weighedCall
+});
+function weightsOf(weights, connection) {
+  return weights.connections.get(connection) ?? weights.general;
+}
+function whose(record) {
+  return { run: record.run, agent: record.agent.id, chat: record.scope.chat ?? null, turn: record.scope.turn ?? null, job: record.agent.job ?? null, definition: record.agent.definition };
+}
+
+class Followed {
+  live;
+  runs = new Map;
+  seenByRun = new Map;
+  constructor(live = true) {
+    this.live = live;
+  }
+  markSeen(run, agent, call, isSave) {
+    let seen = this.seenByRun.get(run);
+    if (seen === undefined)
+      this.seenByRun.set(run, seen = new Set);
+    const key = `${agent}\x00${call}\x00${isSave ? 1 : 0}`;
+    if (seen.has(key))
+      return false;
+    seen.add(key);
+    return true;
+  }
+  forgetTrace(identity) {
+    this.runs.delete(identity);
+    this.seenByRun.delete(identity);
+  }
+  take(record, identity = record.run) {
+    const { event, agent } = record;
+    if (event.kind === "run_ended") {
+      this.forgetTrace(identity);
+      return null;
+    }
+    if (event.kind === "job") {
+      if (event.job.ended !== undefined && (identity === record.run || event.job.id === record.run)) {
+        this.forgetTrace(identity === record.run ? event.job.id : identity);
+      }
+      return null;
+    }
+    if (agent === undefined)
+      return null;
+    const of = { ...record, agent };
+    const starts = this.runs.get(identity)?.get(agent.id);
+    const start = starts?.at(-1);
+    switch (event.kind) {
+      case "agent_started": {
+        const started = {
+          operation: event.operation ?? null,
+          purpose: event.for ?? null,
+          isSave: event.operation === "save",
+          connection: event.connection,
+          model: event.model,
+          api: event.api ?? null,
+          effort: event.effort ?? null,
+          ended: emptyUsage2(),
+          seenCalls: new Set,
+          open: null
+        };
+        let agents = this.runs.get(identity);
+        if (agents === undefined)
+          this.runs.set(identity, agents = new Map);
+        if (starts === undefined)
+          agents.set(agent.id, [started]);
+        else
+          starts.push(started);
+        const sent = (event.sent ?? []).map((item, ord) => ({ ...whose(of), started: record.at, ord, name: item.name, tokens: item.tokens, from: item.from }));
+        return sent.length === 0 ? null : { user: record.scope.user, calls: [], sent };
+      }
+      case "call_started":
+        if (start !== undefined)
+          start.open = { n: event.call, at: record.at, connection: event.connection, model: event.model, parts: event.parts ?? null, sinceLast: event.sinceLast ?? null };
+        return null;
+      case "call_ended": {
+        const isSave = start?.isSave ?? false;
+        if (start?.seenCalls.has(event.call) || !this.markSeen(identity, agent.id, event.call, isSave)) {
+          if (start?.open?.n === event.call)
+            start.open = null;
+          return null;
+        }
+        start?.seenCalls.add(event.call);
+        const open = start?.open?.n === event.call ? start.open : null;
+        if (start !== undefined) {
+          addUsage3(start.ended, event.usage);
+          if (open !== null)
+            start.open = null;
+        }
+        if (event.usage.calls === 0)
+          return null;
+        const costKnown = this.live || event.usage.cost !== undefined || event.parts !== undefined || event.answerCost !== undefined;
+        const call = {
+          ...whose(of),
+          n: event.call,
+          started: record.at - event.ms,
+          ended: record.at,
+          plays: agent.plays ?? null,
+          operation: start?.operation ?? null,
+          purpose: start?.purpose ?? null,
+          model: event.model,
+          connection: open?.connection ?? start?.connection ?? "",
+          api: start?.api ?? null,
+          effort: start?.effort ?? null,
+          sinceLast: open?.sinceLast ?? null,
+          input: event.usage.input,
+          cacheRead: event.usage.cacheRead,
+          cacheWrite: event.usage.cacheWrite,
+          output: event.usage.output,
+          reasoning: event.usage.reasoning ?? null,
+          imageOutput: event.usage.imageOutput ?? 0,
+          cost: event.usage.cost ?? null,
+          costKnown,
+          partsSpent: event.parts ?? null,
+          answerCost: event.answerCost ?? null,
+          cutShort: event.cutShort === true,
+          estimated: event.usage.estimated ?? null,
+          isSave,
+          parts: open?.parts ?? null,
+          cache: event.cache ?? null,
+          stop: event.stop,
+          error: event.error ?? null
+        };
+        return { user: record.scope.user, calls: [call], sent: [] };
+      }
+      case "agent_ended": {
+        if (starts === undefined || start === undefined)
+          return null;
+        starts.pop();
+        if (starts.length === 0) {
+          const agents = this.runs.get(identity);
+          agents?.delete(agent.id);
+          if (agents?.size === 0)
+            this.forgetTrace(identity);
+        }
+        const { open, ended } = start;
+        if (open === null)
+          return null;
+        const rest = (count) => Math.max(0, event.usage[count] - ended[count]);
+        if (rest("calls") === 0 && rest("input") === 0 && rest("output") === 0)
+          return null;
+        if (start.seenCalls.has(open.n) || !this.markSeen(identity, agent.id, open.n, start.isSave))
+          return null;
+        start.seenCalls.add(open.n);
+        const endCost = event.usage.cost;
+        const doneCost = ended.cost;
+        let residualCost = null;
+        if (endCost !== undefined && endCost.total > (doneCost?.total ?? 0)) {
+          const residualTotal = Math.max(0, endCost.total - (doneCost?.total ?? 0));
+          const billedDiff = Math.max(0, (endCost.billed ?? (endCost.totalFromProvider === true ? event.usage.calls : 0)) - (doneCost?.billed ?? (doneCost?.totalFromProvider === true ? ended.calls : 0)));
+          residualCost = {
+            input: Math.max(0, endCost.input - (doneCost?.input ?? 0)),
+            output: Math.max(0, endCost.output - (doneCost?.output ?? 0)),
+            cacheRead: Math.max(0, endCost.cacheRead - (doneCost?.cacheRead ?? 0)),
+            cacheWrite: Math.max(0, endCost.cacheWrite - (doneCost?.cacheWrite ?? 0)),
+            total: residualTotal,
+            ...billedDiff > 0 ? { totalFromProvider: true, billed: 1 } : {}
+          };
+        }
+        const call = {
+          ...whose(of),
+          n: open.n,
+          started: open.at,
+          ended: record.at,
+          plays: agent.plays ?? null,
+          operation: start.operation,
+          purpose: start.purpose,
+          model: open.model,
+          connection: open.connection,
+          api: start.api,
+          effort: start.effort,
+          sinceLast: open.sinceLast,
+          input: rest("input"),
+          cacheRead: rest("cacheRead"),
+          cacheWrite: rest("cacheWrite"),
+          output: rest("output"),
+          reasoning: null,
+          imageOutput: Math.max(0, (event.usage.imageOutput ?? 0) - (ended.imageOutput ?? 0)),
+          cost: residualCost,
+          costKnown: this.live || residualCost !== null,
+          partsSpent: null,
+          answerCost: null,
+          cutShort: true,
+          estimated: null,
+          isSave: start.isSave,
+          parts: open.parts,
+          cache: null,
+          stop: event.status,
+          error: null
+        };
+        return { user: record.scope.user, calls: [call], sent: [] };
+      }
+      default:
+        return null;
+    }
+  }
+}
+function put7(into, rows, how, partition) {
+  const key = traceKey2(into, partition);
+  let calls = 0;
+  let sent = 0;
+  for (const c of rows.calls) {
+    calls += into.run(`INSERT INTO call (user, run, agent, n, started, ended, chat, turn, job, definition, plays, operation, purpose, model, connection, api, effort, since_last, input, cache_read, cache_write, output, reasoning, image_output, cost, cost_known, parts_spent, answer_cost, cut_short, estimated, is_save, parts, cache, stop, error${key.column})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${key.slot}) ON CONFLICT DO NOTHING`, [
+      rows.user,
+      c.run,
+      c.agent,
+      c.n,
+      c.started,
+      c.ended,
+      c.chat,
+      c.turn,
+      c.job,
+      c.definition,
+      c.plays,
+      c.operation,
+      c.purpose,
+      c.model,
+      c.connection,
+      c.api,
+      c.effort,
+      c.sinceLast,
+      c.input,
+      c.cacheRead,
+      c.cacheWrite,
+      c.output,
+      c.reasoning,
+      c.imageOutput,
+      c.cost === null ? null : JSON.stringify(c.cost),
+      c.costKnown ? 1 : 0,
+      c.partsSpent === null ? null : JSON.stringify(c.partsSpent),
+      c.answerCost,
+      c.cutShort ? 1 : 0,
+      c.estimated === null ? null : JSON.stringify(c.estimated),
+      c.isSave ? 1 : 0,
+      c.parts === null ? null : JSON.stringify(c.parts),
+      c.cache === null ? null : JSON.stringify(c.cache),
+      c.stop,
+      c.error,
+      ...key.args
+    ]).changes;
+  }
+  for (const s of rows.sent) {
+    const start = how === "IGNORE" ? "INSERT" : "INSERT OR REPLACE";
+    const end = how === "IGNORE" ? "ON CONFLICT DO NOTHING" : "";
+    sent += into.run(`${start} INTO agent_sent (user, run, agent, started, ord, chat, turn, job, definition, name, tokens, chosen${key.column}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${key.slot}) ${end}`, [rows.user, s.run, s.agent, s.started, s.ord, s.chat, s.turn, s.job, s.definition, s.name, s.tokens, s.from, ...key.args]).changes;
+  }
+  return { calls, sent };
+}
+function callOf2(r) {
+  return {
+    run: r.run,
+    agent: r.agent,
+    n: r.n,
+    started: r.started,
+    ended: r.ended,
+    chat: r.chat,
+    turn: r.turn,
+    job: r.job,
+    definition: r.definition,
+    plays: r.plays,
+    operation: r.operation,
+    purpose: r.purpose,
+    model: r.model,
+    connection: r.connection,
+    api: r.api,
+    effort: r.effort,
+    sinceLast: r.since_last,
+    input: r.input,
+    cacheRead: r.cache_read,
+    cacheWrite: r.cache_write,
+    output: r.output,
+    reasoning: r.reasoning,
+    imageOutput: r.image_output ?? 0,
+    cost: r.cost === null ? null : JSON.parse(r.cost),
+    costKnown: r.cost_known === 1,
+    partsSpent: r.parts_spent === null ? null : JSON.parse(r.parts_spent),
+    answerCost: r.answer_cost,
+    cutShort: r.cut_short === 1,
+    estimated: r.estimated === null ? null : JSON.parse(r.estimated),
+    isSave: r.is_save === 1,
+    parts: r.parts === null ? null : JSON.parse(r.parts),
+    cache: r.cache === null ? null : JSON.parse(r.cache),
+    stop: r.stop,
+    error: r.error
+  };
+}
+function weigh2(of, by) {
+  const short = of.cacheWrite - of.cacheWriteLong;
+  return of.input - of.cacheRead - of.cacheWrite + of.cacheRead * by.cacheRead + short * by.cacheWrite + of.cacheWriteLong * by.cacheWriteLong + of.output * by.output;
+}
+function add2(sum, counted, by) {
+  sum.calls += counted.calls;
+  sum.input += counted.input;
+  sum.cacheRead += counted.cacheRead;
+  sum.cacheWrite += counted.cacheWrite;
+  sum.cacheWriteLong += counted.cacheWriteLong;
+  sum.output += counted.output;
+  sum.reasoning += counted.reasoning;
+  sum.imageOutput += counted.imageOutput;
+  sum.weighted += weigh2(counted, by);
+  const { cost } = sum;
+  cost.input += counted.costInput;
+  cost.output += counted.costOutput;
+  cost.cacheRead += counted.costCacheRead;
+  cost.cacheWrite += counted.costCacheWrite;
+  cost.billed.calls += counted.billedCalls;
+  cost.billed.total += counted.billedTotal;
+  cost.reckoned.calls += Math.max(0, counted.pricedCalls - counted.billedCalls);
+  cost.reckoned.total += counted.reckonedTotal;
+  cost.pricedCalls += counted.pricedCalls;
+  cost.unpricedCalls += counted.unpricedCalls;
+  cost.preBuildCalls += counted.preBuildCalls;
+  cost.cutShortCalls += counted.cutShortCalls;
+  sum.rawTotal += counted.costTotal;
+}
+function whole8(sum) {
+  const { rawTotal, ...rest } = sum;
+  const cached = rest.cost.cacheRead + rest.cost.cacheWrite;
+  const priced = rest.cost.pricedCalls > 0;
+  return {
+    ...rest,
+    weighted: Math.round(rest.weighted),
+    cost: {
+      ...rest.cost,
+      total: priced ? rawTotal : null,
+      cached: priced ? cached : null,
+      uncached: priced ? Math.max(0, rawTotal - cached) : null
+    }
+  };
+}
+function countedOf(c) {
+  const priced = c.costKnown && c.cost !== null;
+  const cost = priced ? c.cost : null;
+  const isBilled = cost !== null && (cost.totalFromProvider === true || (cost.billed ?? 0) > 0);
+  return {
+    calls: 1,
+    input: c.input,
+    cacheRead: c.cacheRead,
+    cacheWrite: c.cacheWrite,
+    cacheWriteLong: c.cache?.asked === "long" ? c.cacheWrite : 0,
+    output: c.output,
+    reasoning: c.reasoning ?? 0,
+    imageOutput: c.imageOutput,
+    costInput: cost?.input ?? 0,
+    costOutput: cost?.output ?? 0,
+    costCacheRead: cost?.cacheRead ?? 0,
+    costCacheWrite: cost?.cacheWrite ?? 0,
+    costTotal: cost?.total ?? 0,
+    billedCalls: isBilled ? 1 : 0,
+    billedTotal: isBilled ? cost.total : 0,
+    reckonedTotal: cost !== null && !isBilled ? cost.total : 0,
+    pricedCalls: priced ? 1 : 0,
+    unpricedCalls: c.costKnown && c.cost === null ? 1 : 0,
+    preBuildCalls: c.costKnown ? 0 : 1,
+    cutShortCalls: c.cutShort ? 1 : 0
+  };
+}
+function weighedCall(call, weights) {
+  return Math.round(weigh2(countedOf(call), weightsOf(weights, call.connection)));
+}
+function spentBy(calls, weights) {
+  const sum = nothingSpent();
+  for (const c of calls)
+    add2(sum, countedOf(c), weightsOf(weights, c.connection));
+  return whole8(sum);
+}
+
+class CallRows {
+  db;
+  writes;
+  log;
+  #live = new Followed(true);
+  #pending = new Set;
+  constructor(db, writes, log) {
+    this.db = db;
+    this.writes = writes;
+    this.log = log;
+  }
+  record(record, identity = record.run, partition) {
+    const lost = (error) => this.log.error("A model call's row could not be kept. Its run's kept trace still holds the call; Read them in adds it only where its turn or job has no row at all.", { run: record.run, error: error instanceof Error ? error.message : String(error) });
+    try {
+      const rows = this.#live.take(record, identity);
+      if (rows === null)
+        return;
+      const done = projected(this.writes.run((into) => put7(into, rows, partition ? "IGNORE" : "REPLACE", partition), "keeping a model call's row")).catch(lost);
+      this.#pending.add(done);
+      done.finally(() => this.#pending.delete(done));
+    } catch (error) {
+      projectionFailed();
+      lost(error);
+    }
+  }
+  async settled() {
+    while (this.#pending.size > 0)
+      await Promise.allSettled([...this.#pending]);
+  }
+  forgetTrace(identity) {
+    this.#live.forgetTrace(identity);
+  }
+  held() {
+    return { runs: this.#live.runs.size, writes: this.#pending.size };
+  }
+  async readIn(records) {
+    if (records.some((record) => ("generation" in record) || ("path" in record)))
+      throw new Error("forbidden");
+    const followed = new Followed(false);
+    const found = records.flatMap((record) => followed.take(record) ?? []);
+    if (found.length === 0)
+      return { calls: 0, sent: 0, withoutParts: 0 };
+    return await this.writes.run((into) => {
+      const added = { calls: 0, sent: 0, withoutParts: 0 };
+      for (const rows of found) {
+        for (const call of rows.calls) {
+          const wrote = put7(into, { user: rows.user, calls: [call], sent: [] }, "IGNORE").calls;
+          added.calls += wrote;
+          if (call.parts === null)
+            added.withoutParts += wrote;
+        }
+        added.sent += put7(into, { user: rows.user, calls: [], sent: rows.sent }, "IGNORE").sent;
+      }
+      return added;
+    }, "reading a kept trace in as rows of its model calls");
+  }
+  async prune(user, before, partition) {
+    const key = partition === undefined ? { where: "", args: [] } : traceKey2(this.db, partition);
+    return await this.writes.run((into) => into.run("DELETE FROM call WHERE user = ? AND started < ?" + key.where + expiryFilter(into, user, "call"), [user, before, ...key.args]).changes + into.run("DELETE FROM agent_sent WHERE user = ? AND started < ?" + key.where + expiryFilter(into, user, "agent_sent"), [user, before, ...key.args]).changes, "removing old rows of model calls");
+  }
+  ofTurns(user, turns, partition) {
+    const ids = JSON.stringify(turns);
+    const key = traceSelection(this.db, user, ids, partition);
+    return this.db.query(`SELECT * FROM call INDEXED BY call_turn WHERE user = ? AND turn IN (SELECT value FROM json_each(?))${key.where} ORDER BY started, n`).all(user, ids, ...key.args).map(callOf2);
+  }
+  sentOfTurns(user, turns, partition) {
+    const ids = JSON.stringify(turns);
+    const key = traceSelection(this.db, user, ids, partition);
+    return this.db.query(`SELECT run, agent, started, ord, chat, turn, job, definition, name, tokens, chosen FROM agent_sent INDEXED BY agent_sent_turn WHERE user = ? AND turn IN (SELECT value FROM json_each(?))${key.where} ORDER BY started, ord`).all(user, ids, ...key.args).map(({ chosen, ...row }) => ({ ...row, from: chosen }));
+  }
+  keptOfTurn(user, turn, partition) {
+    const key = traceSelection(this.db, user, JSON.stringify([turn]), partition);
+    return this.db.query("SELECT count(*) AS n FROM call WHERE user = ? AND turn = ? AND job IS NULL" + key.where).get(user, turn, ...key.args)?.n ?? 0;
+  }
+  weighedOfTurns(user, turns, weights, partition) {
+    const ids = JSON.stringify(turns);
+    const key = traceSelection(this.db, user, ids, partition);
+    const rows = this.db.query(`SELECT c.turn AS turn, c.job AS job, c.connection AS connection, ${SPENT} FROM call c WHERE c.user = ? AND c.turn IN (SELECT value FROM json_each(?))${key.where} GROUP BY 1, 2, 3`).all(user, ids, ...key.args);
+    const by = new Map;
+    for (const r of rows) {
+      let of = by.get(r.turn);
+      if (of === undefined)
+        by.set(r.turn, of = { runs: 0, jobs: new Map });
+      const weighed = weigh2(r, weightsOf(weights, r.connection));
+      if (r.job === null)
+        of.runs += weighed;
+      else
+        of.jobs.set(r.job, (of.jobs.get(r.job) ?? 0) + weighed);
+    }
+    return by;
+  }
+  sums(user, of, offset, weights, partition) {
+    return CallRows.sums(this.db, user, of, offset, weights, partition);
+  }
+  static sums(db, user, of, offset, weights, partition) {
+    const where = ["c.user = ?"];
+    const args = [user];
+    if (partition !== undefined) {
+      where.push("c.trace_scope = ?");
+      args.push(partition);
+    }
+    if (of.chat !== undefined) {
+      where.push("c.chat = ?");
+      args.push(of.chat);
+    }
+    if (of.from !== undefined) {
+      where.push("c.started >= ?");
+      args.push(of.from);
+    }
+    if (of.to !== undefined) {
+      where.push("c.started < ?");
+      args.push(of.to);
+    }
+    if (of.turns !== undefined) {
+      where.push("c.turn IN (SELECT value FROM json_each(?))");
+      args.push(JSON.stringify(of.turns));
+    }
+    const span = where.join(" AND ");
+    const by = (key, first = []) => {
+      const sums = new Map;
+      for (const r of db.query(`SELECT ${key} AS cut, c.connection AS connection, ${SPENT} FROM call c WHERE ${span} GROUP BY 1, 2`).all(...first, ...args)) {
+        let sum = sums.get(r.cut);
+        if (sum === undefined)
+          sums.set(r.cut, sum = nothingSpent());
+        add2(sum, r, weightsOf(weights, r.connection));
+      }
+      return [...sums].map(([cut, sum]) => ({ key: cut, spent: whole8(sum) })).sort((a, b) => b.spent.weighted - a.spent.weighted || b.spent.input + b.spent.output - (a.spent.input + a.spent.output) || (a.key === b.key ? 0 : a.key === null ? 1 : b.key === null ? -1 : a.key < b.key ? -1 : 1));
+    };
+    const total = nothingSpent();
+    let withParts = 0;
+    for (const r of db.query(`SELECT c.connection AS connection, ${SPENT}, sum(c.parts IS NOT NULL) AS withParts FROM call c WHERE ${span} GROUP BY 1`).all(...args)) {
+      add2(total, r, weightsOf(weights, r.connection));
+      withParts += r.withParts ?? 0;
+    }
+    const partsRaw = db.query(`SELECT json_extract(p.value, '$.part') AS part, json_extract(p.value, '$.name') AS name, count(DISTINCT c.rowid) AS calls,
+           COALESCE(sum(json_extract(p.value, '$.chars')), 0) AS chars, COALESCE(sum(json_extract(p.value, '$.tokens')), 0) AS tokens
+         FROM call c, json_each(c.parts) p WHERE ${span} AND c.parts IS NOT NULL GROUP BY 1, 2 ORDER BY tokens DESC, 1, 2`).all(...args);
+    const partsSpentRows = db.query(`SELECT json_extract(p.value, '$.part') AS part, json_extract(p.value, '$.name') AS name, count(DISTINCT c.rowid) AS calls,
+           COALESCE(sum(json_extract(p.value, '$.tokens')), 0) AS tokens,
+           COALESCE(sum(json_extract(p.value, '$.cacheRead')), 0) AS cacheRead,
+           COALESCE(sum(json_extract(p.value, '$.cacheWrite')), 0) AS cacheWrite,
+           sum(json_extract(p.value, '$.cost')) AS costSum,
+           count(json_extract(p.value, '$.cost')) AS pricedCalls
+         FROM call c, json_each(c.parts_spent) p WHERE ${span} AND c.parts_spent IS NOT NULL GROUP BY 1, 2`).all(...args);
+    const byPartMap = new Map;
+    for (const p of partsRaw) {
+      byPartMap.set(`${p.part}\x00${p.name ?? ""}`, { ...p, cacheRead: 0, cacheWrite: 0, cost: null });
+    }
+    for (const s of partsSpentRows) {
+      const k = `${s.part}\x00${s.name ?? ""}`;
+      const existing = byPartMap.get(k);
+      const cost = s.pricedCalls > 0 && s.costSum !== null ? s.costSum : null;
+      if (existing !== undefined) {
+        existing.cacheRead = s.cacheRead;
+        existing.cacheWrite = s.cacheWrite;
+        existing.cost = cost;
+      } else {
+        byPartMap.set(k, { part: s.part, name: s.name, calls: s.calls, chars: 0, tokens: s.tokens, cacheRead: s.cacheRead, cacheWrite: s.cacheWrite, cost });
+      }
+    }
+    const parts = [...byPartMap.values()].sort((a, b) => b.tokens - a.tokens || (a.part < b.part ? -1 : a.part > b.part ? 1 : (a.name ?? "") < (b.name ?? "") ? -1 : (a.name ?? "") > (b.name ?? "") ? 1 : 0));
+    const answerRow = db.query(`SELECT sum(c.answer_cost) AS total, count(c.answer_cost) AS calls FROM call c WHERE ${span} AND c.answer_cost IS NOT NULL`).get(...args);
+    return {
+      total: whole8(total),
+      withParts,
+      answerCost: { total: answerRow && answerRow.calls > 0 ? answerRow.total : null, calls: answerRow?.calls ?? 0 },
+      byDefinition: by("c.definition").map((r) => ({ definition: r.key ?? "", spent: r.spent })),
+      byOperation: by("c.operation").map((r) => ({ operation: r.key, spent: r.spent })),
+      byPart: parts,
+      byChat: by("c.chat").map((r) => ({ chat: r.key, spent: r.spent })),
+      byDay: by("strftime('%Y-%m-%d', (c.started + ?) / 1000, 'unixepoch')", [offset * 60000]).map((r) => ({ day: r.key ?? "", spent: r.spent })).sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : 0)
+    };
+  }
+}
+var IS_PRICED_SQL = `c.cost_known = 1 AND c.cost IS NOT NULL`, IS_BILLED_SQL = `(COALESCE(json_extract(c.cost, '$.totalFromProvider'), 0) = 1 OR COALESCE(json_extract(c.cost, '$.billed'), 0) > 0)`, SPENT, nothingCost = () => ({
+  total: null,
+  uncached: null,
+  cached: null,
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  billed: { calls: 0, total: 0 },
+  reckoned: { calls: 0, total: 0 },
+  pricedCalls: 0,
+  unpricedCalls: 0,
+  preBuildCalls: 0,
+  cutShortCalls: 0
+}), nothingSpent = () => ({
+  calls: 0,
+  input: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  cacheWriteLong: 0,
+  output: 0,
+  reasoning: 0,
+  imageOutput: 0,
+  weighted: 0,
+  cost: nothingCost(),
+  rawTotal: 0
+});
+var init_usage3 = __esm(() => {
+  init_retained();
+  init_trace_projection();
+  SPENT = `count(*) AS calls, COALESCE(sum(c.input), 0) AS input, COALESCE(sum(c.cache_read), 0) AS cacheRead, COALESCE(sum(c.cache_write), 0) AS cacheWrite,
+  COALESCE(sum(CASE WHEN json_extract(c.cache, '$.asked') = 'long' THEN c.cache_write ELSE 0 END), 0) AS cacheWriteLong, COALESCE(sum(c.output), 0) AS output, COALESCE(sum(c.reasoning), 0) AS reasoning,
+  COALESCE(sum(c.image_output), 0) AS imageOutput,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.input'), 0) ELSE 0 END), 0) AS costInput,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.output'), 0) ELSE 0 END), 0) AS costOutput,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.cacheRead'), 0) ELSE 0 END), 0) AS costCacheRead,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.cacheWrite'), 0) ELSE 0 END), 0) AS costCacheWrite,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.total'), 0) ELSE 0 END), 0) AS costTotal,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND ${IS_BILLED_SQL} THEN 1 ELSE 0 END), 0) AS billedCalls,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND ${IS_BILLED_SQL} THEN COALESCE(json_extract(c.cost, '$.total'), 0) ELSE 0 END), 0) AS billedTotal,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND NOT ${IS_BILLED_SQL} THEN COALESCE(json_extract(c.cost, '$.total'), 0) ELSE 0 END), 0) AS reckonedTotal,
+  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN 1 ELSE 0 END), 0) AS pricedCalls,
+  COALESCE(sum(CASE WHEN c.cost_known = 1 AND c.cost IS NULL THEN 1 ELSE 0 END), 0) AS unpricedCalls,
+  COALESCE(sum(CASE WHEN c.cost_known = 0 THEN 1 ELSE 0 END), 0) AS preBuildCalls,
+  COALESCE(sum(c.cut_short), 0) AS cutShortCalls`;
+});
+
 // src/store/away-thread.ts
 var exports_away_thread = {};
 __export(exports_away_thread, {
@@ -225075,59 +226874,6 @@ class TurnMarks {
   }
   ofTurn(user, turn) {
     return this.of(user, [turn]).get(turn) ?? [];
-  }
-}
-
-// src/shared/usage-sum.ts
-function emptyUsage2() {
-  return { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
-}
-function billedCallsOf(usage, calls = usage.calls) {
-  const { cost } = usage;
-  if (cost === undefined)
-    return 0;
-  return cost.billed ?? (cost.totalFromProvider === true ? calls : 0);
-}
-function addUsage3(into, usage, ended = into.calls) {
-  const { cost } = usage;
-  if (cost !== undefined) {
-    const was = into.cost;
-    const unpriced = (was === undefined ? ended : was.unpriced ?? 0) + (cost.unpriced ?? 0);
-    const billed = (was === undefined ? 0 : billedCallsOf(into, ended)) + billedCallsOf(usage, usage.calls);
-    into.cost = {
-      input: (was?.input ?? 0) + cost.input,
-      output: (was?.output ?? 0) + cost.output,
-      cacheRead: (was?.cacheRead ?? 0) + cost.cacheRead,
-      cacheWrite: (was?.cacheWrite ?? 0) + cost.cacheWrite,
-      total: (was?.total ?? 0) + cost.total,
-      ...billed > 0 && billed === ended + usage.calls ? { totalFromProvider: true } : {},
-      ...billed > 0 ? { billed } : {},
-      ...unpriced > 0 ? { unpriced } : {}
-    };
-  } else if (into.cost !== undefined && usage.calls > 0) {
-    const { totalFromProvider: _allBilled, ...was } = into.cost;
-    const billed = billedCallsOf(into, ended);
-    into.cost = {
-      ...was,
-      ...billed > 0 ? { billed } : {},
-      unpriced: (into.cost.unpriced ?? 0) + usage.calls
-    };
-  }
-  into.calls += usage.calls;
-  into.input += usage.input;
-  into.cacheRead += usage.cacheRead;
-  into.cacheWrite += usage.cacheWrite;
-  into.output += usage.output;
-  if (usage.reasoning !== undefined)
-    into.reasoning = (into.reasoning ?? 0) + usage.reasoning;
-  if (usage.imageOutput !== undefined)
-    into.imageOutput = (into.imageOutput ?? 0) + usage.imageOutput;
-  if (usage.estimated !== undefined) {
-    into.estimated = {
-      calls: (into.estimated?.calls ?? 0) + usage.estimated.calls,
-      input: (into.estimated?.input ?? 0) + usage.estimated.input,
-      output: (into.estimated?.output ?? 0) + usage.estimated.output
-    };
   }
 }
 
@@ -227458,7 +229204,7 @@ function withTrails(views, tracks, trails) {
       return view;
     const ended = new Map;
     for (const move of moves)
-      ended.set(move.from, callOf2(move));
+      ended.set(move.from, callOf3(move));
     const last = moves[moves.length - 1];
     const closed = view.closed ?? (isTerminal(def, last.to) ? { outcome: Object.values(def.stages).some((s) => s.fail?.to === last.to) ? "failed" : "met", why: last.why, turn: last.turn, n: last.n, by: last.by } : null);
     return { ...view, closed, stages: view.stages.map((s) => s.call !== null || !ended.has(s.id) ? s : { ...s, call: ended.get(s.id) }) };
@@ -227490,7 +229236,7 @@ function withPast(log, views) {
 function movesAsHistory(moves) {
   return moves.map((m) => ({ n: m.n, turn: m.turn === "" ? null : m.turn, by: m.by, op: "stage", value: { from: m.from, to: m.to, state: m.state, ...m.why === null ? {} : { why: m.why } } }));
 }
-var callOf2 = (move) => ({ state: move.state, why: move.why, turn: move.turn, n: move.n, by: move.by });
+var callOf3 = (move) => ({ state: move.state, why: move.why, turn: move.turn, n: move.n, by: move.by });
 var init_trail = __esm(() => {
   init_json4();
   init_history2();
@@ -227718,7 +229464,7 @@ function firstStop(o, policy, span, at) {
 function classOf3(item) {
   return CLASS_OF_KIND[item.kind];
 }
-function listedOf(items, policy, routine, pov) {
+function listedOf2(items, policy, routine, pov) {
   return items.filter((item) => {
     const cls = CLASS_OF_KIND[item.kind];
     if (policy !== undefined && cls !== undefined && policy[cls] === "ignore")
@@ -228034,7 +229780,7 @@ var init_ops_time = __esm(() => {
         const found = due.due(state, { from: Math.min(now, reached), to: Math.max(now, reached) }, at?.ref ?? null, o.call.settings.dueItems);
         const sets = stepped?.sets;
         const open = sets === undefined ? found.items : found.items.filter((item) => !carriedOut2(item, sets));
-        const listing = { items: listedOf(open, policy, routine, pov), more: found.more };
+        const listing = { items: listedOf2(open, policy, routine, pov), more: found.more };
         const listed = listDue(o, listing, { n: o.n, op: o.op }, state);
         if (listing.items.length > 0)
           o.reply.line(told === undefined ? "due_open" : "step_due_open", { n: o.n, op: o.op });
@@ -228844,11 +230590,14 @@ function spotsOf(args, most) {
   }
   return keys.length ? keys : null;
 }
-async function worldSearchFound(call, reading, words, kind) {
+async function worldSearchFound(call, reading, words, kind, limit, signal) {
+  let count;
   const stateKind = kind === undefined || kind === "quest" ? undefined : kind;
-  const fromState = kind === "quest" ? [] : await call.deps.search.search(reading.state, call.deps.env, words, { ...stateKind !== undefined ? { kind: stateKind } : {}, limit: Number.MAX_SAFE_INTEGER });
-  const fromQuests = kind === undefined || kind === "quest" ? searchedQuests(call, reading, words) : [];
-  return [...fromState, ...fromQuests];
+  const fromState = kind === "quest" ? [] : await call.deps.search.search(reading.state, call.deps.env, words, { ...stateKind !== undefined ? { kind: stateKind } : {}, limit, signal, count: (n) => {
+    count = n;
+  } });
+  const fromQuests = kind === undefined || kind === "quest" ? await runOffThread(call.deps, () => searchedQuests(call, reading, words)) : [];
+  return { found: [...fromState, ...fromQuests.slice(0, Math.max(0, limit - fromState.length))], total: (count ?? fromState.length) + fromQuests.length };
 }
 function rollsBefore(call, turn, who) {
   return call.deps.store.changes(turn).filter((c) => c.op === ENGINE_EVENTS.check && isRecord5(c.value) && isRecord5(c.value.data) && c.value.data.actor === who).length;
@@ -229249,12 +230998,12 @@ var init_fixed = __esm(() => {
       if (words === "")
         return reply.line("needs_field", { field: "words" }).fail();
       const asked = typeof args.limit === "number" ? args.limit : call.settings.searchHits;
-      const found = await worldSearchFound(call, reading, words, args.kind);
+      const shown = Math.min(asked, call.settings.searchHits);
+      const { found, total } = await worldSearchFound(call, reading, words, args.kind, shown, call.signal);
       if (found.length === 0)
         return reply.line("none_found", { words });
-      const shown = Math.min(asked, call.settings.searchHits);
-      if (found.length > shown)
-        reply.line("more_found", { words, shown, more: found.length - shown });
+      if (total > shown)
+        reply.line("more_found", { words, shown, more: total - shown });
       const hits = found.slice(0, shown).map((h) => {
         const mark = livePromiseOf(reading.state, reading.ctx, h.ref);
         if (mark === null)
@@ -234163,6 +235912,7 @@ var init_search3 = __esm(() => {
         if (hit !== null)
           found.push(hit);
       }
+      opts.count?.(found.length);
       return ordered(found, opts.limit).map(hitOf);
     }
   };
@@ -241047,7 +242797,7 @@ function objectValue2(call, reply, args) {
   }
   return args.value;
 }
-var FAMILY14 = "world", COLLECTIONS3, PARTS3, SOURCES2, PART_AT, EXAMPLES2 = 3, read4, shape2, status3, history4, made3, put7, set2, patch, remove3, discard, restore3, commit2, upgrade, WORLD_TOOLS;
+var FAMILY14 = "world", COLLECTIONS3, PARTS3, SOURCES2, PART_AT, EXAMPLES2 = 3, read4, shape2, status3, history4, made3, put8, set2, patch, remove3, discard, restore3, commit2, upgrade, WORLD_TOOLS;
 var init_world2 = __esm(() => {
   init_json4();
   init_json_patch();
@@ -241226,7 +242976,7 @@ var init_world2 = __esm(() => {
       });
     })
   };
-  put7 = writing({
+  put8 = writing({
     name: "world_put",
     properties: { world: TEXT3, collection: oneOf4(COLLECTIONS3), id: TEXT3, value: OBJECT },
     required: ["collection", "id", "value"],
@@ -241355,7 +243105,7 @@ var init_world2 = __esm(() => {
       return reply.data({ world: target.world, revision: done.revision, applied: done.applied, waiting: done.waiting, ...done.edit !== null ? { edit: done.edit } : {} });
     })
   });
-  WORLD_TOOLS = [read4, shape2, status3, history4, made3, put7, set2, patch, remove3, discard, restore3, commit2, upgrade];
+  WORLD_TOOLS = [read4, shape2, status3, history4, made3, put8, set2, patch, remove3, discard, restore3, commit2, upgrade];
 });
 
 // src/iface/families/rules.ts
@@ -241390,7 +243140,7 @@ async function guarded4(call, run) {
     return refused4(call, reply, error);
   }
 }
-var FAMILY15 = "rules", FLAG, apply4, add2, RULES_TOOLS;
+var FAMILY15 = "rules", FLAG, apply4, add3, RULES_TOOLS;
 var init_rules5 = __esm(() => {
   init_json4();
   init_rules4();
@@ -241432,7 +243182,7 @@ var init_rules5 = __esm(() => {
       return reply.data({ rules: made.rules.id, added: made.added, kept: made.kept, taken: made.taken, same: made.same, revision: made.revision, undo: made.edit, noSheet: made.noSheet });
     })
   };
-  add2 = {
+  add3 = {
     name: "rules_add",
     family: FAMILY15,
     tier: "write",
@@ -241457,7 +243207,7 @@ var init_rules5 = __esm(() => {
       return reply.data({ table: made.table, id: made.id, role: made.role, replaced: made.replaced, revision: made.revision, undo: made.edit });
     })
   };
-  RULES_TOOLS = [apply4, add2];
+  RULES_TOOLS = [apply4, add3];
 });
 
 // src/iface/families/things.ts
@@ -243164,6 +244914,11 @@ async function engineTools(deps) {
     failed: (fault) => deps.env.failed?.(fault),
     call: (base) => ({ ...base, deps, settings, tree: words.tree }),
     told: (error, call) => {
+      const busy = error instanceof WorkersBusy ? error : error instanceof ReadRefused && error.busy;
+      if (busy) {
+        const refusal = { reason: "overload", retryable: true, task: busy.task, queueMs: busy.queueMs, workerMs: busy.workerMs };
+        return call.reply().line("query_refused", refusal).data(refusal).refusedWith(refusal).fail();
+      }
       if (error instanceof ReadRefused) {
         const refusal = { reason: error.reason, retryable: error.reason !== "oversized" };
         return call.reply().line("query_refused", refusal).data(refusal).refusedWith(refusal).fail();
@@ -243192,6 +244947,7 @@ async function engineTools(deps) {
 }
 var TREE_PART = "world-state", FIXED_TOOLS, ENGINE_TOOLS, REALITY_PART = "reality-argument", REALITY_ARG = "reality";
 var init_tools6 = __esm(() => {
+  init_pool();
   init_reads();
   init_types3();
   init_words3();
@@ -243999,7 +245755,7 @@ function worldFields(entry) {
   }
   return out;
 }
-function add3(map, key, fields) {
+function add4(map, key, fields) {
   if (key === "")
     return;
   const list = map.get(key);
@@ -244030,14 +245786,14 @@ function secretTexts(also = {}) {
     const fields = worldFields(entry);
     if (!fields)
       continue;
-    add3(out.texts, textOf9(typeof entry.content === "string" ? entry.content : ""), fields);
+    add4(out.texts, textOf9(typeof entry.content === "string" ? entry.content : ""), fields);
     const source = loreSourceOf(entry.source);
     if (source.kind !== "book")
       continue;
-    add3(out.sources, `${source.bookId}/${source.entryId}`, fields);
+    add4(out.sources, `${source.bookId}/${source.entryId}`, fields);
     const now = given.get(source.entryId);
     if (now)
-      add3(out.texts, heldTextOf(now, now.content), fields);
+      add4(out.texts, heldTextOf(now, now.content), fields);
   }
   for (const e of entries) {
     const marks = marksAt(e);
@@ -244047,7 +245803,7 @@ function secretTexts(also = {}) {
         if (key === "" || out.marks.has(key))
           continue;
         out.marks.set(key, at);
-        add3(out.texts, key, markFields2(also.world ?? null, at.mark));
+        add4(out.texts, key, markFields2(also.world ?? null, at.mark));
       }
       continue;
     }
@@ -244056,7 +245812,7 @@ function secretTexts(also = {}) {
     const fields = bookLoreFieldsOf(e.extensions);
     if (!fields || !restricts(fields))
       continue;
-    add3(out.texts, heldTextOf(e, e.content), fields);
+    add4(out.texts, heldTextOf(e, e.content), fields);
     if (loreIsSecret(fields))
       out.originals.set(e.id, fields);
   }
@@ -248136,361 +249892,6 @@ var init_lore5 = __esm(() => {
   init_index_routes();
 });
 
-// src/turn/runs.ts
-function bestUsage(current, incoming) {
-  if (current === null || current === undefined)
-    return incoming;
-  if (current.cost !== undefined && incoming.cost === undefined) {
-    return current.calls >= incoming.calls ? current : { ...incoming, cost: current.cost };
-  }
-  return incoming.calls >= current.calls ? incoming : current;
-}
-function endedError2(outcome, had) {
-  if (outcome.error !== undefined)
-    return outcome.error;
-  if (had !== null)
-    return had;
-  return outcome.status === "limit" && outcome.limit !== undefined ? { code: "limit", limit: outcome.limit } : null;
-}
-function listedOf2(r) {
-  return {
-    id: r.id,
-    traceRun: r.trace_run,
-    turn: r.turn,
-    kind: r.kind,
-    status: r.status,
-    received: r.received,
-    started: r.started,
-    firstWord: r.first_word,
-    released: r.released,
-    finished: r.finished,
-    ended: r.ended,
-    intent: r.intent_time === null ? null : JSON.parse(r.intent_time),
-    thinking: r.thinking === null ? [] : JSON.parse(r.thinking),
-    intake: r.intake === null ? null : JSON.parse(r.intake),
-    wait: r.wait === null ? null : JSON.parse(r.wait),
-    usage: r.calls === null ? null : {
-      calls: r.calls,
-      input: r.input ?? 0,
-      cacheRead: r.cache_read ?? 0,
-      cacheWrite: r.cache_write ?? 0,
-      output: r.output ?? 0,
-      ...r.reasoning !== null ? { reasoning: r.reasoning } : {},
-      ...r.image_output ? { imageOutput: r.image_output } : {},
-      ...r.cost !== null ? { cost: JSON.parse(r.cost) } : {},
-      ...r.estimated !== null ? { estimated: JSON.parse(r.estimated) } : {}
-    },
-    error: r.error === null ? null : JSON.parse(r.error),
-    held: r.held,
-    usageCostKnown: r.calls === null ? true : r.cost_known === 1
-  };
-}
-function recordOf3(user, r) {
-  return {
-    ...listedOf2(r),
-    user,
-    chat: r.chat,
-    session: r.session,
-    generation: r.generation,
-    target: r.target,
-    swipe: r.swipe,
-    withoutIntent: r.without_intent === 1,
-    folder: r.folder === null ? null : JSON.parse(r.folder),
-    lookups: { searches: r.lore_searches ?? 0, reads: r.lore_reads ?? 0 },
-    reply: r.reply,
-    progress: JSON.parse(r.progress),
-    stoppedBy: r.stopped_by === null ? null : JSON.parse(r.stopped_by),
-    lastText: r.last_text === 1,
-    notGiven: r.not_given === null ? [] : JSON.parse(r.not_given),
-    base: r.base,
-    saved: r.saved,
-    settled: r.settled,
-    mark: r.mark,
-    intentRecord: r.intent_record,
-    lvConnection: r.lv_connection
-  };
-}
-function pageOf3(db, user, chat, limit, before) {
-  const from = before === undefined ? null : db.query("SELECT received,rowid AS tie FROM turn_run WHERE user=? AND turn=? AND chat=? ORDER BY received DESC,rowid DESC LIMIT 1").get(user, before, chat);
-  const where = ` WHERE r.user=? AND r.chat=? ${from ? "AND (r.received,r.rowid)<(?,?)" : ""}
-    AND r.rowid=(SELECT n.rowid FROM turn_run n WHERE n.user=r.user AND n.turn=r.turn ORDER BY n.received DESC,n.rowid DESC LIMIT 1)
-    AND EXISTS (SELECT 1 FROM turn t WHERE t.user=r.user AND t.id=r.turn)
-    ORDER BY r.received DESC,r.rowid DESC LIMIT ?`;
-  return { where, args: [user, chat, ...from ? [from.received, from.tie] : [], limit] };
-}
-function listedRuns(db, user, chat, limit, before, live) {
-  const { where, args } = pageOf3(db, user, chat, limit + 1, before);
-  const kept = db.query("SELECT r.turn FROM turn_run r" + where).all(...args);
-  const ids = kept.slice(0, limit).map((r) => r.turn);
-  const active = new Map(live.map((r) => [r.turn, r]));
-  const rows = db.query(`SELECT r.id,r.trace_run,r.turn,r.held,r.kind,r.status,r.error,
-    r.received,r.started,r.first_word,r.released,r.finished,r.ended,r.intent_time,r.thinking,r.intake,r.wait
-    ${WITH_USAGE} WHERE r.user=? AND r.turn IN (SELECT value FROM json_each(?)) ORDER BY r.received,r.rowid`).all(user, JSON.stringify(ids));
-  const runs = Map.groupBy(rows.map((r) => {
-    const current = active.get(r.turn);
-    return r.status === "running" && current?.id === r.id ? current : listedOf2(r);
-  }), (r) => r.turn);
-  return { ids, runs, more: kept.length > limit };
-}
-function keepCarriedRun(db, run) {
-  db.run("INSERT OR REPLACE INTO turn_run (user, id, turn, chat, session, kind, status, received, released, finished, ended, settled, reply, base, saved) VALUES (?, ?, ?, ?, ?, 'new', 'released', ?, ?, ?, ?, ?, ?, '', ?)", [
-    run.user,
-    `carried-${run.turn}`,
-    run.turn,
-    run.chat,
-    CARRIED_SESSION,
-    run.at,
-    run.at,
-    run.at,
-    run.at,
-    run.at,
-    run.released,
-    run.saved
-  ]);
-}
-function playedUnder(turn, runs) {
-  return [...new Set([turn, ...runs.flatMap((r) => r.held !== null ? [r.held] : [])])];
-}
-
-class Runs {
-  db;
-  writes;
-  observed;
-  #running = new Map;
-  #live = new Set;
-  constructor(db, writes, observed) {
-    this.db = db;
-    this.writes = writes;
-    this.observed = observed;
-  }
-  get going() {
-    return this.#live.size;
-  }
-  put(into, r) {
-    const settling = this.observed && r.kind === "new" && r.settled !== null && r.traceRun && into.query("SELECT 1 FROM turn_run WHERE user=? AND id=? AND settled IS NULL AND generation=? AND trace_run=?").get(r.user, r.id, r.generation, r.traceRun);
-    into.run(`INSERT INTO turn_run (user, id, trace_run, turn, chat, session, generation, target, swipe, kind, status, received, started, first_word, released, finished, ended, intent_time, thinking, without_intent, intake, wait, folder, reply, progress, error, stopped_by, last_text, not_given, base, saved, settled, held, mark, intent_record, lv_connection)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (user, id) DO UPDATE SET trace_run = excluded.trace_run, session = excluded.session, generation = excluded.generation, target = excluded.target, swipe = excluded.swipe, kind = excluded.kind,
-         status = excluded.status, received = excluded.received, started = excluded.started, first_word = excluded.first_word, released = excluded.released, finished = excluded.finished, ended = excluded.ended,
-         intent_time = excluded.intent_time, thinking = excluded.thinking, without_intent = excluded.without_intent, intake = excluded.intake, wait = excluded.wait, folder = excluded.folder,
-         reply = excluded.reply, progress = excluded.progress, error = excluded.error, stopped_by = excluded.stopped_by, last_text = excluded.last_text, not_given = excluded.not_given, base = excluded.base, saved = excluded.saved,
-         settled = COALESCE(turn_run.settled, excluded.settled), mark = excluded.mark, intent_record = COALESCE(excluded.intent_record, turn_run.intent_record), lv_connection = COALESCE(excluded.lv_connection, turn_run.lv_connection)`, [
-      r.user,
-      r.id,
-      r.traceRun,
-      r.turn,
-      r.chat,
-      r.session,
-      r.generation,
-      r.target,
-      r.swipe,
-      r.kind,
-      r.status,
-      r.received,
-      r.started,
-      r.firstWord,
-      r.released,
-      r.finished,
-      r.ended,
-      r.intent === null ? null : JSON.stringify(r.intent),
-      JSON.stringify(r.thinking),
-      r.withoutIntent ? 1 : 0,
-      r.intake === null ? null : JSON.stringify(r.intake),
-      r.wait === null ? null : JSON.stringify(r.wait),
-      r.folder === null ? null : JSON.stringify(r.folder),
-      r.reply,
-      JSON.stringify(r.progress),
-      r.error === null ? null : JSON.stringify(r.error),
-      r.stoppedBy === null ? null : JSON.stringify(r.stoppedBy),
-      r.lastText ? 1 : 0,
-      JSON.stringify(r.notGiven),
-      r.base,
-      r.saved,
-      r.settled,
-      r.held,
-      r.mark,
-      r.intentRecord,
-      r.lvConnection ?? null
-    ]);
-    if (settling)
-      this.observed?.(into, r);
-    const { usage } = r;
-    if (usage === null)
-      return;
-    into.run(`INSERT OR REPLACE INTO usage (user, run, turn, chat, at, calls, input, cache_read, cache_write, output, reasoning, lore_searches, lore_reads, image_output, cost, estimated, cost_known) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
-      r.user,
-      r.id,
-      r.turn,
-      r.chat,
-      r.ended ?? r.received,
-      usage.calls,
-      usage.input,
-      usage.cacheRead,
-      usage.cacheWrite,
-      usage.output,
-      usage.reasoning ?? null,
-      r.lookups.searches,
-      r.lookups.reads,
-      usage.imageOutput ?? 0,
-      usage.cost === undefined ? null : JSON.stringify(usage.cost),
-      usage.estimated === undefined ? null : JSON.stringify(usage.estimated),
-      1
-    ]);
-  }
-  join(into, r, to) {
-    into.run("UPDATE turn_run SET turn = ? WHERE user = ? AND id = ?", [to, r.user, r.id]);
-    into.run("UPDATE usage SET turn = ? WHERE user = ? AND run = ?", [to, r.user, r.id]);
-    const live = this.#running.get(key4(r.user, r.turn));
-    if (live?.id === r.id) {
-      this.#running.delete(key4(r.user, r.turn));
-      live.turn = to;
-      this.#running.set(key4(r.user, to), live);
-    }
-    r.turn = to;
-  }
-  keepIntent(into, r, text) {
-    into.run("UPDATE turn_run SET intent_record = ? WHERE user = ? AND id = ?", [text, r.user, r.id]);
-    const live = this.#running.get(key4(r.user, r.turn));
-    if (live?.id === r.id)
-      live.intentRecord = text;
-    r.intentRecord = text;
-  }
-  byHeld(user, turn) {
-    for (const r of this.#running.values())
-      if (r.user === user && r.held === turn)
-        return r;
-    const row = this.db.query(`${RUN_ROWS} WHERE r.user = ? AND r.held = ? ORDER BY r.received DESC LIMIT 1`).get(user, turn);
-    return row === null ? null : recordOf3(user, row);
-  }
-  async save(r, label) {
-    const copy = { ...r, progress: [...r.progress], lookups: { ...r.lookups } };
-    await this.writes.run((into) => this.put(into, copy), label);
-  }
-  recordUsage(r) {
-    const { usage } = r;
-    if (usage === null || usage.calls <= 0)
-      return;
-    const copy = { ...usage, ...usage.cost !== undefined ? { cost: { ...usage.cost } } : {}, ...usage.estimated !== undefined ? { estimated: { ...usage.estimated } } : {} };
-    const lookups = { ...r.lookups };
-    this.writes.run((into) => {
-      into.run(`INSERT OR REPLACE INTO usage (user, run, turn, chat, at, calls, input, cache_read, cache_write, output, reasoning, lore_searches, lore_reads, image_output, cost, estimated, cost_known) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
-        r.user,
-        r.id,
-        r.turn,
-        r.chat,
-        r.ended ?? r.received,
-        copy.calls,
-        copy.input,
-        copy.cacheRead,
-        copy.cacheWrite,
-        copy.output,
-        copy.reasoning ?? null,
-        lookups.searches,
-        lookups.reads,
-        copy.imageOutput ?? 0,
-        copy.cost === undefined ? null : JSON.stringify(copy.cost),
-        copy.estimated === undefined ? null : JSON.stringify(copy.estimated),
-        1
-      ]);
-    }, "recording run usage").catch(() => {
-      return;
-    });
-  }
-  hold(run) {
-    this.#running.set(key4(run.user, run.turn), run);
-    this.#live.add(run);
-    const ended = () => {
-      this.#live.delete(run);
-      if (this.#running.get(key4(run.user, run.turn)) === run)
-        this.#running.delete(key4(run.user, run.turn));
-    };
-    run.over.then(ended, ended);
-  }
-  running(user, turn) {
-    return this.#running.get(key4(user, turn));
-  }
-  ofChat(user, chat) {
-    return [...this.#running.values()].filter((r) => r.user === user && r.chat === chat);
-  }
-  chatsGoing() {
-    return [...new Set([...this.#live].map((r) => r.chat))];
-  }
-  async settled() {
-    await Promise.allSettled([...this.#live].map((r) => r.over));
-  }
-  started(record) {
-    const turn = record.scope.turn;
-    if (record.event.kind !== "run_started" || turn === undefined)
-      return;
-    const run = this.running(record.scope.user, turn);
-    if (run === undefined)
-      return;
-    if (record.event.run === "turn" || record.event.run === "stretch" && run.traceRun === null && (run.lead == null || record.event.lead === run.lead)) {
-      run.traceRun = record.run;
-    }
-  }
-  record(user, turn) {
-    const live = this.running(user, turn);
-    if (live !== undefined)
-      return live;
-    const row = this.db.query(`${RUN_ROWS} WHERE r.user = ? AND r.turn = ? ORDER BY r.received DESC, r.rowid DESC LIMIT 1`).get(user, turn);
-    return row === null ? null : recordOf3(user, row);
-  }
-  reply(user, turn) {
-    return this.ofTurn(user, turn).findLast((r) => r.kind !== "settle") ?? null;
-  }
-  ofTurn(user, turn) {
-    const live = this.running(user, turn);
-    return this.db.query(`${RUN_ROWS} WHERE r.user = ? AND r.turn = ? ORDER BY r.received, r.rowid`).all(user, turn).map((r) => live !== undefined && live.id === r.id ? live : recordOf3(user, r));
-  }
-  byGeneration(user, generation) {
-    for (const r of this.#running.values())
-      if (r.user === user && r.generation === generation)
-        return r;
-    const row = this.db.query(`${RUN_ROWS} WHERE r.user = ? AND r.generation = ? ORDER BY r.received DESC LIMIT 1`).get(user, generation);
-    return row === null ? null : recordOf3(user, row);
-  }
-  ofChatKept(user, chat, limit, before) {
-    const { where, args } = pageOf3(this.db, user, chat, limit, before);
-    const rows = this.db.query(RUN_ROWS + where).all(...args);
-    return rows.map((r) => this.running(user, r.turn) ?? recordOf3(user, r));
-  }
-  chats(user) {
-    return this.db.query("SELECT chat, max(received) AS last FROM turn_run WHERE user = ? AND session <> ? GROUP BY chat ORDER BY last DESC").all(user, CARRIED_SESSION);
-  }
-  newestPlayed(user, count, within = {}) {
-    const where = ["user = ?", "session <> ?"];
-    const args = [user, CARRIED_SESSION];
-    if (within.chat !== undefined) {
-      where.push("chat = ?");
-      args.push(within.chat);
-    }
-    const having = [];
-    if (within.from !== undefined) {
-      having.push("min(received) >= ?");
-      args.push(within.from);
-    }
-    if (within.to !== undefined) {
-      having.push("min(received) < ?");
-      args.push(within.to);
-    }
-    return this.db.query(`SELECT turn, min(received) AS received, COALESCE(json_group_array(held) FILTER (WHERE held IS NOT NULL), '[]') AS held FROM turn_run WHERE ${where.join(" AND ")} GROUP BY turn${having.length === 0 ? "" : ` HAVING ${having.join(" AND ")}`} ORDER BY 2 DESC, turn DESC LIMIT ?`).all(...args, count).map((r) => ({ turn: r.turn, received: r.received, under: [...new Set([r.turn, ...JSON.parse(r.held)])] }));
-  }
-  playedFolders(user) {
-    return this.db.query("SELECT r.chat AS chat, r.session AS session, COALESCE(r.held, r.turn) AS turn, SUM(u.calls) AS told FROM turn_run r LEFT JOIN usage u ON u.user = r.user AND u.run = r.id WHERE r.user = ? AND r.session <> ? GROUP BY r.chat, r.session, COALESCE(r.held, r.turn) ORDER BY min(r.received), 3").all(user, CARRIED_SESSION);
-  }
-  unsettled(user, chat) {
-    return this.db.query(`${RUN_ROWS} WHERE r.user = ? AND r.chat = ? AND r.settled IS NULL AND r.generation IS NOT NULL ORDER BY r.received, r.rowid`).all(user, chat).filter((r) => this.running(user, r.turn)?.id !== r.id).map((r) => recordOf3(user, r));
-  }
-  leftGoing() {
-    return this.db.query(`${RUN_ROWS} WHERE r.status = 'running' ORDER BY r.received, r.rowid`).all().filter((r) => this.running(r.user, r.turn)?.id !== r.id).map((r) => recordOf3(r.user, r));
-  }
-}
-var WITH_USAGE = ", u.calls, u.input, u.cache_read, u.cache_write, u.output, u.reasoning, u.lore_searches, u.lore_reads, u.image_output, u.cost, u.estimated, u.cost_known FROM turn_run r LEFT JOIN usage u ON u.user = r.user AND u.run = r.id", RUN_ROWS, CARRIED_SESSION = "", key4 = (user, id) => `${user}\x00${id}`;
-var init_runs = __esm(() => {
-  RUN_ROWS = "SELECT r.*" + WITH_USAGE;
-});
-
 // src/play/settings.ts
 function narratorPart(value, takes) {
   return takes.find((t) => t === value);
@@ -249488,186 +250889,6 @@ var init_settings12 = __esm(() => {
   };
   TURN_SETTINGS = [...Object.values(DEFS2), ...Object.values(WEIGHT_DEFS).flatMap((w) => [w.general, w.own]), ...MAP_SETTINGS, ...TAP_SETTINGS];
   USAGE_ROWS_KEPT = { key: DEFS2.usageRowsKept.key, name: DEFS2.usageRowsKept.name };
-});
-
-// src/turn/evidence/scope.ts
-import { createHash as createHash32 } from "crypto";
-function requireEvidence(ok, code = "invalid") {
-  if (!ok)
-    throw new EvidenceError(code);
-}
-function encode4(value) {
-  return JSON.stringify(value, function(_, item) {
-    if (typeof item === "number")
-      requireEvidence(Number.isFinite(item));
-    requireEvidence(typeof item !== "function" && typeof item !== "symbol" && typeof item !== "bigint" && !(item === undefined && Array.isArray(this)));
-    if (!item || typeof item !== "object" || Array.isArray(item))
-      return item;
-    requireEvidence(Object.getPrototypeOf(item) === Object.prototype || Object.getPrototypeOf(item) === null);
-    return Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
-  });
-}
-function digest8(value) {
-  return createHash32("sha256").update(encode4(value)).digest("hex");
-}
-function same6(a, b) {
-  return encode4(a) === encode4(b);
-}
-function slot2(ref) {
-  return digest8([ref.space, ref.kind, ref.id, ref.part ?? null]);
-}
-function sequence3(n) {
-  requireEvidence(Number.isSafeInteger(n) && n >= 0);
-  return `${BigInt(n)}`;
-}
-function validSequence(n) {
-  return typeof n === "string" && /^(0|[1-9][0-9]*)$/.test(n);
-}
-function sources2(basis) {
-  return [...basis.sources, ...basis.contracts, ...basis.reads.flatMap((r) => [r.query, r.collection, r.visibility])];
-}
-
-class ReadBudget {
-  rows;
-  bytes;
-  constructor(host) {
-    this.rows = host.rows;
-    this.bytes = host.bytes;
-  }
-  take(body, rows = 1) {
-    requireEvidence(body !== null && rows <= this.rows, "unavailable");
-    this.rows -= rows;
-    this.bytes -= Buffer.byteLength(body);
-    requireEvidence(this.bytes >= 0, "unavailable");
-    return body;
-  }
-}
-function freeze4(value) {
-  if (value && typeof value === "object" && !Object.isFrozen(value)) {
-    Object.freeze(value);
-    for (const item of Object.values(value))
-      freeze4(item);
-  }
-}
-
-class EvidenceScope {
-  host;
-  scope;
-  user;
-  owner;
-  path;
-  space;
-  db;
-  constructor(host) {
-    this.host = host;
-    const { host: installation, user, chat, principal, path, generation } = host.scope;
-    requireEvidence([installation, user, principal, path.space, path.branch, path.epoch, generation, host.recipient, host.store].every(Boolean));
-    for (const limit of [host.rows, host.bytes])
-      requireEvidence(Number.isSafeInteger(limit) && limit > 0);
-    requireEvidence(Object.hasOwn(host.scope, "chat") && (chat === undefined || typeof chat === "string" && !!chat.trim() && chat.isWellFormed() && !chat.includes("\x00")));
-    this.scope = structuredClone(host.scope);
-    freeze4(this.scope);
-    this.host = Object.freeze({ ...host, scope: this.scope });
-    this.user = user;
-    this.db = host.db;
-    this.space = digest8([installation, user, chat ?? null, path.space]);
-    this.owner = digest8([this.space, principal]);
-    this.path = digest8([this.owner, path.branch, path.reality ?? null, path.epoch]);
-  }
-  check(action, scope = this.scope, signal, witness) {
-    signal?.throwIfAborted();
-    requireEvidence(same6(scope, this.scope) && this.host.authorize(this.db, this.scope, action, witness) === true, "forbidden");
-    requireEvidence(!unplaced2(this.db, this.user), "unavailable");
-  }
-  retain(db, origin, row) {
-    requireEvidence(db === this.db && db.inTransaction);
-    requireEvidence(!removing(db, this.user), "unresolved");
-    const proof = this.host.provenance(db, this.host.scope, origin);
-    requireEvidence(proof?.complete === true && Array.isArray(proof.sources) && Array.isArray(proof.peers), "unavailable");
-    this.bounded(proof, proof.sources.length + proof.peers.length);
-    const valid = (value) => typeof value === "string" && !!value.trim() && value.isWellFormed() && !value.includes("\x00");
-    const pin = db.query("INSERT OR IGNORE INTO evidence_retention(user,destination,origin,kind,item) VALUES(?,?,?,?,?)");
-    const place = (chat, kind, item = "") => {
-      requireEvidence(chat === undefined || valid(chat), "unavailable");
-      pin.run(this.user, this.path, chat ?? "", kind, item);
-    };
-    place(this.scope.chat, "placement");
-    if (this.scope.path.turn !== undefined) {
-      requireEvidence(valid(this.scope.path.turn), "unavailable");
-      place(this.scope.chat, "turn", this.scope.path.turn);
-    }
-    for (const source of proof.sources) {
-      requireEvidence(source && Object.hasOwn(source, "chat"), "unavailable");
-      if ("item" in source) {
-        requireEvidence(["turn", "session", "job", "run"].includes(source.kind) && valid(source.item), "unavailable");
-        place(source.chat, source.kind, source.item);
-      } else {
-        requireEvidence(["scope", "notes", "suggestions", "files"].includes(source.kind), "unavailable");
-        place(source.chat, source.kind);
-      }
-    }
-    if (origin.table === "work_claim") {
-      const { scope, store, session, seat } = origin.value.binding;
-      requireEvidence(same6(scope, this.scope) && valid(session) && valid(origin.claim) && proof.peers.some((p) => p.store === store && p.generation === scope.generation && p.chat === scope.chat && p.session === session), "unavailable");
-      place(scope.chat, "session", session);
-      if (seat.kind === "job")
-        place(scope.chat, "job", seat.job);
-      if (seat.kind === "turn")
-        place(scope.chat, "run", seat.run);
-    }
-    if (origin.table === "event_inbox") {
-      requireEvidence(proof.peers.some((peer) => peer.store === origin.value.sourceStore && peer.generation === origin.value.generation), "unavailable");
-    }
-    if (origin.table === "delivery" || origin.table === "evidence_cut" || origin.table === "effect_intent" && (origin.value.mode === "peer" || origin.value.mode === "paired")) {
-      requireEvidence(proof.peers.length > 0, "unavailable");
-    }
-    for (const peer of proof.peers) {
-      requireEvidence(valid(peer.store) && valid(peer.generation) && valid(peer.session) && Object.hasOwn(peer, "chat"), "unavailable");
-      place(peer.chat, "session", peer.session);
-      db.run("INSERT OR IGNORE INTO evidence_peer VALUES(?,?,?)", [this.user, peer.store, peer.generation]);
-    }
-    requireEvidence(db.run("DELETE FROM evidence_unplaced WHERE user=? AND source=? AND record=?", [this.user, origin.table, row]).changes === 1, "unavailable");
-  }
-  write(db, signal) {
-    requireEvidence(db === this.db && db.inTransaction);
-    this.check("write", this.scope, signal);
-  }
-  addressed(ref) {
-    return ref.space === this.scope.path.space && !!ref.id && !!ref.kind && !!ref.rev && !!ref.digest;
-  }
-  visible(ref, recipient = this.host.recipient) {
-    return this.addressed(ref) && this.host.visible(this.db, this.scope, recipient, ref) === true;
-  }
-  bounded(value, rows = 1) {
-    requireEvidence(rows <= this.host.rows && Buffer.byteLength(encode4(value)) <= this.host.bytes, "unavailable");
-  }
-  guard(db, resources, own, readOnly = false) {
-    this.write(db);
-    const query = "SELECT 1 FROM effect_pin WHERE user=? AND space=? AND resource=? AND intent<>?";
-    const pin = db.query(readOnly ? query + " AND exclusive=1 LIMIT 1" : query + " LIMIT 1");
-    for (const resource of resources) {
-      requireEvidence(!pin.get(this.user, this.space, resource, own ?? -1), "unresolved");
-    }
-  }
-  guardBranch(db) {
-    this.write(db);
-    requireEvidence(!db.query("SELECT 1 FROM effect_pin WHERE user=? AND space=? LIMIT 1").get(this.user, this.space), "unresolved");
-  }
-  intentKey(intent) {
-    requireEvidence(!!intent.op && Number.isSafeInteger(intent.index) && intent.index >= 0);
-    return [this.user, this.owner, intent.op, intent.index];
-  }
-}
-var EvidenceError;
-var init_scope2 = __esm(() => {
-  init_retained();
-  EvidenceError = class EvidenceError extends Error {
-    code;
-    constructor(code) {
-      super(code);
-      this.code = code;
-    }
-  };
 });
 
 // src/turn/scene-events/sources.ts
@@ -253672,9 +254893,11 @@ function kvStore(db, writes, commit) {
       checked3(key);
       await writes.run((into) => put(into, user, key, undefined), "removing the harness's state");
     },
-    async list(scope, prefix) {
+    async list(scope, prefix, page) {
       if (scope.user === "")
         return [];
+      if (page)
+        return db.query("SELECT key FROM kv WHERE user=? AND key>=? AND key<? AND key>? ORDER BY key LIMIT ?").all(scope.user, prefix, prefix + "\uFFFF", page.after ?? "", page.limit).map((row) => row.key);
       return db.query("SELECT key FROM kv WHERE user = ? AND substr(key, 1, ?) = ?").all(scope.user, prefix.length, prefix).map((r) => r.key);
     },
     jobs: jobRecords(db, writes, commit)
@@ -255726,7 +256949,7 @@ var init_waits2 = __esm(() => {
 });
 
 // src/turn/turns.ts
-import { AsyncLocalStorage as AsyncLocalStorage3 } from "async_hooks";
+import { AsyncLocalStorage as AsyncLocalStorage4 } from "async_hooks";
 function isPresetInjectionUserMessage(text) {
   const trimmed = text.trimStart();
   return /^<(?:critical_guidance|post_history|system_instructions|author_note|jailbreak)\b/i.test(trimmed);
@@ -255925,7 +257148,7 @@ class TurnLane {
   #stoppedAt = new Map;
   #drawnAfter = new Map;
   #taking = new Set;
-  #opening = new AsyncLocalStorage3;
+  #opening = new AsyncLocalStorage4;
   get activity() {
     const count = Number(this.generating) + this.pending;
     return this.#opening.getStore()?.() ? count - 2 : count;
@@ -259158,89 +260381,6 @@ var tableFeed = "scene:table";
 var init_owner_ledger = __esm(() => {
   init_scope2();
   init_record6();
-});
-
-// src/turn/trace-projection.ts
-import { AsyncLocalStorage as AsyncLocalStorage4 } from "async_hooks";
-function traceScope({ store, scope: trusted }, { scope, path, generation }) {
-  const key = JSON.stringify([scope.user, scope.chat ?? null, scope.session, scope.turn ?? null]);
-  return digest8([store, trusted.host, trusted.principal, key, path, generation]);
-}
-function scopedTraces(db) {
-  if (migrated.has(db))
-    return true;
-  if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trace_projection'").get())
-    return false;
-  migrated.add(db);
-  return true;
-}
-function traceKey2(db, partition) {
-  if (partition === undefined && !scopedTraces(db))
-    return unfiltered;
-  return { column: ", trace_scope", slot: ", ?", where: " AND trace_scope = ?", args: [partition ?? ""] };
-}
-function traceSelection(db, user, turns, partition) {
-  if (partition !== undefined)
-    return traceKey2(db, partition);
-  if (scopedTraces(db) && db.query(`
-    WITH selected AS (SELECT value FROM json_each(?1)), sources AS (
-      SELECT run, trace_scope FROM call WHERE user = ?2 AND turn IN selected
-      UNION ALL SELECT run, trace_scope FROM agent_sent WHERE user = ?2 AND turn IN selected
-      UNION ALL SELECT run, trace_scope FROM turn_ledger_piece WHERE user = ?2 AND turn IN selected
-      UNION ALL SELECT run, trace_scope FROM turn_ledger_call WHERE user = ?2 AND turn IN selected
-      UNION ALL SELECT run, trace_scope FROM turn_ledger_speech WHERE user = ?2 AND turn IN selected
-    )
-    SELECT 1 FROM sources GROUP BY run HAVING min(trace_scope) <> max(trace_scope) LIMIT 1`).get(turns, user)) {
-    throw new Error("ambiguous");
-  }
-  return unfiltered;
-}
-
-class Projection {
-  failed = false;
-  #pending = 0;
-  #idle;
-  account(work) {
-    try {
-      current6.run(this, work);
-    } catch (error) {
-      this.failed = true;
-      throw error;
-    }
-  }
-  track(work) {
-    this.#pending++;
-    const done = () => {
-      if (--this.#pending === 0) {
-        this.#idle?.resolve();
-        this.#idle = undefined;
-      }
-    };
-    work.then(done, () => {
-      this.failed = true;
-      done();
-    });
-  }
-  async settled() {
-    while (this.#pending)
-      await (this.#idle ??= Promise.withResolvers()).promise;
-  }
-}
-function projected(work) {
-  current6.getStore()?.track(work);
-  return work;
-}
-function projectionFailed() {
-  const projection = current6.getStore();
-  if (projection)
-    projection.failed = true;
-}
-var migrated, unfiltered, current6;
-var init_trace_projection = __esm(() => {
-  init_scope2();
-  migrated = new WeakSet;
-  unfiltered = { column: "", slot: "", where: "", args: [] };
-  current6 = new AsyncLocalStorage4;
 });
 
 // src/turn/session-names.ts
@@ -264882,591 +266022,6 @@ async function listChats(at, user, chatName) {
   unplayed.sort((a, b) => a.name.localeCompare(b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return [...await Promise.all(played.map((c) => row(c.chat, c.last))), ...unplayed];
 }
-
-// src/turn/usage.ts
-function weightsOf(weights, connection) {
-  return weights.connections.get(connection) ?? weights.general;
-}
-function whose(record) {
-  return { run: record.run, agent: record.agent.id, chat: record.scope.chat ?? null, turn: record.scope.turn ?? null, job: record.agent.job ?? null, definition: record.agent.definition };
-}
-
-class Followed {
-  live;
-  runs = new Map;
-  seenByRun = new Map;
-  constructor(live = true) {
-    this.live = live;
-  }
-  markSeen(run, agent, call, isSave) {
-    let seen = this.seenByRun.get(run);
-    if (seen === undefined)
-      this.seenByRun.set(run, seen = new Set);
-    const key = `${agent}\x00${call}\x00${isSave ? 1 : 0}`;
-    if (seen.has(key))
-      return false;
-    seen.add(key);
-    return true;
-  }
-  forgetTrace(identity) {
-    this.runs.delete(identity);
-    this.seenByRun.delete(identity);
-  }
-  take(record, identity = record.run) {
-    const { event, agent } = record;
-    if (event.kind === "run_ended") {
-      this.forgetTrace(identity);
-      return null;
-    }
-    if (event.kind === "job") {
-      if (event.job.ended !== undefined && (identity === record.run || event.job.id === record.run)) {
-        this.forgetTrace(identity === record.run ? event.job.id : identity);
-      }
-      return null;
-    }
-    if (agent === undefined)
-      return null;
-    const of = { ...record, agent };
-    const starts = this.runs.get(identity)?.get(agent.id);
-    const start = starts?.at(-1);
-    switch (event.kind) {
-      case "agent_started": {
-        const started = {
-          operation: event.operation ?? null,
-          purpose: event.for ?? null,
-          isSave: event.operation === "save",
-          connection: event.connection,
-          model: event.model,
-          api: event.api ?? null,
-          effort: event.effort ?? null,
-          ended: emptyUsage2(),
-          seenCalls: new Set,
-          open: null
-        };
-        let agents = this.runs.get(identity);
-        if (agents === undefined)
-          this.runs.set(identity, agents = new Map);
-        if (starts === undefined)
-          agents.set(agent.id, [started]);
-        else
-          starts.push(started);
-        const sent = (event.sent ?? []).map((item, ord) => ({ ...whose(of), started: record.at, ord, name: item.name, tokens: item.tokens, from: item.from }));
-        return sent.length === 0 ? null : { user: record.scope.user, calls: [], sent };
-      }
-      case "call_started":
-        if (start !== undefined)
-          start.open = { n: event.call, at: record.at, connection: event.connection, model: event.model, parts: event.parts ?? null, sinceLast: event.sinceLast ?? null };
-        return null;
-      case "call_ended": {
-        const isSave = start?.isSave ?? false;
-        if (start?.seenCalls.has(event.call) || !this.markSeen(identity, agent.id, event.call, isSave)) {
-          if (start?.open?.n === event.call)
-            start.open = null;
-          return null;
-        }
-        start?.seenCalls.add(event.call);
-        const open = start?.open?.n === event.call ? start.open : null;
-        if (start !== undefined) {
-          addUsage3(start.ended, event.usage);
-          if (open !== null)
-            start.open = null;
-        }
-        if (event.usage.calls === 0)
-          return null;
-        const costKnown = this.live || event.usage.cost !== undefined || event.parts !== undefined || event.answerCost !== undefined;
-        const call = {
-          ...whose(of),
-          n: event.call,
-          started: record.at - event.ms,
-          ended: record.at,
-          plays: agent.plays ?? null,
-          operation: start?.operation ?? null,
-          purpose: start?.purpose ?? null,
-          model: event.model,
-          connection: open?.connection ?? start?.connection ?? "",
-          api: start?.api ?? null,
-          effort: start?.effort ?? null,
-          sinceLast: open?.sinceLast ?? null,
-          input: event.usage.input,
-          cacheRead: event.usage.cacheRead,
-          cacheWrite: event.usage.cacheWrite,
-          output: event.usage.output,
-          reasoning: event.usage.reasoning ?? null,
-          imageOutput: event.usage.imageOutput ?? 0,
-          cost: event.usage.cost ?? null,
-          costKnown,
-          partsSpent: event.parts ?? null,
-          answerCost: event.answerCost ?? null,
-          cutShort: event.cutShort === true,
-          estimated: event.usage.estimated ?? null,
-          isSave,
-          parts: open?.parts ?? null,
-          cache: event.cache ?? null,
-          stop: event.stop,
-          error: event.error ?? null
-        };
-        return { user: record.scope.user, calls: [call], sent: [] };
-      }
-      case "agent_ended": {
-        if (starts === undefined || start === undefined)
-          return null;
-        starts.pop();
-        if (starts.length === 0) {
-          const agents = this.runs.get(identity);
-          agents?.delete(agent.id);
-          if (agents?.size === 0)
-            this.forgetTrace(identity);
-        }
-        const { open, ended } = start;
-        if (open === null)
-          return null;
-        const rest = (count) => Math.max(0, event.usage[count] - ended[count]);
-        if (rest("calls") === 0 && rest("input") === 0 && rest("output") === 0)
-          return null;
-        if (start.seenCalls.has(open.n) || !this.markSeen(identity, agent.id, open.n, start.isSave))
-          return null;
-        start.seenCalls.add(open.n);
-        const endCost = event.usage.cost;
-        const doneCost = ended.cost;
-        let residualCost = null;
-        if (endCost !== undefined && endCost.total > (doneCost?.total ?? 0)) {
-          const residualTotal = Math.max(0, endCost.total - (doneCost?.total ?? 0));
-          const billedDiff = Math.max(0, (endCost.billed ?? (endCost.totalFromProvider === true ? event.usage.calls : 0)) - (doneCost?.billed ?? (doneCost?.totalFromProvider === true ? ended.calls : 0)));
-          residualCost = {
-            input: Math.max(0, endCost.input - (doneCost?.input ?? 0)),
-            output: Math.max(0, endCost.output - (doneCost?.output ?? 0)),
-            cacheRead: Math.max(0, endCost.cacheRead - (doneCost?.cacheRead ?? 0)),
-            cacheWrite: Math.max(0, endCost.cacheWrite - (doneCost?.cacheWrite ?? 0)),
-            total: residualTotal,
-            ...billedDiff > 0 ? { totalFromProvider: true, billed: 1 } : {}
-          };
-        }
-        const call = {
-          ...whose(of),
-          n: open.n,
-          started: open.at,
-          ended: record.at,
-          plays: agent.plays ?? null,
-          operation: start.operation,
-          purpose: start.purpose,
-          model: open.model,
-          connection: open.connection,
-          api: start.api,
-          effort: start.effort,
-          sinceLast: open.sinceLast,
-          input: rest("input"),
-          cacheRead: rest("cacheRead"),
-          cacheWrite: rest("cacheWrite"),
-          output: rest("output"),
-          reasoning: null,
-          imageOutput: Math.max(0, (event.usage.imageOutput ?? 0) - (ended.imageOutput ?? 0)),
-          cost: residualCost,
-          costKnown: this.live || residualCost !== null,
-          partsSpent: null,
-          answerCost: null,
-          cutShort: true,
-          estimated: null,
-          isSave: start.isSave,
-          parts: open.parts,
-          cache: null,
-          stop: event.status,
-          error: null
-        };
-        return { user: record.scope.user, calls: [call], sent: [] };
-      }
-      default:
-        return null;
-    }
-  }
-}
-function put8(into, rows, how, partition) {
-  const key = traceKey2(into, partition);
-  let calls = 0;
-  let sent = 0;
-  for (const c of rows.calls) {
-    calls += into.run(`INSERT INTO call (user, run, agent, n, started, ended, chat, turn, job, definition, plays, operation, purpose, model, connection, api, effort, since_last, input, cache_read, cache_write, output, reasoning, image_output, cost, cost_known, parts_spent, answer_cost, cut_short, estimated, is_save, parts, cache, stop, error${key.column})
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${key.slot}) ON CONFLICT DO NOTHING`, [
-      rows.user,
-      c.run,
-      c.agent,
-      c.n,
-      c.started,
-      c.ended,
-      c.chat,
-      c.turn,
-      c.job,
-      c.definition,
-      c.plays,
-      c.operation,
-      c.purpose,
-      c.model,
-      c.connection,
-      c.api,
-      c.effort,
-      c.sinceLast,
-      c.input,
-      c.cacheRead,
-      c.cacheWrite,
-      c.output,
-      c.reasoning,
-      c.imageOutput,
-      c.cost === null ? null : JSON.stringify(c.cost),
-      c.costKnown ? 1 : 0,
-      c.partsSpent === null ? null : JSON.stringify(c.partsSpent),
-      c.answerCost,
-      c.cutShort ? 1 : 0,
-      c.estimated === null ? null : JSON.stringify(c.estimated),
-      c.isSave ? 1 : 0,
-      c.parts === null ? null : JSON.stringify(c.parts),
-      c.cache === null ? null : JSON.stringify(c.cache),
-      c.stop,
-      c.error,
-      ...key.args
-    ]).changes;
-  }
-  for (const s of rows.sent) {
-    const start = how === "IGNORE" ? "INSERT" : "INSERT OR REPLACE";
-    const end = how === "IGNORE" ? "ON CONFLICT DO NOTHING" : "";
-    sent += into.run(`${start} INTO agent_sent (user, run, agent, started, ord, chat, turn, job, definition, name, tokens, chosen${key.column}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${key.slot}) ${end}`, [rows.user, s.run, s.agent, s.started, s.ord, s.chat, s.turn, s.job, s.definition, s.name, s.tokens, s.from, ...key.args]).changes;
-  }
-  return { calls, sent };
-}
-function callOf3(r) {
-  return {
-    run: r.run,
-    agent: r.agent,
-    n: r.n,
-    started: r.started,
-    ended: r.ended,
-    chat: r.chat,
-    turn: r.turn,
-    job: r.job,
-    definition: r.definition,
-    plays: r.plays,
-    operation: r.operation,
-    purpose: r.purpose,
-    model: r.model,
-    connection: r.connection,
-    api: r.api,
-    effort: r.effort,
-    sinceLast: r.since_last,
-    input: r.input,
-    cacheRead: r.cache_read,
-    cacheWrite: r.cache_write,
-    output: r.output,
-    reasoning: r.reasoning,
-    imageOutput: r.image_output ?? 0,
-    cost: r.cost === null ? null : JSON.parse(r.cost),
-    costKnown: r.cost_known === 1,
-    partsSpent: r.parts_spent === null ? null : JSON.parse(r.parts_spent),
-    answerCost: r.answer_cost,
-    cutShort: r.cut_short === 1,
-    estimated: r.estimated === null ? null : JSON.parse(r.estimated),
-    isSave: r.is_save === 1,
-    parts: r.parts === null ? null : JSON.parse(r.parts),
-    cache: r.cache === null ? null : JSON.parse(r.cache),
-    stop: r.stop,
-    error: r.error
-  };
-}
-function weigh2(of, by) {
-  const short = of.cacheWrite - of.cacheWriteLong;
-  return of.input - of.cacheRead - of.cacheWrite + of.cacheRead * by.cacheRead + short * by.cacheWrite + of.cacheWriteLong * by.cacheWriteLong + of.output * by.output;
-}
-function add4(sum, counted, by) {
-  sum.calls += counted.calls;
-  sum.input += counted.input;
-  sum.cacheRead += counted.cacheRead;
-  sum.cacheWrite += counted.cacheWrite;
-  sum.cacheWriteLong += counted.cacheWriteLong;
-  sum.output += counted.output;
-  sum.reasoning += counted.reasoning;
-  sum.imageOutput += counted.imageOutput;
-  sum.weighted += weigh2(counted, by);
-  const { cost } = sum;
-  cost.input += counted.costInput;
-  cost.output += counted.costOutput;
-  cost.cacheRead += counted.costCacheRead;
-  cost.cacheWrite += counted.costCacheWrite;
-  cost.billed.calls += counted.billedCalls;
-  cost.billed.total += counted.billedTotal;
-  cost.reckoned.calls += Math.max(0, counted.pricedCalls - counted.billedCalls);
-  cost.reckoned.total += counted.reckonedTotal;
-  cost.pricedCalls += counted.pricedCalls;
-  cost.unpricedCalls += counted.unpricedCalls;
-  cost.preBuildCalls += counted.preBuildCalls;
-  cost.cutShortCalls += counted.cutShortCalls;
-  sum.rawTotal += counted.costTotal;
-}
-function whole8(sum) {
-  const { rawTotal, ...rest } = sum;
-  const cached = rest.cost.cacheRead + rest.cost.cacheWrite;
-  const priced = rest.cost.pricedCalls > 0;
-  return {
-    ...rest,
-    weighted: Math.round(rest.weighted),
-    cost: {
-      ...rest.cost,
-      total: priced ? rawTotal : null,
-      cached: priced ? cached : null,
-      uncached: priced ? Math.max(0, rawTotal - cached) : null
-    }
-  };
-}
-function countedOf(c) {
-  const priced = c.costKnown && c.cost !== null;
-  const cost = priced ? c.cost : null;
-  const isBilled = cost !== null && (cost.totalFromProvider === true || (cost.billed ?? 0) > 0);
-  return {
-    calls: 1,
-    input: c.input,
-    cacheRead: c.cacheRead,
-    cacheWrite: c.cacheWrite,
-    cacheWriteLong: c.cache?.asked === "long" ? c.cacheWrite : 0,
-    output: c.output,
-    reasoning: c.reasoning ?? 0,
-    imageOutput: c.imageOutput,
-    costInput: cost?.input ?? 0,
-    costOutput: cost?.output ?? 0,
-    costCacheRead: cost?.cacheRead ?? 0,
-    costCacheWrite: cost?.cacheWrite ?? 0,
-    costTotal: cost?.total ?? 0,
-    billedCalls: isBilled ? 1 : 0,
-    billedTotal: isBilled ? cost.total : 0,
-    reckonedTotal: cost !== null && !isBilled ? cost.total : 0,
-    pricedCalls: priced ? 1 : 0,
-    unpricedCalls: c.costKnown && c.cost === null ? 1 : 0,
-    preBuildCalls: c.costKnown ? 0 : 1,
-    cutShortCalls: c.cutShort ? 1 : 0
-  };
-}
-function weighedCall(call, weights) {
-  return Math.round(weigh2(countedOf(call), weightsOf(weights, call.connection)));
-}
-function spentBy(calls, weights) {
-  const sum = nothingSpent();
-  for (const c of calls)
-    add4(sum, countedOf(c), weightsOf(weights, c.connection));
-  return whole8(sum);
-}
-
-class CallRows {
-  db;
-  writes;
-  log;
-  #live = new Followed(true);
-  #pending = new Set;
-  constructor(db, writes, log) {
-    this.db = db;
-    this.writes = writes;
-    this.log = log;
-  }
-  record(record, identity = record.run, partition) {
-    const lost = (error) => this.log.error("A model call's row could not be kept. Its run's kept trace still holds the call; Read them in adds it only where its turn or job has no row at all.", { run: record.run, error: error instanceof Error ? error.message : String(error) });
-    try {
-      const rows = this.#live.take(record, identity);
-      if (rows === null)
-        return;
-      const done = projected(this.writes.run((into) => put8(into, rows, partition ? "IGNORE" : "REPLACE", partition), "keeping a model call's row")).catch(lost);
-      this.#pending.add(done);
-      done.finally(() => this.#pending.delete(done));
-    } catch (error) {
-      projectionFailed();
-      lost(error);
-    }
-  }
-  async settled() {
-    while (this.#pending.size > 0)
-      await Promise.allSettled([...this.#pending]);
-  }
-  forgetTrace(identity) {
-    this.#live.forgetTrace(identity);
-  }
-  held() {
-    return { runs: this.#live.runs.size, writes: this.#pending.size };
-  }
-  async readIn(records) {
-    if (records.some((record) => ("generation" in record) || ("path" in record)))
-      throw new Error("forbidden");
-    const followed = new Followed(false);
-    const found = records.flatMap((record) => followed.take(record) ?? []);
-    if (found.length === 0)
-      return { calls: 0, sent: 0, withoutParts: 0 };
-    return await this.writes.run((into) => {
-      const added = { calls: 0, sent: 0, withoutParts: 0 };
-      for (const rows of found) {
-        for (const call of rows.calls) {
-          const wrote = put8(into, { user: rows.user, calls: [call], sent: [] }, "IGNORE").calls;
-          added.calls += wrote;
-          if (call.parts === null)
-            added.withoutParts += wrote;
-        }
-        added.sent += put8(into, { user: rows.user, calls: [], sent: rows.sent }, "IGNORE").sent;
-      }
-      return added;
-    }, "reading a kept trace in as rows of its model calls");
-  }
-  async prune(user, before, partition) {
-    const key = partition === undefined ? { where: "", args: [] } : traceKey2(this.db, partition);
-    return await this.writes.run((into) => into.run("DELETE FROM call WHERE user = ? AND started < ?" + key.where + expiryFilter(into, user, "call"), [user, before, ...key.args]).changes + into.run("DELETE FROM agent_sent WHERE user = ? AND started < ?" + key.where + expiryFilter(into, user, "agent_sent"), [user, before, ...key.args]).changes, "removing old rows of model calls");
-  }
-  ofTurns(user, turns, partition) {
-    const ids = JSON.stringify(turns);
-    const key = traceSelection(this.db, user, ids, partition);
-    return this.db.query(`SELECT * FROM call INDEXED BY call_turn WHERE user = ? AND turn IN (SELECT value FROM json_each(?))${key.where} ORDER BY started, n`).all(user, ids, ...key.args).map(callOf3);
-  }
-  sentOfTurns(user, turns, partition) {
-    const ids = JSON.stringify(turns);
-    const key = traceSelection(this.db, user, ids, partition);
-    return this.db.query(`SELECT run, agent, started, ord, chat, turn, job, definition, name, tokens, chosen FROM agent_sent INDEXED BY agent_sent_turn WHERE user = ? AND turn IN (SELECT value FROM json_each(?))${key.where} ORDER BY started, ord`).all(user, ids, ...key.args).map(({ chosen, ...row }) => ({ ...row, from: chosen }));
-  }
-  keptOfTurn(user, turn, partition) {
-    const key = traceSelection(this.db, user, JSON.stringify([turn]), partition);
-    return this.db.query("SELECT count(*) AS n FROM call WHERE user = ? AND turn = ? AND job IS NULL" + key.where).get(user, turn, ...key.args)?.n ?? 0;
-  }
-  weighedOfTurns(user, turns, weights, partition) {
-    const ids = JSON.stringify(turns);
-    const key = traceSelection(this.db, user, ids, partition);
-    const rows = this.db.query(`SELECT c.turn AS turn, c.job AS job, c.connection AS connection, ${SPENT} FROM call c WHERE c.user = ? AND c.turn IN (SELECT value FROM json_each(?))${key.where} GROUP BY 1, 2, 3`).all(user, ids, ...key.args);
-    const by = new Map;
-    for (const r of rows) {
-      let of = by.get(r.turn);
-      if (of === undefined)
-        by.set(r.turn, of = { runs: 0, jobs: new Map });
-      const weighed = weigh2(r, weightsOf(weights, r.connection));
-      if (r.job === null)
-        of.runs += weighed;
-      else
-        of.jobs.set(r.job, (of.jobs.get(r.job) ?? 0) + weighed);
-    }
-    return by;
-  }
-  sums(user, of, offset, weights, partition) {
-    const where = ["c.user = ?"];
-    const args = [user];
-    if (partition !== undefined) {
-      where.push("c.trace_scope = ?");
-      args.push(partition);
-    }
-    if (of.chat !== undefined) {
-      where.push("c.chat = ?");
-      args.push(of.chat);
-    }
-    if (of.from !== undefined) {
-      where.push("c.started >= ?");
-      args.push(of.from);
-    }
-    if (of.to !== undefined) {
-      where.push("c.started < ?");
-      args.push(of.to);
-    }
-    if (of.turns !== undefined) {
-      where.push("c.turn IN (SELECT value FROM json_each(?))");
-      args.push(JSON.stringify(of.turns));
-    }
-    const span = where.join(" AND ");
-    const by = (key, first = []) => {
-      const sums = new Map;
-      for (const r of this.db.query(`SELECT ${key} AS cut, c.connection AS connection, ${SPENT} FROM call c WHERE ${span} GROUP BY 1, 2`).all(...first, ...args)) {
-        let sum = sums.get(r.cut);
-        if (sum === undefined)
-          sums.set(r.cut, sum = nothingSpent());
-        add4(sum, r, weightsOf(weights, r.connection));
-      }
-      return [...sums].map(([cut, sum]) => ({ key: cut, spent: whole8(sum) })).sort((a, b) => b.spent.weighted - a.spent.weighted || b.spent.input + b.spent.output - (a.spent.input + a.spent.output) || (a.key === b.key ? 0 : a.key === null ? 1 : b.key === null ? -1 : a.key < b.key ? -1 : 1));
-    };
-    const total = nothingSpent();
-    let withParts = 0;
-    for (const r of this.db.query(`SELECT c.connection AS connection, ${SPENT}, sum(c.parts IS NOT NULL) AS withParts FROM call c WHERE ${span} GROUP BY 1`).all(...args)) {
-      add4(total, r, weightsOf(weights, r.connection));
-      withParts += r.withParts ?? 0;
-    }
-    const partsRaw = this.db.query(`SELECT json_extract(p.value, '$.part') AS part, json_extract(p.value, '$.name') AS name, count(DISTINCT c.rowid) AS calls,
-           COALESCE(sum(json_extract(p.value, '$.chars')), 0) AS chars, COALESCE(sum(json_extract(p.value, '$.tokens')), 0) AS tokens
-         FROM call c, json_each(c.parts) p WHERE ${span} AND c.parts IS NOT NULL GROUP BY 1, 2 ORDER BY tokens DESC, 1, 2`).all(...args);
-    const partsSpentRows = this.db.query(`SELECT json_extract(p.value, '$.part') AS part, json_extract(p.value, '$.name') AS name, count(DISTINCT c.rowid) AS calls,
-           COALESCE(sum(json_extract(p.value, '$.tokens')), 0) AS tokens,
-           COALESCE(sum(json_extract(p.value, '$.cacheRead')), 0) AS cacheRead,
-           COALESCE(sum(json_extract(p.value, '$.cacheWrite')), 0) AS cacheWrite,
-           sum(json_extract(p.value, '$.cost')) AS costSum,
-           count(json_extract(p.value, '$.cost')) AS pricedCalls
-         FROM call c, json_each(c.parts_spent) p WHERE ${span} AND c.parts_spent IS NOT NULL GROUP BY 1, 2`).all(...args);
-    const byPartMap = new Map;
-    for (const p of partsRaw) {
-      byPartMap.set(`${p.part}\x00${p.name ?? ""}`, { ...p, cacheRead: 0, cacheWrite: 0, cost: null });
-    }
-    for (const s of partsSpentRows) {
-      const k = `${s.part}\x00${s.name ?? ""}`;
-      const existing = byPartMap.get(k);
-      const cost = s.pricedCalls > 0 && s.costSum !== null ? s.costSum : null;
-      if (existing !== undefined) {
-        existing.cacheRead = s.cacheRead;
-        existing.cacheWrite = s.cacheWrite;
-        existing.cost = cost;
-      } else {
-        byPartMap.set(k, { part: s.part, name: s.name, calls: s.calls, chars: 0, tokens: s.tokens, cacheRead: s.cacheRead, cacheWrite: s.cacheWrite, cost });
-      }
-    }
-    const parts = [...byPartMap.values()].sort((a, b) => b.tokens - a.tokens || (a.part < b.part ? -1 : a.part > b.part ? 1 : (a.name ?? "") < (b.name ?? "") ? -1 : (a.name ?? "") > (b.name ?? "") ? 1 : 0));
-    const answerRow = this.db.query(`SELECT sum(c.answer_cost) AS total, count(c.answer_cost) AS calls FROM call c WHERE ${span} AND c.answer_cost IS NOT NULL`).get(...args);
-    return {
-      total: whole8(total),
-      withParts,
-      answerCost: { total: answerRow && answerRow.calls > 0 ? answerRow.total : null, calls: answerRow?.calls ?? 0 },
-      byDefinition: by("c.definition").map((r) => ({ definition: r.key ?? "", spent: r.spent })),
-      byOperation: by("c.operation").map((r) => ({ operation: r.key, spent: r.spent })),
-      byPart: parts,
-      byChat: by("c.chat").map((r) => ({ chat: r.key, spent: r.spent })),
-      byDay: by("strftime('%Y-%m-%d', (c.started + ?) / 1000, 'unixepoch')", [offset * 60000]).map((r) => ({ day: r.key ?? "", spent: r.spent })).sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : 0)
-    };
-  }
-}
-var IS_PRICED_SQL = `c.cost_known = 1 AND c.cost IS NOT NULL`, IS_BILLED_SQL = `(COALESCE(json_extract(c.cost, '$.totalFromProvider'), 0) = 1 OR COALESCE(json_extract(c.cost, '$.billed'), 0) > 0)`, SPENT, nothingCost = () => ({
-  total: null,
-  uncached: null,
-  cached: null,
-  input: 0,
-  output: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-  billed: { calls: 0, total: 0 },
-  reckoned: { calls: 0, total: 0 },
-  pricedCalls: 0,
-  unpricedCalls: 0,
-  preBuildCalls: 0,
-  cutShortCalls: 0
-}), nothingSpent = () => ({
-  calls: 0,
-  input: 0,
-  cacheRead: 0,
-  cacheWrite: 0,
-  cacheWriteLong: 0,
-  output: 0,
-  reasoning: 0,
-  imageOutput: 0,
-  weighted: 0,
-  cost: nothingCost(),
-  rawTotal: 0
-});
-var init_usage3 = __esm(() => {
-  init_retained();
-  init_trace_projection();
-  SPENT = `count(*) AS calls, COALESCE(sum(c.input), 0) AS input, COALESCE(sum(c.cache_read), 0) AS cacheRead, COALESCE(sum(c.cache_write), 0) AS cacheWrite,
-  COALESCE(sum(CASE WHEN json_extract(c.cache, '$.asked') = 'long' THEN c.cache_write ELSE 0 END), 0) AS cacheWriteLong, COALESCE(sum(c.output), 0) AS output, COALESCE(sum(c.reasoning), 0) AS reasoning,
-  COALESCE(sum(c.image_output), 0) AS imageOutput,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.input'), 0) ELSE 0 END), 0) AS costInput,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.output'), 0) ELSE 0 END), 0) AS costOutput,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.cacheRead'), 0) ELSE 0 END), 0) AS costCacheRead,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.cacheWrite'), 0) ELSE 0 END), 0) AS costCacheWrite,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN COALESCE(json_extract(c.cost, '$.total'), 0) ELSE 0 END), 0) AS costTotal,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND ${IS_BILLED_SQL} THEN 1 ELSE 0 END), 0) AS billedCalls,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND ${IS_BILLED_SQL} THEN COALESCE(json_extract(c.cost, '$.total'), 0) ELSE 0 END), 0) AS billedTotal,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} AND NOT ${IS_BILLED_SQL} THEN COALESCE(json_extract(c.cost, '$.total'), 0) ELSE 0 END), 0) AS reckonedTotal,
-  COALESCE(sum(CASE WHEN ${IS_PRICED_SQL} THEN 1 ELSE 0 END), 0) AS pricedCalls,
-  COALESCE(sum(CASE WHEN c.cost_known = 1 AND c.cost IS NULL THEN 1 ELSE 0 END), 0) AS unpricedCalls,
-  COALESCE(sum(CASE WHEN c.cost_known = 0 THEN 1 ELSE 0 END), 0) AS preBuildCalls,
-  COALESCE(sum(c.cut_short), 0) AS cutShortCalls`;
-});
 
 // src/turn/given-routes.ts
 function rphFinds(name) {
@@ -377838,7 +378393,7 @@ var init_search4 = __esm(() => {
 });
 
 // node_modules/rp-harness/src/loop/window.ts
-import { createHash as createHash41, randomUUID as randomUUID6 } from "crypto";
+import { createHash as createHash41, randomUUID as randomUUID7 } from "crypto";
 import { isDeepStrictEqual as isDeepStrictEqual7 } from "util";
 function textOf13(message) {
   const m = message;
@@ -378584,7 +379139,7 @@ class Window {
       return;
     }
     const at = this.#d.at?.();
-    this.#toKeep = { state: JSON.parse(JSON.stringify(state)), sizesOnly: sizesOnly && (this.#toKeep?.sizesOnly ?? true), ...at !== undefined ? { at } : {} };
+    this.#toKeep = { state: structuredClone(state), sizesOnly: sizesOnly && (this.#toKeep?.sizesOnly ?? true), ...at !== undefined ? { at } : {} };
   }
   #taken() {
     const held = this.#toKeep;
@@ -379327,10 +379882,10 @@ class Window {
         if (protectedText.has(name))
           throw new Error("conflict");
         protectedText.set(name, text);
-        return { name, text: randomUUID6() };
+        return { name, text: randomUUID7() };
       });
     }
-    const noteMarker = protectedText.size && note?.trim() ? randomUUID6() : undefined;
+    const noteMarker = protectedText.size && note?.trim() ? randomUUID7() : undefined;
     let text = words.kept({ ...note !== undefined ? { note: noteMarker ?? note } : {}, ...things.length > 0 ? { things: things.map((thing) => ({ ...thing })) } : {} }) ?? "";
     const at = new Map;
     const taken = [];
@@ -386839,6 +387394,11 @@ class Team {
     this.#children.delete(member.ref.id);
     member.over = true;
     member.ending = false;
+    if (member.async && !member.kept && !member.runner.asking) {
+      member.runner.releaseContext();
+      member.again.clear();
+      member.texts?.clear();
+    }
     this.#unkeptTasks.delete(member.ref.id);
     if (member.conversation !== undefined)
       this.#loopsOf(member.parent.agent).evict?.(member.conversation);
@@ -389239,7 +389799,7 @@ function recordOf6(prompt) {
 function samePreset(a, b) {
   return a?.id === b?.id && a?.revision === b?.revision;
 }
-function moved3(was, now) {
+function moved4(was, now) {
   const common = now.filter((marker) => was.includes(marker));
   const order = was.filter((marker) => common.includes(marker));
   const table = Array.from({ length: order.length + 1 }, () => new Array(common.length + 1).fill(0));
@@ -389298,7 +389858,7 @@ function noticesOf2(prompt, before) {
       continue;
     notices.push({ kind: "unclaimed", message: span.message, start: span.start, end: span.end });
   }
-  const shifted = moved3(baseline, markers);
+  const shifted = moved4(baseline, markers);
   if (shifted.length > 0)
     notices.push({ kind: "order", markers: shifted });
   return notices;
@@ -402744,12 +403304,15 @@ function localEvidence(local, talks) {
       if (ref.kind === "talk" && ref.digest === ref.rev && !ref.part && entryRange && (field === "text" || field === "thinking" || field === "arguments" || field === "answer"))
         return entryRange(s, ref.id, field, ref.rev, q.from, q.to, q);
       if (ref.kind === "trace") {
+        if (ref.rev !== ref.digest || ref.part !== undefined || !named7(field))
+          return missing4(s, ref, field, q, "forbidden");
         const run = await new Read(local.reads, s, q).run("detail", () => {
           return;
         }, (seat) => get(seat, key2("trace-run", s.grant, ref.id)));
         if (!run)
           return missing4(s, ref, field, q, q.signal?.aborted ? "cancelled" : "unknown");
-        return traceDetail(local.reads, { scope: s, run, generation: s.generation }, ref, field, q);
+        const detail = await traceDetail(local.reads, { scope: s, run, generation: s.generation }, ref, field, q);
+        return local.current(s) ? detail : missing4(s, ref, field, q, "stale");
       }
       return service.api.range(s, ref, field, q);
     }
@@ -421200,7 +421763,11 @@ class SessionListing {
       const { offPath: _offPath, ...stands } = view;
       index[view.id] = { view: stands, left };
     }
-    await this.#store.set({ user }, indexKey(chat), index);
+    const done = this.#writing.then(() => this.#store.update({ user }, indexKey(chat), (current) => ({ ...index, ...indexOf4(current) })));
+    this.#writing = done.catch(() => {
+      return;
+    });
+    await done;
   }
 }
 function pageOf4(views, after, limit) {
@@ -421215,6 +421782,52 @@ var init_listing3 = __esm(() => {
 
 // node_modules/rp-harness/src/sessions/api.ts
 function sessionsApi(store, d) {
+  async function* candidates(scope, limit) {
+    const folder = (await d.files.places(scope)).session.replace(/[^/]+\/$/, "");
+    let after;
+    for (;; ) {
+      const found = await d.files.find(scope, { by: "list", depth: 1, limit, after, ...folder && { path: folder } });
+      if (found.status !== "found" || found.stopped?.time)
+        throw new Error("Could not list the session folders.");
+      const last = found.hits.at(-1);
+      const next = last && last.path + (last.type === "folder" ? "/" : "");
+      if (next && next === after)
+        throw new Error("The session listing did not advance.");
+      if (found.hits.length)
+        yield found.hits.flatMap((hit) => hit.type === "folder" ? [hit.path.slice(folder.length)] : []);
+      if (!found.stopped?.limit || !next)
+        break;
+      after = next;
+    }
+    yield* store.candidatePages(scope.user, scope.chat, limit);
+  }
+  const repairs = new Map;
+  const rebuild = async (scope, limit, repair) => {
+    const { user, chat } = scope;
+    let left = limit;
+    while (left > 0) {
+      repair.batch ??= (await repair.source.next()).value;
+      if (!repair.batch) {
+        await d.listing.rebuild(user, chat, repair.made.filter((item) => !store.gone({ user, chat, session: item.view.id })));
+        return true;
+      }
+      const batch = repair.batch;
+      for (const session of batch.slice(0, left)) {
+        if (repair.seen.has(session))
+          continue;
+        const at = { user, chat, session };
+        const loaded = await store.read(at);
+        if (loaded.exists)
+          repair.made.push({ view: sessionViewOf(loaded.log, loaded.header, at, d.now()), left: loaded.log.leftTurns() });
+        repair.seen.add(session);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      repair.batch = batch.length > left ? batch.slice(left) : undefined;
+      left -= Math.max(1, batch.length);
+    }
+    repair.cursor = crypto.randomUUID();
+    return false;
+  };
   const turnOf = (scope) => scope.turn !== undefined ? { turn: scope.turn } : {};
   const lived = async (seen) => {
     const scope = { user: seen.user, chat: seen.chat, session: seen.id };
@@ -421311,26 +421924,26 @@ function sessionsApi(store, d) {
     async list(user, chat, page) {
       const scope = { user, chat, session: ANY_SESSION };
       const limit = page?.limit ?? await d.pageSize(scope);
-      const indexed = await d.listing.all(user, chat);
-      if (indexed !== undefined)
-        return livedPage(pageOf4(indexed, page?.after, limit));
-      const { files } = d;
-      const folder = (await files.places(scope)).session.replace(/[^/]+\/$/, "");
-      const found = await files.find(scope, { by: "glob", pattern: "*/*.jsonl", limit: Number.MAX_SAFE_INTEGER, ...folder !== "" ? { path: folder } : {} });
-      const onDisk = found.status === "refused" ? [] : found.hits.flatMap((hit) => {
-        const [session, name] = hit.path.slice(folder.length).split("/");
-        return hit.type === "file" && session !== undefined && name === `${session}.jsonl` ? [session] : [];
-      });
-      const ids = [...new Set([...onDisk, ...await store.seatedIds(user, chat)])];
-      const made = [];
-      for (const session of ids) {
-        const loaded = await store.read({ user, chat, session });
-        if (!loaded.exists)
-          continue;
-        made.push({ view: sessionViewOf(loaded.log, loaded.header, { user, chat, session }, d.now()), left: loaded.log.leftTurns() });
+      const key = JSON.stringify([user, chat]);
+      let repair = repairs.get(key);
+      if (!repair) {
+        const indexed = await d.listing.all(user, chat);
+        if (indexed !== undefined)
+          return livedPage(pageOf4(indexed, page?.after, limit));
+        repair = repairs.get(key) ?? { seen: new Set, made: [], source: candidates(scope, Math.max(1, limit)), after: page?.after };
+        repairs.set(key, repair);
       }
-      await d.listing.rebuild(user, chat, made);
-      return livedPage(pageOf4(await d.listing.all(user, chat) ?? [], page?.after, limit));
+      repair.step ??= rebuild(scope, Math.max(1, limit), repair).catch((error) => {
+        repairs.delete(key);
+        throw error;
+      }).finally(() => {
+        delete repair.step;
+      });
+      if (!await repair.step)
+        return { sessions: [], next: repair.cursor };
+      repairs.delete(key);
+      const after = page?.after === repair.cursor ? repair.after : page?.after;
+      return livedPage(pageOf4(await d.listing.all(user, chat) ?? [], after, limit));
     },
     async carried(scope, carry) {
       const loaded = await store.read(scope);
@@ -426432,7 +427045,16 @@ class Talks {
             if (!head || !await interruptedTrace(tx, bound, recovery.run, agent, false) || head.latestRun !== recovery.run && !await interruptedTrace(tx, bound, head.latestRun, agent, true))
               return;
             const input = await seat.pendingTalk(tx, conversation, scope, agent, recovery.run, writer.limits(bound).scan);
-            return input && { ...input, latest: head.latestRun };
+            if (!input || !recovery.current() || thread.stop.signal.aborted || thread.left)
+              return;
+            const failures = await seat.takeover(tx, conversation, bound.generation, input.phase);
+            if (failures) {
+              if (head.latestRun !== recovery.run)
+                await parkRun(tx, bound, head.latestRun);
+              await pauseTakeover(tx, bound, recovery.run, failures);
+              return;
+            }
+            return { ...input, latest: head.latestRun };
           }, context);
           if (!pin || !recovery.current() || thread.stop.signal.aborted || thread.left)
             return;
@@ -434666,7 +435288,7 @@ var init_owner2 = __esm(() => {
 });
 
 // src/turn/panes/owner.ts
-function workOf4({ turn, session, generation }) {
+function workOf5({ turn, session, generation }) {
   return { assignment: turn ?? session, session, attempt: generation };
 }
 function permits(request, use) {
@@ -434711,7 +435333,7 @@ function ownerPanes(turns) {
         return;
       const scope = ownerScope({ user, chat, session, turn });
       const q = { scan: limits.boardReadRows, bytes: limits.boardReadBytes, limit: limits.boardReadRows, signal };
-      const page = await harness.contracts?.bindings(scope, workOf4(scope), q);
+      const page = await harness.contracts?.bindings(scope, workOf5(scope), q);
       const name = page?.items.find((b) => b.state === "bound" && b.use?.window)?.use?.window;
       ownerPage(app, auth, user, signal);
       if (!name || active.get(user, chat)?.turn !== turn || !address(scope))
@@ -434728,7 +435350,7 @@ function ownerPanes(turns) {
         return;
       let released = false, entered = false;
       const current = () => !released && !signal.aborted && !app.builds.barred && !app.builds.stopping.aborted && authenticated(app, auth) && address(scope) === mark;
-      const work = workOf4(scope);
+      const work = workOf5(scope);
       let window2;
       if ("name" in request) {
         if (!chat || !harness.windows.head)
@@ -440662,7 +441284,7 @@ var init_selection2 = __esm(() => {
 });
 
 // src/turn/authority/lead-outline.ts
-import { randomUUID as randomUUID7 } from "crypto";
+import { randomUUID as randomUUID8 } from "crypto";
 function record6(v) {
   return v && typeof v === "object" && !Array.isArray(v) ? v : undefined;
 }
@@ -440732,7 +441354,7 @@ class LeadOutline {
     this.entry = {
       target: {
         name: grant.window,
-        id: randomUUID7(),
+        id: randomUUID8(),
         artifact: grant.artifact,
         life: "turn",
         state: "active",
@@ -444931,7 +445553,7 @@ var init_lead_receipt = __esm(() => {
 
 // src/turn/authority/original.ts
 import { AsyncLocalStorage as AsyncLocalStorage14 } from "async_hooks";
-import { createHash as createHash54, randomUUID as randomUUID8 } from "crypto";
+import { createHash as createHash54, randomUUID as randomUUID9 } from "crypto";
 function pieces3(call, definition, limits) {
   const { args } = call;
   if (call.name !== "task" || call.from !== "rph" || call.tier !== "read" || call.requiredRight !== "start" || call.right !== "yes" || call.parent !== undefined || call.gateArgs !== undefined || call.switchable !== undefined || call.permission !== undefined || call.permissions !== undefined || call.actions !== undefined || !nonblank2(call.op) || !nonblank2(call.invocation) || !args || typeof args !== "object" || Array.isArray(args) || !Array.isArray(args.pieces) || !args.pieces.length || args.pieces.length > Math.min(limits.scan, limits.pieces) || !same6(args, { pieces: args.pieces }) || Buffer.byteLength(encode4(call)) > Math.min(limits.bytes, limits.inputBytes))
@@ -445209,13 +445831,13 @@ function originalAuthority(app, { correction, observeParent, played, ...input })
       version: correctionVersion(view.version, prior.writer, chatStamp(lane.store, scope), prior.saved.original.basis, prior.invocation)
     })))
       return;
-    const approved = read && template4(page, read, randomUUID8(), view, prior);
+    const approved = read && template4(page, read, randomUUID9(), view, prior);
     if (read && !approved)
       return;
     const reads = approved ? [approved] : [];
     const policySet = input.registry();
     const registry = policySet.rev, registryDigest = digest8(policySet);
-    const submission = randomUUID8(), assignment = randomUUID8();
+    const submission = randomUUID9(), assignment = randomUUID9();
     const origin = { assignment, attempt: path.attempt, session, talk: session, run };
     if (!read && desk && (input.desk !== desk || desk.select !== select || desk.current !== resolve))
       return;
@@ -445577,7 +446199,7 @@ var init_original = __esm(() => {
 });
 
 // src/turn/retention-create.ts
-import { randomUUID as randomUUID9 } from "crypto";
+import { randomUUID as randomUUID10 } from "crypto";
 import { lstatSync as lstatSync17, realpathSync as realpathSync9 } from "fs";
 import { mkdir as mkdir18, open as open10 } from "fs/promises";
 import { join as join60, relative as relative7 } from "path";
@@ -445626,7 +446248,7 @@ async function fresh2(app, prepare, owner, allowed, chat, session, attempt, open
     return false;
   };
   const item = {
-    store: randomUUID9(),
+    store: randomUUID10(),
     session,
     chat,
     catalog: opened === undefined,
@@ -445654,10 +446276,10 @@ async function provision(app, prepare, owner, auth, chat, allowed, job, scene) {
   const at = owner.initial && owner.current();
   requireEvidence(allowed() && authenticated(app, auth) && (!owner.initial || at), "stale");
   requireEvidence(!scene || !job && !existing && chat && scene.current(), "conflict");
-  const attempt = existing?.attempt ?? randomUUID9();
-  const assigned = scene ? undefined : job?.session ?? TALK_SESSION + randomUUID9();
+  const attempt = existing?.attempt ?? randomUUID10();
+  const assigned = scene ? undefined : job?.session ?? TALK_SESSION + randomUUID10();
   const opened = app.now();
-  const catalog = existing ?? await fresh2(app, prepare, owner, allowed, chat, randomUUID9(), attempt);
+  const catalog = existing ?? await fresh2(app, prepare, owner, allowed, chat, randomUUID10(), attempt);
   const added = existing ? [] : [catalog];
   const thread = chat === null && assigned !== undefined ? await fresh2(app, prepare, owner, allowed, chat, assigned, attempt, opened) : undefined;
   if (thread)
@@ -446019,7 +446641,7 @@ var init_lead_briefing = __esm(() => {
 
 // src/turn/authority/lead-issuer.ts
 import { AsyncLocalStorage as AsyncLocalStorage15 } from "async_hooks";
-import { createHash as createHash55, randomUUID as randomUUID10 } from "crypto";
+import { createHash as createHash55, randomUUID as randomUUID11 } from "crypto";
 async function leadChoice(lane, scope, choice, limits, valid) {
   const { lead, workflow, session, purpose } = choice;
   requireEvidence(valid() && (!session || session === lead), "forbidden");
@@ -446406,7 +447028,7 @@ function issueLeads(app, authority, owner) {
           const position = lead.standing ?? lead;
           const work = { ...origin, run, conversation: String(position.conversation) };
           const checkpoint = digest8(["absent", path, work]);
-          const submission = randomUUID10();
+          const submission = randomUUID11();
           const producer = { store, checkpoint, submission, attempt, run };
           const request = { scope, store, root, writer, run, agent, inputDigest };
           const liveActor = actor.call(live, structuredClone(request), structuredClone(lead));
@@ -446472,7 +447094,7 @@ function issueLeads(app, authority, owner) {
               draft: {
                 target: {
                   name: "reply",
-                  id: randomUUID10(),
+                  id: randomUUID11(),
                   life: "turn",
                   state: "active",
                   membership: membership.rev,
@@ -446485,13 +447107,13 @@ function issueLeads(app, authority, owner) {
               },
               make: {
                 request: { by: agent, run, order: 0, action: "make", expected: null, digest: digest8([action, null]) },
-                permit: { op: randomUUID10(), sources: [] }
+                permit: { op: randomUUID11(), sources: [] }
               },
               output: {
                 form: output.form,
                 choose: approval.workflowTool,
                 window: grant?.window,
-                op: randomUUID10(),
+                op: randomUUID11(),
                 sources: [],
                 binding: { op: submission, workflow: declared.ref, empty: declared.ref, comparison: declared.ref }
               }
@@ -447620,7 +448242,7 @@ var init_choices = __esm(() => {
 });
 
 // src/turn/authority/job-approval.ts
-import { createHmac as createHmac10, randomUUID as randomUUID11 } from "crypto";
+import { createHmac as createHmac10, randomUUID as randomUUID12 } from "crypto";
 function jobApprovals(app, source) {
   const jobs = new Map;
   const shown = new WeakMap;
@@ -447630,7 +448252,7 @@ function jobApprovals(app, source) {
     const key = boardGroup(scope);
     const count = (groups.get(key)?.count ?? 0) + delta;
     if (count)
-      groups.set(key, { count, rev: randomUUID11() });
+      groups.set(key, { count, rev: randomUUID12() });
     else
       groups.delete(key);
   }
@@ -448074,7 +448696,7 @@ var init_recovery3 = __esm(() => {
 });
 
 // src/turn/retention.ts
-import { randomUUID as randomUUID12 } from "crypto";
+import { randomUUID as randomUUID13 } from "crypto";
 import { relative as relative8 } from "path";
 function workObserver(writer, current) {
   const { work, reporter } = writer;
@@ -448475,7 +449097,7 @@ async function mountRetention(app, issuer, signal, durable) {
     async function refresh(place, authorized, inspect) {
       complete3(opened && !admitted && !preparing && !refreshing && !builds.barred && live());
       const deadline = performance.now() + app.config.service.drainWaitMs;
-      const hold = { id: randomUUID12(), until: app.now() + app.config.service.drainWaitMs };
+      const hold = { id: randomUUID13(), until: app.now() + app.config.service.drainWaitMs };
       let placing = false;
       const held = () => placing && builds.barred && !builds.maintenance && !stopped.aborted && performance.now() < deadline && app.now() < hold.until && (refreshing ? builds.reserved(hold.id) : preparing && builds.held(hold.id));
       function publish() {
@@ -448567,7 +449189,7 @@ async function mountRetention(app, issuer, signal, durable) {
     }
     async function admit() {
       complete3(opened && !admitted && !preparing && !refreshing && live() && !builds.barred);
-      const hold = { id: randomUUID12(), until: app.now() + app.config.service.drainWaitMs };
+      const hold = { id: randomUUID13(), until: app.now() + app.config.service.drainWaitMs };
       const valid = () => builds.held(hold.id) && !builds.maintenance && !writes.waiting && !db.inTransaction && live() && !removing(db, user) && inventory(user).state === "ready";
       try {
         complete3(await builds.recoveryWork(hold) === "idle");
@@ -448943,7 +449565,7 @@ var init_job_decisions = __esm(() => {
 
 // src/turn/authority/job-owner.ts
 import { AsyncLocalStorage as AsyncLocalStorage16 } from "async_hooks";
-import { randomUUID as randomUUID13 } from "crypto";
+import { randomUUID as randomUUID14 } from "crypto";
 function jobOwner(app, store, mount, reserve, catalog, resolve, available, sign) {
   const starts = new AsyncLocalStorage16;
   const prior = new AsyncLocalStorage16;
@@ -449077,7 +449699,7 @@ function jobOwner(app, store, mount, reserve, catalog, resolve, available, sign)
           requireEvidence(resume.row.current() && failed.get(run) === resume.saved && same6(resume.saved.placement.scope, scope) && resume.saved.store === store && resume.saved.writer === writer, "stale");
         const current = () => !released && !signal.aborted && available() && authenticated(app, call.auth) && seat.current() && same6(account, catalog(user, chat)) && same6(at, resolve(owner)) && writer === mount.seat(owner)?.current()?.writer;
         requireEvidence(current(), "stale");
-        const assignment = randomUUID13(), submission = randomUUID13();
+        const assignment = randomUUID14(), submission = randomUUID14();
         const request = start.start;
         const normalized = { ...request, attach: request.attach?.length ? request.attach : undefined };
         const inputDigest = resume ? digest8({
@@ -451301,7 +451923,7 @@ var init_retention_placement = __esm(() => {
 });
 
 // src/turn/retention-physical.ts
-import { randomUUID as randomUUID14 } from "crypto";
+import { randomUUID as randomUUID15 } from "crypto";
 import { lstatSync as lstatSync19, realpathSync as realpathSync10 } from "fs";
 function named11(value) {
   return typeof value === "string" && !!value.trim() && !value.includes("\x00") && value.isWellFormed();
@@ -451383,12 +452005,12 @@ async function openPhysical(app, account, inventory, signal, observe) {
     requireEvidence(scope.host === "rpe" && named11(scope.user) && scope.user === auth.owner && scope.user === config.lumiverse.user && named11(scope.principal) && named11(scope.generation) && [scope.grant.space, scope.grant.kind, scope.grant.id, scope.grant.rev, scope.grant.digest].every(named11), "forbidden");
     const user = scope.user;
     const placement = await placementStamp(app, stopped);
-    const writer = randomUUID14();
+    const writer = randomUUID15();
     const disk = sessionDatabases({ files: paths.files, folders(owner, chat) {
       const row = db.query("SELECT character,folder FROM tree_chat WHERE user=? AND chat=?").get(owner, chat);
       return row ? { character: row.character, chat: row.folder } : null;
     } });
-    let pinned = cut(), revision = randomUUID14();
+    let pinned = cut(), revision = randomUUID15();
     let staged;
     requireEvidence(pinned, "unavailable");
     return {
@@ -451423,7 +452045,7 @@ async function openPhysical(app, account, inventory, signal, observe) {
         const next = cut();
         requireEvidence(!builds.stopping.aborted && opened && builds.barred && next && pinned && next.stamp !== pinned.stamp && next.stores >= pinned.stores && !db.inTransaction && !writes.waiting, "unresolved");
         pinned = next;
-        revision = randomUUID14();
+        revision = randomUUID15();
         previous = active;
         active = new Set;
       },
@@ -452083,7 +452705,7 @@ var init_retention_original = __esm(() => {
 });
 
 // src/turn/retention-creator.ts
-import { createHmac as createHmac12, randomBytes as randomBytes20, randomUUID as randomUUID15 } from "crypto";
+import { createHmac as createHmac12, randomBytes as randomBytes20, randomUUID as randomUUID16 } from "crypto";
 import { lstatSync as lstatSync20, realpathSync as realpathSync11 } from "fs";
 import { join as join63, relative as relative9 } from "path";
 function fileOf(app, item) {
@@ -452135,7 +452757,7 @@ async function creator(app, signal, setup) {
   const observation = setup ? undefined : secrets.observe(part, identity);
   const key = Buffer.from(secret, "hex");
   const sign = (value) => createHmac12("sha256", key).update(encode4(value)).digest("hex");
-  const generation = existing?.generation ?? randomUUID15();
+  const generation = existing?.generation ?? randomUUID16();
   const scope = Object.freeze(principal3(user, generation, sign));
   Object.freeze(scope.grant);
   function inventorySeal(stamp, stores) {
@@ -452253,7 +452875,7 @@ async function creator(app, signal, setup) {
         return;
       }
     }
-    const revision = randomUUID15(), stores = (at?.stores ?? 0) + added.length;
+    const revision = randomUUID16(), stores = (at?.stores ?? 0) + added.length;
     expected = inventorySeal(revision, stores);
     db.run(`INSERT INTO retention_owner VALUES(?,?,?,?,?) ON CONFLICT(user) DO UPDATE SET
       stamp=excluded.stamp,stores=excluded.stores,seal=excluded.seal`, [user, generation, revision, stores, expected.seal]);
@@ -452337,7 +452959,7 @@ function publisher(app, source, owner, control, signal, initialize, select) {
         const at = source.current(), catalog = source.catalog(chat);
         requireEvidence(at && catalog?.catalog && catalog.chat === chat && catalog.members > 1, "unavailable");
         const { store, attempt } = catalog;
-        const session = TALK_SESSION + randomUUID15(), opened = app.now();
+        const session = TALK_SESSION + randomUUID16(), opened = app.now();
         const members = (name) => !signal.aborted && disk === retainedDurable(app.db) && first.members(name) && same6(at, source.current()) && same6(source.catalog(chat), name ? { ...catalog, members: catalog.members + 1 } : catalog) && same6(placed4(app, chat), catalog.placement);
         await control.firstTalk(chat, store, { session, origin: { kind: "talk", opened } }, { page, members }, () => {
           app.db.run("INSERT INTO talk(user,id,chat,opened) VALUES(?,?,?,?)", [auth.user, session, chat, opened]);
@@ -453205,7 +453827,7 @@ var init_issuance = __esm(() => {
 });
 
 // src/turn/work/commands.ts
-import { randomUUID as randomUUID16 } from "crypto";
+import { randomUUID as randomUUID17 } from "crypto";
 function invoke(api, scope, permit) {
   const { order, observed: at, op } = permit;
   if (order.action === "start")
@@ -453385,7 +454007,7 @@ class WorkCommands {
       return this.decision(p, host.receipt(host.db, prior));
     this.validate(p);
     const call = invoke(host.harness.work, binding.scope, p);
-    const reserved = randomUUID16();
+    const reserved = randomUUID17();
     const identity = digest11(p);
     const other = await host.writes.run((db) => {
       requireWork3(db === host.db && db.inTransaction && digest11(this.permit(op)) === identity, "conflict");
@@ -456002,7 +456624,7 @@ var init_lead_installed = __esm(() => {
 });
 
 // src/turn/authority/signed-live.ts
-import { randomUUID as randomUUID17 } from "crypto";
+import { randomUUID as randomUUID18 } from "crypto";
 function signedLive(app, owner, turns, limits) {
   let read;
   let jobs;
@@ -456047,7 +456669,7 @@ function signedLive(app, owner, turns, limits) {
       const birth = owner.continuity?.(writer, store);
       if (!original || !birth || lead || scope.turn || root !== session || agent.job || agent.key || agent.parent)
         return;
-      const member = { id: randomUUID17(), kind: "talk", run, agent, scope: { user, chat, session }, generation };
+      const member = { id: randomUUID18(), kind: "talk", run, agent, scope: { user, chat, session }, generation };
       const group = boardGroup(scope);
       let retired = false;
       const current = () => !retired && signal && !signal.aborted && !app.builds.barred;
@@ -456061,14 +456683,14 @@ function signedLive(app, owner, turns, limits) {
               retired = true;
             };
           observed.set(member.id, { actor, writer, store });
-          revisions.set(group, { count: (revisions.get(group)?.count ?? 0) + 1, rev: randomUUID17() });
+          revisions.set(group, { count: (revisions.get(group)?.count ?? 0) + 1, rev: randomUUID18() });
           return () => {
             retired = true;
             if (!observed.delete(member.id))
               return;
             const left = revisions.get(group).count - 1;
             if (left)
-              revisions.set(group, { count: left, rev: randomUUID17() });
+              revisions.set(group, { count: left, rev: randomUUID18() });
             else
               revisions.delete(group);
           };
@@ -456333,7 +456955,7 @@ function advanceWork(work, record) {
       break;
     case "tool_started":
       if (!item.tools.some((t) => t.call === event.callId))
-        item.tools = [...item.tools, { run, call: event.callId, name: operation3(event.tool, event.args), since: at }];
+        item.tools = [...item.tools, { run, call: event.callId, name: "display" in event ? event.display : operation3(event.tool, event.args), since: at }];
       break;
     case "tool_ended":
       item.tools = item.tools.filter((t) => t.call !== event.callId);
@@ -456346,8 +456968,6 @@ function advanceWork(work, record) {
         item.partial = item.result;
         item.result = null;
       }
-      if (event.status === "done")
-        item.tools = [];
       item.model = null;
       break;
     case "approval_asked": {
@@ -462119,6 +462739,10 @@ function openAppStore(app) {
   const handlerFailed = (failure) => {
     const { op, chat, turn, change, user } = failure;
     const error = failure.error instanceof Error ? failure.error.message : String(failure.error);
+    if (change === null) {
+      app.log.error("An engine tool failed.", { op, error, user, chat: chat ?? null, turn });
+      return;
+    }
     app.log.error("An engine handler failed on a change, which is recorded as not applied.", { op, error, user, chat: chat ?? null, turn, change });
     if (chat !== undefined)
       app.live.publish(chat, { kind: "handler_failed", data: { op, error, turn, change } });
@@ -462342,7 +462966,7 @@ function buildTurns(app, options) {
     readBytes,
     readSources
   };
-  const stateIndex = new StateIndex({ store, index: app.index, log: (message) => app.log.warn(message), ...global2.numbers(STATE_SEARCH_SETTING_DEFS) });
+  const stateIndex = new StateIndex({ store, index: app.index, parallel: Math.max(1, Math.floor(app.config.workers.siblings / 2)), log: (message) => app.log.warn(message), ...global2.numbers(STATE_SEARCH_SETTING_DEFS) });
   store.onWrite((user, chats) => stateIndex.notify(user, chats));
   const memorySearch = new MemorySearch(app.index);
   const chatLevels = (at) => ({ user: at.user, chat: at.chat, session: NO_SESSION });
@@ -462875,17 +463499,17 @@ ${e.text}` })))
       read: async (scope, range) => (await chatNow(scope)).read(scope, range),
       position: async (scope, id) => (await chatNow(scope)).position(scope, id),
       search: async (scope, query) => (await chatNow(scope)).search(scope, query),
-      line: async (scope, turns) => {
+      line: async (scope, turns) => store.afar(() => {
         const u = store.user(scope.user);
         const into = (turn) => u.turn(turn) === null ? turn : u.joinedTo(turn) ?? turn;
         const { order } = castAt(u, scope.chat, scope.turn === undefined ? null : into(scope.turn));
         return turns.map((turn) => order.get(into(turn)) ?? null);
-      },
+      }),
       source: async (scope) => {
         const from = store.user(scope.user).chat(scope.chat)?.sourceChat ?? null;
         return from === null ? undefined : { chat: from };
       },
-      scene: async (scope) => {
+      scene: async (scope) => store.afar(() => {
         const at = joined(scope);
         const u = store.user(at.user);
         if (u.chat(at.chat) === null)
@@ -462897,7 +463521,7 @@ ${e.text}` })))
         }
         const open = StoryRecord.read(store, at.user, storyAt(u, at.chat, at.turn ?? null)).current("scene");
         return open !== null && open.closedBy === null ? open.id : undefined;
-      }
+      })
     },
     lore: {
       activated: lorePorts.activated,
@@ -473141,8 +473765,8 @@ function worldRoutes(turns) {
         const reading = await turns.store.afar(() => Reading2.of(call));
         if (!(reading instanceof Reading2))
           return { words, hits: [], more: 0 };
-        const found = await worldSearchFound(call, reading, words, query.kind);
         const most = query.limit ?? settings.searchHits;
+        const { found, total } = await worldSearchFound(call, reading, words, query.kind, most);
         const things = readingOf2(reading.state, env);
         const view = reading.view();
         const hits = found.slice(0, most).map((h) => {
@@ -473158,7 +473782,7 @@ function worldRoutes(turns) {
             ...mark !== null ? { promised: true, settled: mark.settled, owed: mark.owed } : {}
           };
         });
-        return { words, hits, more: Math.max(0, found.length - most) };
+        return { words, hits, more: Math.max(0, total - most) };
       }
     }),
     route({
@@ -475706,6 +476330,7 @@ class Talks2 {
       } catch {
         entries = undefined;
       }
+      const seen = new Set;
       if (Array.isArray(entries) && entries.length <= limits.boardReadRows)
         for (const entry of entries) {
           if (entry?.what !== "talk" || entry.scope?.user !== user || entry.scope.turn !== undefined || typeof entry.scope.session !== "string" || typeof entry.run !== "string" || typeof entry.agent?.definition !== "string" || entry.wait && entry.wait.on !== "taken-up")
@@ -475719,8 +476344,10 @@ class Talks2 {
             const selected = this.scopeOf(user, scope.session);
             return !!selected && selected.chat === scope.chat && (scope.chat === undefined || store.user(user).chat(scope.chat)?.deleted === null);
           };
-          if (!current())
+          const key = JSON.stringify([scope.session, entry.run, entry.agent.definition]);
+          if (!entry.run || !current() || seen.has(key))
             continue;
+          seen.add(key);
           track(this.agent(scope).then((agent) => {
             if (agent === entry.agent.definition && current())
               return talks.recover(scope, entry.run, agent, this.#sink(scope), current);
@@ -476390,6 +477017,51 @@ var init_talk4 = __esm(() => {
 
 // src/turn/talk-reads.ts
 import { createCipheriv as createCipheriv9, createDecipheriv as createDecipheriv9, randomBytes as randomBytes23 } from "crypto";
+function confirmed2(item) {
+  if (item.kind === "resumed" && item.lifecycle?.kind === "resumed") {
+    const life = item.lifecycle;
+    if (!("run" in life))
+      return { kind: "resumed", call: life.call };
+    if (life.run === "talk")
+      return { ...life, run: life.run };
+  }
+  const facts = item.work;
+  if (!facts || facts.kind !== item.kind)
+    return;
+  switch (facts.kind) {
+    case "call_started":
+    case "call_failed":
+    case "approval_asked":
+      return facts;
+    case "approval_answered":
+      return { ...facts, answer: { go: facts.go } };
+    case "call_ended":
+      return {
+        kind: facts.kind,
+        stop: facts.stop,
+        cutShort: facts.cutShort,
+        ...facts.failed && { error: true },
+        hasTools: facts.hasTools
+      };
+    case "tool_started": {
+      if (item.kind !== facts.kind)
+        return;
+      const name = facts.operation ?? facts.tool;
+      const display = facts.addresses?.length ? `${name}: ${facts.addresses.join(", ")}` : name;
+      return { kind: facts.kind, tool: facts.tool, display, callId: item.callId, invocation: item.invocation };
+    }
+    case "tool_ended":
+      if (item.kind === facts.kind)
+        return {
+          kind: facts.kind,
+          tool: facts.tool,
+          callId: item.callId,
+          invocation: item.invocation,
+          resultRef: item.result,
+          result: { error: facts.failed }
+        };
+  }
+}
 function refuse12(reason) {
   throw new RouteError(reason === "stale" || reason === "expired" ? 409 : reason === "forbidden" || reason === "removed" || reason === "absent" ? 404 : 503, reason);
 }
@@ -476416,6 +477088,7 @@ function shown11(head, epoch) {
     rev: head.rev,
     epoch,
     indexState: head.indexState,
+    restartFailures: head.restartFailures,
     ...head.first ? { firstSize: head.first.size, firstRevision: head.first.detail.rev } : {},
     ...consistent(head) ? { stoppable: { run: head.stoppable.run, generation: head.generation, rev: head.rev, epoch } } : {}
   };
@@ -476660,21 +477333,46 @@ function talkReader(turns, call) {
     const local = !authority && scope.grant.kind === "local";
     if (!evidence && !local)
       return;
-    let remaining = (room.bytes ?? bytes) - size12(page);
+    let remaining = (room.bytes ?? bytes) - (room.charged ? 0 : size12(page));
     const rows = [];
     for (const item of page.items) {
       signal.throwIfAborted();
-      if (!evidence || local && !workDetails.has(item.kind)) {
+      if (room.stopped || local && !workDetails.has(item.kind)) {
         rows.push(undefined);
         continue;
       }
       const parent = item.parent;
       const ref = item.detail;
       const field = item.truncated?.find((part) => part.field === "event");
-      if (item.agent?.parent !== undefined && !parent || parent && (!parent.agent || !parent.call || !parent.run || !item.agent || parent.agent !== item.agent.parent) || !ref || ref.part !== undefined || ref.digest !== ref.rev || !field || !same6(field.ref, ref) || !Number.isSafeInteger(field.size) || field.size <= 0 || field.size > remaining) {
+      if (item.agent?.parent !== undefined && !parent || parent && (!parent.agent || !parent.call || !parent.run || !item.agent || parent.agent !== item.agent.parent) || !ref || ref.part !== undefined || ref.digest !== ref.rev || !field || !same6(field.ref, ref) || !Number.isSafeInteger(field.size) || field.size <= 0) {
         rows.push(undefined);
         continue;
       }
+      const identity = {
+        run,
+        generation,
+        parent,
+        path: scope.path,
+        revision: ref.rev,
+        seq: item.seq,
+        at: item.at,
+        scope: { user: scope.user, session: scope.session, chat: scope.chat },
+        agent: item.agent,
+        attempt: item.attempt
+      };
+      const fact = local && confirmed2(item);
+      if (fact) {
+        rows.push({ ...identity, event: fact });
+        continue;
+      }
+      if (!evidence || remaining <= 0) {
+        room.stopped = evidence ? "indexing" : "unavailable";
+        rows.push(undefined);
+        continue;
+      }
+      if (room.fragment && (room.fragment.seq !== item.seq || room.fragment.rev !== ref.rev))
+        refuse12("stale");
+      const from = room.fragment?.text.length ?? 0;
       const part = await read({
         kind: "run",
         id: run,
@@ -476689,7 +477387,7 @@ function talkReader(turns, call) {
       }, async (current) => {
         if (!sameReader(scope, current))
           refuse12("stale");
-        return evidence.range(current, ref, "event", { from: 0, to: field.size, bytes: remaining, scan, signal });
+        return evidence.range(current, ref, "event", { from, to: field.size, bytes: remaining, scan, signal });
       }).catch((error) => {
         signal.throwIfAborted();
         if (local && error instanceof RouteError && error.status === 503)
@@ -476697,7 +477395,7 @@ function talkReader(turns, call) {
         throw error;
       });
       if (!part) {
-        remaining -= field.size;
+        room.stopped = "unavailable";
         rows.push(undefined);
         continue;
       }
@@ -476705,30 +477403,31 @@ function talkReader(turns, call) {
       if (part.unavailable === "forbidden" || part.unavailable === "removed")
         refuse12(part.unavailable);
       remaining -= size12(part);
-      if (remaining < 0 || part.unavailable || part.missing.length || part.next !== undefined || part.field !== "event" || part.revision !== ref.rev || part.from !== 0 || part.to !== field.size || part.total !== field.size || part.text?.length !== field.size) {
+      if (remaining < 0 || part.unavailable || part.missing.length || part.field !== "event" || part.revision !== ref.rev || part.from !== from || part.total !== field.size || part.to > field.size || !part.text || part.text.length !== part.to - from) {
+        room.stopped = part.unavailable ?? "unavailable";
         rows.push(undefined);
         continue;
       }
+      const text = (room.fragment?.text ?? "") + part.text;
+      if (part.next !== undefined || part.to !== field.size) {
+        if (part.next === part.to && part.to < field.size) {
+          room.fragment = { seq: item.seq, rev: ref.rev, text };
+          room.stopped = "indexing";
+        } else
+          room.stopped = "unreadable";
+        rows.push(undefined);
+        continue;
+      }
+      delete room.fragment;
       let event;
       try {
-        event = JSON.parse(part.text);
+        event = JSON.parse(text);
       } catch {
+        room.stopped = "unreadable";
         rows.push(undefined);
         continue;
       }
-      const row = {
-        run,
-        generation,
-        parent,
-        path: scope.path,
-        revision: ref.rev,
-        seq: item.seq,
-        at: item.at,
-        scope: { user: scope.user, session: scope.session, chat: scope.chat },
-        agent: item.agent,
-        attempt: item.attempt,
-        event
-      };
+      const row = { ...identity, event };
       rows.push(verifiedRow(row) ? row : undefined);
     }
     room.bytes = Math.max(0, remaining);
@@ -476989,13 +477688,36 @@ function talkReader(turns, call) {
 function verifiedRow(row) {
   return problemsOf(traceRecord, row).length === 0;
 }
-function seal5(query, prefix) {
+function retain2(store, turns, key, value, limit) {
+  const map = store.get(turns) ?? new Map;
+  store.set(turns, map);
+  map.delete(key);
+  const bytes = size12(value);
+  const room = turns.app.config.workers.decodedBytes;
+  if (bytes > room)
+    return false;
+  let total = bytes;
+  for (const entry of map.values())
+    total += entry.bytes;
+  while (map.size >= limit || total > room) {
+    const first = map.keys().next().value;
+    total -= map.get(first).bytes;
+    map.delete(first);
+  }
+  map.set(key, { value, bytes });
+  return true;
+}
+function seal5(turns, query, prefix, scan) {
+  const id = randomBytes23(24).toString("base64url");
+  if (!retain2(checkpoints2, turns, id, prefix, scan))
+    refuse12("overloaded");
   const nonce = randomBytes23(12);
   const cipher = createCipheriv9("aes-256-gcm", secret3, nonce);
   cipher.setAAD(query);
-  return Buffer.concat([nonce, cipher.update(JSON.stringify(prefix)), cipher.final(), cipher.getAuthTag()]).toString("base64url");
+  return Buffer.concat([nonce, cipher.update(id), cipher.final(), cipher.getAuthTag()]).toString("base64url");
 }
-function resume3(query, token) {
+function resume3(turns, query, token) {
+  let id;
   try {
     const data = Buffer.from(token, "base64url");
     if (data.toString("base64url") !== token)
@@ -477003,15 +477725,16 @@ function resume3(query, token) {
     const cipher = createDecipheriv9("aes-256-gcm", secret3, data.subarray(0, 12));
     cipher.setAAD(query);
     cipher.setAuthTag(data.subarray(-16));
-    return JSON.parse(Buffer.concat([cipher.update(data.subarray(12, -16)), cipher.final()]).toString());
+    id = Buffer.concat([cipher.update(data.subarray(12, -16)), cipher.final()]).toString();
   } catch {
     return refuse12("stale");
   }
+  return checkpoints2.get(turns)?.get(id)?.value ?? refuse12("expired");
 }
 function missing5(run, reason) {
   return { ...emptyWork(run), unavailable: true, reason, now: Date.now() };
 }
-async function workAt(turns, binding, target, head, budget, auth, token, limit, history = new Set, inherited, pages = { left: budget.scan }) {
+async function workAt(turns, binding, target, head, budget, auth, token, limit, history = new Set, inherited, pins = []) {
   const { scope, generation, run } = target;
   const { signal, bytes, scan } = budget;
   const { watches } = turns.harness;
@@ -477021,7 +477744,34 @@ async function workAt(turns, binding, target, head, budget, auth, token, limit, 
   if ((token?.length ?? 0) > bytes)
     refuse12("overloaded");
   const query = Buffer.from(digest8([auth, target, head.workRev, bytes, scan, limit]));
-  const saved = token === undefined ? undefined : resume3(query, token);
+  const saved = token === undefined ? undefined : resume3(turns, query, token);
+  if (history.size > scan)
+    return missing5(run, "overloaded");
+  const cache = digest8([auth, target, bytes, scan, limit]);
+  const cached = earlier && local && !saved && completed2.get(turns)?.get(cache)?.value;
+  const verifyPins = saved?.pins ?? (cached && cached.pins);
+  if (verifyPins) {
+    let current = true;
+    for (const [id, cut, high] of verifyPins) {
+      if (history.has(id) && id !== run)
+        return missing5(run, "unknown");
+      const point = await watches.tracePage({ ...target, run: id }, { ...budget, limit: 1, after: high - 1, fields: "none" });
+      verify5(scope, point, generation);
+      if (point.run !== id || point.unavailable || point.gaps.length || point.asOf !== cut || point.high !== high || point.items[0]?.seq !== high) {
+        current = false;
+        break;
+      }
+    }
+    if (!current && saved)
+      refuse12("stale");
+    if (current && cached) {
+      pins.push(...cached.pins);
+      for (const [key, value] of cached.open)
+        inherited?.set(key, value);
+      return cached.work;
+    }
+  }
+  const ancestors = [...saved?.pins ?? []];
   const base = saved ? undefined : await binding.checkpoint?.(target, head.workRev, budget);
   signal.throwIfAborted();
   if (base && (base.work.unavailable || base.work.run !== run || base.generation !== generation || base.rev !== head.workRev || !same6(base.path, scope.path) || !Number.isSafeInteger(base.work.seq) || base.work.seq < 1 || base.work.agents.length + base.work.asks.length > scan || size12(base) > bytes))
@@ -477045,7 +477795,8 @@ async function workAt(turns, binding, target, head, budget, auth, token, limit, 
     }
   }
   const after = saved?.after ?? work.seq;
-  const page = await watches.tracePage(target, { ...budget, limit, after, cursor: saved?.cursor, fields: "summary" });
+  const request = local ? { ...budget, bytes: Math.floor(bytes / 2) } : budget;
+  const page = await watches.tracePage(target, { ...request, limit: saved?.single ? 1 : limit, after, cursor: saved?.cursor, fields: "summary" });
   signal.throwIfAborted();
   verify5(scope, page, generation);
   if (page.run !== run || page.items.length > limit || size12(page) > bytes)
@@ -477063,20 +477814,22 @@ async function workAt(turns, binding, target, head, budget, auth, token, limit, 
     return missing5(run, "unknown");
   if (page.items.some((item) => item.run !== run || (item.detail ? !item.detail.rev || !item.detail.digest || item.detail.kind !== "trace" || item.detail.space !== scope.path.space : !local)))
     return missing5(run, "unknown");
-  const rows = page.items.length ? await binding.project?.(target, page, budget) : [];
+  const room = { ...budget, fragment: saved?.fragment, charged: local, bytes: local ? bytes - size12(page) : bytes };
+  const rows = local ? page.items.map(() => {
+    return;
+  }) : page.items.length ? await binding.project?.(target, page, room) : [];
+  let predecessor;
   signal.throwIfAborted();
   let reason = page.gaps[0]?.reason;
-  if (!rows || !local && rows.some((row) => !row)) {
-    const terminal = page.items.at(-1);
-    const complete = !page.more && !page.gaps.length && page.through === page.high && terminal?.seq === page.high && page.items.every((item, i) => item.run === run && item.seq === work.seq + i + 1);
-    if (complete && terminal?.kind === "run_ended" && terminal.lifecycle?.kind === "run_ended")
-      work = { ...work, ended: true };
+  const terminal = page.items.at(-1);
+  const terminalKnown = !local && !page.more && !page.gaps.length && page.through === page.high && terminal?.seq === page.high && terminal.kind === "run_ended" && terminal.lifecycle?.kind === "run_ended" && page.items.every((item, i) => item.run === run && item.seq === work.seq + i + 1);
+  if (!rows) {
     reason ??= "unavailable";
-  } else if (rows.length !== page.items.length || size12(rows) > bytes)
+  } else if (rows.length !== page.items.length || !local && size12(rows) > bytes)
     reason ??= "unavailable";
   else {
     const gapStart = page.gaps.reduce((first, gap) => Math.min(first, gap.from), Infinity);
-    for (const [index, row] of rows.entries()) {
+    for (const [index, projected] of rows.entries()) {
       signal.throwIfAborted();
       const item = page.items[index];
       if (item.seq >= gapStart)
@@ -477089,7 +477842,7 @@ async function workAt(turns, binding, target, head, budget, auth, token, limit, 
         if (item.kind === "agent_started" || item.kind === "agent_ended") {
           if (!item.agent || item.agent.parent !== item.parent?.agent || item.parent && (!item.parent.run || !item.parent.call) || item.kind === "agent_ended" && item.lifecycle?.kind !== "agent_ended") {
             reason ??= "unavailable";
-            work = { ...work, seq: item.seq };
+            break;
           } else {
             const event = item.kind === "agent_ended" && item.lifecycle?.kind === "agent_ended" ? item.lifecycle : { kind: "agent_started" };
             work = advanceWork(work, { run, seq: item.seq, at: item.at, agent: item.agent, parent: item.parent, event });
@@ -477098,8 +477851,10 @@ async function workAt(turns, binding, target, head, budget, auth, token, limit, 
         }
         if (item.kind === "tool_update") {
           const key = JSON.stringify([item.agent?.id, item.parent?.run, item.parent?.agent, item.parent?.call, item.callId]);
-          if (!item.agent || open.get(key) !== item.invocation)
+          if (!item.agent || open.get(key) !== item.invocation) {
             reason ??= "unknown";
+            break;
+          }
         }
         if (item.kind === "run_started" && work.seq !== 0 || item.kind === "run_ended" && item.lifecycle?.kind !== "run_ended") {
           reason = "unknown";
@@ -477108,10 +477863,10 @@ async function workAt(turns, binding, target, head, budget, auth, token, limit, 
         work = { ...work, seq: item.seq, ended: item.kind === "run_ended" };
         continue;
       }
+      const row = local ? (await binding.project?.(target, { ...page, items: [item] }, room))?.[0] : projected;
       if (!row) {
-        reason ??= "unavailable";
-        work = { ...work, seq: item.seq };
-        continue;
+        reason ??= room.stopped ?? "unavailable";
+        break;
       }
       const event = row.event;
       if (row.seq !== item.seq || row.run !== run || item.parent && !same6(item.parent, row.parent ?? null) || row.revision !== item.detail?.rev || row.generation !== generation || !same6(row.path, scope.path) || row.attempt !== item.attempt || row.at !== item.at || row.scope.user !== scope.user || row.scope.chat !== scope.chat || row.scope.session !== scope.session || row.scope.turn !== undefined || !same6(row.agent ?? null, item.agent ?? null) || event.kind !== item.kind || event.kind === "run_started" && (event.run !== "talk" || work.seq !== 0) || event.kind === "resumed" && "run" in event && event.run !== "talk" || event.kind === "agent_ended" && (item.lifecycle?.kind !== event.kind || item.lifecycle.status !== event.status) || event.kind === "run_ended" && (item.lifecycle?.kind !== event.kind || item.lifecycle.status !== event.outcome.status || item.lifecycle.released !== event.outcome.released)) {
@@ -477125,21 +477880,15 @@ async function workAt(turns, binding, target, head, budget, auth, token, limit, 
           reason = "unknown";
           break;
         }
-        linked = true;
         const pending = new Map;
-        let prior;
-        do {
-          if (--pages.left < 0)
-            return missing5(run, "overloaded");
-          signal.throwIfAborted();
-          if (prior)
-            await new Promise((resolve) => setImmediate(resolve));
-          pending.clear();
-          const seq = prior?.seq ?? 0;
-          prior = await workAt(turns, binding, { ...target, run: previous }, head, { bytes, scan, signal }, auth, prior?.next, scan, new Set(history), pending, pages);
-          if (prior.seq <= seq)
-            return missing5(run, "unknown");
-        } while (prior.reason === "indexing" && prior.next);
+        await new Promise((resolve) => setImmediate(resolve));
+        const prior = await workAt(turns, binding, { ...target, run: previous }, head, { bytes, scan, signal }, auth, saved?.predecessor, scan, new Set(history), pending, ancestors);
+        if (prior.unavailable) {
+          predecessor = prior.next;
+          reason = prior.reason ?? "unavailable";
+          break;
+        }
+        linked = true;
         if (prior.unavailable || prior.ended || prior.run !== previous || !prior.agents.some((a) => !a.parent && a.id === row.agent?.id)) {
           reason = "unknown";
           break;
@@ -477159,10 +477908,6 @@ async function workAt(turns, binding, target, head, budget, auth, token, limit, 
         const key = JSON.stringify([row.agent?.id, row.parent?.run, row.parent?.agent, row.parent?.call, item.callId]);
         const resumed = carried.delete(key) && display && open.get(key) === null;
         if (item.kind === "tool_started" ? open.has(key) && !resumed : open.get(key) !== item.invocation) {
-          if (local && reason === "unavailable" && !open.has(key)) {
-            work = { ...work, seq: item.seq };
-            continue;
-          }
           reason = "unknown";
           break;
         }
@@ -477173,10 +477918,6 @@ async function workAt(turns, binding, target, head, budget, auth, token, limit, 
       }
       if ((event.kind === "approval_answered" || event.kind === "approval_asked") && event.question) {
         const prior = work.asks.find((a) => a.question === event.question);
-        if (!prior && local && reason === "unavailable" && event.kind === "approval_answered") {
-          work = { ...work, seq: item.seq };
-          continue;
-        }
         if (prior ? prior.agent !== row.agent?.id || prior.callId !== event.callId || prior.tool !== event.tool || prior.lane !== event.lane || prior.answer !== null : event.kind === "approval_answered") {
           reason = "unknown";
           break;
@@ -477190,17 +477931,31 @@ async function workAt(turns, binding, target, head, budget, auth, token, limit, 
   if (inherited)
     for (const [key, invocation] of open)
       inherited.set(key, invocation);
-  const next = !reason && page.more && page.next && work.seq === page.through && !work.ended && work.seq < page.high ? seal5(query, { work, open: [...open], carried: [...carried], linked, after, cursor: page.next, asOf: page.asOf, high: page.high }) : undefined;
+  let next;
+  const prefix = { work, open: [...open], carried: [...carried], linked, asOf: page.asOf, high: page.high, pins: ancestors };
+  if (!reason && page.more && page.next && work.seq === page.through && !work.ended && work.seq < page.high) {
+    next = seal5(turns, query, saved?.single ? { ...prefix, after: work.seq } : { ...prefix, after, cursor: page.next }, scan);
+  } else if (!page.gaps.length && !work.ended && work.seq < page.high && (predecessor || reason === "indexing" || reason === "unavailable" || reason === "overloaded")) {
+    const advanced = work.seq > (saved?.work.seq ?? 0) || (room.fragment?.text.length ?? 0) > (saved?.fragment?.text.length ?? 0);
+    if (advanced || predecessor || !saved?.single || reason === "unavailable")
+      next = seal5(turns, query, { ...prefix, after: work.seq, predecessor, fragment: room.fragment, single: !!predecessor || !!room.fragment || reason === "overloaded" || reason === "indexing" }, scan);
+  }
   if (page.more || work.seq !== page.high || page.through !== null && page.through !== work.seq)
     reason ??= "indexing";
   if (!earlier && !work.ended && !consistent(head))
     reason ??= "unknown";
   if (!earlier && work.ended && consistent(head))
     reason ??= "stale";
+  if (earlier && local && !reason && !work.ended) {
+    const verified = [[run, page.asOf, page.high], ...ancestors];
+    pins.push(...verified);
+    retain2(completed2, turns, cache, { work, open: [...open], pins: verified }, scan);
+  }
   const active = !earlier && !reason && !work.ended && head.view.run === run && consistent(head);
   const asks = work.asks.map((ask) => ({ ...ask, approval: active && ask.answer === null && ask.question && turns.talks.waiting(scope, ask, bytes) ? ask.question : null }));
   return {
     ...work,
+    ended: work.ended || terminalKnown && reason === "unavailable",
     asks,
     generation,
     next,
@@ -477211,7 +477966,7 @@ async function workAt(turns, binding, target, head, budget, auth, token, limit, 
     ...reason ? { unavailable: true, reason } : {}
   };
 }
-var workDetails, size12 = (value) => Buffer.byteLength(JSON.stringify(value)), batches, secret3;
+var workDetails, size12 = (value) => Buffer.byteLength(JSON.stringify(value)), batches, completed2, checkpoints2, secret3;
 var init_talk_reads = __esm(() => {
   init_app2();
   init_talk_work();
@@ -477231,6 +477986,8 @@ var init_talk_reads = __esm(() => {
     "approval_answered"
   ]);
   batches = new WeakMap;
+  completed2 = new WeakMap;
+  checkpoints2 = new WeakMap;
   secret3 = randomBytes23(32);
 });
 
@@ -478464,6 +479221,7 @@ var init_talk_routes = __esm(() => {
     firstSize: opt22(N19),
     firstRevision: opt22(T35),
     indexState: opt22(T35),
+    restartFailures: opt22(N19),
     stoppable: opt22(shape.object({ run: T35, generation: T35, rev: T35, epoch: T35 }))
   }));
   wordedShape = shape.named("TalkChangeWords", "One change a tool call made, as its Undo names it: its id, its kind (the store's op), its own words as GM \u2192 Edits words it (null where no line words it: a change of no chat, or of a kind no line tells), and the changes of this call that one Undo takes with it (the edit or the unit it was made in), itself first.", shape.object({ change: N19, op: T35, words: nullable14(T35), with: shape.list(N19), unitSize: opt22(N19) }));
@@ -478972,7 +479730,7 @@ function turnOps(deps) {
         return { files: [] };
       const found = await turns.files.find(scope, { by: "list", path: folder, depth: Number.POSITIVE_INFINITY, limit: Number.POSITIVE_INFINITY });
       const listed = (found.status === "found" ? found.hits : []).filter((hit) => hit.path.startsWith(folder) && hit.path.length > folder.length).map((hit) => ({ name: hit.path.slice(folder.length).replace(/\/$/, ""), bytes: hit.bytes ?? 0, folder: hit.type === "folder" }));
-      const files = listed.map((e) => e.folder ? { ...e, bytes: listed.filter((f) => !f.folder && f.name.startsWith(`${e.name}/`)).reduce((n, f) => n + f.bytes, 0) } : e);
+      const files = turns.app ? await turns.app.workers.run("turnTotals", listed) : (await Promise.resolve().then(() => (init_tasks2(), exports_tasks))).TASKS.turnTotals(listed);
       return { files, ...found.status === "found" && found.stopped !== undefined ? { stopped: found.stopped } : {} };
     },
     async stop(user, chat, turn, options) {
@@ -479553,6 +480311,12 @@ var init_background_lane = __esm(() => {
 });
 
 // src/app/workers/tasks.ts
+var exports_tasks = {};
+__export(exports_tasks, {
+  SHARED: () => SHARED5,
+  SHARED_SHIPPED: () => SHARED_SHIPPED,
+  TASKS: () => TASKS
+});
 async function loreSnapshot(packet, project) {
   await Promise.resolve().then(() => init_reads());
   const input = unpack2(packet);
@@ -479577,6 +480341,42 @@ var init_tasks2 = __esm(() => {
   init_grep();
   decoder6 = new TextDecoder;
   TASKS = {
+    turnTotals: (listed) => {
+      const totals = new Map;
+      for (const file of listed)
+        if (!file.folder) {
+          for (let pos = file.name.indexOf("/");pos >= 0; pos = file.name.indexOf("/", pos + 1)) {
+            const parent = file.name.slice(0, pos);
+            totals.set(parent, (totals.get(parent) ?? 0) + file.bytes);
+          }
+        }
+      for (const file of listed)
+        if (file.folder)
+          file.bytes = totals.get(file.name) ?? 0;
+      return listed;
+    },
+    usageSpan: async ({ path, user, within, turns, weights, offset }) => {
+      const [{ Database }, { Runs }, { CallRows }] = await Promise.all([
+        import("bun:sqlite"),
+        Promise.resolve().then(() => (init_runs(), exports_runs)),
+        Promise.resolve().then(() => (init_usage3(), exports_usage))
+      ]);
+      const db = new Database(path, { readonly: true, strict: true });
+      try {
+        return db.transaction(() => {
+          const played = turns === undefined ? undefined : Runs.newestPlayed(db, user, turns, within);
+          const of = played ? { turns: played.flatMap((p) => p.under) } : within;
+          return {
+            from: played ? played.at(-1)?.received ?? null : within.from ?? null,
+            to: within.to ?? null,
+            turns: played?.length ?? null,
+            ...CallRows.sums(db, user, of, offset, weights)
+          };
+        })();
+      } finally {
+        db.close();
+      }
+    },
     turnPage: async (input) => {
       const [{ projectAway }, { STORE_AREAS }, { projectTurnPage }] = await Promise.all([
         Promise.resolve().then(() => (init_away_thread(), exports_away_thread)),
@@ -479676,11 +480476,64 @@ class Workers {
   #stop = new AbortController;
   #reads = new Map;
   #admitted = 0;
+  #siblings;
+  #decodedBytes;
+  #readBytes;
+  #decoding = 0;
+  #readers = 0;
+  #waiting = new Set;
+  #matching = new Map;
+  async shared(key, signal, start) {
+    signal.throwIfAborted();
+    let held = this.#matching.get(key);
+    if (!held) {
+      const controller = new AbortController;
+      held = { controller, users: 0, result: start(controller.signal) };
+      this.#matching.set(key, held);
+    }
+    held.users++;
+    const cancelled = Promise.withResolvers();
+    const stop = () => cancelled.reject(signal.reason);
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      signal.throwIfAborted();
+      return await Promise.race([held.result, cancelled.promise]);
+    } finally {
+      signal.removeEventListener("abort", stop);
+      if (!--held.users) {
+        this.#matching.delete(key);
+        held.controller.abort();
+      }
+    }
+  }
+  async waitRead(user, signal) {
+    const start = performance.now();
+    for (;; ) {
+      signal.throwIfAborted();
+      try {
+        return this.admitRead(user);
+      } catch (error) {
+        if (!(error instanceof WorkersBusy))
+          throw error;
+        if (!this.#backlog || this.#waiting.size >= this.#backlog + this.#siblings)
+          throw new WorkersBusy("read", Math.ceil(performance.now() - start));
+      }
+      await new Promise((resolve) => {
+        const wake = () => {
+          signal.removeEventListener("abort", wake);
+          this.#waiting.delete(wake);
+          resolve();
+        };
+        this.#waiting.add(wake);
+        signal.addEventListener("abort", wake, { once: true });
+      });
+    }
+  }
   get closed() {
     return this.#stop.signal;
   }
-  #full(fold = false) {
-    return !this.#idle.length && this.#all.size + this.#ending.size >= this.#threads && this.#queue.length >= this.#backlog + (fold ? 1 : 0);
+  #full() {
+    return !this.#idle.length && this.#all.size + this.#ending.size >= this.#threads && this.#queue.length >= this.#backlog;
   }
   admitRead(user) {
     if (this.#closed)
@@ -479696,6 +480549,7 @@ class Workers {
         return;
       held = false;
       this.#admitted--;
+      this.#waiting.values().next().value?.();
       const left = this.#reads.get(user) - 1;
       if (left)
         this.#reads.set(user, left);
@@ -479709,6 +480563,9 @@ class Workers {
     if (!Number.isInteger(options.threads) || options.threads < 1)
       throw new Error(`A pool runs at least one thread, not ${options.threads}.`);
     this.#threads = options.threads;
+    this.#siblings = options.siblings ?? options.threads;
+    this.#decodedBytes = options.decodedBytes ?? Infinity;
+    this.#readBytes = options.readBytes ?? 1;
     this.#backlog = options.backlog ?? 2 * options.threads;
     if (!Number.isSafeInteger(this.#backlog) || this.#backlog < 0)
       throw new RangeError("backlog");
@@ -479726,10 +480583,17 @@ class Workers {
     if (signal?.aborted)
       return Promise.reject(signal.reason);
     const writer = task.startsWith("index") && task !== "indexSearch" && task !== "indexHeld" && task !== "indexRows";
-    if (!writer && this.#full(task === "fold"))
-      return Promise.reject(new WorkersBusy);
+    const reader = !writer && !["parseJson", "fold"].includes(task);
+    const estimate = reader ? Math.max(this.#readBytes, input?.bytes?.byteLength ?? 0) : 0;
+    const blocked = reader && this.#readers > 0 && (this.#readers >= this.#siblings || this.#decoding + estimate > this.#decodedBytes);
+    const fanout = task === "indexSearch" ? Math.max(1, Math.floor(this.#siblings / 2)) : 1;
+    const overflow = reader && this.#backlog ? this.#siblings * fanout : 0;
+    const reserved = task === "fold" && !this.#queue.some((job) => job.task === "fold");
+    if (!writer && !reserved && (blocked || this.#full()) && this.#queue.length >= this.#backlog + overflow)
+      return Promise.reject(new WorkersBusy(task));
     const done = Promise.withResolvers();
     const job = {
+      estimate,
       task,
       input,
       transfer,
@@ -479761,6 +480625,8 @@ class Workers {
   async close() {
     this.#closed = true;
     this.#stop.abort(new WorkersClosed);
+    for (const wake of this.#waiting)
+      wake();
     for (const job of this.#queue.splice(0)) {
       this.#release(job);
       job.reject(new WorkersClosed(`RPE is stopping, so ${this.#name} ran no ${job.task}.`));
@@ -479782,6 +480648,11 @@ class Workers {
     await Promise.all([...this.#ending]);
   }
   #release(job) {
+    if (job.started !== undefined && job.estimate) {
+      this.#readers--;
+      this.#decoding -= job.estimate;
+    }
+    this.#waiting.values().next().value?.();
     clearTimeout(job.timer);
     job.release?.();
   }
@@ -479829,11 +480700,15 @@ class Workers {
   }
   #next() {
     while (!this.#closed && this.#queue.length > 0) {
+      const urgent = this.#queue.length > this.#backlog ? this.#queue.findIndex((job) => !job.estimate) : -1;
+      const index = urgent >= 0 ? urgent : this.#queue.findIndex((job) => !job.estimate || !this.#readers || this.#readers < this.#siblings && this.#decoding + job.estimate <= this.#decodedBytes);
+      if (index < 0)
+        return;
       let thread;
       try {
         thread = this.#idle.pop() ?? (this.#all.size + this.#ending.size < this.#threads ? this.#start() : null);
       } catch (error) {
-        const job = this.#queue.shift();
+        const job = this.#queue.splice(index, 1)[0];
         this.#release(job);
         this.#failed(job, error);
         continue;
@@ -479841,7 +480716,12 @@ class Workers {
       if (thread === null)
         return;
       clearTimeout(thread.idle);
-      const job = this.#queue.shift();
+      const job = this.#queue.splice(index, 1)[0];
+      job.started = performance.now();
+      if (job.estimate) {
+        this.#decoding += job.estimate;
+        this.#readers++;
+      }
       thread.job = job;
       job.thread = thread;
       thread.worker.ref();
@@ -479989,8 +480869,17 @@ var init_pool = __esm(() => {
     name = "WorkersClosed";
   };
   WorkersBusy = class WorkersBusy extends Error {
+    task;
+    queueMs;
+    workerMs;
     name = "WorkersBusy";
     retryable = true;
+    constructor(task = "read", queueMs = 0, workerMs = 0) {
+      super(`${task} could not start after ${queueMs} ms in the queue (${workerMs} ms running). Retry this read.`);
+      this.task = task;
+      this.queueMs = queueMs;
+      this.workerMs = workerMs;
+    }
   };
   ON_WORKER_THREAD = !isMainThread && typeof workerData === "object" && workerData !== null && THREAD_MARK in workerData && workerData[THREAD_MARK] === true;
   if (ON_WORKER_THREAD)
@@ -496482,6 +497371,8 @@ class Serial {
 
 class IndexFeed {
   deps;
+  #feeding = new Map;
+  #ready = new Map;
   #chats = new Map;
   #books = new Map;
   #bookOf = new Map;
@@ -496492,24 +497383,57 @@ class IndexFeed {
   async#had(known, index, scope) {
     return known.get(scope) ?? new Map((await this.deps.index.held(index, this.deps.user, scope)).map((h) => [h.id, h.revision]));
   }
-  ensureChat(chat) {
+  async ensureChat(chat) {
+    const revision = await this.deps.reads.chatRevision?.();
+    const key = JSON.stringify([chat, revision]);
+    const pending = this.#feeding.get(key);
+    if (pending)
+      return pending;
+    const work = this.#feed(chat, revision);
+    this.#feeding.set(key, work);
+    try {
+      return await work;
+    } finally {
+      this.#feeding.delete(key);
+    }
+  }
+  #feed(chat, revision) {
     return this.#serial.run(`chat\x00${chat}`, async () => {
       const { reads, index, user } = this.deps;
+      const ready = this.#ready.get(chat);
+      const cached = ready?.path.deref();
+      if (revision && ready?.revision === revision && cached)
+        return cached;
+      this.#ready.delete(chat);
       const path = await reads.path(chat);
       if (path === null) {
         await this.#forget(chat);
         return null;
       }
       const had = await this.#had(this.#chats, "messages", chat);
+      this.#chats.delete(chat);
       const now = new Map(path.map((s) => [s.id, keyOf18(s)]));
       const changed = path.filter((s) => had.get(s.id) !== now.get(s.id)).map((s) => s.id);
       const gone = [...had.keys()].filter((id) => !now.has(id));
       for (let at = 0;at < changed.length; at += STRETCH2) {
-        const texts = await reads.messagesById(chat, changed.slice(at, at + STRETCH2));
+        const ids = changed.slice(at, at + STRETCH2);
+        const texts = await reads.messagesById(chat, ids);
+        const present = new Set(texts.map((m) => m.id));
+        if (texts.length !== ids.length || ids.some((id) => !present.has(id)))
+          throw new Error("Some chat messages were unavailable while indexing.");
+        if (at)
+          await new Promise((resolve) => setImmediate(resolve));
+        if (revision && revision !== await reads.chatRevision?.())
+          throw new ChatMoved("The chat source changed while indexing.");
         await index.put("messages", user, texts.map((m) => ({ id: m.id, revision: now.get(m.id) ?? "", scope: chat, text: m.text })));
       }
       if (gone.length > 0)
         await index.drop("messages", user, gone);
+      if (revision) {
+        if (revision !== await reads.chatRevision?.())
+          throw new ChatMoved("The chat source changed while indexing.");
+        this.#ready.set(chat, { revision, path: new WeakRef(path) });
+      }
       this.#chats.set(chat, now);
       return path;
     });
@@ -496525,7 +497449,11 @@ class IndexFeed {
   changed(chat) {
     if (!this.#chats.has(chat))
       return;
-    this.ensureChat(chat).catch((error) => this.deps.log(`RPE could not bring its search of chat ${chat} up to date: ${error instanceof Error ? error.message : String(error)}`));
+    this.ensureChat(chat).catch((error) => {
+      if (error instanceof ChatMoved)
+        return this.ensureChat(chat);
+      throw error;
+    }).catch((error) => this.deps.log(`RPE could not bring its search of chat ${chat} up to date: ${error instanceof Error ? error.message : String(error)}`));
   }
   dropChat(chat) {
     return this.#serial.run(`chat\x00${chat}`, () => this.#forget(chat));
@@ -496533,6 +497461,7 @@ class IndexFeed {
   async#forget(chat) {
     const { index, user } = this.deps;
     const ids = (await index.held("messages", user, chat)).map((h) => h.id);
+    this.#ready.delete(chat);
     this.#chats.delete(chat);
     if (ids.length > 0)
       await index.drop("messages", user, ids);
@@ -496583,9 +497512,11 @@ class IndexFeed {
 }
 var STRETCH2 = 500, keyOf18 = (s) => `${s.revision}.${s.swipe}.${s.shown.hash}`, entryText = (e) => [e.comment, ...e.keys, ...e.secondaryKeys, e.content].join(`
 `), namesText = (e) => [e.comment, ...e.keys, ...e.secondaryKeys, ...bookLoreFieldsOf(e.extensions)?.aliases ?? []].join(`
-`), namesId = (entry) => `${entry}\x00n`, namesScope = (book) => `${book}\x00n`;
+`), namesId = (entry) => `${entry}\x00n`, namesScope = (book) => `${book}\x00n`, ChatMoved;
 var init_index_feed = __esm(() => {
   init_lore2();
+  ChatMoved = class ChatMoved extends Error {
+  };
 });
 
 // src/adapter/lumiverse/heard.ts
@@ -497013,6 +497944,7 @@ var init_shapes6 = __esm(() => {
     mark: shape.field(T36, "How the read of the connection's own record in Lumiverse failed.")
   }));
   extensionStatusReply = shape.named("ExtensionStatusReply", "How RPE's extension in Lumiverse last said it stands with RPE: whether it holds RPE's registration, why it does not, and the permissions it says it lacks.", shape.object({
+    sockets: shape.optional(shape.object({ events: T36, relay: T36 }), "Independent chat event and drawer relay connections. A lost session needs sign-in."),
     registered: shape.field(shape.yesNo(), "Whether the extension holds RPE's registration, and so marks the replies RPE plays."),
     why: shape.field(shape.nullable(T36), "Why it does not, in words a user is shown; null when it does."),
     missing: shape.field(shape.nullable(shape.list(missingPermission)), "The permissions it says it lacks, and why it needs each; null until it has said."),
@@ -497303,6 +498235,7 @@ function lumiverseDoor(lanes, deps) {
   const status = { registered: false, why: NOT_HEARD, missing: null, stopped: null };
   const extension = () => ({
     registered: status.registered,
+    ...parts && { sockets: { events: parts.events.state().state, relay: parts.relaySocket.state().state } },
     why: status.why,
     missing: status.missing === null ? null : status.missing.map((m) => ({ ...m })),
     stopped: status.stopped === null ? null : { last: { ...status.stopped.last }, count: status.stopped.count }
@@ -497633,7 +498566,11 @@ function lumiverseDoor(lanes, deps) {
         if (said !== null)
           log(said);
       });
+      const offEvents = parts.events.onState(publish);
+      const offRelay = parts.relaySocket.onState(publish);
       offLifecycle = () => {
+        offEvents();
+        offRelay();
         offReads();
         offSaid();
       };
@@ -506945,6 +507882,17 @@ function usageOps(deps) {
         embeddings: deps.embeddings === undefined ? null : await deps.embeddings(user).catch(() => null),
         kept: days === null ? null : { setting: USAGE_ROWS_KEPT.key, name: USAGE_ROWS_KEPT.name, days }
       };
+      if (deps.workers && deps.db.filename && deps.db.filename !== ":memory:") {
+        const sums = await deps.workers.run("usageSpan", {
+          path: deps.db.filename,
+          user,
+          within: { chat, from, to },
+          turns: ask.turns,
+          weights,
+          offset
+        });
+        return { ...sums, ...beside };
+      }
       if (ask.turns !== undefined) {
         const played = runs.newestPlayed(user, ask.turns, { ...chat !== undefined ? { chat } : {}, ...from !== undefined ? { from } : {}, ...to !== undefined ? { to } : {} });
         const sums = calls.sums(user, { turns: played.flatMap((p) => p.under) }, offset, weights);
@@ -507019,7 +507967,7 @@ function usageRoutes(deps) {
     })
   ];
 }
-var T53, N26, opt30, field24, nullable22, costBreakdown, spent2, weights, weightsShown, callShown, windowChange, agentUse, jobUse, turnUseReply, usageReply, readInReply, agentKey = (run, agent) => `${run}\x00${agent}`;
+var T53, N26, opt30, field24, nullable22, costBreakdown, spent2, weights, weightsShown, callShown, windowChange2, agentUse, jobUse, turnUseReply, usageReply, readInReply, agentKey = (run, agent) => `${run}\x00${agent}`;
 var init_usage_routes = __esm(() => {
   init_app2();
   init_store4();
@@ -507090,7 +508038,7 @@ var init_usage_routes = __esm(() => {
     stop: field24(T53, "Why it stopped, in the provider's word; for a call a stop or a limit cut off, how its agent ended."),
     error: nullable22(T53)
   }));
-  windowChange = shape.named("WindowChange", "What an agent did to its own window once (plan 3.2 \xA77.2), as the trace its folder keeps tells it: when; whether it let things go, put a note of its own in their place, brought them back whole, or went on in a fresh window with what it kept; each thing by its name in the window with its size; and what the change spares on each later call and takes once, in tokens by RPH's own estimate.", shape.object({
+  windowChange2 = shape.named("WindowChange", "What an agent did to its own window once (plan 3.2 \xA77.2), as the trace its folder keeps tells it: when; whether it let things go, put a note of its own in their place, brought them back whole, or went on in a fresh window with what it kept; each thing by its name in the window with its size; and what the change spares on each later call and takes once, in tokens by RPH's own estimate.", shape.object({
     at: field24(N26, "When, in milliseconds since 1970."),
     action: shape.oneOf("let_go", "note", "restore", "handoff", "replaced", "rescued"),
     items: field24(shape.list(shape.object({ id: T53, tokens: N26 })), "Each thing by its name in the window's ledger, with its size in tokens."),
@@ -507105,7 +508053,7 @@ var init_usage_routes = __esm(() => {
     spent: spent2,
     sent: field24(shape.list(shape.object({ at: N26, items: shape.list(sentItem) })), "What it was handed, each time it was started (its own work, a message that continues it): when, and each item with its size and who chose it. None for an agent of a turn played before RPH told them."),
     calls: shape.list(callShown),
-    window: field24(shape.list(windowChange), "What it did to its own window, in order, read from the trace its folder keeps: none where it did nothing to it, or the folder no longer keeps its trace.")
+    window: field24(shape.list(windowChange2), "What it did to its own window, in order, read from the trace its folder keeps: none where it did nothing to it, or the folder no longer keeps its trace.")
   }));
   jobUse = shape.named("JobUse", "A job a turn's runs started and what it used: its row as a list of jobs shows it, with what it spent as RPH counts it (null where RPE no longer keeps its record), what the rows of its calls add up to, and its agents with their calls.", shape.object({ id: T53, job: nullable22(jobRow), spent: spent2, agents: shape.list(agentUse) }));
   turnUseReply = shape.named("TurnUseReply", "Where a turn's tokens went: what the calls of its own runs add up to, the agents of its runs with what each was handed and its calls, and the jobs its runs started, each with its own use.", shape.object({
@@ -507591,7 +508539,7 @@ function turnArea(takes) {
           return usageWeights(read, listed.connections);
         };
         const turnDeps = { turns, board: boardBinding(at, turns, authority), chatName: async (chat) => (await takes.lumiverse()?.reads.chat(chat))?.name ?? null, shared, weights };
-        const usageDeps = { calls: turns.calls, runs, db: at.db, turn: (user, turn) => made().store.user(user).turn(turn), kept: (scope, run) => made().trace.kept(scope, run), shared, weights, embeddings: (user) => harness.usage.day(user, "embeddings"), log: at.log };
+        const usageDeps = { workers: at.workers, calls: turns.calls, runs, db: at.db, turn: (user, turn) => made().store.user(user).turn(turn), kept: (scope, run) => made().trace.kept(scope, run), shared, weights, embeddings: (user) => harness.usage.day(user, "embeddings"), log: at.log };
         reads = { turns: turnOps(turnDeps), usage: usageOps(usageDeps) };
         at.routes.add("turn", turnRoutes(turnDeps));
         correction = mountCorrection(at, turns, authority);
@@ -511011,5 +511959,5 @@ if (Bun.isMainThread) {
     stopped: stopped3,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "dccf38fc", areas, recovery: startRecoveryTransport, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "48e58383", areas, recovery: startRecoveryTransport, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }
