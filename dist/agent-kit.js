@@ -54759,6 +54759,13 @@ function levelOf(ctx, subject) {
   const members = subject.exists ? membersOf(ctx.registry, ctx.world, ctx.state, subject.id) : subject.rows.map((r) => r.who);
   return Math.max(own, ...members.map((m) => ctx.levelOf(m, "money")));
 }
+function governors(page, everyone) {
+  const { ctx, subject } = page;
+  return [...everyone].sort().filter((who) => {
+    const grant = subject.exists ? orgPower(ctx, who, subject.id, "org.govern") : page.powersOf(who).find((p) => p.power === "org.govern")?.grant;
+    return grant?.basis === "owner" || grant?.basis === "position";
+  });
+}
 function header(ctx, subject) {
   const e = own(ctx.state.entities, subject.id);
   const kind = e ? kindDef(ctx.registry, ctx.world, e.kind)?.label ?? e.kind : "Party";
@@ -54847,8 +54854,7 @@ function buildOrgView(ctx, id, viewer) {
   const page = new Page(ctx, subject, viewer);
   const { people, hidden } = peopleOf(page);
   const everyone = [...people.map((p) => p.id), ...hidden];
-  const governs = (who) => page.powersOf(who).some((p) => p.power === "org.govern" && (p.grant.basis === "owner" || p.grant.basis === "position"));
-  const runBy = [...everyone].sort().filter(governs).map((who) => page.ref(who));
+  const runBy = governors(page, everyone).map((who) => page.ref(who));
   const mine = viewer === null ? [] : subject.rows.filter((r) => r.who === viewer);
   const held = viewer === null ? undefined : page.positionsHeld(viewer)[0];
   const reports = held?.position.reports_to;
@@ -56987,23 +56993,26 @@ function chainOf2(ctx, org, who, power, grant, depth) {
     }
   }
 }
-function buildOrgsGm(ctx, only) {
-  const people = Object.keys(ctx.state.entities).sort().filter((id) => !isGone(ctx.state, id) && kindIs(ctx.registry, ctx.world, own(ctx.state.entities, id)?.kind ?? "", "person"));
+function gmOrgIds(ctx, only) {
   const party = partyIdOf(ctx);
   const wanted = only ? new Set(only) : null;
-  const ids = [
+  return [
     ...party.exists ? [] : [party.id],
     ...(wanted ? [...wanted].filter((id) => own(ctx.state.entities, id)).sort() : Object.keys(ctx.state.entities).sort()).filter((id) => orgTypeOf(ctx, id) !== null && !isGone(ctx.state, id))
   ].filter((id) => !wanted || wanted.has(id));
+}
+function possibleHolders(ctx, id) {
+  const based = new Set([...rowsAt(ctx, id).map((r) => r.who), ...ownersIn(own(ctx.state.entities, id)?.fields ?? {}).map((o) => o.party), ...delegationsOf(ctx, id).map((d) => d.who)]);
+  const held = orgTypeOf(ctx, id) !== null && holdersOf(ctx, id).length > 0;
+  return (held ? Object.keys(ctx.state.entities) : [...based]).sort().filter((id) => !isGone(ctx.state, id) && kindIs(ctx.registry, ctx.world, own(ctx.state.entities, id)?.kind ?? "", "person"));
+}
+function buildOrgsGm(ctx, only) {
+  const ids = gmOrgIds(ctx, only);
   return ids.flatMap((id) => {
     const page = buildOrgView(ctx, id, null);
     if (!page)
       return [];
-    const based = new Set([...rowsAt(ctx, id).map((r) => r.who), ...ownersIn(own(ctx.state.entities, id)?.fields ?? {}).map((o) => o.party), ...delegationsOf(ctx, id).map((d) => d.who)]);
-    const held = orgTypeOf(ctx, id) !== null && holdersOf(ctx, id).length > 0;
-    const may = people.flatMap((who) => {
-      if (!held && !based.has(who))
-        return [];
+    const may = possibleHolders(ctx, id).flatMap((who) => {
       const powers = powersAt(ctx, id, who).map(({ power, grant }) => ({ power, basis: grant.basis, chain: chainOf2(ctx, id, who, power, grant, 0) }));
       return powers.length > 0 ? [{ who: { id: who, name: nameOf6(ctx, who) }, powers }] : [];
     });
@@ -105254,7 +105263,7 @@ var package_default = {
 // src/cli/version.ts
 var CLI_NAME = "lumirpengine";
 var CLI_VERSION = package_default.version;
-var BUILD = "dbaf7afd";
+var BUILD = "4a769d7a";
 function runtimeCannotFollow(bun) {
   if (bun === undefined)
     return null;
