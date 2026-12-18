@@ -1,5 +1,5 @@
 {
-  "build": "ed20f2b7",
+  "build": "e774483c",
   "files": {
     "guidance-harness/.hooks/examples/hooks.yml": "5d130fc022a93676a65a4a196d1a52a8a2dda96a7aaf30f0c71caa3ad1cf976b",
     "guidance-harness/.prompts/artifact-answers.md": "11c48d20388904ff3c7e1222501d2040d2e14a315886754a30e416279aa365b1",
@@ -1053,7 +1053,7 @@
     "guidance/chat-defaults/workflows/swipe.md": "510e0cef1ea9c573b2361dde50164d73d8d6cd851794e4dfe0bf098c438d6cb5",
     "guidance/chat-defaults/workflows/unplayed.md": "e05c0e2529d8ab76438e9cdbfe3f03499711b5093567249ec452fe76f1552db2",
     "guidance/moves/rpe.yml": "0a731f6a2c40f5b1364f7f3add3e942ffb80cfb3af3679b022c2867115c63990",
-    "rpe.js": "5c5b837460cfa4df4c9fa59b45119f18a7e3857a15f973b3deb0b18a00e77577",
+    "rpe.js": "d509cc5993231140e935bf80c9a8445f5322884a78c5c23fdb49f5b544bef195",
     "ui/_docs/rpe/AGENT-GUIDE.md": "0acc56992bf85adbe160114e974424210a13757f6ff13afe6ccb69b98c01d3af",
     "ui/_docs/rpe/DESIGN.md": "916592ce7f27405d6a07abaf6c0b15a6d81f5788167c3acb08894a1e2ca467d7",
     "ui/_docs/rpe/EXPRESSIONS.md": "f42c432a0c00de84701dfacf348bb2181a4bd7d67055357a2083e6f0f0cfe708",
@@ -1061,7 +1061,7 @@
     "ui/_docs/rpe/RECIPES.md": "76290a21e74360b01ade56b24cda2da33079db54de8cc899d283394457a74389",
     "ui/_docs/rpe/REFERENCE.md": "1ce02af39e56d7d4fb6ee51b464a7f6d645d21c48abccf6ecd5bdac96efa0681",
     "ui/_docs/rpe/USER-GUIDE.md": "a42e1ba027137139750cb636cd5002ab206ff569b6a94d1b490dc374e930ecbb",
-    "ui/_docs/rpe/api.md": "6a35cec2821e26fb70290b1eda1f4960099814e7d8d4ce235e9091d336bdfc68",
+    "ui/_docs/rpe/api.md": "323a081d927a87226a8164357cc5a9111490fead2161a3f54b7960199a388f25",
     "ui/_docs/rpe/behaviour.md": "cfd4362053de54c9fac07a9d14fab2ab482827f7893436d3f07407b5f7fe2c9e",
     "ui/_docs/rpe/install.md": "90defb45098b2c38f39e1b6394b7bc2b9902fb33c228bf433068de58db03b375",
     "ui/_docs/rpe/migration.md": "a72f0060f7fea9bbcb0fd61fef99b96907f3855bf9c33d29446498c74ff99083",
@@ -1075,16 +1075,16 @@
     "ui/_docs/rph/migration.md": "f60e95c06df896d463f8618d4df21398b1d734969d3e5d25740e54c6be477920",
     "ui/_docs/rph/protocols.md": "2db084a0265ed087e7be0c5a032400586baa9fbc9b2d08b1af9a51fd16afceb4",
     "ui/_docs/rph/ui-kit.md": "bd1b4a852af4817891427116337a48e6cdeedbb194e20eec1e5112f7fcd38459",
-    "ui/_runtime/engine.json": "3247830072ee5c92fc86997ea50f24dc68be893c239b76c7500438739eaba050",
-    "ui/_runtime/harness.json": "015bd1c355e76b55e30c95067fc66eff0234adf982de572801b8c209f8fabcc5",
-    "ui/_runtime/identity.json": "37d3039c69e95a1afd50529ab9a4860f1fcebde620a39d79a8d3042fc5c9a1b5",
-    "ui/chunk-6fjt0hv6.js": "6226096785dbec453b25e2f68be6471623d60228fc71c1b6cfd4ce4a21b0246a",
-    "ui/chunk-rc5h8ehy.js": "9e49dbc4ff90fc7f62ebc17d8167b150cda34948f9bf31480947313b4194697e",
-    "ui/index.html": "31fbbf62fa1ec6728b03af4a169d8660a420ca9361a4835a20e49f3591364006",
+    "ui/_runtime/engine.json": "2e468beaea9070d7ba00b03b447b76035248a6ab40e556e4832ab1de0694b803",
+    "ui/_runtime/harness.json": "fe137b2b5a9346a813970449ea0470dceb2f8f73a00900741b400273d8c92c14",
+    "ui/_runtime/identity.json": "0c7da01060568f7e5d18f24818772abe81dc5a34155535e37c91b778e0b504d7",
+    "ui/chunk-whhkb2c2.js": "98ff2e2127f0aba63016e95a08ca453c88deaff627f3358ae3b3411e58fdc659",
+    "ui/chunk-xsjzb2gf.js": "e3c17243272464ab0c70ba4c3dcd7d93e518463dc65fca1eff7797e502578bbe",
+    "ui/index.html": "4be2f948cd409996776b07b09bccc2f8341442d9950a4a009841cdc15ad99802",
     "workers/codemode-worker.js": "e3106e75e6f88f3ce13df678f4c60a6ebcab8a3fc44b94a595b1ea6cde5b6d29",
     "workers/pi-images-worker.js": "52b430529521b52730f84230d518830e225ea66f1a4382dc393d0fd503727f0e",
     "workers/pi-images.wasm": "6c11f3c933d8888b09388d7ab1e5255bdcf2b3b834f662f2a4abb375b94bab70",
     "workers/quickjs.wasm": "d4c9375f2b1ca4dc95f72c8aa2982a7a9951ac8011490d79c6582df732b4bbd9",
-    "workers/rph-worker.js": "4b3f8a6281e2398411fc3a26dfa44be8ad02c598e17a5ac489ab8c8966706cde"
+    "workers/rph-worker.js": "1cf7996edec19c6019a8aac6b6533a37ffeb2aa6bc6597d8b1b054fa2eee4693"
   }
 }

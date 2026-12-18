@@ -271,7 +271,7 @@ async function verifyRecovery(key, body, signature) {
 }
 
 // src/ext/recovery.ts
-function startRecoveryWorker(spindle2, stated = "ed2ac96f2ad756563d67af569554876331dfb56c2decf4ad1eeebd924ec88eed") {
+function startRecoveryWorker(spindle2, stated = "a56165940d73e5861dc0ec194ab67b3ee21c325910ddc0448c2787a0b1457d26") {
   const instance = newNonce();
   const legacy = new Map;
   const documents = new Map;
@@ -315,6 +315,11 @@ function startRecoveryWorker(spindle2, stated = "ed2ac96f2ad756563d67af569554876
       const route = { base, scope, publicKey, user, installation, monitor: document2, epoch: p.epoch, worker: newNonce() };
       if (!recoveryRoute(route) || !isKey(stated) && !await pinned(spindle2.manifest, route) || !receiving.has(sender))
         return;
+      const prior = pending.get(origin);
+      if (prior?.epoch === route.epoch && same({ ...route, worker: prior.worker }, prior)) {
+        toMonitor({ kind: "challenge", route: prior, stated, instance });
+        return;
+      }
       pending.set(origin, route);
       toMonitor({ kind: "challenge", route, stated, instance });
       return;
@@ -794,10 +799,12 @@ function startPipe(deps) {
       for (const [k, v] of Object.entries(res.headers ?? {}))
         if (ANSWER_HEADERS.includes(k.toLowerCase()))
           back[k.toLowerCase()] = v;
-      answer(res.status, res.body ?? "", back, res.encoding);
+      answer(res.status || 503, res.body ?? "", back, res.encoding);
     } catch (error) {
       if (TOO_LARGE.test(words(error)))
         return answer(413, JSON.stringify({ error: `RPE's answer is larger than Lumiverse's proxy carries (${words(error)}).` }));
+      if (url.pathname === "/api/v1/rph/chord")
+        return answer(503, JSON.stringify({ error: "The relay could not reach RPE." }));
       toPage(user, page, { rpe: "unreached", id: req.id, error: `RPE was not reached through Lumiverse: ${words(error)}` });
     }
   }
@@ -1953,16 +1960,22 @@ async function startExtension(spindle2, options = {}) {
     },
     log
   });
-  let granted = await spindle2.permissions.getGranted();
   const recovery = startRecoveryWorker(spindle2);
+  let granted;
+  try {
+    granted = await spindle2.permissions.getGranted();
+  } catch (error) {
+    recovery.stop();
+    throw error;
+  }
   const lacking = () => missing(granted);
   const waiting = new Set;
   const pipe = startPipe({
     spindle: spindle2,
     registrations,
     missing: lacking,
-    build: options.build ?? "ed20f2b7" ?? "dev",
-    statedHash: options.statedHash !== undefined ? options.statedHash : "ed2ac96f2ad756563d67af569554876331dfb56c2decf4ad1eeebd924ec88eed",
+    build: options.build ?? "e774483c" ?? "dev",
+    statedHash: options.statedHash !== undefined ? options.statedHash : "a56165940d73e5861dc0ec194ab67b3ee21c325910ddc0448c2787a0b1457d26",
     log,
     registered: () => notice(),
     refused: (user) => {

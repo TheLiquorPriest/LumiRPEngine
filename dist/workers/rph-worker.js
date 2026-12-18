@@ -6196,11 +6196,11 @@ var require_x509_transport_state = __commonJS(function(exports, module) {
 });
 
 // node_modules/openai/internal/auth/x509-transport-state.mjs
-var nodeState, state, findRegisteredX509Transport3, rememberRegisteredX509Transport2, markTransientX509ConnectionError2, isTransientX509ConnectionError2, markRetryableX509IssuerError2, isRetryableX509IssuerError2, markApprovedX509Client2, isApprovedX509Client2, rememberX509OAuthError2, findX509OAuthError2, rememberX509Credential2, findX509Credential2;
+var nodeState, state2, findRegisteredX509Transport3, rememberRegisteredX509Transport2, markTransientX509ConnectionError2, isTransientX509ConnectionError2, markRetryableX509IssuerError2, isRetryableX509IssuerError2, markApprovedX509Client2, isApprovedX509Client2, rememberX509OAuthError2, findX509OAuthError2, rememberX509Credential2, findX509Credential2;
 var init_x509_transport_state = __esm(() => {
   init_x509_transport_state_browser();
   nodeState = __toESM(require_x509_transport_state(), 1);
-  state = typeof nodeState.findRegisteredX509Transport === "function" ? nodeState : exports_x509_transport_state_browser;
+  state2 = typeof nodeState.findRegisteredX509Transport === "function" ? nodeState : exports_x509_transport_state_browser;
   ({
     findRegisteredX509Transport: findRegisteredX509Transport3,
     rememberRegisteredX509Transport: rememberRegisteredX509Transport2,
@@ -6214,7 +6214,7 @@ var init_x509_transport_state = __esm(() => {
     findX509OAuthError: findX509OAuthError2,
     rememberX509Credential: rememberX509Credential2,
     findX509Credential: findX509Credential2
-  } = state);
+  } = state2);
 });
 
 // node_modules/openai/internal/auth/x509-transport-registry.mjs
@@ -116141,103 +116141,6 @@ function uuid(bytes, at) {
   }
   return readUtf8(UUID_TEXT);
 }
-// node_modules/@earendil-works/chord/dist/link/link.js
-class LinkEnd {
-  #closed = false;
-  #listener;
-  #queued = [];
-  #closeListener;
-  get closed() {
-    return this.#closed;
-  }
-  onMessage(listener) {
-    if (this.#closed)
-      return;
-    this.#listener = listener;
-    for (const message of this.#queued.splice(0)) {
-      if (this.#closed)
-        return;
-      listener(message);
-    }
-  }
-  onClose(listener) {
-    if (this.#closed)
-      listener();
-    else
-      this.#closeListener = listener;
-  }
-  deliver(message) {
-    if (this.#closed)
-      return;
-    if (this.#listener === undefined)
-      this.#queued.push(message);
-    else
-      this.#listener(message);
-  }
-  ended() {
-    if (this.#closed)
-      return;
-    this.#closed = true;
-    const listener = this.#closeListener;
-    this.#listener = undefined;
-    this.#closeListener = undefined;
-    this.#queued = [];
-    listener?.();
-  }
-}
-
-// node_modules/@earendil-works/chord/dist/link/ipc.js
-function ipcLink(port) {
-  return new IpcLink(port);
-}
-
-class IpcLink extends LinkEnd {
-  #port;
-  #onMessage = (message) => {
-    if (message instanceof Uint8Array)
-      this.deliver(message);
-  };
-  #onDisconnect = () => this.#end();
-  #onSent = (error) => {
-    if (error !== null)
-      this.#end();
-  };
-  constructor(port) {
-    super();
-    this.#port = port;
-    if (!port.connected) {
-      this.#end();
-      return;
-    }
-    port.on("message", this.#onMessage);
-    port.on("disconnect", this.#onDisconnect);
-  }
-  send(message) {
-    const port = this.#port;
-    if (port === undefined)
-      return;
-    try {
-      port.send(message, this.#onSent);
-    } catch {
-      this.#end();
-    }
-  }
-  close() {
-    const port = this.#port;
-    if (port === undefined)
-      return;
-    this.#end();
-    if (port.connected)
-      port.disconnect();
-  }
-  #end() {
-    const port = this.#port;
-    this.#port = undefined;
-    port?.removeListener("message", this.#onMessage);
-    port?.removeListener("disconnect", this.#onDisconnect);
-    this.ended();
-  }
-}
 // node_modules/@earendil-works/chord/dist/host/uuid.js
 var MAX_SEQUENCE = 2 ** 41 - 1;
 var lastTimestamp = -1;
@@ -129512,6 +129415,7 @@ var nodeCompression = {
     }
   }
 };
+
 // node_modules/@earendil-works/chord/dist/node/workers/lock.js
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -129804,11 +129708,18 @@ var status = obj2({
   error: opt(str2())
 });
 var limit = opt(int2({ min: 1 }));
+var sessionListScope = obj2({
+  chat: opt(str2()),
+  chatNone: opt(bool2()),
+  user: opt(str2()),
+  keyPrefix: opt(str2())
+});
 var sessionList = obj2({
   kind: opt(kind),
   archived: opt(bool2()),
   limit,
-  before: opt(obj2({ updatedAt: num2(), id: str2() }))
+  before: opt(obj2({ updatedAt: num2(), id: str2() })),
+  scope: opt(sessionListScope)
 });
 var sessionCreate = obj2({ kind: opt(kind), title: opt(str2()), scope: opt(scope) });
 var sessionUpdate = obj2({ id: str2(), title: opt(str2()), scope: opt(scope), archived: opt(bool2()) });
@@ -129958,7 +129869,8 @@ var HostToolsContract = remote("rph.host.tools", {
       actorId: str2(),
       callId: str2(),
       tool: str2(),
-      args: map2(unknown2())
+      args: map2(unknown2()),
+      approved: opt(bool2())
     }), unknown2())
   }
 });
@@ -129995,7 +129907,7 @@ import { basename, dirname as dirname3, join as join2, relative, sep } from "nod
 
 // node_modules/rp-harness/src/daemon/migrate/sqlite-migrator.ts
 import { randomUUID } from "node:crypto";
-import { link, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { link as link2, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname as dirname2, resolve as resolve2 } from "node:path";
 
@@ -131417,7 +131329,7 @@ async function backupLegacySqlite(dbPath) {
     await db.run("VACUUM INTO ?", temp);
     await verified(temp);
     try {
-      await link(temp, backupPath);
+      await link2(temp, backupPath);
     } catch (error) {
       if (error.code !== "EEXIST")
         throw error;
@@ -131572,7 +131484,7 @@ async function sanitizeLegacySqlite(dbPath, options = {}) {
   const applying = performance.now();
   const report = { generations, gates, drained, aborted: interrupted.length, backupPath: backup?.backupPath };
   if (needed || backup && options.forceBackup) {
-    const storage = await openNodeSqliteStorage(dbPath);
+    const storage = await openNodeSqliteStorage(dbPath, { busyTimeoutMs: 30000 });
     try {
       if (backup) {
         const address = { scope: { kind: "session" }, kind: "rph.migration" };
@@ -131727,7 +131639,7 @@ async function discoverChild(root) {
 
 // node_modules/rp-harness/src/daemon/workers/session-runtime.ts
 import { existsSync as existsSync2 } from "node:fs";
-import { basename as basename4, dirname as dirname6, isAbsolute as isAbsolute3, join as join7 } from "node:path";
+import { basename as basename5, dirname as dirname7, isAbsolute as isAbsolute3, join as join8 } from "node:path";
 import { fileURLToPath as fileURLToPath3, pathToFileURL as pathToFileURL2 } from "node:url";
 
 // node_modules/@earendil-works/pi-codemode/dist/names.js
@@ -144453,6 +144365,47 @@ var Workflow = defineDoc({
   kind: "rph.workflow",
   initial: () => ({ work: null, chosen: null, loaded: [], skills: [] })
 });
+var CORE_EXT_NAMES = ["rph.context", "rph.retry", "rph.core"];
+async function ensureConversationDocs(tx, conversationId) {
+  const agent = await tx.doc(AgentDoc, conversationId);
+  if (Array.isArray(agent.extensions)) {
+    for (const name of CORE_EXT_NAMES)
+      if (!agent.extensions.includes(name))
+        agent.extensions.push(name);
+  } else if (agent.extensions?.remove?.some((name) => CORE_EXT_NAMES.includes(name))) {
+    agent.extensions.remove = agent.extensions.remove.filter((name) => !CORE_EXT_NAMES.includes(name));
+  }
+  await tx.doc(Todo, conversationId);
+  await tx.doc(Workflow, conversationId);
+}
+async function ensureRootActor(tx, conversationId, actor) {
+  const actors = await tx.doc(Actors);
+  const state = await tx.doc(ActorState, conversationId);
+  if (state.id) {
+    const existingKey = "actor:" + state.id;
+    const listed = actors.byId[existingKey];
+    if (!listed) {
+      actors.byId[existingKey] = { id: state.id, name: state.name || state.id, conversationId };
+    }
+    if (actor.agent)
+      await configure(tx, conversationId, actor.agent);
+    await ensureConversationDocs(tx, conversationId);
+    return state.id;
+  }
+  const primaryKey = "actor:" + actor.id;
+  const primary = actors.byId[primaryKey];
+  if (!primary || primary.conversationId === conversationId) {
+    await registerActor(tx, conversationId, actor, true);
+    return actor.id;
+  }
+  const scopedId = `${actor.id}:${conversationId}`;
+  await registerActor(tx, conversationId, {
+    ...actor,
+    id: scopedId,
+    name: actor.name ?? actor.id
+  }, true);
+  return scopedId;
+}
 async function registerActor(tx, conversationId, actor, listed = true, rebind = false) {
   if (!actor.id || actor.id.includes("/") || actor.id.includes("+"))
     throw new Error("actor_id");
@@ -144483,17 +144436,7 @@ async function registerActor(tx, conversationId, actor, listed = true, rebind = 
     if (actor.agent)
       await configure(tx, conversationId, actor.agent);
   }
-  const agent = await tx.doc(AgentDoc, conversationId);
-  const names = ["rph.context", "rph.retry", "rph.core"];
-  if (Array.isArray(agent.extensions)) {
-    for (const name of names)
-      if (!agent.extensions.includes(name))
-        agent.extensions.push(name);
-  } else if (agent.extensions?.remove?.some((name) => names.includes(name))) {
-    agent.extensions.remove = agent.extensions.remove.filter((name) => !names.includes(name));
-  }
-  await tx.doc(Todo, conversationId);
-  await tx.doc(Workflow, conversationId);
+  await ensureConversationDocs(tx, conversationId);
 }
 function createActorRegistry(harness, root) {
   async function ensure(actor, ctx) {
@@ -144518,8 +144461,12 @@ function createActorRegistry(harness, root) {
     const actor = (await harness.snapshot(Actors, ctx))?.byId["actor:" + id];
     return actor && harness.conversation(actor.conversationId, ctx);
   }
+  async function ensureRoot(actor, ctx) {
+    return harness.commit((tx) => ensureRootActor(tx, root.id, actor), ctx);
+  }
   return {
     ensure,
+    ensureRoot,
     find,
     async stretch(actorId, ctx) {
       const actor = await find(actorId, ctx);
@@ -146352,7 +146299,7 @@ function createCoreSessionExtensions(deps = {}) {
   async function bind(harness, root, ctx) {
     current = harness;
     const actors = createActorRegistry(harness, root);
-    await actors.ensure(deps.actors?.find((actor) => actor.id === "lead") ?? { id: "lead" }, ctx);
+    const rootActorId = await actors.ensureRoot(deps.actors?.find((actor) => actor.id === "lead") ?? { id: "lead" }, ctx);
     for (const actor of deps.actors ?? [])
       if (actor.id !== "lead")
         await actors.ensure(actor, ctx);
@@ -146361,7 +146308,7 @@ function createCoreSessionExtensions(deps = {}) {
     }, ctx);
     const rooms = createRoomEngine(harness, actors, guidance, deps.attachments);
     const delegation = createDelegationManager(harness);
-    return { harness, root, models, guidance, actors, rooms, delegation };
+    return { harness, root, rootActorId, models, guidance, actors, rooms, delegation };
   }
   return { options, bind, registry, models, guidance, close: () => {
     if (!deps.guidance)
@@ -146741,7 +146688,7 @@ var PendingQuestions = defineDoc({
   checkpointWhen: () => true,
   initial: () => ({ byTask: {} })
 });
-function pendingViews(harness, self2) {
+function pendingViews(harness, self2, belongs, deps = []) {
   const approvals = self2.follow(async (observer, ctx) => {
     await harness.commit(async (tx) => {
       await tx.doc(PendingApprovals);
@@ -146754,9 +146701,10 @@ function pendingViews(harness, self2) {
     }, ctx);
     return harness.observeDoc(PendingQuestions, observer, ctx);
   });
+  const filter = (items, depValues) => belongs ? items.filter((item) => belongs(item, depValues)) : items;
   return {
-    pendingApprovals: self2.derive([approvals], ([doc]) => Object.values(doc.byTask)),
-    pendingQuestions: self2.derive([questions], ([doc]) => Object.values(doc.byTask))
+    pendingApprovals: self2.derive([approvals, ...deps], ([doc, ...rest]) => filter(Object.values(doc.byTask), rest)),
+    pendingQuestions: self2.derive([questions, ...deps], ([doc, ...rest]) => filter(Object.values(doc.byTask), rest))
   };
 }
 function canonical2(value) {
@@ -146769,7 +146717,7 @@ function canonical2(value) {
 function approvalDigest(tool, args) {
   return createHash3("sha256").update(canonical2({ tool, args: copyJson(args) })).digest("hex");
 }
-function createApprovalGateExtension({ harness, requiresApproval, text = guidanceText() }) {
+function createApprovalGateExtension({ harness, requiresApproval, preview, text = guidanceText() }) {
   return defineExtension({ name: "rph.approvals", hooks: [hook(ToolTask, {
     async beforeTool(call, api, ctx) {
       const previous = await api.memo("rph.approval.digest", ctx);
@@ -146781,12 +146729,22 @@ function createApprovalGateExtension({ harness, requiresApproval, text = guidanc
       const key = "approval-" + api.taskId;
       const signal = await api.readSignal(ApprovalSignal, key, ctx);
       const waiting = digest === expected && !signal;
+      const previewData = waiting && preview ? await preview(call, api) : undefined;
       await harness().commit(async (tx) => {
         const doc = await tx.doc(PendingApprovals);
-        if (waiting)
-          doc.byTask[api.taskId] = { taskId: api.taskId, key, tool: call.name, digest, args };
-        else
+        if (waiting) {
+          doc.byTask[api.taskId] = {
+            taskId: api.taskId,
+            key,
+            tool: call.name,
+            digest,
+            args,
+            conversationId: api.conversationId,
+            ...previewData ? { preview: previewData } : {}
+          };
+        } else {
           delete doc.byTask[api.taskId];
+        }
       }, ctx);
       if (waiting)
         return { sleep: { signals: [ApprovalSignal.key(key)] } };
@@ -146826,7 +146784,13 @@ function createAskUserTool(text = guidanceText()) {
         if (signal)
           delete doc.byTask[api.taskId];
         else
-          doc.byTask[api.taskId] = { taskId: api.taskId, key, question, ...choices ? { choices } : {} };
+          doc.byTask[api.taskId] = {
+            taskId: api.taskId,
+            key,
+            question,
+            conversationId: api.conversationId,
+            ...choices ? { choices } : {}
+          };
       }, ctx);
       if (!signal)
         return { kind: "sleep", signals: [QuestionSignal.key(key)] };
@@ -148085,12 +148049,181 @@ function createRphToolsExtensions(options) {
     extensions.push(createApprovalGateExtension({
       harness: options.harness,
       requiresApproval: options.requiresApproval,
+      preview: options.approvalPreview,
       text
     }));
   return extensions;
 }
 
+// node_modules/rp-harness/src/daemon/workers/supervisor.ts
+import { realpathSync } from "node:fs";
+import { basename as basename4, dirname as dirname6, join as join7, resolve as resolve6 } from "node:path";
+var ApprovalSignal = defineSignal({
+  name: "rph.approval",
+  version: 1,
+  schema: obj({ digest: str(), approved: bool() })
+});
+var QuestionSignal = defineSignal({ name: "rph.question", version: 1, schema: obj({ answer: str() }) });
+function canonicalDbPath(dbPath) {
+  const abs = resolve6(dbPath);
+  try {
+    return realpathSync(abs);
+  } catch {
+    try {
+      return join7(realpathSync(dirname6(abs)), basename4(abs));
+    } catch {
+      return abs;
+    }
+  }
+}
+function formatChordError(error, depth = 0) {
+  if (error instanceof Error) {
+    const code = error.code;
+    const prefix = typeof code === "string" && code ? `${error.name}[${code}]` : error.name;
+    const msg = error.message ? `${prefix}: ${error.message}` : prefix;
+    const cause = error.cause;
+    return cause !== undefined && depth < 3 ? `${msg} (${formatChordError(cause, depth + 1)})` : msg;
+  }
+  if (error && typeof error === "object" && !Array.isArray(error)) {
+    const rec = error;
+    const parts = [];
+    if (typeof rec.kind === "string" && rec.kind)
+      parts.push(`kind=${rec.kind}`);
+    if (typeof rec.address === "string" && rec.address)
+      parts.push(`address=${rec.address}`);
+    if (typeof rec.code === "string" && rec.code)
+      parts.push(`code=${rec.code}`);
+    if (typeof rec.message === "string" && rec.message)
+      parts.push(rec.message);
+    if ("error" in rec && rec.error !== undefined && depth < 3) {
+      parts.push(formatChordError(rec.error, depth + 1));
+    }
+    if (parts.length)
+      return parts.join(" ");
+    try {
+      return JSON.stringify(error);
+    } catch {
+      return Object.prototype.toString.call(error);
+    }
+  }
+  return String(error);
+}
+function createMuxLink(sendFrame, notifyClose) {
+  const messageListeners = new Set;
+  const closeListeners = new Set;
+  const queued = [];
+  let closed = false;
+  const fireClose = () => {
+    if (closed)
+      return;
+    closed = true;
+    queued.length = 0;
+    for (const fn of [...closeListeners])
+      fn();
+    closeListeners.clear();
+    messageListeners.clear();
+  };
+  const link = {
+    send(bytes) {
+      if (closed)
+        return;
+      try {
+        sendFrame(bytes);
+      } catch {
+        fireClose();
+      }
+    },
+    onMessage(listener) {
+      if (closed)
+        return () => {};
+      messageListeners.add(listener);
+      if (queued.length) {
+        const pending = queued.splice(0, queued.length);
+        for (const frame of pending) {
+          if (closed)
+            break;
+          listener(frame);
+        }
+      }
+      return () => {
+        messageListeners.delete(listener);
+      };
+    },
+    close() {
+      if (closed)
+        return;
+      fireClose();
+      notifyClose();
+    },
+    onClose(listener) {
+      if (closed) {
+        listener();
+        return () => {};
+      }
+      closeListeners.add(listener);
+      return () => {
+        closeListeners.delete(listener);
+      };
+    }
+  };
+  return {
+    link,
+    deliver(bytes) {
+      if (closed)
+        return;
+      if (!messageListeners.size) {
+        queued.push(bytes);
+        return;
+      }
+      for (const fn of [...messageListeners])
+        fn(bytes);
+    },
+    end: fireClose
+  };
+}
+
+class Cell {
+  watches = new Set;
+  observers = new Set;
+  value;
+  constructor(initial) {
+    this.value = initial;
+  }
+  set(value) {
+    this.value = value;
+    for (const send of this.observers)
+      send(value);
+    for (const watch of this.watches) {
+      watch.advance({ kind: "value", value, retired: false, ops: [["r", value]] }, BACKGROUND_CONTEXT);
+    }
+  }
+  async watch(ctx) {
+    const watch = new Watch(this.value, () => this.watches.delete(watch), () => {});
+    this.watches.add(watch);
+    if (ctx.abortSignal)
+      watch.observeAbort(ctx.abortSignal);
+    return watch;
+  }
+  follow = async (observer) => {
+    const send = (value) => observer.advance({
+      kind: "value",
+      value,
+      ops: [["r", value]],
+      retired: false
+    }, BACKGROUND_CONTEXT);
+    this.observers.add(send);
+    return { value: this.value, detach: () => this.observers.delete(send) };
+  };
+}
+
 // node_modules/rp-harness/src/daemon/workers/host-bridge.ts
+function defaultBridgeContext(start, getHost) {
+  return {
+    resolveSessionId: () => start.id,
+    scopeFor: () => start.scope,
+    getHost: () => getHost?.()
+  };
+}
 function emptyUsage() {
   return {
     input: 0,
@@ -148114,7 +148247,8 @@ function errorMessage4(model, error) {
     timestamp: Date.now()
   };
 }
-function createHostToolsExtension(start, specs, getHost) {
+function createHostToolsExtension(startOrBridge, specs, getHost, extensionName = "rph.host.tools") {
+  const bridge = "resolveSessionId" in startOrBridge ? startOrBridge : defaultBridgeContext(startOrBridge, getHost);
   const tools = specs.map((spec) => defineTool({
     name: spec.name,
     description: spec.description,
@@ -148124,20 +148258,24 @@ function createHostToolsExtension(start, specs, getHost) {
     ...spec.deferred ? { deferred: true } : {},
     ...spec.replay ? { replay: spec.replay } : {},
     async execute(args, api, ctx) {
-      const host = getHost();
+      const sessionId = await bridge.resolveSessionId(api.conversationId, ctx);
+      const host = bridge.getHost(sessionId);
       if (!host)
         throw new Error("host_ipc_unavailable");
       const actor = await api.snapshot(ActorState, api.conversationId, ctx);
       const actorId = actor?.id ?? "lead";
+      const signal = await api.readSignal(ApprovalSignal, "approval-" + api.taskId, ctx);
+      const approved = signal?.kind === "value" && signal.value.approved === true;
       const ref = await host.get(HostToolsContract, {}, ctx);
       try {
         const res = await ref.invoke({
-          sessionId: start.id,
+          sessionId,
           conversationId: api.conversationId,
           actorId,
           callId: String(api.taskId),
           tool: spec.name,
-          args: args ?? {}
+          args: args ?? {},
+          ...approved ? { approved: true } : {}
         }, ctx);
         const output = res.output ? [...res.output] : res.text !== undefined ? [{ type: "text", text: res.text }] : [];
         const details = res.details || res.receipt ? { ...res.details ?? {}, ...res.receipt !== undefined ? { receipt: res.receipt } : {} } : undefined;
@@ -148153,41 +148291,45 @@ function createHostToolsExtension(start, specs, getHost) {
       }
     }
   }));
-  return defineExtension({ name: "rph.host.tools", tools });
+  return defineExtension({ name: extensionName, tools });
 }
-async function resolveHostModel(getHost, start, provider, modelId, signal) {
-  const host = getHost();
+async function resolveHostModel(bridge, provider, modelId, signal, sessionIdHint) {
+  const sessionId = sessionIdHint ?? await bridge.resolveSessionId();
+  const host = bridge.getHost(sessionId);
   if (!host)
     return null;
   const callCtx = signal ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT;
+  const scope = bridge.scopeFor(sessionId);
   const ref = await host.get(HostModelsContract, {}, callCtx);
   try {
     return await ref.resolve({
-      sessionId: start.id,
+      sessionId,
       provider,
       modelId,
-      ...start.scope ? { scope: start.scope } : {}
+      ...scope ? { scope } : {}
     }, callCtx);
   } finally {
     ref.release();
   }
 }
-function createHostCredentialStore(start, getHost) {
+function createHostCredentialStore(startOrBridge, getHost) {
+  const bridge = "resolveSessionId" in startOrBridge ? startOrBridge : defaultBridgeContext(startOrBridge, getHost);
   return {
     async read(provider, options) {
-      const resolved = await resolveHostModel(getHost, start, provider, "", options?.signal);
+      const resolved = await resolveHostModel(bridge, provider, "", options?.signal);
       if (!resolved?.apiKey)
         return;
       return { type: "api_key", key: resolved.apiKey };
     },
     async list(options) {
-      const host = getHost();
+      const sessionId = await bridge.resolveSessionId();
+      const host = bridge.getHost(sessionId);
       if (!host)
         return [];
       const callCtx = options?.signal ? withAbortSignal(options.signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT;
       const ref = await host.get(HostModelsContract, {}, callCtx);
       try {
-        const providers = await ref.listProviders({ sessionId: start.id }, callCtx);
+        const providers = await ref.listProviders({ sessionId }, callCtx);
         return providers.map((providerId) => ({ providerId, type: "api_key" }));
       } finally {
         ref.release();
@@ -148202,7 +148344,8 @@ function createHostCredentialStore(start, getHost) {
   };
 }
 var normalizeProvider = (id) => id === "openai-compatible" ? "openai" : id;
-function bindHostModels(models, start, getHost) {
+function bindHostModels(models, startOrBridge, getHost) {
+  const bridge = "resolveSessionId" in startOrBridge ? startOrBridge : defaultBridgeContext(startOrBridge, getHost);
   const origGetModel = models.getModel.bind(models);
   const origStream = models.stream.bind(models);
   const origSimple = models.streamSimple.bind(models);
@@ -148236,10 +148379,10 @@ function bindHostModels(models, start, getHost) {
     for (const info of list)
       register(info);
   }
-  async function hydrate(ref, callCtx) {
-    if (!ref?.provider || !ref?.modelId || !getHost)
+  async function hydrate(ref, callCtx, sessionId) {
+    if (!ref?.provider || !ref?.modelId)
       return false;
-    const resolved = await resolveHostModel(getHost, start, ref.provider, ref.modelId, callCtx?.abortSignal);
+    const resolved = await resolveHostModel(bridge, ref.provider, ref.modelId, callCtx?.abortSignal, sessionId);
     if (!resolved)
       return false;
     return register(resolved, ref.provider);
@@ -148255,7 +148398,7 @@ function bindHostModels(models, start, getHost) {
       const out = createAssistantMessageEventStream();
       (async () => {
         try {
-          const resolved = getHost ? await resolveHostModel(getHost, start, model.provider, model.id, options?.signal) : null;
+          const resolved = await resolveHostModel(bridge, model.provider, model.id, options?.signal);
           if (resolved)
             register(resolved, model.provider);
           const entry = hydrated.get(`${model.provider}\x00${model.id}`);
@@ -148309,48 +148452,230 @@ function createRoom({ harness, rooms }, id, self2) {
   };
 }
 
-// node_modules/rp-harness/src/daemon/workers/supervisor.ts
-class Cell {
-  watches = new Set;
-  observers = new Set;
-  value;
-  constructor(initial) {
-    this.value = initial;
-  }
-  set(value) {
-    this.value = value;
-    for (const send of this.observers)
-      send(value);
-    for (const watch of this.watches) {
-      watch.advance({ kind: "value", value, retired: false, ops: [["r", value]] }, BACKGROUND_CONTEXT);
+// node_modules/rp-harness/src/daemon/workers/session-helpers.ts
+function createListWindow(getModels, getHarness) {
+  return async (conversationId, callCtx) => {
+    const models = getModels();
+    const harness = getHarness();
+    if (!models || !harness)
+      throw new Error("session_unbound");
+    const obs = await harness.observeConversation(conversationId, { advance() {}, end() {} }, callCtx);
+    try {
+      const view = obs.value;
+      const inv = contextInventory(view, models);
+      const byId = new Map(view.entries.map((e) => [e.id, e]));
+      const entries = inv.items.flatMap((item) => {
+        const entry = byId.get(item.entryId);
+        if (!entry || !entry.model?.length || entry.kind === "pi.system" || entry.kind === "rph.window" || entry.kind === "rph.excise") {
+          return [];
+        }
+        const first = entry.model[0];
+        const role = first.role;
+        const tool = role === "toolResult" && "toolName" in first && typeof first.toolName === "string" ? first.toolName : undefined;
+        const name = role === "toolResult" ? `call:${item.entryId}` : role === "user" ? `turn:${item.entryId}` : `work:${item.entryId}`;
+        const rawPreview = (() => {
+          if (typeof first.content === "string")
+            return first.content;
+          if (!Array.isArray(first.content))
+            return "";
+          const textBlock = first.content.find((b) => b && typeof b === "object" && ("text" in b) && typeof b.text === "string");
+          if (textBlock?.text.trim())
+            return textBlock.text;
+          const calls = first.content.filter((b) => b && typeof b === "object" && b.type === "toolCall" && ("name" in b) && typeof b.name === "string").map((b) => b.name);
+          return calls.length ? `calls: ${calls.join(", ")}` : "";
+        })();
+        const preview = rawPreview.replace(/\s+/g, " ").trim().slice(0, 120);
+        return [{
+          entryId: item.entryId,
+          name,
+          kind: entry.kind,
+          role,
+          ...tool ? { tool } : {},
+          state: item.omitted ? "let_go" : "carried",
+          inContext: !item.omitted,
+          omitted: item.omitted,
+          tokens: item.tokens,
+          ...preview ? { preview } : {},
+          ...item.attachment ? { attachment: item.attachment } : {}
+        }];
+      });
+      return {
+        entries,
+        ...inv.tokens !== undefined ? { tokens: inv.tokens } : {},
+        ...inv.capacity !== undefined ? { capacity: inv.capacity } : {}
+      };
+    } finally {
+      obs.detach();
     }
-  }
-  async watch(ctx) {
-    const watch = new Watch(this.value, () => this.watches.delete(watch), () => {});
-    this.watches.add(watch);
-    if (ctx.abortSignal)
-      watch.observeAbort(ctx.abortSignal);
-    return watch;
-  }
-  follow = async (observer) => {
-    const send = (value) => observer.advance({
-      kind: "value",
-      value,
-      ops: [["r", value]],
-      retired: false
-    }, BACKGROUND_CONTEXT);
-    this.observers.add(send);
-    return { value: this.value, detach: () => this.observers.delete(send) };
   };
+}
+function createSessionRoomRouter(getSession) {
+  const requireSession = () => {
+    const bound = getSession();
+    if (!bound)
+      throw new Error("session_unbound");
+    return bound;
+  };
+  const norm = (who) => who.startsWith("@") ? who.slice(1) : who;
+  return {
+    actorId: async (api, callCtx) => (await api.snapshot(ActorState, api.conversationId, callCtx))?.id,
+    say: (actor, args, callCtx) => requireSession().rooms.say(actor, args, callCtx),
+    listen: (args, api, callCtx) => requireSession().rooms.listen(args, api, callCtx),
+    makeRoom: async (actor, args, callCtx) => {
+      const bound = requireSession();
+      const existing = (await bound.harness.snapshot(Rooms, callCtx))?.byId["room:" + args.name];
+      if (existing && !existing.members.includes(actor))
+        throw new Error("room_member_required");
+      await bound.rooms.addMember(args.name, actor, callCtx);
+      for (const member of args.members ?? []) {
+        const target = norm(member.who);
+        if (target && target !== actor)
+          await bound.rooms.addMember(args.name, target, callCtx);
+      }
+      for (const part of args.parts ?? []) {
+        const current = await bound.rooms.view(args.name, actor, callCtx);
+        const ok = await bound.rooms.updatePart(args.name, actor, part.name, part.text, current.revision, callCtx);
+        if (!ok)
+          throw new Error("room_part_conflict");
+      }
+      return bound.rooms.view(args.name, actor, callCtx);
+    },
+    changeMembers: async (actor, args, callCtx) => {
+      const bound = requireSession();
+      await bound.rooms.view(args.name, actor, callCtx);
+      for (const member of args.add ?? []) {
+        const target = norm(member.who);
+        if (target)
+          await bound.rooms.addMember(args.name, target, callCtx);
+      }
+      for (const who of args.remove ?? []) {
+        const target = norm(who);
+        if (target)
+          await bound.rooms.removeMember(args.name, target, callCtx);
+      }
+      return bound.rooms.view(args.name, actor, callCtx);
+    },
+    writePart: async (actor, args, callCtx) => {
+      const bound = requireSession();
+      const room = await bound.rooms.view(args.window, actor, callCtx);
+      let nextText = args.text;
+      if (nextText === undefined && args.old !== undefined && args.new !== undefined) {
+        const existing = room.parts[args.part] ?? "";
+        if (!existing.includes(args.old))
+          throw new Error("part_text_not_found");
+        if (!args.all && existing.indexOf(args.old) !== existing.lastIndexOf(args.old)) {
+          throw new Error("part_text_not_unique");
+        }
+        nextText = args.all ? existing.replaceAll(args.old, args.new) : existing.replace(args.old, args.new);
+      }
+      if (nextText === undefined)
+        throw new Error("part_text_missing");
+      const expected = args.revision ?? room.revision;
+      const ok = await bound.rooms.updatePart(args.window, actor, args.part, nextText, expected, callCtx);
+      if (!ok)
+        throw new Error("room_revision_conflict");
+      const updated = await bound.rooms.view(args.window, actor, callCtx);
+      return { window: args.window, part: args.part, revision: updated.revision };
+    },
+    listRooms: async (actor, callCtx) => {
+      const bound = requireSession();
+      const all = (await bound.harness.snapshot(Rooms, callCtx))?.byId ?? {};
+      return Object.values(all).filter((room) => visibleRoom(room, actor));
+    },
+    readRoom: async (actor, name, callCtx) => {
+      const bound = requireSession();
+      const all = (await bound.harness.snapshot(Rooms, callCtx))?.byId ?? {};
+      const direct = all[name] ?? all["room:" + name] ?? Object.values(all).find((r) => r.id === name || r.id === "room:" + name || r.id.endsWith("/" + name));
+      return direct && visibleRoom(direct, actor) ? direct : null;
+    }
+  };
+}
+function createFauxActorTagExtension(faux) {
+  if (!Array.isArray(faux))
+    return [];
+  return [defineExtension({
+    name: "rph.faux.actor",
+    sections: [
+      section("rph.faux.actor", async ({ read, conversationId }, callCtx) => {
+        const actor = await read.snapshot(ActorState, conversationId, callCtx);
+        return actor?.id ? `<!-- rph-actor:${actor.id}|${actor.name} -->` : undefined;
+      }, { tag: false })
+    ]
+  })];
+}
+function installFauxProvider(models, fauxSpec) {
+  const faux = fauxProvider({ tokensPerSecond: 1e5 });
+  models.setProvider(faux.provider);
+  const model = { provider: faux.provider.id, modelId: faux.models[0].id };
+  const echo = (context) => {
+    faux.appendResponses([echo]);
+    const content = context.messages.at(-1)?.content;
+    return fauxAssistantMessage(typeof content === "string" ? content : "");
+  };
+  const toFauxMessage = (step) => {
+    if (typeof step === "string")
+      return fauxAssistantMessage(step);
+    if (step.error)
+      return fauxAssistantMessage("", { stopReason: "error", errorMessage: step.error });
+    if (step.calls?.length) {
+      const blocks = [
+        ...step.text ? [{ type: "text", text: step.text }] : [],
+        ...step.calls.map((c) => fauxToolCall(c.name, c.args, c.id ? { id: c.id } : undefined))
+      ];
+      return fauxAssistantMessage(blocks, { stopReason: "toolUse" });
+    }
+    return fauxAssistantMessage(step.text ?? "");
+  };
+  if (fauxSpec === true) {
+    faux.setResponses(Array.from({ length: 32 }, () => echo));
+  } else if (fauxSpec.some((s) => typeof s !== "string" && s.actor !== undefined)) {
+    const queue = [...fauxSpec];
+    const routed = (context) => {
+      faux.appendResponses([routed]);
+      const sys = context.messages.filter((m) => m.role === "system").flatMap((m) => {
+        const parts = [];
+        if (typeof m.content === "string" && m.content)
+          parts.push(m.content);
+        else if (Array.isArray(m.content)) {
+          for (const b of m.content)
+            if ("text" in b && typeof b.text === "string")
+              parts.push(b.text);
+        }
+        if ("sections" in m && m.sections && typeof m.sections === "object") {
+          for (const val of Object.values(m.sections)) {
+            if (typeof val === "string")
+              parts.push(val);
+          }
+        }
+        return parts;
+      }).join(`
+`);
+      const match = /<!-- rph-actor:([^|]+)\|([^>]*?) -->/.exec(sys);
+      const actorId = match?.[1];
+      const actorName = match?.[2];
+      let idx = actorId || actorName ? queue.findIndex((s) => typeof s !== "string" && s.actor !== undefined && (s.actor === actorId || s.actor === actorName)) : -1;
+      if (idx === -1)
+        idx = queue.findIndex((s) => typeof s === "string" || s.actor === undefined);
+      if (idx === -1)
+        return fauxAssistantMessage("");
+      const [step] = queue.splice(idx, 1);
+      return toFauxMessage(step);
+    };
+    faux.setResponses(Array.from({ length: Math.max(queue.length + 8, 32) }, () => routed));
+  } else {
+    faux.setResponses(fauxSpec.map(toFauxMessage));
+  }
+  return model;
 }
 
 // node_modules/rp-harness/src/daemon/workers/session-runtime.ts
-var ApprovalSignal = defineSignal({
-  name: "rph.approval",
+var SessionBindings = defineDoc({
+  kind: "rph.session.bindings",
   version: 1,
-  schema: obj({ digest: str(), approved: bool() })
+  scope: "session",
+  initial: () => ({ bySession: {}, byConversation: {} }),
+  checkpointWhen: () => true
 });
-var QuestionSignal = defineSignal({ name: "rph.question", version: 1, schema: obj({ answer: str() }) });
 async function workerSettings(guidance) {
   const config = (await guidance.resolve("config.yml"))?.header;
   const compaction = mapping(config?.compaction) ? config.compaction : {};
@@ -148369,8 +148694,8 @@ async function workerSettings(guidance) {
     }
   };
 }
-function createSessionWorkerFacet(runtime, extensions = {}) {
-  const { harness, root, models, actors, hostModels } = runtime;
+function createSessionWorkerFacet(runtime, extensions = {}, onTrackConversation, ownsConversation) {
+  const { harness, root, rootActorId, models, actors, hostModels, start } = runtime;
   async function target(id, ctx) {
     if (id === undefined || id === root.id)
       return root;
@@ -148384,7 +148709,7 @@ function createSessionWorkerFacet(runtime, extensions = {}) {
       return;
     const agent = await harness.snapshot(AgentDoc, conversationId, ctx);
     if (agent?.model && !models.getModel(agent.model.provider, agent.model.modelId)) {
-      await hostModels.hydrate(agent.model, ctx);
+      await hostModels.hydrate(agent.model, ctx, start.id);
     }
   }
   return defineFacet((host) => {
@@ -148393,13 +148718,35 @@ function createSessionWorkerFacet(runtime, extensions = {}) {
       const taskGraph = self2.follow((observer, ctx) => harness.observeTaskGraph(observer, ctx));
       const roster = self2.follow((observer, ctx) => harness.observeDoc(Actors, observer, ctx));
       const index = self2.follow((observer, ctx) => harness.observeDoc(Rooms, observer, ctx));
-      const pending = pendingViews(harness, self2);
+      const bindings = ownsConversation ? self2.follow(async (observer, ctx) => {
+        await harness.commit(async (tx) => {
+          await tx.doc(SessionBindings);
+        }, ctx);
+        return harness.observeDoc(SessionBindings, observer, ctx);
+      }) : undefined;
+      const pending = pendingViews(harness, self2, ownsConversation ? (item, depValues) => {
+        const graph = depValues[0];
+        const bound = depValues[1];
+        const owned = (convId) => convId === undefined || convId === root.id || ownsConversation(convId) || bound?.byConversation?.[String(convId)] === start.id;
+        if (owned(item.conversationId))
+          return true;
+        const tasks = graph?.tasks;
+        let cursor = tasks ? tasks[String(item.taskId)] : undefined;
+        const visited = new Set;
+        while (cursor && !visited.has(cursor.id)) {
+          visited.add(cursor.id);
+          if (owned(cursor.conversationId))
+            return true;
+          cursor = cursor.owner !== undefined ? tasks?.[String(cursor.owner)] : undefined;
+        }
+        return false;
+      } : undefined, bindings ? [taskGraph, bindings] : []);
       return {
         pid: constant(process.pid),
         view,
         taskGraph,
-        actors: self2.derive([roster], ([actors]) => Object.values(actors.byId)),
-        rooms: self2.derive([index], ([rooms]) => Object.values(rooms.byId).filter((room) => visibleRoom(room, "lead"))),
+        actors: self2.derive([roster], ([a]) => Object.values(a.byId)),
+        rooms: self2.derive([index], ([r]) => Object.values(r.byId).filter((room) => visibleRoom(room, rootActorId))),
         pendingApprovals: pending.pendingApprovals,
         pendingQuestions: pending.pendingQuestions,
         contextInventory: self2.derive([view], ([v]) => contextInventory(v, models)),
@@ -148429,13 +148776,13 @@ function createSessionWorkerFacet(runtime, extensions = {}) {
         },
         async configure({ conversationId, ...change }, ctx) {
           if (change.model)
-            await hostModels?.hydrate(change.model, ctx);
+            await hostModels?.hydrate(change.model, ctx, start.id);
           await (await target(conversationId, ctx)).configure(change, ctx);
           return true;
         },
         async ensureActor({ id: actorId, name, standing, systemPrompt, model }, ctx) {
           if (model)
-            await hostModels?.hydrate(model, ctx);
+            await hostModels?.hydrate(model, ctx, start.id);
           const agent = systemPrompt !== undefined || model !== undefined ? { ...systemPrompt !== undefined ? { systemPrompt } : {}, ...model !== undefined ? { model } : {} } : undefined;
           const conv = await actors.ensure({
             id: actorId,
@@ -148443,6 +148790,7 @@ function createSessionWorkerFacet(runtime, extensions = {}) {
             ...standing !== undefined ? { standing } : {},
             ...agent !== undefined ? { agent } : {}
           }, ctx);
+          await onTrackConversation?.(conv.id, ctx);
           const state = await harness.snapshot(ActorState, conv.id, ctx);
           return {
             id: state?.id || actorId,
@@ -148458,6 +148806,7 @@ function createSessionWorkerFacet(runtime, extensions = {}) {
             ...actorName !== undefined ? { name: actorName } : {},
             ...standing !== undefined ? { standing } : {}
           }, true) : await actors.fork(parent, entryId, ctx);
+          await onTrackConversation?.(fork.id, ctx);
           return { conversationId: fork.id };
         },
         async compact({ conversationId, instructions }, ctx) {
@@ -148546,16 +148895,36 @@ function resolveBundledAsset(envKey, siblingName) {
     return sibling;
   return;
 }
-async function openSessionWorker(start, ctx, extensions = {}) {
-  if (basename4(start.dbPath) === "rph.sqlite")
-    await prepareLegacySeat(start.dbPath, start.dataDir);
+async function readLegacyKeyedConversationIds(dbPath) {
+  const claimed = new Set;
+  if (basename5(dbPath) !== "rph.sqlite" || !existsSync2(dbPath))
+    return claimed;
+  try {
+    const db = await openLegacyReader(dbPath);
+    try {
+      for (const row of await db.all("SELECT id FROM documents WHERE scope_kind='session' AND owner_id=0 AND kind='rph.key' AND retired_at IS NULL")) {
+        const { value } = await readLegacyDoc(db, row.id);
+        if (typeof value.id === "number")
+          claimed.add(value.id);
+      }
+    } finally {
+      await db.close();
+    }
+  } catch {}
+  return claimed;
+}
+async function openDatabaseRuntime(initialStart, ctx, extensions = {}) {
+  if (basename5(initialStart.dbPath) === "rph.sqlite") {
+    await prepareLegacySeat(initialStart.dbPath, initialStart.dataDir);
+  }
+  const legacyKeyedConvIds = await readLegacyKeyedConversationIds(initialStart.dbPath);
   const deps = extensions.core;
-  const hostRoots = start.guidanceRoots;
+  const hostRoots = initialStart.guidanceRoots;
   const fileRoots = {
     shipped: hostRoots?.shipped ?? resolveShippedGuidanceDir(),
-    user: hostRoots?.user ?? join7(start.dataDir, "guidance"),
+    user: hostRoots?.user ?? join8(initialStart.dataDir, "guidance"),
     ...hostRoots?.world ? { world: hostRoots.world } : {},
-    chat: hostRoots?.chat ?? join7(dirname6(start.dbPath), "guidance")
+    chat: hostRoots?.chat ?? join8(dirname7(initialStart.dbPath), "guidance")
   };
   const guidance = deps?.guidance ?? createGuidanceResolver(fileRoots);
   const initial = await workerSettings(guidance);
@@ -148570,156 +148939,89 @@ async function openSessionWorker(start, ctx, extensions = {}) {
     ...codemodeWorker ? { workerUrl: pathToFileURL2(codemodeWorker) } : {},
     ...codemodeWasm ? { wasm: await loadQuickJSWasm(codemodeWasm) } : {}
   } : undefined;
+  let harnessRef;
+  let modelsRef;
   let boundSession;
+  let primarySessionId = initialStart.id;
+  const scopesBySession = new Map([[initialStart.id, initialStart.scope]]);
+  const hostsBySession = new Map;
+  if (extensions.getHost)
+    hostsBySession.set(initialStart.id, extensions.getHost);
+  const conversationOwner = new Map;
+  const specsBySession = new Map;
+  const registeredHostTools = new Set;
+  let hostToolBatch = 0;
+  async function resolveSessionId(conversationId, callCtx) {
+    if (conversationId !== undefined) {
+      const direct = conversationOwner.get(conversationId);
+      if (direct)
+        return direct;
+      if (harnessRef) {
+        const bindings = await harnessRef.snapshot(SessionBindings, callCtx ?? BACKGROUND_CONTEXT);
+        if (bindings) {
+          for (const [sid, cid] of Object.entries(bindings.bySession)) {
+            if (cid === conversationId) {
+              conversationOwner.set(conversationId, sid);
+              return sid;
+            }
+          }
+        }
+        const conv = await harnessRef.conversation(conversationId, callCtx ?? BACKGROUND_CONTEXT);
+        const parentId = conv?.parentId;
+        if (typeof parentId === "number" && parentId !== conversationId) {
+          const parentOwner = await resolveSessionId(parentId, callCtx);
+          conversationOwner.set(conversationId, parentOwner);
+          return parentOwner;
+        }
+      }
+    }
+    return primarySessionId;
+  }
+  function resolveHost(sessionId) {
+    if (sessionId) {
+      const fn = hostsBySession.get(sessionId);
+      const found = fn?.();
+      if (found)
+        return found;
+    }
+    for (const fn of hostsBySession.values()) {
+      const found = fn();
+      if (found)
+        return found;
+    }
+    return extensions.getHost?.();
+  }
+  const bridgeCtx = {
+    resolveSessionId,
+    scopeFor: (sessionId) => scopesBySession.get(sessionId),
+    getHost: resolveHost
+  };
+  async function specForCall(toolName, conversationId) {
+    const sid = await resolveSessionId(conversationId);
+    const own = specsBySession.get(sid)?.get(toolName);
+    if (own)
+      return own;
+    for (const map of specsBySession.values()) {
+      const found = map.get(toolName);
+      if (found)
+        return found;
+    }
+    return;
+  }
   const toolText = guidanceText(fileRoots.chat, fileRoots.world, fileRoots.user, fileRoots.shipped, resolveShippedGuidanceDir());
+  const customRequiresApproval = extensions.tools?.requiresApproval;
+  const customApprovalPreview = extensions.tools?.approvalPreview;
   const toolExtensions = createRphToolsExtensions({
     text: toolText,
     harness: () => {
-      if (!boundSession)
+      if (!harnessRef)
         throw new Error("session_unbound");
-      return boundSession.harness;
+      return harnessRef;
     },
     windowOp: (conversation, op, callCtx) => windowOp(conversation, op, callCtx),
-    listWindow: async (conversationId, callCtx) => {
-      if (!boundSession)
-        throw new Error("session_unbound");
-      const obs = await boundSession.harness.observeConversation(conversationId, { advance() {}, end() {} }, callCtx);
-      try {
-        const view = obs.value;
-        const inv = contextInventory(view, boundSession.models);
-        const byId = new Map(view.entries.map((e) => [e.id, e]));
-        const entries = inv.items.flatMap((item) => {
-          const entry = byId.get(item.entryId);
-          if (!entry || !entry.model?.length || entry.kind === "pi.system" || entry.kind === "rph.window" || entry.kind === "rph.excise") {
-            return [];
-          }
-          const first = entry.model[0];
-          const role = first.role;
-          const tool = role === "toolResult" && "toolName" in first && typeof first.toolName === "string" ? first.toolName : undefined;
-          const name = role === "toolResult" ? `call:${item.entryId}` : role === "user" ? `turn:${item.entryId}` : `work:${item.entryId}`;
-          const rawPreview = (() => {
-            if (typeof first.content === "string")
-              return first.content;
-            if (!Array.isArray(first.content))
-              return "";
-            const textBlock = first.content.find((b) => b && typeof b === "object" && ("text" in b) && typeof b.text === "string");
-            if (textBlock?.text.trim())
-              return textBlock.text;
-            const calls = first.content.filter((b) => b && typeof b === "object" && b.type === "toolCall" && ("name" in b) && typeof b.name === "string").map((b) => b.name);
-            return calls.length ? `calls: ${calls.join(", ")}` : "";
-          })();
-          const preview = rawPreview.replace(/\s+/g, " ").trim().slice(0, 120);
-          return [{
-            entryId: item.entryId,
-            name,
-            kind: entry.kind,
-            role,
-            ...tool ? { tool } : {},
-            state: item.omitted ? "let_go" : "carried",
-            inContext: !item.omitted,
-            omitted: item.omitted,
-            tokens: item.tokens,
-            ...preview ? { preview } : {},
-            ...item.attachment ? { attachment: item.attachment } : {}
-          }];
-        });
-        return {
-          entries,
-          ...inv.tokens !== undefined ? { tokens: inv.tokens } : {},
-          ...inv.capacity !== undefined ? { capacity: inv.capacity } : {}
-        };
-      } finally {
-        obs.detach();
-      }
-    },
+    listWindow: createListWindow(() => modelsRef, () => harnessRef),
     registerActor: (tx, id, actor) => registerActor(tx, id, actor, false),
-    room: {
-      actorId: async (api, callCtx) => (await api.snapshot(ActorState, api.conversationId, callCtx))?.id,
-      say: (actor, args, callCtx) => {
-        if (!boundSession)
-          throw new Error("session_unbound");
-        return boundSession.rooms.say(actor, args, callCtx);
-      },
-      listen: (args, api, callCtx) => {
-        if (!boundSession)
-          throw new Error("session_unbound");
-        return boundSession.rooms.listen(args, api, callCtx);
-      },
-      makeRoom: async (actor, args, callCtx) => {
-        if (!boundSession)
-          throw new Error("session_unbound");
-        const existing = (await boundSession.harness.snapshot(Rooms, callCtx))?.byId["room:" + args.name];
-        if (existing && !existing.members.includes(actor))
-          throw new Error("room_member_required");
-        const norm = (who) => who.startsWith("@") ? who.slice(1) : who;
-        await boundSession.rooms.addMember(args.name, actor, callCtx);
-        for (const member of args.members ?? []) {
-          const target = norm(member.who);
-          if (target && target !== actor)
-            await boundSession.rooms.addMember(args.name, target, callCtx);
-        }
-        for (const part of args.parts ?? []) {
-          const current = await boundSession.rooms.view(args.name, actor, callCtx);
-          const ok = await boundSession.rooms.updatePart(args.name, actor, part.name, part.text, current.revision, callCtx);
-          if (!ok)
-            throw new Error("room_part_conflict");
-        }
-        return boundSession.rooms.view(args.name, actor, callCtx);
-      },
-      changeMembers: async (actor, args, callCtx) => {
-        if (!boundSession)
-          throw new Error("session_unbound");
-        const norm = (who) => who.startsWith("@") ? who.slice(1) : who;
-        await boundSession.rooms.view(args.name, actor, callCtx);
-        for (const member of args.add ?? []) {
-          const target = norm(member.who);
-          if (target)
-            await boundSession.rooms.addMember(args.name, target, callCtx);
-        }
-        for (const who of args.remove ?? []) {
-          const target = norm(who);
-          if (target)
-            await boundSession.rooms.removeMember(args.name, target, callCtx);
-        }
-        return boundSession.rooms.view(args.name, actor, callCtx);
-      },
-      writePart: async (actor, args, callCtx) => {
-        if (!boundSession)
-          throw new Error("session_unbound");
-        const room = await boundSession.rooms.view(args.window, actor, callCtx);
-        let nextText = args.text;
-        if (nextText === undefined && args.old !== undefined && args.new !== undefined) {
-          const existing = room.parts[args.part] ?? "";
-          if (!existing.includes(args.old))
-            throw new Error("part_text_not_found");
-          if (!args.all && existing.indexOf(args.old) !== existing.lastIndexOf(args.old)) {
-            throw new Error("part_text_not_unique");
-          }
-          nextText = args.all ? existing.replaceAll(args.old, args.new) : existing.replace(args.old, args.new);
-        }
-        if (nextText === undefined)
-          throw new Error("part_text_missing");
-        const expected = args.revision ?? room.revision;
-        const ok = await boundSession.rooms.updatePart(args.window, actor, args.part, nextText, expected, callCtx);
-        if (!ok)
-          throw new Error("room_revision_conflict");
-        const updated = await boundSession.rooms.view(args.window, actor, callCtx);
-        return { window: args.window, part: args.part, revision: updated.revision };
-      },
-      listRooms: async (actor, callCtx) => {
-        if (!boundSession)
-          throw new Error("session_unbound");
-        const all = (await boundSession.harness.snapshot(Rooms, callCtx))?.byId ?? {};
-        return Object.values(all).filter((room) => visibleRoom(room, actor));
-      },
-      readRoom: async (actor, name, callCtx) => {
-        if (!boundSession)
-          throw new Error("session_unbound");
-        const all = (await boundSession.harness.snapshot(Rooms, callCtx))?.byId ?? {};
-        const direct = all[name] ?? all["room:" + name] ?? Object.values(all).find((r) => r.id === name || r.id === "room:" + name || r.id.endsWith("/" + name));
-        return direct && visibleRoom(direct, actor) ? direct : null;
-      }
-    },
+    room: createSessionRoomRouter(() => boundSession),
     files: {
       roots: fileRoots,
       ...hostRoots?.unreached?.length ? { unreached: hostRoots.unreached } : {},
@@ -148727,118 +149029,74 @@ async function openSessionWorker(start, ctx, extensions = {}) {
     },
     codemode: codemodeSandbox ? { sandbox: codemodeSandbox } : {},
     workflow: {},
-    ...extensions.tools
+    ...extensions.tools,
+    requiresApproval: async (call, api) => {
+      if (customRequiresApproval && await customRequiresApproval(call, api))
+        return true;
+      const spec = await specForCall(call.name, api.conversationId);
+      return spec?.requiresApproval === true;
+    },
+    approvalPreview: async (call, api) => {
+      if (customApprovalPreview) {
+        const preview = await customApprovalPreview(call, api);
+        if (preview)
+          return preview;
+      }
+      const spec = await specForCall(call.name, api.conversationId);
+      return spec?.approvalPreview;
+    }
   });
-  const hostToolExt = start.hostTools?.length && extensions.getHost ? [createHostToolsExtension(start, start.hostTools, extensions.getHost)] : [];
-  const hostModels = !deps?.models && start.hasHostModels && extensions.getHost ? createRphModels({ credentials: createHostCredentialStore(start, extensions.getHost) }) : undefined;
-  const fauxTagExt = Array.isArray(start.faux) ? [defineExtension({
-    name: "rph.faux.actor",
-    sections: [
-      section("rph.faux.actor", async ({ read, conversationId }, callCtx) => {
-        const actor = await read.snapshot(ActorState, conversationId, callCtx);
-        return actor?.id ? `<!-- rph-actor:${actor.id}|${actor.name} -->` : undefined;
-      }, { tag: false })
-    ]
-  })] : [];
+  const hostModels = !deps?.models && initialStart.hasHostModels ? createRphModels({ credentials: createHostCredentialStore(bridgeCtx) }) : undefined;
+  const fauxTagExt = createFauxActorTagExtension(initialStart.faux);
   const core = createCoreSessionExtensions({
     ...deps,
     ...hostModels ? { models: hostModels } : {},
     guidance,
     retry: loaded.retry,
     attachments: loaded.attachments,
-    extensions: [...toolExtensions, ...hostToolExt, ...fauxTagExt, ...deps?.extensions ?? []],
+    extensions: [...toolExtensions, ...fauxTagExt, ...deps?.extensions ?? []],
     settings: { ...deps?.settings, compaction: loaded.compaction }
   });
   const { models } = core;
-  let model = start.model;
-  if (start.faux) {
-    const faux = fauxProvider({ tokensPerSecond: 1e5 });
-    models.setProvider(faux.provider);
-    model = { provider: faux.provider.id, modelId: faux.models[0].id };
-    const echo = (context) => {
-      faux.appendResponses([echo]);
-      const content = context.messages.at(-1)?.content;
-      return fauxAssistantMessage(typeof content === "string" ? content : "");
-    };
-    const toFauxMessage = (step) => {
-      if (typeof step === "string")
-        return fauxAssistantMessage(step);
-      if (step.error)
-        return fauxAssistantMessage("", { stopReason: "error", errorMessage: step.error });
-      if (step.calls?.length) {
-        const blocks = [
-          ...step.text ? [{ type: "text", text: step.text }] : [],
-          ...step.calls.map((c) => fauxToolCall(c.name, c.args, c.id ? { id: c.id } : undefined))
-        ];
-        return fauxAssistantMessage(blocks, { stopReason: "toolUse" });
+  modelsRef = models;
+  function installHostTools(sessionId, specs) {
+    if (!specs?.length)
+      return;
+    const map = new Map;
+    const fresh = [];
+    for (const spec of specs) {
+      map.set(spec.name, spec);
+      if (!registeredHostTools.has(spec.name)) {
+        registeredHostTools.add(spec.name);
+        fresh.push(spec);
       }
-      return fauxAssistantMessage(step.text ?? "");
-    };
-    if (start.faux === true) {
-      faux.setResponses(Array.from({ length: 32 }, () => echo));
-    } else if (start.faux.some((s) => typeof s !== "string" && s.actor !== undefined)) {
-      const queue = [...start.faux];
-      const routed = (context) => {
-        faux.appendResponses([routed]);
-        const sys = context.messages.filter((m) => m.role === "system").flatMap((m) => {
-          const parts = [];
-          if (typeof m.content === "string" && m.content)
-            parts.push(m.content);
-          else if (Array.isArray(m.content)) {
-            for (const b of m.content)
-              if ("text" in b && typeof b.text === "string")
-                parts.push(b.text);
-          }
-          if ("sections" in m && m.sections && typeof m.sections === "object") {
-            for (const val of Object.values(m.sections)) {
-              if (typeof val === "string")
-                parts.push(val);
-            }
-          }
-          return parts;
-        }).join(`
-`);
-        const match = /<!-- rph-actor:([^|]+)\|([^>]*?) -->/.exec(sys);
-        const actorId = match?.[1];
-        const actorName = match?.[2];
-        let idx = actorId || actorName ? queue.findIndex((s) => typeof s !== "string" && s.actor !== undefined && (s.actor === actorId || s.actor === actorName)) : -1;
-        if (idx === -1)
-          idx = queue.findIndex((s) => typeof s === "string" || s.actor === undefined);
-        if (idx === -1)
-          return fauxAssistantMessage("");
-        const [step] = queue.splice(idx, 1);
-        return toFauxMessage(step);
-      };
-      faux.setResponses(Array.from({ length: Math.max(queue.length + 8, 32) }, () => routed));
-    } else {
-      faux.setResponses(start.faux.map(toFauxMessage));
+    }
+    specsBySession.set(sessionId, map);
+    if (fresh.length) {
+      const name = hostToolBatch === 0 ? "rph.host.tools" : `rph.host.tools.${hostToolBatch}`;
+      hostToolBatch++;
+      core.registry.install(createHostToolsExtension(bridgeCtx, fresh, undefined, name));
     }
   }
-  if (!deps?.models && !start.faux) {
+  installHostTools(initialStart.id, initialStart.hostTools);
+  const fauxModel = initialStart.faux ? installFauxProvider(models, initialStart.faux) : undefined;
+  if (!deps?.models && !initialStart.faux) {
     await Promise.resolve().then(() => init_all());
     for (const provider of builtinProviders())
       models.setProvider(provider);
   }
-  const hostModelBridge = (start.hasHostModels || start.hostModels?.length) && !start.faux ? bindHostModels(models, start, extensions.getHost) : undefined;
-  if (hostModelBridge && start.hostModels?.length) {
-    hostModelBridge.registerAll(start.hostModels);
+  const hostModelBridge = (initialStart.hasHostModels || initialStart.hostModels?.length) && !initialStart.faux ? bindHostModels(models, bridgeCtx) : undefined;
+  if (hostModelBridge && initialStart.hostModels?.length) {
+    hostModelBridge.registerAll(initialStart.hostModels);
   }
-  const storage = await openNodeSqliteStorage(start.dbPath);
+  const storage = await openNodeSqliteStorage(initialStart.dbPath, { busyTimeoutMs: 30000 });
   const defaults = core.options;
   let harness;
   let stopWatching;
+  let resumed = false;
   try {
-    harness = await Harness.open(storage, extensions.options?.(start, defaults) ?? defaults, ctx);
-    const initialAgent = {
-      ...model ? { model } : {},
-      ...start.thinkingLevel ? { thinkingLevel: start.thinkingLevel } : {}
-    };
-    const primary = await harness.root(ctx, { agent: initialAgent });
-    const root = start.conversationId === undefined ? primary : await harness.conversation(start.conversationId, ctx);
-    if (!root)
-      throw new Error("conversation_missing");
-    const session = await core.bind(harness, root, ctx);
-    boundSession = session;
+    harness = await Harness.open(storage, extensions.options?.(initialStart, defaults) ?? defaults, ctx);
+    harnessRef = harness;
     let generation = 0;
     stopWatching = guidance.watch(() => {
       const version = ++generation;
@@ -148862,13 +149120,130 @@ async function openSessionWorker(start, ctx, extensions = {}) {
       end() {}
     }, ctx);
     busy.set({ tasks: Object.keys(graph.value.tasks).length });
-    const facet = createSessionWorkerFacet({ start, hostModels: hostModelBridge, ...session }, extensions);
-    if (!extensions.getHost)
-      harness.resume();
+    const attachedSessions = new Set;
+    const activeConvBySession = new Map;
+    const isLegacySeat = basename5(initialStart.dbPath) === "rph.sqlite";
+    const initialBindings = await harness.snapshot(SessionBindings, ctx);
+    if (initialBindings) {
+      for (const [sid, cid] of Object.entries(initialBindings.bySession)) {
+        conversationOwner.set(cid, sid);
+      }
+      for (const [cid, sid] of Object.entries(initialBindings.byConversation ?? {})) {
+        const numeric = Number(cid);
+        if (Number.isInteger(numeric))
+          conversationOwner.set(numeric, sid);
+      }
+    }
+    let attachQueue = Promise.resolve();
+    async function trackConversationOwnership(sessionId, convId, opCtx) {
+      const prev = conversationOwner.get(convId);
+      conversationOwner.set(convId, sessionId);
+      if (prev === sessionId) {
+        const snap = await harness.snapshot(SessionBindings, opCtx);
+        if (snap?.byConversation?.[String(convId)] === sessionId)
+          return;
+      }
+      await harness.commit(async (tx) => {
+        const doc = await tx.doc(SessionBindings);
+        doc.byConversation ??= {};
+        doc.byConversation[String(convId)] = sessionId;
+      }, opCtx);
+    }
+    async function resolveRootConversation(start, sessionCtx) {
+      const effectiveModel = fauxModel ?? start.model;
+      const initialAgent = {
+        ...effectiveModel ? { model: effectiveModel } : {},
+        ...start.thinkingLevel ? { thinkingLevel: start.thinkingLevel } : {}
+      };
+      const primary = await harness.root(sessionCtx, { agent: initialAgent });
+      if (start.conversationId !== undefined) {
+        const conv = await harness.conversation(start.conversationId, sessionCtx);
+        if (!conv)
+          throw new Error("conversation_missing");
+        await harness.commit(async (tx) => {
+          const doc = await tx.doc(SessionBindings);
+          if (doc.bySession[start.id] !== conv.id)
+            doc.bySession[start.id] = conv.id;
+          if (effectiveModel) {
+            const agent = await tx.doc(AgentDoc, conv.id);
+            if (!agent.model || fauxModel && agent.model.provider !== fauxModel.provider) {
+              await configure(tx, conv.id, initialAgent);
+            }
+          }
+        }, sessionCtx);
+        return conv;
+      }
+      const allocatedId = await harness.commit(async (tx) => {
+        const doc = await tx.doc(SessionBindings);
+        const existingId = doc.bySession[start.id];
+        if (existingId !== undefined)
+          return existingId;
+        const rootState = await tx.doc(ActorState, primary.id);
+        const primaryClaimedByOther = Object.entries(doc.bySession).some(([sid, cid]) => sid !== start.id && cid === primary.id) || [...activeConvBySession.entries()].some(([sid, cid]) => sid !== start.id && cid === primary.id) || legacyKeyedConvIds.has(primary.id) || rootState.id !== "" && (rootState.id !== "lead" || isLegacySeat);
+        if (!primaryClaimedByOther) {
+          doc.bySession[start.id] = primary.id;
+          return primary.id;
+        }
+        const created = await tx.createConversation({ ownership: { kind: "ownerless" } });
+        if (initialAgent.model || initialAgent.thinkingLevel) {
+          await configure(tx, created.id, initialAgent);
+        }
+        doc.bySession[start.id] = created.id;
+        return created.id;
+      }, sessionCtx);
+      const conv = allocatedId === primary.id ? primary : await harness.conversation(allocatedId, sessionCtx);
+      if (!conv)
+        throw new Error("conversation_missing");
+      return conv;
+    }
+    async function attachSession(start, sessionCtx, sessionExt = {}) {
+      const run = attachQueue.then(async () => {
+        scopesBySession.set(start.id, start.scope);
+        if (sessionExt.getHost)
+          hostsBySession.set(start.id, sessionExt.getHost);
+        installHostTools(start.id, start.hostTools);
+        if (hostModelBridge && start.hostModels?.length) {
+          hostModelBridge.registerAll(start.hostModels);
+        }
+        const root = await resolveRootConversation(start, sessionCtx);
+        activeConvBySession.set(start.id, root.id);
+        await trackConversationOwnership(start.id, root.id, sessionCtx);
+        attachedSessions.add(start.id);
+        if (!hostsBySession.has(primarySessionId) && hostsBySession.has(start.id)) {
+          primarySessionId = start.id;
+        }
+        const session = await core.bind(harness, root, sessionCtx);
+        boundSession = session;
+        const mergedExt = { ...extensions, ...sessionExt };
+        const facet = createSessionWorkerFacet({ start, hostModels: hostModelBridge, ...session }, mergedExt, async (convId, opCtx) => {
+          await trackConversationOwnership(start.id, convId, opCtx);
+        }, (convId) => convId === undefined || convId === root.id || conversationOwner.get(convId) === start.id);
+        return {
+          facet,
+          detach() {
+            attachedSessions.delete(start.id);
+            hostsBySession.delete(start.id);
+            activeConvBySession.delete(start.id);
+            if (primarySessionId === start.id) {
+              const next = attachedSessions.values().next().value;
+              if (next)
+                primarySessionId = next;
+            }
+          }
+        };
+      });
+      attachQueue = run.catch(() => {});
+      return run;
+    }
     return {
-      facet,
       busy,
-      resume: () => harness.resume(),
+      attachSession,
+      resume() {
+        if (resumed)
+          return;
+        resumed = true;
+        harness.resume();
+      },
       async close(context) {
         graph.detach();
         stopWatching?.();
@@ -148886,62 +149261,176 @@ async function openSessionWorker(start, ctx, extensions = {}) {
 }
 
 // node_modules/rp-harness/src/daemon/workers/prebuilt-worker-entry.ts
-async function run2(start) {
-  const parent = ipcLink(process);
-  const controller = new AbortController;
-  const context = withAbortSignal(controller.signal, BACKGROUND_CONTEXT);
-  const stop = () => controller.abort();
-  process.on("message", (m) => {
-    if (m?.kind === "shutdown")
-      stop();
-  });
-  process.once("disconnect", stop);
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
-  const stopped = new Promise((done) => controller.signal.addEventListener("abort", () => done()));
-  const lock = await processLock(start.dataDir + "/sessions/" + start.id, context);
+function send(msg) {
+  if (!process.connected)
+    return;
   try {
-    let host;
-    const runtime = await openSessionWorker(start, context, { getHost: () => host });
+    process.send(msg, () => {});
+  } catch {}
+}
+async function runPrebuiltWorker() {
+  const rootController = new AbortController;
+  const rootCtx = withAbortSignal(rootController.signal, BACKGROUND_CONTEXT);
+  const shutdownDone = Promise.withResolvers();
+  const stopAll = () => {
+    if (!rootController.signal.aborted) {
+      rootController.abort();
+      shutdownDone.resolve();
+    }
+  };
+  process.once("disconnect", stopAll);
+  process.once("SIGTERM", stopAll);
+  process.once("SIGINT", stopAll);
+  const sessions = new Map;
+  let dbKey;
+  let lock;
+  let dbRuntime;
+  let dbRuntimePromise;
+  let stopBusyWatch;
+  let openingCount = 0;
+  let lastIdle;
+  function reportIdle() {
+    if (rootController.signal.aborted)
+      return;
+    let active = openingCount + (dbRuntime?.busy.value.tasks ?? 0);
+    for (const s of sessions.values()) {
+      const { references, jobs, calls, lingering } = s.host.activity.value;
+      active += references + jobs + calls + lingering;
+    }
+    const idle = active === 0;
+    if (lastIdle !== idle) {
+      lastIdle = idle;
+      send({ kind: "idle", idle });
+    }
+  }
+  async function ensureDbRuntime(start) {
+    if (dbRuntime)
+      return dbRuntime;
+    if (!dbRuntimePromise) {
+      dbKey = canonicalDbPath(start.dbPath);
+      dbRuntimePromise = (async () => {
+        lock = await processLock(dbKey, rootCtx);
+        const rt = await openDatabaseRuntime(start, rootCtx);
+        dbRuntime = rt;
+        const watch = await rt.busy.watch(rootCtx);
+        watch.start(async () => reportIdle());
+        stopBusyWatch = () => watch.stop();
+        return rt;
+      })();
+    }
+    return dbRuntimePromise;
+  }
+  async function closeSession(channelId, error) {
+    const entry = sessions.get(channelId);
+    if (!entry || entry.closed)
+      return;
+    entry.closed = true;
+    sessions.delete(channelId);
+    entry.controller.abort();
     try {
-      host = createHost({
-        address: SessionKind({ id: start.id }),
-        principal: { kind: "worker", session: start.id },
-        compression: nodeCompression,
-        onError() {}
-      });
+      await entry.stopActivityWatch?.();
+    } catch {}
+    try {
+      await entry.host.close(BACKGROUND_CONTEXT);
+    } catch {}
+    entry.detachRuntime?.();
+    entry.endLink();
+    send({ kind: "closed", channelId, ...error ? { error } : {} });
+    reportIdle();
+  }
+  function handleOpen(channelId, start) {
+    if (rootController.signal.aborted)
+      return;
+    openingCount++;
+    reportIdle();
+    const sessionController = new AbortController;
+    const sessionCtx = withAbortSignal(AbortSignal.any([rootController.signal, sessionController.signal]), BACKGROUND_CONTEXT);
+    const mux = createMuxLink((bytes) => send({ kind: "frame", channelId, bytes }), () => {
+      closeSession(channelId);
+    });
+    const host = createHost({
+      address: SessionKind({ id: start.id }),
+      principal: { kind: "worker", session: start.id },
+      compression: nodeCompression,
+      onError() {}
+    });
+    const entry = {
+      channelId,
+      sessionId: start.id,
+      host,
+      controller: sessionController,
+      deliver: mux.deliver,
+      endLink: mux.end,
+      closed: false
+    };
+    sessions.set(channelId, entry);
+    host.connect(mux.link, { principal: { kind: "server" }, trusted: true }, sessionCtx);
+    (async () => {
       try {
-        const sent = await host.load([{ name: "rph.worker", facet: runtime.facet }], context);
+        const rt = await ensureDbRuntime(start);
+        if (entry.closed || sessionCtx.abortSignal?.aborted)
+          return;
+        const attached = await rt.attachSession(start, sessionCtx, { getHost: () => host });
+        entry.detachRuntime = attached.detach;
+        if (entry.closed || sessionCtx.abortSignal?.aborted)
+          return;
+        const sent = await host.load([{ name: "rph.worker", facet: attached.facet }], sessionCtx);
         if (sent.failed.length)
           throw sent.failed[0].error;
-        host.connect(parent, { principal: { kind: "server" }, trusted: true }, context);
-        runtime.resume();
-        let last;
-        async function activity() {
-          const { references, jobs, calls, lingering } = host.activity.value;
-          const idle = references + jobs + calls + lingering + runtime.busy.value.tasks === 0;
-          if (last !== idle && process.connected)
-            process.send({ kind: "idle", idle }, () => {});
-          last = idle;
-        }
-        for (const source of [host.activity, runtime.busy])
-          (await source.watch(context)).start(activity);
-        await activity();
-        await stopped;
+        rt.resume();
+        const watch = await host.activity.watch(sessionCtx);
+        watch.start(async () => reportIdle());
+        entry.stopActivityWatch = () => watch.stop();
+      } catch (error) {
+        if (!entry.closed)
+          await closeSession(channelId, formatChordError(error));
       } finally {
-        await host.close(BACKGROUND_CONTEXT);
+        openingCount = Math.max(0, openingCount - 1);
+        reportIdle();
       }
-    } finally {
-      await runtime.close(BACKGROUND_CONTEXT);
+    })();
+  }
+  process.on("message", (raw) => {
+    const msg = raw;
+    if (!msg || typeof msg !== "object" || typeof msg.kind !== "string")
+      return;
+    if (msg.kind === "shutdown") {
+      stopAll();
+      return;
+    }
+    if (msg.kind === "open") {
+      handleOpen(msg.channelId, msg.start);
+      return;
+    }
+    if (msg.kind === "frame") {
+      const entry = sessions.get(msg.channelId);
+      if (entry && msg.bytes instanceof Uint8Array)
+        entry.deliver(msg.bytes);
+      return;
+    }
+    if (msg.kind === "close") {
+      closeSession(msg.channelId);
+    }
+  });
+  await shutdownDone.promise;
+  try {
+    await Promise.allSettled([...sessions.keys()].map((ch) => closeSession(ch)));
+    await stopBusyWatch?.().catch(() => {});
+    if (dbRuntimePromise) {
+      const rt = await dbRuntimePromise.catch(() => {
+        return;
+      });
+      if (rt)
+        await rt.close(BACKGROUND_CONTEXT);
     }
   } finally {
-    await lock.release();
+    await lock?.release().catch(() => {});
   }
 }
 if (process.argv[2] === "--discover") {
   await discoverChild(process.argv[3]);
   process.disconnect();
 } else {
-  await run2(JSON.parse(process.env.RPH_START));
+  await runPrebuiltWorker();
   process.exit(0);
 }
