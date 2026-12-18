@@ -271,7 +271,7 @@ async function verifyRecovery(key, body, signature) {
 }
 
 // src/ext/recovery.ts
-function startRecoveryWorker(spindle2, stated = "21208024da3ad8149e402263ea54662096cbed5508a437183c7ec75ebcfa3e04") {
+function startRecoveryWorker(spindle2, stated = "ed2ac96f2ad756563d67af569554876331dfb56c2decf4ad1eeebd924ec88eed") {
   const instance = newNonce();
   const legacy = new Map;
   const documents = new Map;
@@ -1961,8 +1961,8 @@ async function startExtension(spindle2, options = {}) {
     spindle: spindle2,
     registrations,
     missing: lacking,
-    build: options.build ?? "48e58383" ?? "dev",
-    statedHash: options.statedHash !== undefined ? options.statedHash : "21208024da3ad8149e402263ea54662096cbed5508a437183c7ec75ebcfa3e04",
+    build: options.build ?? "ed20f2b7" ?? "dev",
+    statedHash: options.statedHash !== undefined ? options.statedHash : "ed2ac96f2ad756563d67af569554876331dfb56c2decf4ad1eeebd924ec88eed",
     log,
     registered: () => notice(),
     refused: (user) => {

@@ -102602,7 +102602,7 @@ In the sections:
 
 **Their session.** Who plays them: its own session (\`character:\` and its id) or its group's ensemble (\`ensemble:\` and the group); an extra has none. How it stands: **idle**, **at work now**, **waiting on an answer it asked for**, **listening in a window it was given**, **paused by you**, **resting** (the character is parked) or **not opened yet** (it opens at the first words said to it); its definition, tier and lane. **Its window**: how much it holds against what its model takes, as a gauge. What waits for it: things said to it, and payloads, what was handed to it to take up at its next stretch. Its last work: the turn (and the job) it was in, when, how it ended, its calls and tokens, and **Its last words**; where that work failed, its cause as it was recorded. Its settings, each written as you set it:
 
-- **The profile it runs on**: the chat's, or one of your profiles, for this session alone (\`standing.<key>.profile\`, [A session's own profile](settings.md#a-sessions-own-profile)). A supporting character's is its ensemble's, shared with its group. Once set, it is shown on the Settings page too, where it can be changed.
+- **The profile it runs on**: the chat's, or one of your profiles, for this session alone (\`session.<key>.profile\`, [Sessions](settings.md#sessions)). A supporting character's is its ensemble's, shared with its group. Once set, it is shown on the Settings page too, where it can be changed.
 - **Trusted to answer as the reply**: where the Author judges it serves, this character's own words go out as the reply, by the workflow \`line\` ([How a turn is played](#how-a-turn-is-played)). It is off until you tick it, and counts only while **Trusted characters may answer as the reply** (\`cast.line\`, on as shipped) is on in the chat, as the line beside it says.
 - **How it is played off-screen**: as its casting's dial (named beside it, with its value), or played, told, the engine's step alone, or not played, for this character alone ([Off-screen life](#off-screen-life)).
 - **Its group** and, for a character a session of its own plays, **Parked**, as under Casting.
@@ -105211,6 +105211,7 @@ var package_default = {
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-codemode": "1.10.0",
     "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/pi-images": "0.1.1",
     "@earendil-works/pi-mcp": "1.10.0",
     "@earendil-works/pi-schema": "1.10.0",
     "@earendil-works/pi-telemetry": "1.10.0",
@@ -105218,10 +105219,12 @@ var package_default = {
     "@lezer/highlight": "1.2.5",
     "@lezer/markdown": "1.8.2",
     "bun-types": "^1.4.2",
+    esbuild: "0.28.2",
     "lumiverse-spindle-types": "0.6.81",
     preact: "11.0.1",
-    "rp-harness": "github:TheLiquorPriest/RPHarness#b5e4c26c8e526d9fb03a212d89752f96e5ddabbe",
-    typescript: "7.0.2"
+    "rp-harness": "github:TheLiquorPriest/RPHarness#7e91798d59ff5726d90bd1a19255c8ab50f6bfb8",
+    typescript: "7.0.2",
+    ws: "8.23.0"
   },
   exports: {
     "./schemas/lre-world-v1.schema.json": "./schemas/lre-world-v1.schema.json",
@@ -105232,8 +105235,8 @@ var package_default = {
     rpe: "dist/rpe.js"
   },
   engines: {
-    bun: ">= 1.4.4",
-    node: ">=22"
+    bun: ">= 1.4.5",
+    node: ">=22.23.0"
   },
   patchedDependencies: {
     "@earendil-works/pi-durable@1.10.0": "patches/@earendil-works%2Fpi-durable@1.10.0.patch",
@@ -105263,7 +105266,7 @@ var package_default = {
 // src/cli/version.ts
 var CLI_NAME = "lumirpengine";
 var CLI_VERSION = package_default.version;
-var BUILD = "48e58383";
+var BUILD = "ed20f2b7";
 function runtimeCannotFollow(bun) {
   if (bun === undefined)
     return null;

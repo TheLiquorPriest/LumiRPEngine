@@ -2188,31 +2188,8 @@ var MAX_STORE_TOTAL_CHARS = 1024 * 1024;
 var MAX_OUTPUT_CHARS = 16 * 1024 * 1024;
 var MAX_OUTPUT_ITEMS = 1e5;
 var MAX_VALUE_DEPTH = 790;
-var DEFAULT_SCRIPT_WORDS = {
-  member_missing: "{label}.{property} does not exist.",
-  member_close: "Did you mean {names}?",
-  member_available: "Available: {names}.",
-  member_check: 'Check for a member with "{property}" in {label}.',
-  tools_hint: "ALL_TOOLS lists every tool; searchTools(query) finds tools by topic.",
-  store_key: "{name}() key must be a string",
-  store_not_json: "store({key}) value is not JSON-serializable",
-  store_not_json_error: "store({key}) value is not JSON-serializable: {error}",
-  store_value_too_large: "store({key}) value has {chars} characters of JSON, more than the limit of {most}. {hint}",
-  store_full: "store is full: stored values would exceed {most} characters of JSON. Delete keys with store(key, undefined). {hint}",
-  store_hint: "store() is for small state such as IDs or summaries. Show images with image(), keep large data in variables, or write it to a file with a tool.",
-  output_limit: "script output exceeded the limit of {chars} characters or {items} text(), image(), and console calls. Print a summary instead, or write large data to a file with a tool.",
-  value_too_deep: "A value nested deeper than {most} levels cannot be handed to a tool, kept or printed. Flatten it.",
-  image_expects: 'image expects a non-empty image URL string, an object with image_url, or an image block { type: "image", data, mimeType }',
-  image_not_block: 'image only accepts image blocks, got "{type}"',
-  image_no_data: "image expected image block data",
-  image_remote: "remote image URLs are not supported in tool outputs. Pass a base64 data URI instead",
-  image_not_data_uri: "invalid image output. Pass a base64 data URI instead",
-  image_bad_base64: "invalid image output. The image data is not valid base64 (truncated or corrupted?)",
-  image_unknown_type: "invalid image output. The image data is not a PNG, JPEG, GIF, or WebP image",
-  waits_on_nothing: "The script is waiting on a promise that can never settle: no tool call is pending, and timers do not exist here.",
-  undescribable_throw: "The script threw a value that cannot be described"
-};
-var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pendingJson, configJson) {
+var IMAGE_HELPER_EXPECTS = 'image expects a non-empty image URL string, an object with image_url, or an image block { type: "image", data, mimeType }';
+var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pendingJson) {
 	"use strict";
 
 	// Freeze every object reachable from the built-in globals, plus the intrinsics that are only
@@ -2316,47 +2293,17 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pend
 	// Thrown by exit() to unwind the script after it already reported success.
 	const EXIT = Object.freeze({});
 
-	// The run's limits and words, each in place of its default.
-	const config = configJson === undefined ? {} : parse(configJson);
-	const given = (value, fallback) => (typeof value === "number" && value >= 0 ? value : fallback);
-	const limits = config.limits ?? {};
-	const MAX_OUTPUT_CHARS = given(limits.maxOutputChars, ${MAX_OUTPUT_CHARS});
-	const MAX_OUTPUT_ITEMS = given(limits.maxOutputItems, ${MAX_OUTPUT_ITEMS});
-	const MAX_STORE_VALUE_CHARS = given(limits.maxStoreValueChars, ${MAX_STORE_VALUE_CHARS});
-	const MAX_STORE_TOTAL_CHARS = given(limits.maxStoreTotalChars, ${MAX_STORE_TOTAL_CHARS});
-	const DEFAULTS = ${JSON.stringify(DEFAULT_SCRIPT_WORDS)};
-	const words = config.words ?? {};
-	// A message by its key: the run's template, else the default, its "{name}" fills replaced; a fill it is not given stays.
-	function say(key, fills) {
-		const template = typeof words[key] === "string" ? words[key] : DEFAULTS[key];
-		return template.replace(/\\{(\\w+)\\}/g, (whole, name) => (fills !== undefined && Object.hasOwn(fills, name) ? String(fills[name]) : whole));
-	}
-
 	function done(ok, payload, writes) {
 		if (finished) return;
 		finished = true;
 		bridge("done", ok, payload, writes);
 	}
 
-	// JSON text no deeper than MAX_VALUE_DEPTH, else a RangeError in the script. A text shorter than
-	// twice the bound cannot pass it.
-	function shallow(json) {
-		if (json === undefined || json.length <= ${MAX_VALUE_DEPTH} * 2) return json;
-		let depth = 0;
-		let quoted = false;
-		for (let at = 0; at < json.length; at++) {
-			const code = json.charCodeAt(at);
-			if (quoted) {
-				if (code === 92) at++;
-				else if (code === 34) quoted = false;
-			} else if (code === 34) quoted = true;
-			else if (code === 123 || code === 91) {
-				if (++depth > ${MAX_VALUE_DEPTH}) throw new RangeErrorCtor(say("value_too_deep", { most: ${MAX_VALUE_DEPTH} }));
-			} else if (code === 125 || code === 93) depth--;
-		}
-		return json;
+	function shallow(j) {
+		if (j === undefined || j.length <= ${MAX_VALUE_DEPTH} * 2) return j;
+		for (let d = 0, q = false, i = 0; i < j.length; i++) { const c = j.charCodeAt(i); if (q) { if (c === 92) i++; else if (c === 34) q = false; } else if (c === 34) q = true; else if (c === 123 || c === 91) { if (++d > ${MAX_VALUE_DEPTH}) throw new RangeErrorCtor("Value nested deeper than ${MAX_VALUE_DEPTH} levels"); } else if (c === 125 || c === 93) d--; }
+		return j;
 	}
-
 	function serialize(value) {
 		return value === undefined ? undefined : shallow(stringify(value));
 	}
@@ -2388,12 +2335,11 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pend
 		// JSON.stringify turns NaN and Infinity into "null".
 		if (typeof value === "number") return String(value);
 		let json;
-		try {
-			json = stringify(value);
-		} catch {
+		try { json = stringify(value); } catch { return String(value); }
+		return json === undefined ? String(value) : shallow(json);
+		if (false) {
 			return String(value);
 		}
-		return json === undefined ? String(value) : shallow(json);
 	}
 
 	// The host requires string fields. A script can set an error's name or message to anything, so
@@ -2405,7 +2351,7 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pend
 			}
 			return stringify({ message: String(format(error)) });
 		} catch {
-			return stringify({ message: say("undescribable_throw") });
+			return stringify({ message: "The script threw a value that cannot be described" });
 		}
 	}
 
@@ -2457,11 +2403,11 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pend
 				const found = fallback?.(property);
 				if (found !== undefined) return found;
 				const close = exact.length > 0 ? exact : names.filter((name) => wanted && (comparable(name).includes(wanted) || wanted.includes(comparable(name))));
-				let message = say("member_missing", { label, property });
-				if (close.length > 0) message += " " + say("member_close", { names: close.slice(0, 5).map((name) => label + "." + name).join(", ") });
-				else if (names.length <= 20) message += " " + say("member_available", { names: names.join(", ") });
+				let message = label + "." + property + " does not exist.";
+				if (close.length > 0) message += " Did you mean " + close.slice(0, 5).map((name) => label + "." + name).join(", ") + "?";
+				else if (names.length <= 20) message += " Available: " + names.join(", ") + ".";
 				if (hint) message += " " + hint(property);
-				message += " " + say("member_check", { label, property });
+				message += ' Check for a member with "' + property + '" in ' + label + ".";
 				throw new TypeErrorCtor(message);
 			},
 		});
@@ -2470,7 +2416,7 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pend
 	const hasApi = parse(globalsJson).some((global) => global.name === "api");
 	const toolNames = allTools.map((tool) => tool.name);
 	const toolsHint = (prefix) => (property) =>
-		words.tools_hint !== undefined ? say("tools_hint", { name: prefix + property }) : hasApi ? 'await api("' + prefix + property + '") shows the APIs it may mean.' : "ALL_TOOLS lists every tool.";
+		hasApi ? 'await api("' + prefix + property + '") shows the APIs it may mean.' : "ALL_TOOLS lists every tool.";
 
 	// Models often write a namespace as a member: tools.a__b.c (or tools.a.b.c) calls tools.a__b__c. A namespace is a
 	// frozen function holding the tools below it, never listed in tools; calling it, as models also do, says what to call.
@@ -2495,7 +2441,6 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pend
 		const label = "tools." + prefix;
 		const called = () => {
 			throw new TypeErrorCtor(
-				words.namespace_called !== undefined ? say("namespace_called", { label, member: keys[0] }) :
 				label + " is a namespace, not a tool: call one of its tools, " + label + "." + keys[0] + "(args). " +
 					(hasApi ? 'await api("' + prefix + '") shows them.' : "ALL_TOOLS lists every tool."),
 			);
@@ -2537,12 +2482,12 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pend
 				if (typeof property !== "string" || property === "then" || property === "toJSON") return undefined;
 				if (under !== undefined && property in object) return Reflect.get(object, property, receiver);
 				const found = namespaceOf(prefix + "__" + property);
-				if (found === undefined) throw new TypeErrorCtor(say("member_missing", { label, property }));
+				if (found === undefined) throw new TypeErrorCtor(label + "." + property + " does not exist.");
 				return found;
 			},
 			apply(object, self, args) {
 				if (under !== undefined) return Reflect.apply(object, self, args);
-				throw new TypeErrorCtor(words.namespace_called !== undefined ? say("namespace_called", { label, member: "" }) : label + " is a namespace, not a tool: call one of its tools, " + label + ".<tool>(args).");
+				throw new TypeErrorCtor(label + " is a namespace, not a tool: call one of its tools, " + label + ".<tool>(args).");
 			},
 		});
 	}
@@ -2572,10 +2517,11 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pend
 	let storedChars = 0;
 	for (const [key, json] of stored) storedChars += key.length + json.length;
 
-	const STORE_HINT = say("store_hint");
+	const STORE_HINT =
+		"store() is for small state such as IDs or summaries. Show images with image(), keep large data in variables, or write it to a file with a tool.";
 
 	function checkKey(name, key) {
-		if (typeof key !== "string") throw new TypeError(say("store_key", { name }));
+		if (typeof key !== "string") throw new TypeError(name + "() key must be a string");
 	}
 
 	function store(key, value) {
@@ -2591,18 +2537,24 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pend
 		try {
 			json = stringify(value);
 		} catch (error) {
-			throw new TypeError(say("store_not_json_error", { key: stringify(key), error: format(error) }));
+			throw new TypeError("store(" + stringify(key) + ") value is not JSON-serializable: " + format(error));
 		}
 		if (json === undefined) {
-			throw new TypeError(say("store_not_json", { key: stringify(key) }));
+			throw new TypeError("store(" + stringify(key) + ") value is not JSON-serializable");
 		}
 		shallow(json);
-		if (json.length > MAX_STORE_VALUE_CHARS) {
-			throw new RangeError(say("store_value_too_large", { key: stringify(key), chars: json.length, most: MAX_STORE_VALUE_CHARS, hint: STORE_HINT }));
+		if (json.length > ${MAX_STORE_VALUE_CHARS}) {
+			throw new RangeError(
+				"store(" + stringify(key) + ") value has " + json.length + " characters of JSON, more than the limit of ${MAX_STORE_VALUE_CHARS}. " +
+					STORE_HINT,
+			);
 		}
 		const next = storedChars - previous + key.length + json.length;
-		if (next > MAX_STORE_TOTAL_CHARS) {
-			throw new RangeError(say("store_full", { most: MAX_STORE_TOTAL_CHARS, hint: STORE_HINT }));
+		if (next > ${MAX_STORE_TOTAL_CHARS}) {
+			throw new RangeError(
+				"store is full: stored values would exceed ${MAX_STORE_TOTAL_CHARS} characters of JSON. Delete keys with store(key, undefined). " +
+					STORE_HINT,
+			);
 		}
 		stored.set(key, json);
 		storedChars = next;
@@ -2633,8 +2585,11 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pend
 		if (finished) return;
 		outputChars += data.length;
 		outputItems++;
-		if (outputChars > MAX_OUTPUT_CHARS || outputItems > MAX_OUTPUT_ITEMS) {
-			const error = new RangeErrorCtor(say("output_limit", { chars: MAX_OUTPUT_CHARS, items: MAX_OUTPUT_ITEMS }));
+		if (outputChars > ${MAX_OUTPUT_CHARS} || outputItems > ${MAX_OUTPUT_ITEMS}) {
+			const error = new RangeErrorCtor(
+				"script output exceeded the limit of ${MAX_OUTPUT_CHARS} characters or ${MAX_OUTPUT_ITEMS} text(), image(), and console calls. " +
+					"Print a summary instead, or write large data to a file with a tool.",
+			);
 			done(false, describeError(error));
 			throw error;
 		}
@@ -2664,17 +2619,17 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pend
 	function imageUrl(value) {
 		if (typeof value === "string") return value;
 		if (typeof value !== "object" || value === null || Array.isArray(value)) {
-			throw new TypeErrorCtor(say("image_expects"));
+			throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
 		}
 		if (value.image_url !== undefined) {
-			if (typeof value.image_url !== "string") throw new TypeErrorCtor(say("image_expects"));
+			if (typeof value.image_url !== "string") throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
 			return value.image_url;
 		}
-		if (typeof value.type !== "string") throw new TypeErrorCtor(say("image_expects"));
+		if (typeof value.type !== "string") throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
 		if (value.type !== "image") {
-			throw new TypeErrorCtor(say("image_not_block", { type: value.type }));
+			throw new TypeErrorCtor('image only accepts image blocks, got "' + value.type + '"');
 		}
-		if (typeof value.data !== "string" || value.data === "") throw new TypeErrorCtor(say("image_no_data"));
+		if (typeof value.data !== "string" || value.data === "") throw new TypeErrorCtor("image expected image block data");
 		if (value.data.toLowerCase().startsWith("data:")) return value.data;
 		return "data:;base64," + value.data;
 	}
@@ -2690,28 +2645,28 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pend
 
 	function image(value) {
 		const url = imageUrl(value);
-		if (url === "") throw new TypeErrorCtor(say("image_expects"));
+		if (url === "") throw new TypeErrorCtor(${JSON.stringify(IMAGE_HELPER_EXPECTS)});
 		const colon = url.indexOf(":");
 		const scheme = colon === -1 ? "" : url.slice(0, colon).toLowerCase();
 		if (scheme === "http" || scheme === "https") {
-			throw new TypeErrorCtor(say("image_remote"));
+			throw new TypeErrorCtor("remote image URLs are not supported in tool outputs. Pass a base64 data URI instead");
 		}
 		const comma = url.indexOf(",");
 		const header = comma === -1 ? [] : url.slice(colon + 1, comma).split(";");
 		if (scheme !== "data" || comma === -1 || header.slice(1).every((part) => part.toLowerCase() !== "base64")) {
-			throw new TypeErrorCtor(say("image_not_data_uri"));
+			throw new TypeErrorCtor("invalid image output. Pass a base64 data URI instead");
 		}
 		// Providers reject the whole request on a bad image, and a persisted image block would be
 		// resent on every later turn. Line breaks from wrapped base64 are dropped. The declared type
 		// is ignored in favor of the detected one, as providers also reject mismatches.
 		const data = url.slice(comma + 1).replace(/\\s+/g, "");
 		if (data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
-			throw new TypeErrorCtor(say("image_bad_base64"));
+			throw new TypeErrorCtor("invalid image output. The image data is not valid base64 (truncated or corrupted?)");
 		}
 		const head = data.slice(0, 16);
 		const signature = IMAGE_SIGNATURES.find(([, pattern]) => pattern.test(head));
 		if (!signature) {
-			throw new TypeErrorCtor(say("image_unknown_type"));
+			throw new TypeErrorCtor("invalid image output. The image data is not a PNG, JPEG, GIF, or WebP image");
 		}
 		output("image", data, signature[0]);
 	}
@@ -2800,7 +2755,8 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pend
 				false,
 				stringify({
 					name: "Error",
-					message: say("waits_on_nothing"),
+					message:
+						"The script is waiting on a promise that can never settle: no tool call is pending, and timers do not exist here.",
 				}),
 			);
 			return true;
@@ -2994,8 +2950,7 @@ async function startVm(options) {
       }
       return vm.undefined;
     });
-    const config = JSON.stringify({ ...data.limits === undefined ? {} : { limits: data.limits }, ...data.words === undefined ? {} : { words: data.words } });
-    api = vm.withScope((scope) => scope.escape(vm.callFunction(vm.evalCode(PRELUDE_SOURCE, "codemode-prelude.js"), vm.undefined, bridge, vm.newString(JSON.stringify(data.tools)), vm.newString(JSON.stringify(data.globals)), vm.newString(JSON.stringify(data.store)), vm.newString(JSON.stringify(data.pendingNamespaces)), vm.newString(config))));
+    api = vm.withScope((scope) => scope.escape(vm.callFunction(vm.evalCode(PRELUDE_SOURCE, "codemode-prelude.js"), vm.undefined, bridge, vm.newString(JSON.stringify(data.tools)), vm.newString(JSON.stringify(data.globals)), vm.newString(JSON.stringify(data.store)), vm.newString(JSON.stringify(data.pendingNamespaces)))));
     settle = api.getProp("settle");
     const run = api.getProp("run");
     stalled = api.getProp("stalled");

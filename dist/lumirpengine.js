@@ -730,35 +730,6 @@ function parseJsonRpcMessage(value) {
 // node_modules/@earendil-works/pi-mcp/dist/protocol/types.js
 var LATEST_PROTOCOL_VERSION = "2025-11-25";
 var SUPPORTED_PROTOCOL_VERSIONS = [LATEST_PROTOCOL_VERSION, "2025-06-18", "2025-03-26", "2024-11-05"];
-// node_modules/@earendil-works/pi-codemode/dist/declarations.js
-var LOWER_BOUNDS = new Set(["minimum", "exclusiveMinimum", "minLength", "minItems"]);
-var UPPER_BOUNDS = new Set(["maximum", "exclusiveMaximum", "maxLength", "maxItems"]);
-
-// node_modules/@earendil-works/pi-codemode/dist/ranking.js
-var wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });
-var STOP_WORDS = new Set([
-  "a",
-  "an",
-  "and",
-  "are",
-  "as",
-  "at",
-  "be",
-  "by",
-  "for",
-  "from",
-  "in",
-  "is",
-  "it",
-  "of",
-  "on",
-  "or",
-  "that",
-  "the",
-  "this",
-  "to",
-  "with"
-]);
 // package.json
 var package_default = {
   name: "lumi-rp-engine",
@@ -777,6 +748,7 @@ var package_default = {
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-codemode": "1.10.0",
     "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/pi-images": "0.1.1",
     "@earendil-works/pi-mcp": "1.10.0",
     "@earendil-works/pi-schema": "1.10.0",
     "@earendil-works/pi-telemetry": "1.10.0",
@@ -784,10 +756,12 @@ var package_default = {
     "@lezer/highlight": "1.2.5",
     "@lezer/markdown": "1.8.2",
     "bun-types": "^1.4.2",
+    esbuild: "0.28.2",
     "lumiverse-spindle-types": "0.6.81",
     preact: "11.0.1",
-    "rp-harness": "github:TheLiquorPriest/RPHarness#b5e4c26c8e526d9fb03a212d89752f96e5ddabbe",
-    typescript: "7.0.2"
+    "rp-harness": "github:TheLiquorPriest/RPHarness#7e91798d59ff5726d90bd1a19255c8ab50f6bfb8",
+    typescript: "7.0.2",
+    ws: "8.23.0"
   },
   exports: {
     "./schemas/lre-world-v1.schema.json": "./schemas/lre-world-v1.schema.json",
@@ -798,8 +772,8 @@ var package_default = {
     rpe: "dist/rpe.js"
   },
   engines: {
-    bun: ">= 1.4.4",
-    node: ">=22"
+    bun: ">= 1.4.5",
+    node: ">=22.23.0"
   },
   patchedDependencies: {
     "@earendil-works/pi-durable@1.10.0": "patches/@earendil-works%2Fpi-durable@1.10.0.patch",
@@ -837,7 +811,7 @@ var DEFAULT_PLACE_CAPS = Object.freeze({ turn: 2, chat: 64 });
 // src/cli/version.ts
 var CLI_NAME = "lumirpengine";
 var CLI_VERSION = package_default.version;
-var BUILD = "48e58383";
+var BUILD = "ed20f2b7";
 function runtimeCannotFollow(bun) {
   if (bun === undefined)
     return null;

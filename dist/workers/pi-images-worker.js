@@ -1,25 +1,7 @@
 // @bun
-// node_modules/@earendil-works/pi-durable/dist/images/pi-images/node-worker.js
-import { workerData } from "worker_threads";
-
-// node_modules/@earendil-works/pi-durable/dist/images/thread.js
-import { parentPort, Worker } from "worker_threads";
-function serveImages(images) {
-  const port = parentPort;
-  if (port === null)
-    throw new Error("The image worker needs a parent thread");
-  port.on("message", (request) => {
-    images.prepare(request.bytes, request.mimeType, request.limits).then((result) => port.postMessage({ kind: "prepared", id: request.id, result }), (error) => port.postMessage({
-      kind: "failed",
-      id: request.id,
-      error: error instanceof Error ? error.message : String(error)
-    }));
-  });
-}
-
-// node_modules/@earendil-works/pi-durable/dist/images/pi-images/installed.js
+// node_modules/rp-harness/src/tools/images/worker.ts
 import { readFile } from "fs/promises";
-import { createRequire } from "module";
+import { parentPort, workerData } from "worker_threads";
 
 // node_modules/@earendil-works/pi-images/dist/index.js
 function compileImages(bytes) {
@@ -329,6 +311,8 @@ function ascii(bytes, offset, text) {
 }
 
 // node_modules/@earendil-works/pi-durable/dist/images/pi-images/processor.js
+var DEFAULT_IDLE_MS = 1000;
+
 class PiImages {
   #module;
   #lifetime;
@@ -412,20 +396,12 @@ function prepare(job, bytes, mimeType, limits) {
   return encodeToFit(job, fitted.from, size, mimeType, limits.maxBytes);
 }
 
-// node_modules/@earendil-works/pi-durable/dist/images/pi-images/installed.js
-function installedPiImages(lifetime, onDropped, module) {
-  let images;
-  return {
-    prepare(bytes, mimeType, limits) {
-      if (images === undefined) {
-        const path = module ?? createRequire(import.meta.url).resolve("@earendil-works/pi-images/pi-images.wasm");
-        images = new PiImages(readFile(path).then((wasm) => compileImages(wasm)), lifetime, onDropped);
-      }
-      return images.prepare(bytes, mimeType, limits);
-    }
-  };
+// node_modules/@earendil-works/pi-durable/dist/images/pi-images/index.js
+function createPiImages(module, options = {}) {
+  return new PiImages(module, { kind: "idle", ms: options.idleMs ?? DEFAULT_IDLE_MS }, options.onDropped);
 }
 
-// node_modules/@earendil-works/pi-durable/dist/images/pi-images/node-worker.js
-var module = typeof workerData?.module === "string" ? new URL(workerData.module) : undefined;
-serveImages(installedPiImages({ kind: "thread" }, undefined, module));
+// node_modules/rp-harness/src/tools/images/worker.ts
+var { bytes, mimeType, limits, wasm } = workerData;
+var module = await compileImages(await readFile(wasm.startsWith("file:") ? new URL(wasm) : wasm));
+parentPort.postMessage(await createPiImages(module).prepare(bytes, mimeType, limits));
