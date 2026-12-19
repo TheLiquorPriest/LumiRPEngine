@@ -112120,7 +112120,14 @@ var init_client = __esm(() => {
 });
 
 // src/store/postgres/ddl-core.ts
-var PG_DDL_CORE;
+var PG_MIGRATION_TABLE_DDL = `CREATE TABLE IF NOT EXISTS rpe_pg_migration_table (
+  source_path TEXT NOT NULL,
+  source_sha256 TEXT NOT NULL,
+  table_name TEXT NOT NULL,
+  row_count BIGINT NOT NULL,
+  imported_at BIGINT NOT NULL,
+  PRIMARY KEY (source_path, source_sha256, table_name)
+)`, PG_DDL_CORE;
 var init_ddl_core = __esm(() => {
   PG_DDL_CORE = [
     `CREATE OR REPLACE FUNCTION public.rpe_try_jsonb(raw TEXT) RETURNS JSONB
@@ -112660,6 +112667,7 @@ $$`,
     `CREATE INDEX IF NOT EXISTS chat_active_world ON chat ("user", world) WHERE deleted IS NULL AND world IS NOT NULL`,
     `CREATE INDEX IF NOT EXISTS world_list ON world_part ("user", world) WHERE file = 'index.json'`,
     `CREATE INDEX IF NOT EXISTS world_part_file ON world_part (file)`,
+    PG_MIGRATION_TABLE_DDL,
     `CREATE TABLE IF NOT EXISTS rpe_pg_migration_import (
   source_kind TEXT NOT NULL,
   source_path TEXT NOT NULL,
@@ -114050,6 +114058,7 @@ var init_schema = __esm(() => {
 // src/store/postgres/index.ts
 var init_postgres = __esm(() => {
   init_client();
+  init_ddl_core();
   init_schema();
 });
 
@@ -138640,11 +138649,11 @@ var init_build_identity = __esm(() => {
 
 // src/app/build-identity-running.ts
 function embedded() {
-  const id = "c795ad74";
+  const id = "fa3b996d";
   if (false)
     ;
   try {
-    return decodeBuild(JSON.parse('{"state":"verified","id":"c795ad74","identity":{"version":"4.1.1.3.01","type":"alpha","commit":"c795ad74cd6d5d0a48d4e684981e1a1fc1ac377c","series":"Ulmo","release":"Himlad","build":"Camellia","harness":{"version":"2.1.1.12.00","type":"alpha","series":"Melian","release":"Barad Eithel","build":"Nobottle","commit":"f5624a0a549832cdec5e7d7ae5a521b3e7fc524c","tag":"v2.1.1.12.00-alpha"}},"engine":[{"version":"4.1.1.3.01","type":"alpha","date":"19 Dec 2026","build":"Camellia","sections":[{"kind":"text","text":"Carries RPH 2.1.1.12.00 \\"Nobottle\\" on Pi 1.10.0."},{"kind":"mended","text":"- Automatic systemd service updates from `4.1.1.2.00` and earlier `3.2.2.5` installations now recognize the previous pre-start guard script across the PostgreSQL upgrade, allowing managed updates to complete and subsequent updates to refresh the guard script cleanly."}]},{"version":"4.1.1.3.00","type":"alpha","date":"19 Dec 2026","build":"Camellia","sections":[{"kind":"text","text":"Carries RPH 2.1.1.12.00 \\"Nobottle\\" on Pi 1.10.0."},{"kind":"added","text":"- Automatic local PostgreSQL storage for RPE and its harness with zero manual database setup (plus optional external PostgreSQL via `DATABASE_URL`), and an automatic, non-destructive one-way streaming import of your existing SQLite chat database and sessions on first startup. Your original `rpe.db` and legacy session databases remain untouched on disk.\\n- A calm, plain-English **Database** card on **Storage** and **Runtime** showing whether RPE is running on Local or External PostgreSQL, database size, backup controls, and the one-way SQLite import summary.\\n- Native **OpenAI-compatible Chat Completions** provider support in the harness so custom OpenAI-compatible endpoints work directly without being rewritten to the Responses API.\\n- A unified **Cast** character dossier bringing each character\'s identity and inner life (`Seed`, `Soul`, `Growth`, `Mind`, `Memories`, `Relationships`, `Perceptions`), material reality (`Location & Gear`, `Finances`, `Org Roles`), a **Known vs. Unknown Secrets** breakdown, and a direct link to the character\'s standing session into one view.\\n- Scene-entry **Personal stakes and material pressure** summaries alongside protagonist-driven character guidance\u2014giving simulated characters genuine lived self-interest, pride, leverage, and private initiative while keeping your player-character understudy strictly bound to your words, intent, and understudy setting."},{"kind":"changed","text":"- Opening **Assistant** threads, **Sessions**, **Live**, and world inspection views now reads directly from PostgreSQL without starting background worker processes, keeping thread switching and browsing instant even on long multi-hundred-message chats\u2014and keeping the thread library interactive if an individual thread fails to open.\\n- Redesigned **Assistant** and **Actor Studio** transcripts with collapsible **Thinking** blocks, full `Speaker \xB7 Connection \xB7 Model \xB7 Effort \xB7 Date & Time` headers, plain-English tool step cards (with raw request and output details one click deeper) alongside clear change receipts and one-click **Undo**, **Pin Context** controls, an enriched zoomable **Context** drawer, and a `This Chat / General` scope switcher built into the sidebar.\\n- Streamlined the Lumiverse drawer and web shell with compact headers, a single connection status indicator, a dismissible one-line file-update pill, an unclipped page bar with a grouped scrollable **More** menu, and clear active highlights on filter tabs across **Sessions**, **Jobs**, and **Lore**.\\n- Redesigned **Live** around a scene-first **View as** bar (`Referee (All)`, up to five named on-stage participants, and a searchable perspective picker), inline Referee and Director roll/trial cards, named private whispers, live Author beat outlines, and truthful idle vs. active indicators.\\n- Overhauled the desks, world pages, and system tools for plain-English clarity and speed:\\n  - **GM** now uses non-clipping responsive section tabs, a paged entity directory (**Entities**, **Create Person or Item**), and lighter item pickers so large worlds stay fast.\\n  - **Play** consolidates the scene header into a single card, **Build** displays last-edited timestamps alongside entity, place, and active-chat counts on every world card, **World** uses plain-English tabs (`Overview` with **Financial Ledgers**, `Browse`, `Hierarchy`, `Prompt Snapshot`, `Compare Turns`), **Story** highlights **Story Horizon / Author Course** plans, and **Bootstrap** presents a plain-English **Record Health Summary** with its chat picker restored.\\n  - **Turns** displays human headings (`Turn #N \xB7 Kind \xB7 Date & Time`) with raw IDs tucked under **Technical IDs**, plain action buttons (`Run Pending Updates`), and clear metrics (`weighted tokens`, `estimated`); **Sessions** resolves every standing row to its canonical human character name; **Agents** collapses update-migration notices into a dismissible one-line chip and shows consistent token budgets; **Jobs** puts **Active & Recent Jobs** first with a **+ Start a Job** dialog; **Files** clarifies previews, refresh controls, and agent-pinning status while agent lists load; **Settings** adds inline cross-page links; and **Connections** clarifies reply format (`Streaming Tags` vs. `Two-Step`) and default audio handling."},{"kind":"mended","text":"- **Usage** now computes totals directly in the database off the main thread, eliminating multi-second freezes when opening Usage on long histories.\\n- Serialized live WebSocket open, message, and close handling per connection to prevent intermittent handshake aborts.\\n- Fixed stale update-rollback markers on non-systemd restarts so a manual restart does not falsely revert an updated build.\\n- Allowed `localhost` and `127.0.0.1` loopback origins to work interchangeably in the Lumiverse drawer.\\n- Guarded **Runtime** database status reads during upgrades from older builds so the Runtime page stays usable mid-upgrade.\\n- Fixed a startup timing race when opening **GM \u2192 Entities** while chat edit settings are still loading."},{"kind":"upgrade","text":"- On first startup after updating, RPE initializes a local PostgreSQL cluster inside its data folder and automatically performs a one-way import of your existing `rpe.db` and legacy session databases. Your previous SQLite files are left intact and unmodified.\\n- Update Lumiverse and press Update for RPE as usual; no manual database setup is required."}]},{"version":"4.1.1.2.00","type":"alpha","date":"18 Dec 2026","build":"Balbo","sections":[{"kind":"text","text":"Carries RPH 2.1.1.9.00 \\"Woodhall\\" on Pi 1.10.0."},{"kind":"changed","text":"- Every hot desk and world view \u2014 Play, GM desks (People, Money, Organizations, Story, Routines), Cast, Places, Quests, World Search, and Turn summaries \u2014 now reads directly from indexed SQLite projections instead of replaying full chat histories on RPE\'s main thread, keeping page switches and live status responsive on large, multi-hundred-turn chats.\\n- Background and scheduled jobs, standing actor stretches, interrupted turn resumption, live Director steer/follow-up/stop controls, and confirmation-gated tools now run natively on the harness rather than through legacy compatibility shims.\\n- Live connections now use `/api/v1/rph/chord-ws` so reverse proxies that only forward `/api/v1/*` keep Direct streaming working, and automatically fall back within two seconds to a chunked, token-renewing Lumiverse relay when WebSockets are blocked.\\n- Switching between Assistant, Live, Jobs, Actor Studio, and Bootstrap now shares a single persistent live connection and keeps visited tabs ready so moving across desks is instant."},{"kind":"mended","text":"- Opening carried-forward Assistant threads, standing actors, or background jobs on Linux no longer fails with a startup environment-size error when the full toolset is attached, and multiple conversations sharing one large legacy database now coordinate safely inside one worker without colliding on database locks.\\n- Opening Play on carried-forward chats whose earlier turns predate live session IDs no longer fails with a \\"stale\\" error or blocks the server folding old history.\\n- Listing Assistant threads and chat sessions now filters inside SQLite so older Assistant threads are never crowded out by hundreds of background jobs.\\n- Tools set to ask for confirmation now pause on a native approval card that resumes cleanly across restarts instead of returning an error.\\n- Reloading the Lumiverse extension while the monitor is already running now settles the connection banner to Running within a second instead of stalling in Checking, and a single slow request no longer drops an otherwise healthy connection.\\n- Improved standalone Assistant composer sizing below banners and mobile navigation, cleaned up Actor Studio row layout, and fixed status banner spacing."},{"kind":"upgrade","text":"- Existing chat databases keep their current fold format; indexes build on demand off the main thread without replaying or altering saved history.\\n- Update Lumiverse and press Update for RPE as usual; no manual steps are needed."}]},{"version":"4.1.1.1.00","type":"alpha","date":"18 Dec 2026","build":"Adalgrim","sections":[{"kind":"text","text":"Carries RPH 2.1.1.8.00 \\"Budgeford\\" on Pi 1.10.0."},{"kind":"added","text":"- Dramatic Live Gatherings replace the old live activity feed with five focused views: **Campfire Stage** (separating the public scene stage from private whispers so secrets stay with the people who heard them, with inline GM roll and trial cards, outline beats, workflow progress, and live Director controls to steer, follow up, stop, or continue), **Tabletop** (a spatial view of the room, fixtures, placements, and perceptions beside the live stage), **Outline & Draft** (live outline beats and reply draft parts), **Sidecar** (direct conversation with any actor), and **Turn Review**.\\n- A redesigned studio workspace shared across **Assistant**, **Actor Studio**, **Jobs**, and **Bootstrap**, with smooth scrolling over thousands of messages, live streaming replies, pinned evidence chips in the composer, one-click Undo on worded change receipts, inline approval and question cards, and a zoomable Context window where you can let go of or bring back individual entries.\\n- Background indexing of each chat\'s current world, cast, story, and due items so opening desks, searching the world, and loading turn summaries stay fast even after a thousand turns."},{"kind":"changed","text":"- Every conversation, background job, standing actor, and story turn now runs on the new harness in its own isolated worker process, keeping the app responsive even while heavy model work or multi-actor scenes are running.\\n- Direct connections and Lumiverse-relayed connections now share the exact same live stream, controls, and interface on both desktop and phone drawers.\\n- Jobs now show their details inline above the conversation instead of covering the transcript or Context panel, and clearly name the current chat or global scope."},{"kind":"mended","text":"- Switching branches or swiping a reply now rebinds standing actors cleanly to the earlier turn, and edited or trimmed turns remove superseded knowledge before actors wake again.\\n- Private whispers between actors can no longer appear to onlookers who were not part of the whisper.\\n- Evidence records attached to a message now appear as readable chips instead of raw text inside the message box."},{"kind":"upgrade","text":"- Existing Assistant threads, background jobs, and standing actor conversations from earlier builds are carried forward automatically the first time RPE starts, with a safety backup saved before any conversation database is touched.\\n- Older chats build their fast world-state indexes automatically in the background without changing or replaying your saved history.\\n- Update Lumiverse and press Update for RPE as usual; no manual migration steps are needed."}]},{"version":"3.2.2.5.12","type":"alpha","date":"17 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.06 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- The Assistant can start several helpers together in a long thread without each one reading the entire thread again. Work shows earlier helpers across restarts, even when one tool call takes several pages. Stop stays available while Work catches up.\\n- Searches can share a read and wait their turn when several helpers look at the same world or chat. A busy search tells you it can be tried again. Saving a story item keeps its receipt even if the updated view cannot be read.\\n- If recovery keeps stopping at the same step, the Assistant pauses at the restart limit. Send another message to continue with the waiting one, or use Stop.\\n- RPE can reconnect to chat events after a stall while you are still signed in. The connection notice shows events and relay separately and tells you when to sign in again.\\n- Recovery offers Start when the service has stopped after too many starts. A service still answering and busy with your work can wait for idle."}]},{"version":"3.2.2.5.11","type":"alpha","date":"17 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.05 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- If RPE stopped while the Assistant was waiting for helpers, a message you had already sent could sit unanswered. On startup the Assistant now picks it up, keeps the replies that arrived and finishes the outstanding work.\\n- The Assistant shows what helpers did before a restart even when the earlier run spans several pages of activity.\\n- On Linux, `rpe up --systemd` can bring a stopped or failed service back after a switch without importing your old data again. The extension can confirm its connection while the service is starting."}]},{"version":"3.2.2.5.10","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.04 \\"Stock\\" on Pi 1.10.0."},{"kind":"changed","text":"- The Assistant opens a turn with an overview and can read the records of one run at a time.\\n- RPE now keeps six worked-out world states per chat in memory by default. Your own setting still applies."},{"kind":"mended","text":"- Asking which organizations someone belongs to or who can act for one could freeze RPE, even when the Assistant was continuing interrupted work after a restart.\\n- Long chats stay responsive while helpers read the cast, story, places, messages and Tidy up together. The Assistant shows live tool activity while grouping refreshes of the thread and its work."}]},{"version":"3.2.2.5.09","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.04 \\"Stock\\" on Pi 1.10.0."},{"kind":"changed","text":"- Assistant thread previews show up to two lines. In an open thread, the title stays on one line and the full message stays in the conversation. On a phone, Choose a record and Write at length share a row."},{"kind":"mended","text":"- Idle threads no longer show an empty Work panel with an unknown activity warning. Saved work and helper results stay available.\\n- On a phone, the drawer keeps the connection and Recovery on one line even while connecting or checking the service. Open Recovery for details.\\n- After a refresh, the drawer checks again if the service monitor was still starting. When a direct connection is slow to open, the drawer can switch back from Lumiverse after the page loads or when you reopen the drawer."}]},{"version":"3.2.2.5.08","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.04 \\"Stock\\" on Pi 1.10.0."},{"kind":"changed","text":"- On a phone, the drawer shows the connection, a healthy service and Recovery on one line. The pages fit in one scrollable row. Live opens on the scene, with Scene, Outline, Waiting, Operators and Steer within reach.\\n- The Assistant has more room for your message. Buttons, tabs and forms across the drawer and the web app are easier to use on a narrow screen."},{"kind":"mended","text":"- A quiet chat stays current while connected. Live keeps gaps in older history separate from what\u2019s happening now.\\n- The Assistant\u2019s Work panel shows what it and its helpers are doing, including waits, results and failures. If a detail arrives late, you can still see confirmed progress. Service memory shows the measured amount and the limit when one is set.\\n- A pending Assistant approval survives a service restart. RPE checks the original request and your current permissions before continuing.\\n- When Lumiverse updates the extension, RPE can restore an enrolled service\u2019s pairing after verifying the new build and the same account. The drawer checks again if it opened before the monitor was ready."}]},{"version":"3.2.2.5.07","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.03 \\"Stock\\" on Pi 1.10.0."},{"kind":"changed","text":"- Turns loads older carried turns on request. The Turns list and the World turn picker still use `pages.turnsPage` (30 as shipped). Requests that leave the page size to the server now get 10 entries by default, down from 50. This also applies to Rules and Prompts. Your own `turns.page` setting stays in effect."},{"kind":"mended","text":"- Live and the chat\u2019s activity line share their first Board read. Opening a long chat no longer waits for every standing session\u2019s history. A gap in older records no longer hides verified current activity.\\n- Stop recognizes the standing Author\u2019s current turn. RPE checks the turn attempt and the session you saw before acting.\\n- A hidden drawer pauses its reads and keeps your drafts. Visible pinned panes and the chat keep working.\\n- Opening the GM outline, World or Turns leaves RPE free to answer other requests."}]},{"version":"3.2.2.5.06","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- You can read and continue Assistant threads from before Build 5 in the Lumiverse drawer and the web app. This works for threads of a chat and threads of no chat, including ones you closed."}]},{"version":"3.2.2.5.05","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- The Assistant opens on a standard RPE server even when you have no threads yet. Threads of no chat and threads of the current chat now appear in their own lists after a restart, without the \u201CAssistant is not available here: unknown\u201D banner."}]},{"version":"3.2.2.5.04","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- Remote recovery now recognizes the installed extension when Lumiverse adds cache keys and asset paths to its manifest response. This fixes \u201CCannot verify the installed manifest.\u201D during setup and lets the monitor verify the extension after an update."},{"kind":"upgrade","text":"If setup failed with that message, retry `rpe allow --recovery` from the updated extension with the same service name, account and data folder."}]},{"version":"3.2.2.5.03","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- On Linux, Update and service startup now accept files and folders writable by the service account\u2019s private or primary group. RPE removes group and world write access from the copy it stages and leaves the extension\u2019s files alone."},{"kind":"upgrade","text":"If the older service still reports \u201CUnsafe build entry.\u201D after you update the extension in Lumiverse, run `rpe up --systemd` from the updated extension as the service account. Use the same Bun, service name and data folder as before."}]},{"version":"3.2.2.5.02","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- After a restart, an off-screen job can read the queue as it resumes without freezing the Jobs page or the end of a turn.\\n- Updates and recovery can tell when RPE is idle while the queue is loading. Running jobs still count as busy. Queued jobs count only when jobs are enabled and the queue is free to run.\\n- Local commands stay connected when RPE takes more than ten seconds to answer."}]},{"version":"3.2.2.5.01","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.01 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- Lumiverse staging can install the extension again without a \u201Cblocked frontend capabilities\u201D error. The drawer and widgets now use Lumiverse\u2019s `ctx.uuid.v4()` for operation IDs when available. The standalone web app and views without that helper use `crypto.getRandomValues`, which works over HTTP on a local network.\\n- The build now checks both the drawer and widget bundles for blocked UUID calls before shipping."}]},{"version":"3.2.2.5.00","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.01 \\"Stock\\" on Pi 1.10.0."},{"kind":"added","text":"- Open **Live** on a phone or a desktop to see who is working, who is waiting and what each helper was asked to do. Follow the conversation at the table or inspect a window, the draft reply and the revisions of the outline.\\n- You can answer a question from an agent, choose **Go on** to leave the decision to them, or ask the Assistant to answer a particular question for you. Turn on **Ask at outline** if you want the Author to check with you before playing out a plan.\\n- You can retry a call or change the connection, model or effort for the next one. You can pause a lane, stop a session or send a message to a particular run.\\n- Select a saved record and ask the Assistant privately what a correction might affect. The preview leaves the story alone and says where the record runs out."},{"kind":"changed","text":"- The production workflow checks which version of the outline the company agreed on. When the plan changes, the Author locks the new version before releasing the reply.\\n- The status page identifies the running builds of both RPE and RPH. With your permission, a separate monitor can help you start a stopped service from Lumiverse."},{"kind":"mended","text":"- After a restart, a saved answer stays with the question that asked for it. Reopening an old question cannot answer a newer one.\\n- Undo on the GM\u2019s desk checks the saved change and its receipt together. If someone has changed the same record since, Undo leaves their work in place.\\n- An out-of-character ruling can settle as soon as the Author records the answer. The Keeper still follows up when play changes the story, cast or world.\\n- A crowded scene can include many people and objects without losing the cast\u2019s views from the turn folder."},{"kind":"upgrade","text":"Remote recovery needs a one-time enrollment for each account. As the service account, run `rpe status --data <folder>` and check the running service and account ID. Then run `rpe allow --recovery --name <name> --user <account-id> --data <folder>`, using the name between `rpe-` and `.service`. Check the recovery connection in Lumiverse. See [the installation guide](docs/install.md) for the checks and how to withdraw permission."}]},{"version":"3.2.2.4.13","type":"alpha","date":"15 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.21, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"changed","text":"- In the Assistant, you can follow each helper separately, live or when you come back. Where the record includes them, you can see the request, who or what the helper is waiting for, how long it has waited, and its answer or failure. A thinking summary appears only if the model provider supplied one. If you missed words while the answer was coming in, the live answer is marked incomplete until the saved answer arrives. You can answer an approval request only while that same question is still waiting in the saved record.\\n- A helper may get an outline of a long attachment instead of a full copy. The new guidance tells it to open the passages it needs and ask for anything missing. Update leaves your local guidance in place, so your own versions may still give the old instructions."},{"kind":"mended","text":"- The Assistant acknowledges your messages when they are saved, not when they are answered. Messages sent while it is busy keep their order across a restart. An agent waiting for a particular helper keeps waiting for that helper after a restart and can tell an interruption from an answer. Silence does not count as an answer.\\n- If a job repeats the same request for help with work still owed, it rejoins the work or gets the saved answer or refusal instead of starting a second job. The request counts once against the daily limit. If it never resumes, its reserved place can still count until it expires.\\n- When two people share a name, an edit must single one out before either record changes. A missing name no longer creates someone by mistake.\\n- When a reply changes, the Keeper corrects what each witness heard against the saved reply. Discarded words are not passed on to bystanders, and changing a line does not take away something a witness learned elsewhere.\\n- After an interruption, a missing answer need not mean that a story change or payment failed. The Assistant and Clerk can check the receipts for what was recorded. One payment listed under several replies is still one payment. If the books do not settle which debt it paid, the Clerk is told to flag it for checking rather than pay again.\\n- **Older changes** in World and **Older firings** in Rules now show the next page instead of repeating the first, and disappear at the end. Changing the value, turn or rule filter starts a fresh list."}]},{"version":"3.2.2.4.12","type":"alpha","date":"14 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.20, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- In a long chat, asking what came due on a turn or looking up the history of a change could leave RPE unresponsive. You can now keep using RPE while it reads back through the chat, even just after a restart. If it cannot finish the read, you can try again without restarting RPE.\\n- When several things finished at once, RPE could still show work as owed after an agent had finished it."}]},{"version":"3.2.2.4.11","type":"alpha","date":"13 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.20, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"changed","text":"- **Updated built-in model catalogs (`GPT-6.3 Astra` and latest provider entries):** backported the `@earendil-works/pi-ai` `1.10.0` model catalogs onto RPH\'s `1.8.0` runtime so `gpt-6.3-astra` (\\"GPT-6.3 Astra\\", with its context limits and thinking-effort choices) appears natively in model dropdowns for **OpenAI**, **OpenAI Codex** (ChatGPT Plus/Pro OAuth), **Azure**, **OpenRouter**, and **Vercel AI Gateway**, alongside updated **OpenRouter**, **Bedrock**, **Fireworks**, **MiniMax**, **OpenCode**, **Radius**, **Together**, **Hugging Face**, **NVIDIA**, and **Baseten** model lists."}]},{"version":"3.2.2.4.10","type":"alpha","date":"13 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.19, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"added","text":"- **Connection model dropdowns, live model loading, and effort pickers across the UI:** every model-name field across Connections, Pictures, Agents (bulk edit, profile rows, agent settings, and key overrides), Settings (`agents.<definition>.model`, `profiles.<profile>.<selector>.model`, `embedding.model`, `pictures.model`, `rules.classifier.model`, and `rules.classifier.connection`), and Turn and Job **Resume on\u2026** controls now pairs a connection-populated model dropdown and **Load models** button with direct manual typed input and thinking-effort choices.\\n- **Live provider `/models` discovery merged with built-in model catalogs:** loading models for a saved connection or unsaved connection draft queries the provider\'s live `/models` endpoint where available, merges newly discovered models with Pi\'s built-in catalog and per-model supported thinking-effort hints, and falls back cleanly to the built-in catalog when offline, keyless, or using OAuth sign-ins."}]},{"version":"3.2.2.4.09","type":"alpha","date":"13 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.18, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"changed","text":"- **Ledger-first mobile-safe Live page:** rebuilt the Live turn view around the turn ledger, lazy disclosure mounting, animation-frame scroll following, and bounded on-demand piece and job trace slices so watching long multi-agent turns and post-reply settling stays responsive and no longer crashes mobile browsers.\\n- **Dialogue craft guidance and balanced post-reply cast upkeep:** tightened `WRITING.md` against buried dialogue summaries, echoed player rulings, status-report replies, and muted scene regulars, declared `for.owed` on `co-writer`, and kept post-reply cast perception and memory passes at medium effort by default."},{"kind":"mended","text":"- **Standing narrator `for.part` context and `reply:part` voice fallbacks:** `write_reply` now wakes the standing narrator with `purpose: \\"part\\"` so `reply:part`, style, and instructions load over `as.session`, and `reply:part` falls back to on-stage characters, `told` notes, and compact `seed` temperament cues whenever a turn or swipe omits an `outline` window.\\n- **Post-reply main-thread fold elimination, canonical `owed` character keys, and bounded shutdown:** preserved turn-node fold caches across background job writes, moved remaining `Lore`, draft-answer, ledger-trace, and stage lookups off RPE\'s main thread, deduplicated `owed` character items to canonical `c-*` IDs, and bounded area stopping hooks during `app.close()` so self-restarts on Update complete cleanly."}]},{"version":"3.2.2.4.08","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.17, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"added","text":"- **In-flight Author steering and resume-with-steer:** added inline **Steer the Author** controls in the Play drawer and Turn detail view alongside Live, and an optional steer instruction box inside **Resume as it stood** so a stopped or failed turn can be given course-correction directions as it resumes."},{"kind":"changed","text":"- **Reply-first priority, promised-room play, and post-reply record gating:** updated shipped guidance across the company so pre-reply work covers only what the prose directly stands on, non-spatial `campfire` tables and spoken `line` turns play directly in staged or promised places without pre-reply 2D floorplan build-outs, and bulk `@keeper` and `@clerk` sweeps and deliveries stay strictly after `reply_release`."},{"kind":"mended","text":"- **Owner steers waking parked `listen` waits:** urgent owner messages to `@author` (or any working standing session) now wake parked `listen` calls immediately even when `from` or `until` filters wait on busy lanes or helpers.\\n- **Narrator `window:reply` drafts preserved over closing commentary:** when the narrator writes or edits a reply part through `window_write` on `reply` during `write_reply`, its closing summary message no longer overwrites the drafted prose.\\n- **Bounded `file_find` glob walks, off-thread `Lore` and `Ledger` promise folds, and `Seat.laid` alignment:** bounded `file_find` glob traversal by time, entry count and abort signal, moved `Lore` world-state lookups and `Ledger` promise reads onto worker-thread folds, and aligned `rph.said` inbox formatting and empty `toolsAdded` system entries across compaction and stretches."}]},{"version":"3.2.2.4.07","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.16, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"changed","text":"- **Leaf `task` helpers and inline query reads:** disposable `task` helpers now run as true leaf workers without `task` or `delegate` and read query answers up to `tools.readerInlineTokens` (32,000 tokens as shipped) inline in one call rather than paging through the 6,000-token standing-session door."},{"kind":"mended","text":"- **Parent-session helper deadlocks and helper-only `listen` wakes:** helpers started by a standing session can no longer deadlock waiting on their own parked parent session through `task`, `delegate`, `say` (`wait: true`), or `listen` (`until`), and `listen` with helper-only `until` targets returns as soon as those helpers finish rather than waiting on other busy sessions in the chat."}]},{"version":"3.2.2.4.06","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.15, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- **Concurrent `listen` calls across agents in the same chat:** concurrent `listen` calls across two or more agents in the same chat (such as the Author waiting on company heads while a head waits on its own helpers) no longer enter a mutual wake loop that stalls the turn and RPE\'s HTTP loop."}]},{"version":"3.2.2.4.05","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.14, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"added","text":"- **Reader controls and low default reader effort:** shipped `tools.readerMinTokens` (2,500 tokens), `tools.readerInTasks` (`false`), `tools.readerInlineTokens` (32,000 tokens), `tools.readerMaxCalls` (6), `tools.readersAtOnce` (3), and `tools.readersPerStretch` (8) alongside low default reader effort, so short answers return directly without starting a reader, task helpers read in their own disposable window, readers up to 32,000 tokens answer in one tool-less call, and concurrent readers queue cleanly.\\n- **The `mend` purpose for character and supporting-group sessions:** added a `mend` purpose so standing character and supporting-group sessions can receive targeted repair passes without falling back to general settings.\\n- **`MemoryHigh` systemd soft memory bound:** emitted `MemoryHigh` at 80% of `MemoryMax` in RPE\'s generated systemd service unit so Linux reclaims memory smoothly before hitting the hard limit."},{"kind":"mended","text":"- **Chunked run traces and throttled Play/Live polling:** chunked stored run traces into 128-record pages and throttled Play and Live trace polling (with lightweight `trace=line` and `trace=none` turn reads) so long multi-agent turns no longer stall RPE\'s event loop or re-fetch full turn traces on reconnect.\\n- **Sub-agent seat eviction and byte-capped file and reader caches:** evicted finished sub-agents from seat memory immediately and byte-capped file and reader caches so long sessions keep memory bounded.\\n- **Direct worker-pool grep matching and enqueue-based timeouts:** ran pool `file_find` matching directly without nested regex worker round-trips and started worker-pool timeouts at enqueue so queued jobs cannot linger silently.\\n- **Off-main-thread cast and chat-range reads with cached historical folds:** offloaded cast, interface, and chat-range reads off RPE\'s main thread, cached costly settled historical folds, and sped up warm Lumiverse path checks without missing revision updates.\\n- **Pre-first-call abort classification:** classified external aborts that arrive before an agent\'s first model call as stopped rather than empty model failures."}]},{"version":"3.2.2.4.04","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.13, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- **Parallel read queries, compact multi-person cast reads and fast Lumiverse database reads:** pure read-only host tools (such as `cast_query`, `world_query` and `story_query`) issued together in one response now run concurrently rather than one by one (while mutating reads such as `recall` stay serialized), parked `question:` reads reuse their fetched source across reader wakes instead of running the underlying query twice, multi-character `cast_query` calls with no specific `part` bound oversized carried files, base sections and verbose perception, history and knowledge lists so the `reader` receives a compact payload (while single-character and explicit-`part` calls remain verbatim), and Lumiverse SQLite message and breakdown reads avoid unnecessary full scans.\\n- **Bounded `turn:start` summaries, By-hand housekeeping and hidden stopped attempts:** large batches of recent world edits, ended jobs or lore notes on `turn:start` are capped inline with pointers to read the full records on demand rather than swelling the Author\'s prompt, **Housekeeping now \u2192 By hand** tidies character sessions and post-update older stretches cleanly while surfacing updated last-ordered timestamps on the Sessions page, and discarded turn folders left by stopped or unreleased attempts (along with off-path window calls) are hidden from agents\' file tools while remaining intact on disk and leaving the live turn\'s own folder untouched.\\n- **Reader spilled-query access, 50-message chat stretches, quota cooldowns and deduplicated notices:** `reader` sub-runs can read spilled query attachments cleanly, standing chat stretches accommodate 50-message spans cleanly, long provider rate-limit quota cooldowns trip a circuit breaker instead of retrying repeatedly against an exhausted quota, retired-setting warnings are logged once per setting rather than repeating on every config read, and duplicate `.rules/consent.md` move notices between RPE and RPH are deduplicated."}]},{"version":"3.2.2.4.03","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.12, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- **Standing cast sessions across swipes, housekeeping and off-turn upkeep:** swiping a turn after **Housekeeping now \u2192 By hand** or off-turn upkeep no longer drops the manual housekeeping checkpoint or fails to start cast sessions forked across conversations (and automatically heals sessions already left in that state on their next wake), off-turn stretches keep their place after the chat\'s active turn line without passing empty turn ids into file paths, stretch startup failures report their real cause to callers and the Turn ledger instead of `\\"it was stopped\\"`, **Housekeeping now \u2192 By hand** preserves post-update open scenes on upgraded chats, `play_carry` refuses pre-watermark turns cleanly while carrying `scene`-life shared windows on watermarked turns, and `@<CharacterName>` routes to active ensemble or understudy sessions.\\n- **Reader confinement, large JSON reads and tool reach:** removed default call caps from `reader` and `director`, confined `reader` in code strictly to its handed source paths while hiding unreachable `into` and nested `question` fields, hashed long tool-call cache filenames so large raw-JSON reads never hit OS filename limits, unlocked `reader` and doored/rescued query reads for ensemble and cast sessions without leaking `cache/given/` into lasting cast folders, pretty-printed structured JSON answers from `cast_query` and `story_query` so `reader` and `file_read` read bounded line ranges cleanly, and taught `file_find` (`grep`) to scan across lines longer than `grepLineChars`.\\n- **Where things live, `turn:start`, context views and precision:** added an explicit store-and-window routing guide across `ALL-AGENTS.md`, `LORE-INDEX.md`, `world_query`, `gap_check`, `window` and lane prompts (plus character-voice tool descriptions for `ensemble`), fixed `turn:start` so post-history preset injections never replace your message, capped ended-job report previews with `job_read` pointers, surfaced `cast.line` and `chat_read`/`chat_search` pointers on `turn:start`, wired live `briefing:lore-map` for `co-writer` (`for: lore`) and `reply:part` for delegated `editor`, placed `sandbox` at hand for table referees and `turn:owed(director)` on off-stage owed wakes, added `WORLD` to `co-gm` and `author/notebook/course` to `clerk`, supported `who` lists across `cast_query`, filtered stopwords and ranked top matches on `story_record` `near`, woke `co-writer` on `cast.objections: \\"revise\\"`, gated post-reply Clerk wakes on actual world movement, kept targeted `dream` fades from dimming unrelated weak memories, fixed `summary.usage` double-counting and compaction-save piece states, and updated Agents-page tool-right inspection for `reply_edit` and `session`.\\n- **Main-thread folds and turn-start responsiveness:** offloaded `sceneOpenedCarried`, `scenesOf`, `stagesAt`, `dreamDue`, `castClock`, `worldAt`, `build-further`, `promises` and `roll` off RPE\'s main thread (preserving untouched historical worker folds across concurrent tip writes without main-thread stalls), and cached watched definition and guidance reads across RPE and RPH (`FOLD_VERSION` unchanged at 8)."}]},{"version":"3.2.2.4.02","type":"alpha","date":"11 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.11, a patch of \\"Michel Delving\\". Supersedes `3.2.2.4.01` with its source tag aligned across both repositories (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- **Organization links on promised entities** now check `acts_for` (the organization pack\'s representation relation) alongside `member_of`, `employed_by`, `leads` and `owns` when judging whether a promised person\'s organization ties are already recorded.\\n- **Publishing a cut** pushes the source repository before the install repository so a refused source check leaves both repositories unpushed."}]},{"version":"3.2.2.4.01","type":"alpha","date":"11 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.11, a patch of \\"Michel Delving\\"."},{"kind":"added","text":"- **Each agent is a folder of small files, and its own files are the one home of its settings.** Every shipped agent under `guidance/.agents/` (and yours under `files/.agents/`, a character\'s `agents/` or a chat\'s `agents/`) splits into six YAML files (`agent.yml`, `config.yml`, `context.yml`, `tools.yml`, `permissions.yml`, `skills.yml`) and plain markdown parts (`identity.md`, `system-prompt.md`, scenario parts, and your own additive `<name>.md`), with shared defaults in `_all`, `_tier.head`, `_tier.cast`, `_lane.gm` and `_lane.build`, and multi-agent profiles in `.profiles/<slug>/`. Changing one key on the **Agents** or **Settings** page writes only that key, leaving our prose and future updates untouched. Scenario sections (`as.<way>`, `for.<purpose>`, `playing.user`, `session.<key>`) let one agent run with different models, tools, rights or context views by how and why it was started.\\n- **The Author now stands across turns, joined by the Co-writer and the Clerk.** The Author (`author`) is a standing session of the chat that keeps its plans in `author/notebook` and `author/scene` and wakes from a compact `turn:start` rather than re-reading the full prompt and briefing every turn. Two new standing lane heads join the GM, the director, the keeper and the narrator: the **Co-writer** (`co-writer`, formerly `author-assistant`), keeping story shape, lore, told beats (`plot` and `told`), raised improvisations and objections; and the **Clerk** (`clerk`), settling the world\'s record after a reply, delivering Promises, checking the books and building places further (`clerk/desk`). The GM\'s helper is now **Co-GM** (`co-gm`).\\n- **Played tables (`play/<name>`) and `look`.** The director and its referee helpers run played beats in turn windows `play/<name>` (with nested `play/<name>/<name>` windows for private knots and asides, using the skill `table`, which replaces `campfire`). Each character\'s session reads its spot through `look`, filtered in code by visibility rules and grid line-of-sight, and can reopen what reached it moment by moment after take-in with `self_read` `lived` (by scene, day or turn). `perceive` with `table` records an entire table\'s beats in one call while keeping asides private, and `perceive` with `landed` tells a window\'s members alone how a changed or dropped line landed.\\n- **Post-reply owed work, `turn.onNextMessage`, and the structured Turn page.** Once `reply_release` sends the reply, your chat is free while the keeper, Clerk and director settle what the turn owes in the background (`turn:owed`, `turn:staged`). Sending a new message while they are still working follows **When you write before the last turn is recorded** (`turn.onNextMessage`: `ask` as shipped, `wait`, or `go on`, which pauses owed work at its next call, keeps what it recorded, and finishes the rest after the new reply \u2014 nothing owed is ever dropped). The **Turn** page is now backed by a structured turn ledger (**Waiting on**, **The message**, **The outline**, **Work**, **The reply**, **Improvised**, **Trials**, **Promises**, **Owed**, **What landed otherwise**, **Said to each person**, **Written over a later turn** and **The engine\'s faults**), with **Go on**, **Record now** and **Stop what is owed**.\\n- **Look before making, six `improvise.*` boxes, trials, spots, Promises and building places further.** Agents check `near: true` before making new people, places or things (searching world records, place-bound lore, lore search and story records without writing anything) and mark what they make up as `improvised`, governed by `improvise.detail`, `improvise.things`, `improvise.past`, `improvise.lore`, `improvise.commitments` and `improvise.facts` (with **Accept**, **Mend** and **Strike** on the Turn page and under the reply when set to `asked`). Named `trial` sandboxes let the GM and referees run table beats or time spans without touching settled state (`keep` with `until` replays up to a beat with the same dice draws; `drop` leaves settled state untouched). `world:spot` and `stage` inspect and lay out a beat\'s spot (including spots along a route and interior grids on vehicles), marking unfinished detail as a **Promise** (`promise` / `deliver`) rather than guessing. **World \u2192 Overview** lists **Promised, and not yet built** (**Deliver now**), **Could be built further** (`worldState.buildFurther`, **Build further** and **Leave it**), and **Check the books**, and agents can log engine rough edges with `friction`.\\n- **Your character\'s understudy (`cast.understudy`), objections, and Cast upkeep presses.** `cast.understudy` (`spirit` as shipped; also `off`, `mind`, `free`) governs how far your own character is played when your message leaves room, carrying any earlier `cast.playerMind` choice and marking anything played for you on the reply and Turn page. `cast.objections` (`kept`, `ask`, `revise`) handles a character\'s objection to a told beat. The **Cast** page adds **Weigh what is carried** (each thing on a mind now keeps its `because` reason), **Go over what is known**, and **Prepare the understudy**.\\n- **Keeping played outcomes across a swipe (`play_carry`) and bounding off-stage tables (`offscreen.atOnce`).** On an `another-telling` swipe, `play_carry` carries the earlier attempt\'s pre-reply staged world state, dice draws, turn windows, table perceptions and cast play up to release without carrying the earlier prose or post-reply recording. `offscreen.atOnce` (1 as shipped) bounds concurrent off-stage tables while **Jobs at once** (`jobs.atOnce`) rises to 4.\\n- **Sessions page controls and Housekeeping now.** **Sessions** names every standing session by whom it plays or its lane (linking to Cast sheets), shows its held tokens against `sizes.tellTokens` and its largest items, offers **Speak to it**, **Ask it to put itself in order**, **Let go\u2026**, **Hand off\u2026**, **Pause**, **Resume** and **Stop**, and adds **Housekeeping now** for the whole chat: **By hand** folds earlier pieces (including pre-update pieces after an upgrade) down to named retrievable lines with zero model calls, and **By each session** asks each session to tidy itself in order (people first, heads next, the Author last).\\n- **One database per chat, full provider catalogue, money tracking, drawn pictures, deferred calls, code mode and MCP sign-in.** Built on Pi 1.8.0:\\n  - Every chat now keeps its sessions, standing sessions, jobs, talks and durable approvals in one SQLite database (`chats/<character>-<id>/<chat>-<id>/rph.sqlite`), carrying earlier per-session databases automatically on first open without modifying them; **Storage** adds **Compact database** and **Prune carried earlier databases**.\\n  - **Connections** offers every provider in the harness\'s catalogue dynamically with provider sign-in flows, per-connection price overrides and provenance, and a **Pictures** section (`pictures.*`) so agents granted the `draw` right can draw pictures for replies and the Turn page.\\n  - **Money in USD** (split into **Cached** and **Uncached**, **billed** vs **reckoned**, with **Pre-build** and **Unpriced** marked plainly) appears beside weighted tokens on **Turns**, **Usage**, **Live** and **Jobs**.\\n  - Background jobs and post-reply owed work can opt into lower-price deferred provider calls (`calls.deferred*`), external HTTP MCP servers support OAuth 2.1 browser and pasted-URL sign-in under **Server and service**, sandboxed **code mode** (`code-mode`, `codemode.*`) can be allowed via `rpe allow`, and `history.windowTokens` can bound prompt history in tokens alongside `history.window`."},{"kind":"changed","text":"- **Explicit rights on every writing tool** (`permissions.yml`): closing a right (`records.world`, `records.story`, `records.cast`, `reply.mend`, `reply.release`, `sessions.*`, `speak`, `start`, `windows`, `draw`) removes its tools from the agent\'s list and from `tool_search`, enforced in code.\\n- **The door on large answers and attachments** (`results.doorTokens`, 6,000 tokens as shipped): oversized reads enter context as one line and a short outline while the whole text stays in `cache/results/` for `file_read`, `question` (the reader now holds `file_read` and `file_find` to read large files in parts), `into` (writing straight into a shared window) or `whole: true`.\\n- **Part-by-part reply writing and streaming hold:** `write_reply` takes `beats`, `reply.partsAtOnce` (1 as shipped) bounds concurrent part writers, `reply.releaseParts` can stream finished parts out early, and when streaming is off `reply.wholeHoldSeconds` (540 seconds as shipped, replacing `lumiverse.reply.holdSeconds`) releases the chat connection cleanly with a notice while the turn keeps running (**Go on** on the Turn page brings the reply). `secrets.narrator.knowledge` and `secrets.narrator.secrets` now bind every writer of the telling \u2014 the narrator, the Author or a character.\\n- **Agents at once in a chat** (`limits.chat.agentsAtOnce`) is 16 as shipped (was 8), and an agent waiting on another holds no place meanwhile.\\n- **Weather, money and vehicles:** `weather_set` holds multi-stage weather patterns (`temp`, `until`, `stages`) and `weather_read` reads current and upcoming weather; `pay` reports the exact account and owner on line 1 and flags cross-party charges (`money_move`, `money_journal`, `order`, `calc`); vehicle reads support `tier`, tires, fluids, service history and `item_merge`.\\n- **Agents page inspector and Skills press:** opening an agent inspects all six folder parts by scenario, lists runs that fell back to general keys, offers **Add your own words** (`<name>.md`) ahead of **Replace ours**, and adds a one-press button on **Skills** (**Lay it before everyone who plays, leads, settles, tells or reads people**)."},{"kind":"mended","text":"- **Interrupted turns, post-reply owed work, jobs and owner approvals survive restarts** in the chat\'s `rph.sqlite` database: open turns (standing-lead turns included) wait for **Go on** / **Resume** without replaying finished work or losing their Resume chip, post-reply owed work and resumable jobs continue automatically (deferring job startup until recovery completes so views calling `jobs.list()` never block recovery, and cleaning up pre-aborted job tasks), stopping or ending a resumed standing job after a restart aborts it cleanly, standing context windows reconcile across parallel tool-call restarts and multi-entry window edits without message mismatches, and approvals can be answered after a restart from the drawer, web app or CLI.\\n- **Live and Turn pages read directly from durable harness watches**, so opening a page after a restart shows active runs, parked waits and traces without writing duplicate `trace.jsonl` files.\\n- **Displaced off-stage jobs on a swipe or delete** are stopped as off-path rather than marked cancelled by you.\\n- **Standing window reads and `Housekeeping now` by hand** work immediately after an update or restart on carried earlier-build standing sessions before any new turn runs, and starting the next turn preserves the handoff instead of re-expanding pre-update views.\\n- **Standing failure notices, batched inbox turns, swipe answers, parked `listen`, stop controls, single-delivery `turn:start`, pure `ruling` turns, whole-range `file_read` slices, and off-thread folds:** `say` calls that fork a standing session onto a new conversation on a swipe or branch return the session\'s full answer, concurrent Pi Durable `listen` calls track resting state without mutual waits, a standing stretch that fails while handling a failure notice never wakes the notifying session back in a loop (and account-wide `402`/`401` errors or stopped helpers and stretches record their notice passively without waking resting sessions), post-reply closing lines to the resting Author wait passively for your next message while `turn:start` is delivered at most once per turn run, out-of-character `ruling` turns with no world, story or cast changes open no owed items and settle immediately on release, older unplaced inbox items batched with a new turn\'s words never cause the live turn or waited `say` calls to be dropped as off-path, **Turn \u2192 Stop** and **Sessions \u2192 Stop** halt turn-spawned jobs and disarm queued inbox waves cleanly without follow-up stretches, `take-in` items (carried-forward ones on the path included) close cleanly when a character has nothing new to write, promised rooms count built-in drawn fixtures, `file_read` with `how: \\"whole\\"` honors `start` and `end` line ranges, and `world:since`, `world:spot`, `offscreen:due` and `world_query` fold long historical fact chains off RPE\'s main thread without cache thrashing."},{"kind":"upgrade","text":"- Three forward database migrations (files, world trials and turn ledger / call pricing), with RPE\'s database backed up automatically first. **No chat is folded again** (`FOLD_VERSION` is unchanged), and no world pack version moved.\\n- **Per-agent settings are carried automatically on install** from `RPE-global.yml` and each character\'s or chat\'s `RPE.yml` into `.agents/<name>/` (or `agents/<name>/`) YAML files and `.profiles/<slug>/`. If any agent and scenario resolved differently, RPE shows a carry report with **Open the Agents page**. Your `cast.playerMind` choice is carried to `cast.understudy` (`spirit` when on, `off` when set off).\\n- **Whole-file agent definitions (`<name>.md` with a YAML header) you copied in an earlier build are never overwritten or deleted automatically.** Until you split them, they run on their earlier single-file text without the new company\'s standing Author, Co-writer, Clerk or `look`. At your first message in a chat that holds one, RPE names each such file and offers **Bring the files up to date** or **Play as they are**; on the **Files** and **Agents** pages you can press **Split into its own files** on one definition or **Bring all up to date**. If you added your own section to `ALL-AGENTS.md`, move your section into your own `files/ALL-AGENTS.md` and list `ALL-AGENTS` under `stack.layered` in `files/RPE-global.yml` so your words layer after the updated shipped file on every future update.\\n- **Shipped files and names that moved** (`author-assistant` \u2192 `co-writer`, `gm-assistant` \u2192 `co-gm`, `skills/campfire` \u2192 `skills/table`, `rules/consent` \u2192 `rules/improvising`, `invented` \u2192 `improvised`, `near` naming someone \u2192 `beside`) keep working through `guidance/moves/rpe.yml` until you carry your copies under **Updates under your own files** on the **Files** page.\\n- **Chats played on build 4 carry large standing session windows.** Each chat\'s earlier per-session databases are carried into its single `rph.sqlite` automatically when the chat opens (leaving the earlier files untouched until you press **Prune carried earlier databases** on **Storage**). Before sending your first message in a long build-4 chat, open **Sessions** and press **Housekeeping now \u2192 By hand**: it folds every pre-update piece (the open scene\'s among them) down to named retrievable lines with zero model calls so every person and head starts light on the new build."}]},{"version":"3.2.2.4.00","type":"alpha","date":"6 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.03, a patch of \\"Michel Delving\\"."},{"kind":"added","text":"- **A turn is played by a company.** The Author leads. The GM (the world), the director (the story\'s shape), the keeper (the record) and the narrator (the telling) each keep a session of the chat that goes on from its own work across turns. Assistants and an editor are started for one piece of work.\\n- **Five ways to run a turn**, which the composer\'s **Depth** offers: `line` (one character you trust answers in its own words), `scene` (something in the reply must be right, and nobody who matters makes a choice), `production` (the story turns: an outline, the characters playing what is theirs to decide, the narrator\'s telling, an editor\'s read), `skip` (time passes) and `ruling` (a question out of character).\\n- **The Cast page is a character\'s sheet**: who they are, how they look, how they speak, what they want, whom they know, what they remember, their casting, the notes kept on them, and the session that plays them, with its state, its own profile, your trust for `line`, and how their life off stage is kept.\\n- **Groups.** Supporting characters are played together by their group\'s session. One who comes to matter moves up to a session of their own, and a principal the story has left can be parked.\\n- **Off-screen life.** People out of the scene spend the same time: played with their own sessions, told in a few lines, left to the world\'s own step, or not kept. The settings under `offscreen` say which, and each character\'s sheet can say otherwise.\\n- **Realities linked.** A reality can be linked to another world or revision. The HUD and the Map name the reality you are in, and the World and GM pages mark a person who is away.\\n- **Revising a past turn** through the Assistant: the Author writes that turn again with your change, and its reply is added as a new swipe. Nothing is edited or deleted, and flipping the swipe back undoes it. The setting `turn.revise.reply` says where the text goes.\\n- **A character\'s mind is what is on it now.** Each thing on a character\'s mind has an id, and the character changes it or takes it off when it is no longer so; what happened to it is kept as a memory and nowhere else. It is shown the newest of its mind whole and a line for each of the rest (the setting `cast.mindTokens`), and reads the rest back when it needs it.\\n- **Put in order**, on the Cast page and through the Assistant: one job in which the agent that plays a character brings its whole record in order. It takes in what the character has perceived and not taken in, files what an earlier build left with it and marks each file filed, and goes through everything on its mind, keeping what is live, keeping what happened as memories and taking the rest off. One character, or every character with something waiting; the members of a group together, by their group\'s session. The Cast page says what waits for each. It runs as a job on your account, and only on your press.\\n- **One record for each character.** What a character knows is one list, the same for the Author, for the character itself and on the Cast page. What an earlier build recorded that it knows is in that list, marked carried until its record is put in order, when each such statement becomes an entry of its own and the plans that build still held open are closed. A character\'s history in the story is written when a scene closes, for each principal it changed something for, and the keeper is reminded of it in the turn that closes the scene. A character on stage whose base lacks a part (how they look, a few lines of their own) is named to the keeper, which draws it. A memory can say when it happened, so one filed from the past stands in the past.\\n- **Things at hand.** A definition can give its agent a thing as one line (what it is, its size, how to bring it whole) in place of laying it whole: `at-hand:` before its name in `given:`. The shipped character and ensemble are given your preset\'s style parts so, and read the parts on speech before their first words.\\n- **A Test press for the web search provider** on the Connections page, which says whether it answers and, where it does not, why.\\n- `cast_query` reads what was written in one turn (`turn`), for one character or for the whole cast in one call.\\n- The Assistant can free RPE\'s memory and start a chat\'s lore indexing, on your word."},{"kind":"changed","text":"- The depths `direct`, `assisted` and `full` are withdrawn; the five workflows stand in their place. A copy of your own of one of them stays yours, and the Files page lists it under **Updates under your own files**.\\n- The reminders of the record (perceptions, memory work, dreams, messages about to leave the prompt) go to the keeper, and the engine\'s to the GM.\\n- A take-in is refused only while a job is already taking in for that character or putting its record in order. On the Cast page the take-in press is for a character a session of its own plays (a principal, or a supporting character in no group); a member of a group is taken in by its group\'s session, never by a session of its own. In a turn the keeper is told which session plays each character that has something to take in, and the memory work of a group\'s members goes to their group\'s session when the scene closes.\\n- GM \u2192 Edits follows changes without Refresh, and the drawer\'s row of pages wraps.\\n- **A character is handed only what changed.** Each time a character is called on within its session it is handed what has reached it since, which stays with it from then on, and who is with it, what is on its mind, how it feels about them and what it has only where one of them changed; a thing that changed takes the place of the one before it. The GM, the director and the keeper are handed what is new since they last worked in the same way. Before, all of it was laid again at every call, and a session filled in a turn.\\n- Your preset\'s style parts no longer stand whole in a character\'s or an ensemble\'s opening on every call; a job in which a character takes in, settles its mind or dreams is not sent them at all.\\n- The Author holds `file_read` among its own tools. The mark on an agent\'s tool list (`tools.fixedTokens`) is 10,000 tokens as shipped, where it was 9,500; a value you set yourself stands.\\n- A reader\'s request is no longer written to the provider\'s cache, which nothing read.\\n- The Live page\'s caption for the Author, its assistants and the readers is \\"The Author and its staff\\".\\n- Play \u2192 Story no longer has the tab **What you know**: it showed the record of the build before this series, which nothing has written since.\\n- Every shipped text an agent reads says \\"the user\\" and \\"they\\" of you."},{"kind":"mended","text":"- Build\'s job view said Running after its job had ended.\\n- A stretch of a session\'s work that failed now says why on the Live page and on the sheet.\\n- **A character named by its name is one session.** Saying a name to a character\'s session, or naming it a member of a window, reached a second session keyed by the name, with none of its memory. A name now reaches the session of the character it names, and a name of nobody is answered with the nearest names.\\n- **Web search against a SearXNG provider** failed on every call: RPE now asks it for JSON and reads its results\' excerpts, and a search that fails tells the agent and the log why.\\n- **Searching by meaning** failed on a chat that held one text longer than the embedding model takes: such a text is embedded from its start (the setting `embedding.inputTokens`), and where the model still refuses it, it is cut again and sent again.\\n- The narrator\'s second part of a reply found the provider\'s cache lapsed and sent its whole prompt again; the narrator is kept warm between parts. Its records name its tier and lane.\\n- A job\'s report was its answer to a reminder that reached it as it ended; an agent now ends again on its report.\\n- **A session grew by one more copy of anything its agent brought back into its window**, at every later call. It is there once.\\n- Taking in for a member of a group, from the Cast page or through the Assistant, started a session of that member\'s own beside its group\'s.\\n- An agent that spoke into a shared window with nobody else in it, and waited for an answer, waited until you spoke there or stopped the turn. It is told at once that its words woke nobody.\\n- The reminder of a write that names no source reached every agent of a turn for one agent\'s write, and each then worked again for nothing. An agent is told of its own writes alone."},{"kind":"upgrade","text":"- Two migrations (the cast\'s records and the turns\'), with the database copied first. No chat is folded again.\\n- Copies of your own of shipped definitions keep the wording they were made from: the company reaches a chat only once the Files page\'s update of each copy is taken.\\n- **A chat played on earlier builds has records to put in order, and they stay as they are until you press Put in order.** Each character still carries the mind files and notes of the build before this series, never filed, and everything its agent ever set down as on its mind. From this build a character keeps its mind true as it plays; the Cast page says what waits for each and has the press. Until you press it, nothing of theirs is changed. A record is put in order by the session that plays the character: a principal\'s own, a supporting character\'s group\'s, or, for a supporting character in no group, the session of its own that has played it.\\n- **A supporting character in no group goes on being played by a session of its own**, the one earlier builds gave it: its reminders and its presses go to that session. Give it a group on the Cast page and its group\'s session plays it from then on. Known, and for the next build: once such a character has a group, an agent may still speak to its old session out of habit, and nothing yet sends those words to its group\'s session.\\n- **A session that began on an earlier build keeps what that build laid in it**, each view again at every call, until it is compacted or opened afresh. From this build on nothing is laid twice.\\n- **The Assistant no longer edits a character\'s mind through the GM page\'s tools** (`gm_mind_edit` is gone, from the command line and the MCP server too). That tool wrote a record of the build before this series, which no character has read since. On the Cast page, or by asking the Assistant, a thing on a character\'s mind, a memory, a knowledge entry or a feeling for someone is struck, and brought back the same way. The words of a thing on a mind or of a memory are the character\'s own, and nothing else rewrites them.\\n- **A SearXNG provider** answers at `/search`, with the JSON format switched on in its own settings. The Connections page\'s Test says whether yours does."}]},{"version":"3.2.2.3.02","type":"alpha","date":"3 Dec 2026","build":"Camellia","sections":[{"kind":"mended","text":"- RPE\'s pages in Lumiverse\'s drawer, and the way to update RPE on the **Runtime** page, work while RPE on the server still runs an older build than the extension. Runtime names both builds at its top; a page that needs the newer build says so in its place, and the other pages keep working."}]},{"version":"3.2.2.3.01","type":"alpha","date":"3 Dec 2026","build":"Camellia","sections":[{"kind":"mended","text":"- Someone who travels back to a reality comes back as the same person, never as a second one."}]},{"version":"3.2.2.3.00","type":"alpha","date":"3 Dec 2026","build":"Camellia","sections":[{"kind":"text","text":"Carries RPH 1.2.2.3.00 \\"Bucklebury\\"."},{"kind":"added","text":"- **Each character has a session of its own.** A character the Author calls goes on from its own work, remembers the last time, and is given what is new. Its work follows the chat\'s path: a swipe or a delete takes back what it lived in that attempt. A restart loses nothing of it.\\n- **Agents speak to each other** and share named windows; the reply\'s draft is one of them.\\n- **Realities.** A chat can hold more than one reality, each with the world\'s whole state and its own clock. People travel between them, and the World, GM and Map pages look into any of them.\\n- Passing time can run the world\'s full step: routines, the world\'s processes, rules and tracks.\\n- **The Live page by session and lane**, with Pause, Let go, Stop and \\"Say to it\\" for a session.\\n- The Storage and Sessions pages list a chat\'s standing sessions and shared windows.\\n- The setting `limits.chat.agentsAtOnce`: how many agents work at once across a chat."},{"kind":"changed","text":"- The Author holds `agent_message` from its first call.\\n- The mark on an agent\'s own tools is 9,500 tokens, and the reply\'s tools do not count against it."},{"kind":"mended","text":"- A depth\'s workflow is loaded before it is followed, and each of its phases is marked.\\n- A turn\'s working files are named by their whole path.\\n- An open job\'s page reads the job again when its run ends.\\n- Files the operating system drops into folders are left out of every listing."},{"kind":"upgrade","text":"- Two migrations (the store\'s and the files\'), with the database copied first; every chat\'s files are measured again once. No chat is folded again."}]},{"version":"3.2.2.2.00","type":"alpha","date":"3 Dec 2026","build":"Balbo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.2.00 \\"Tuckborough\\"."},{"kind":"added","text":"- **How a turn is run is a workflow**, a file of its own that you can read and change. The composer\'s **Depth** names one, and a turn that is not an ordinary one (a swipe, an edit, a deletion) has its own.\\n- **The Agents page by tier and lane**: what each agent is handed, a definition\'s whole form, one chat\'s own parts, and a grid of skills. A profile\'s rows pick agents by tier and lane.\\n- **The Rules and Files pages** say what each thing is for and where it is used, and a rule can name several agents.\\n- **Skills in brief.** A skill can stand before an agent as a short brief and be loaded whole when the work needs it.\\n- **Shipped files that moved are carried.** A copy of your own of a file an update moved is offered carried to its new name, at your press."},{"kind":"changed","text":"- Tool descriptions are short, and each tool\'s guide is read when it is needed.\\n- A long answer comes back as a receipt and a file.\\n- Work that can be done apart is given to parts, the mapper\'s and Build\'s jobs among it.\\n- A definition\'s header is written whole when you save it."},{"kind":"mended","text":"- What build 3.2.2.1.00\'s play found on the Agents, Turn and Play views."}]},{"version":"3.2.2.1.00","type":"alpha","date":"3 Dec 2026","build":"Adalgrim","sections":[{"kind":"text","text":"Carries RPH 1.2.2.1.00 \\"Bywater\\"."},{"kind":"added","text":"- **Going on with a stopped turn.** A turn that a failure, a stop or a restart cut short is kept, and can be gone on with from where it stopped.\\n- **Profiles**: a named set of connection, model and effort that agents run on, with a Profiles page and a bulk edit of agents.\\n- **The Update checks first.** The Runtime page says how much room an update needs and how much the disk has; the new build is tried on a copy of your data before RPE restarts onto it; and the Files page lists your own files that stand behind a shipped file an update changed."},{"kind":"changed","text":"- The spoiler gates are gone from the pages.\\n- A lead is told when its guidance changed since its session opened."},{"kind":"mended","text":"- The heaviest folds no longer run on RPE\'s own thread.\\n- The Turn page\'s list of a turn\'s files failed while the turn was writing.\\n- Messages hidden inside the open scene were handed to agents.\\n- A Timelapse press carries its own stops and routine, and finds a stop anywhere in what falls due.\\n- A chat\'s prune of closed sessions keeps as many as the setting says, and says so.\\n- A character\'s agent can read its own answers that were cut short.\\n- A job whose agent\'s start is larger than its model has room for says so.\\n- The chat\'s reply box on a phone, and a crash of the browser tab."},{"kind":"upgrade","text":"- One migration (the files\'), with the database copied first."}]}],"harness":[{"version":"2.1.1.12.00","type":"alpha","date":"19 Dec 2026","build":"Nobottle","sections":[{"kind":"mended","text":"- Corrected the `2.1.1.11.00` changelog heading to match the canonical build name (`\\"Needlehole\\"`) in `names.json` so downstream host offline build-identity verification parses `CHANGELOG.md` cleanly."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.12.00-alpha` (`2.1.1.12.00`); no code or API changes from `2.1.1.11.00`."}]},{"version":"2.1.1.11.00","type":"alpha","date":"19 Dec 2026","build":"Needlehole","sections":[{"kind":"changed","text":"- Replaced whole-database in-memory SQLite seat loading in the PostgreSQL migrator with bounded-memory SQL-paged streaming (`<= 250` rows and `<= 4 MiB` UTF-8 bytes per batch across entries, tasks, submissions, and document revisions, plus single-step delta replay in `readLegacyDoc`), keeping multi-gigabyte `rph.sqlite` imports well within tight service memory limits."},{"kind":"mended","text":"- Isolated `scope_kind = \\"session\\"` documents when partitioning shared multi-session SQLite files into PostgreSQL so `rph.key` maps and unrelated sibling session documents (`rph.said`, `rph.helper-outcome`, `rph.inbox`, `rph.standing`, `rph.stretch`, `rph.shared.head`, and room documents) never duplicate into every session partition.\\n- Tracked per-seat import completion receipts in `migrateSqliteTreeToPostgres` and skipped catalog upserts and index sealing when an existing seat database fails to open or import, so transient errors never permanently seal empty sessions and remain cleanly retryable on restart."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.11.00-alpha` (`2.1.1.11.00`); no host API changes from `2.1.1.10.00`."}]},{"version":"2.1.1.10.00","type":"alpha","date":"19 Dec 2026","build":"Overhill","sections":[{"kind":"added","text":"- Added native `PostgresStorage` on `porsager/postgres` as the default Pi Durable storage backend (32/32 Pi Durable storage conformance tests passing on Bun and Node with zero Pi patches), isolating every session by `session_id` under MVCC row locks and removing cross-session lock and actor contention.\\n- Added zero-DBA PostgreSQL cluster management (`<dataDir>/pg` local cluster lifecycle with `DATABASE_URL` server-mode support), PostgreSQL-backed `SessionCatalog`, and a `< 5 ms` Worker-Free Read Plane (`readConversation`, `readContextWindow`, `readStandingSummary`, `readRooms`, `readApprovals`, `readQuestions`) so passive browsing and inspection never spawn `SessionWorker` processes.\\n- Added an idempotent, non-destructive one-way SQLite-to-PostgreSQL migrator (`migrateLegacy`) that imports legacy SQLite catalogs and session databases into PostgreSQL while leaving original SQLite files untouched.\\n- Added native Pi `openai-compatible` Chat Completions provider registration (`openAICompletionsApi`) in `src/models/index.ts` and `host-bridge.ts` dispatch so OpenAI-compatible Chat Completions endpoints run natively without being rewritten to the OpenAI Responses API.\\n- Added `mode=\\"assistant\\" | \\"actor\\" | \\"studio\\"` feature gating, Read-Plane passive conversation opening (`useConversationRead`), non-blocking `<Library />` error recovery, collapsible streaming and persisted Thinking blocks, `Display Name \xB7 Connection \xB7 Model \xB7 Effort \xB7 MM/DD/YYYY, h:mm AM/PM` provenance headers (`rph.provenance`), paired human-readable tool step cards, enriched full-window `ContextDrawer` with per-item drop/restore and fresh-window controls, and `rph tui` parity across `rp-harness/ui` and the CLI."},{"kind":"mended","text":"- Wired headless assistant provenance recording into the session-runtime turn lifecycle across root, child-actor, and background conversations (without backfilling inherited entries on forks), and paired completed tool calls with their results in `rph tui` so settled calls print `Completed` rather than `Interrupted`.\\n- Fixed Read-Plane pending approval and question document reads to query hyphenated document kinds (`rph.pending-approvals`, `rph.pending-questions`) and `.byTask`, and added PID-reuse checks to stale postmaster cleanup."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.10.00-alpha` (`2.1.1.10.00`), supply a PostgreSQL `databaseUrl` (or let the managed local cluster start automatically), use `host.daemon.readPlane` for worker-free passive reads, and pass `mode=\\"assistant\\" | \\"actor\\" | \\"studio\\"`, `speakerName`, and `models` into `rp-harness/ui` desks."}]},{"version":"2.1.1.9.00","type":"alpha","date":"18 Dec 2026","build":"Woodhall","sections":[{"kind":"added","text":"- Added `requiresApproval?: boolean` and `approvalPreview` metadata on `HostToolSpec`, plus `approved?: boolean` on `HostToolCall` (`rp-harness/contracts`), wiring confirm-lane host tools natively into Pi Durable\'s `createApprovalGateExtension` (`ApprovalSignal` and `PendingApprovals`) so approvals park durably across worker restarts.\\n- Added SQLite `WHERE` scope filtering (`chat`, `chatNone`, `user`, `keyPrefix`) to `SessionCatalog.listSessions` and `CatalogContract.listSessions` so chat-scoped queries never truncate older Assistant or standing sessions behind newer job sessions.\\n- Exported `formatChordError` so hosts format structured Chord failure objects cleanly without lossy `\\"[object Object]\\"` log output."},{"kind":"mended","text":"- Eliminated `env.RPH_START` from prebuilt worker spawning (`prebuilt-supervisor.ts`, `prebuilt-worker-entry.ts`), delivering `Start` payloads (`hostTools` and `hostModels`) over V8 IPC so hosts with large tool catalogs never hit Linux\'s `128 KiB` `MAX_ARG_STRLEN` (`E2BIG`) limit, and attached the Chord IPC handshake before heavy SQLite hydration.\\n- Multiplexed multiple sessions sharing the same canonical `realpath(dbPath)` inside one worker process (`busyTimeoutMs: 30_000`) with conversation-safe legacy binding (`SessionBindings.byConversation`), eliminating `processLock` / `SQLITE_BUSY` collisions and `actor_mismatch` failures on consolidated carried-forward databases while isolating `PendingApprovals` and `PendingQuestions` per owning session (including child actor/fork conversations across restarts).\\n- Preserved explicit non-root WebSocket pathnames (such as `/api/v1/rph/chord-ws`) in `connectRphDaemon({ url })` instead of unconditionally appending `/chord`, and passed `core.models` directly to `createListWindow`."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.9.00-alpha` (`2.1.1.9.00`), connect browser clients to an `/api/v1/*` Chord WebSocket path, pass `scope` directly to `SessionCatalog.listSessions`, and mark confirm-lane host tools with `requiresApproval: true` so approvals run natively on Pi Durable `ApprovalSignal`."}]},{"version":"2.1.1.8.00","type":"alpha","date":"18 Dec 2026","build":"Budgeford","sections":[{"kind":"mended","text":"- Added ordered root layering to `guidanceText(...roots)` (`src/tools/files/guidance-text.ts`) and wired `[chat, world, user, shipped, resolveShippedGuidanceDir()]` in `session-runtime.ts`, so host-shipped tool guides (`.tools/<name>.guide.md`) and user/world/chat overrides resolve ahead of the harness defaults.\\n- Aligned `tool_search` (`src/tools/files/search.ts`) with `guidance/.tools/tool_search.md`: supports `guide`, `words`, and `query`, resolves `.tools/<name>.guide.md` guides (both explicit `{ guide }` and `<name> guide` queries), and searches both active callable tools and deferred tools (returning `control.addTools` only for matched deferred tools).\\n- Surfaced nested tool `output` error text in `codemode` (`src/tools/codemode/extension.ts`) when a nested tool returns `isError: true` without structured output, replacing the generic no-reason error."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.8.00-alpha` (`2.1.1.8.00`) so agents can read host-shipped `.tools/*.guide.md` guides via `tool_search`, find active and deferred tools by name or words, and see exact error guidance from nested `codemode` calls."}]},{"version":"2.1.1.7.00","type":"alpha","date":"18 Dec 2026","build":"Whitfurrows","sections":[{"kind":"mended","text":"- Enriched `window({})` / `window({ action: \\"list\\" })` entries in `session-runtime.ts` with self-describing fields (`entryId`, `name`, `kind`, `role`, `tool`, `state: \\"carried\\" | \\"let_go\\"`, `inContext`, `tokens`, and a 1-line `preview`) while filtering out `pi.system`, `rph.window`, `rph.excise`, and non-model meta-entries per `guidance/.tools/window.md`.\\n- Made `window({ action: \\"bring_back\\" })` partition requested IDs into `restored` vs `alreadyCarried` and skip no-op `windowOp` commits so calling `bring_back` on entries already in context returns `{ action: \\"bring_back\\", restored: [], alreadyCarried }` cleanly without `entry_retracted` errors."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.7.00-alpha` (`2.1.1.7.00`) so standing agents calling `window({})` immediately recognize already-carried entries and avoid redundant `bring_back` loops."}]},{"version":"2.1.1.6.00","type":"alpha","date":"18 Dec 2026","build":"Frogmorton","sections":[{"kind":"mended","text":"- Aligned the `window` tool (`src/tools/window/tools.ts`, `src/daemon/workers/session-runtime.ts`) with `guidance/.tools/window.md`: `window({})` and `window({ action: \\"list\\" })` return the conversation\'s live context inventory (`entries`, `tokens`, `capacity`) and visible shared rooms (`rooms`), `window({ open })` / `window({ name })` inspect visible shared rooms (or `{ name, exists: false }` when not yet created), and `let_go`, `bring_back`, `handoff`, `close`, and `lock` shorthands work without triggering `action_missing`."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.6.00-alpha` (`2.1.1.6.00`) so standing agents inspecting their window or shared rooms via `window({})` or `window({ open })` receive live inventory and room snapshots directly."}]},{"version":"2.1.1.5.00","type":"alpha","date":"18 Dec 2026","build":"Stock","sections":[{"kind":"added","text":"- Added optional `deferred?: boolean` on `HostToolSpec` (`rp-harness/contracts`) and forwarded it in `createHostToolsExtension` so host-registered reachable tools stay out of Call #1 schemas and load on demand via `tool_search`.\\n- Added layer-prefixed `unreached` rules (`\\"chat:...\\"`, `\\"world:...\\"`, `\\"user:...\\"`, `\\"shipped:...\\"`) and optional `allowedTopDirs` on `FileOptions` and `HostGuidanceRoots` so nested host layers can structurally hide sibling chat folders and restrict traversal per layer."},{"kind":"mended","text":"- Fixed nested-root `locate` and `walk` in `createLayeredFileTools` (`src/tools/files/layered.ts`) so inner child layers (such as `chat` under `world` under `user`) can read, walk, and `file_write` inside their own roots while outer parent layers skip and reject deeper peer roots and identical roots remain rejected."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.5.00-alpha` (`2.1.1.5.00`), set `allowedTopDirs` and layer-prefixed `unreached` rules on `hostGuidance.roots` for nested directory trees, and mark non-held reachable host tools with `deferred: true` (plus `namespace`) so Call #1 schemas stay lean and `tool_search` discovers them on demand."}]},{"version":"2.1.1.4.00","type":"alpha","date":"18 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- Extended `HostModelResolved` and `HostModelsContract` (`rp-harness/contracts`) with `HostModelInfo` metadata (`targetProvider`, `name`, `connectionName`, `api`, `baseUrl`, `contextWindow`, `maxTokens`, `supportsImages`, `reasoning`, `cost`, `thinkingLevel`) plus `listModels` and `defaultModel` RPCs, and exposed `ConfigContract.listModels` through `CatalogClient.listModels` and `SessionClient.listModels`.\\n- Added configured-model selection to `ModelPicker` in `rp-harness/ui` (`Composer.tsx`) populated from `ConfigContract.listModels` (labeled by connection/provider name and model ID) while keeping manual Provider and Model ID inputs for custom models."},{"kind":"mended","text":"- Hydrated host-configured connection models into worker `models` before `Harness.open` and dynamically on `ensureActor`, `configure`, `submit`, `continueRun`, and `compact`, remapping connection UUIDs and `openai-compatible` aliases to their target Pi provider during `stream`/`streamSimple` while keeping `apiKey` and `headers` strictly live over IPC.\\n- Resolved per-session `defaultModel` (and optional `thinkingLevel`) in `createRphDaemon` worker startup when no static daemon model is pinned so new Assistant and standing actor sessions boot with the host\'s configured connection and model instead of `undefined`."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.4.00-alpha` (`2.1.1.4.00`), and implement optional `listModels` and `defaultModel` on `hostModels` alongside `targetProvider` and model limits on `resolve` so connection UUIDs, unlisted custom models, and `openai-compatible` endpoints hydrate and stream cleanly across story, job, and Assistant sessions."}]},{"version":"2.1.1.3.00","type":"alpha","date":"18 Dec 2026","build":"Bucklebury","sections":[{"kind":"mended","text":"- Resolved stamped relative `RPH_GUIDANCE_DIR` paths against `import.meta.url` instead of `process.cwd()` in `SHIPPED_GUIDANCE` (`rp-harness/helpers`), `resolveShippedGuidanceDir`, and `guidanceText`, and added `../guidance-harness`, `./guidance-harness`, `../guidance`, and `./guidance` module-relative fallbacks so bundled apps and `workers/rph-worker.js` start cleanly from any working directory.\\n- Wired `createBundledPiImages` to resolve `RPH_IMAGES_WORKER` / sibling `pi-images-worker.js` and `RPH_IMAGES_WASM` / sibling `pi-images.wasm` relative to `import.meta.url` so bundled workers prepare images without `node_modules`."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.3.00-alpha` (`2.1.1.3.00`), and bundle `node_modules/rp-harness/src/tools/images/worker.ts` as `workers/pi-images-worker.js` alongside `workers/pi-images.wasm`."}]},{"version":"2.1.1.2.00","type":"alpha","date":"18 Dec 2026","build":"Tuckborough","sections":[{"kind":"added","text":"- Host-embedding Chord IPC facets (`HostToolsContract`, `HostModelsContract`, `HostGuidanceContract`) bridging host-owned domain tools (callable directly and inside `codemode`, storing returned `{ receipt }` on durable Pi entries), live per-call provider credentials, and per-session 4-layer guidance roots between `createRphDaemon` and isolated `rph-worker.js` workers in both `plugins` and `prebuilt` modes.\\n- Custom `Link` transport seam (`daemon.acceptLink(link, principal)`, pluggable `authenticator`, `daemon.handleMcp`, `daemon.stopSession`, and `connectRphDaemon({ url?, openLink?, subprotocols? })`) so embedded hosts run `rp-harness/client` and `rp-harness/ui` identically over authenticated WebSockets or relayed message pipes.\\n- Pure zero-Pi host utility and protocol entries (`rp-harness/helpers` for settings, templates, definitions, and host disk operations; `rp-harness/mcp` for JSON-RPC 2.0 MCP types and parsing), plus release provenance (`buildIdentity` in `rp-harness/contracts`, `\\"2.1\\": \\"Melian\\"` and `\\"2.1.1\\": \\"Barad Eithel\\"` in `names.json`).\\n- Multi-actor story and room RPCs on `SessionContract` and `RoomContract`: `ensureActor` (name, standing, system prompt, model), `fork` with `rebindActorId`, branch-aware `excise`, dual private whisper knot syntax (`play/<stage>/<a>+<b>` and `play/<a>/<b>`), actor-scoped `listRoomsForActor` / `listMessages` / `updatePart`, native `window` room creation (`make` / `members`) and `window_write` backed by `RoomEngine`, and bounded `setWorkflow` / `listArtifacts` / `readArtifact` / `mutateArtifact` RPCs.\\n- Public legacy carry-forward readers (`prepareLegacySeat`, `openLegacyReader`, `readLegacyDoc`), provider catalog re-exports (`builtinProviders`, `getSupportedThinkingLevels`), bundled `RPH_CODEMODE_WORKER` / `RPH_CODEMODE_WASM` prebuilt worker asset resolution, and `BACKGROUND_CONTEXT` / `lifetime` host lifecycle exports."},{"kind":"changed","text":"- Aligned pure `FilesPort` and supporting host contract types in `rp-harness/contracts` with mounted layered host trees, allowed `identity.md` and `system-prompt.md` fallbacks alongside `PROMPT.md`, and buffered concurrent actor-routed faux response factories so parallel scripted actors never starve the response queue."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.2.00-alpha` (`2.1.1.2.00`), embed `createRphDaemon` with `workerMode: \\"prebuilt\\"` pointing at your bundled `rph-worker.js` (and sibling `codemode-worker.js` / `quickjs.wasm`), and register domain tools, live model resolvers, and 4-layer guidance roots through `hostTools`, `hostModels`, and `hostGuidance`.\\n- Import shared host types and provenance from `rp-harness/contracts`, pure host utilities from `rp-harness/helpers`, and MCP protocol helpers from `rp-harness/mcp`."}]},{"version":"2.1.1.1.00","type":"alpha","date":"17 Dec 2026","build":"Bywater","sections":[{"kind":"added","text":"- Standalone `RPH 2.1.1` daemon (`createRphDaemon` / `rph serve`) built on Chord and Pi Durable with per-session worker isolation (`plugins` mode via `createWorkers` and zero-`esbuild` `prebuilt` mode via `bun run build` emitting `dist/rph-server.js`, `dist/rph-worker.js`, and `dist/rph-app.js`), `index.sqlite` `O(1)` session catalog, and automatic `1.2.2 -> 2.1.1` pre-open `VACUUM INTO` backup + `pi.generation` `v4 -> v3` SQLite forward migration.\\n- Unified Pi-Durable session, actor, and shared-room core (`src/core/`, `src/context/`, `src/guidance/`, `src/models/`): private per-actor conversations with structural epistemic walls, `say`/`listen` rooms and private knots, `O(1)` `asOf` forks, zoomable `window` (`ContextEdit` `let_go`/`bring_back`/`handoff`) + pre-wake `excise()`, 4-state attachment fidelity (`required_read`, `required_outlined`, `reference`, `missing`), guidance-framed native `CompactionTask`, learned `Model.estimate` calibration, and `D43` refusal fallback routing.\\n- Tool suite (`src/tools/`): layered file tools (`unreached` wall + CAS), `tool_search`, `codemode` on `pi-codemode`, bundled `pi-images` `ImageProcessor`, foreground and `{ background: true }` `delegate`, canonical `ApprovalSignal` & `QuestionSignal` gates, and declarative YAML workflow artifact obligations.\\n- Framework-agnostic headless client (`rp-harness/client`, `rp-harness/sdk`) with zero-polling `ConversationContract` `openChild(conversationId)` and embeddable Preact `11.0.1` virtualized Web Chat UI Kit (`rp-harness/ui`: `mountRphChat`, `O(visible)` virtualized transcript, 100 ms `pi.live` streaming, sticky `\\"Jump to latest\\"`, collapsible subagent `TaskGraph`, writer-grade composer with full-screen drafting sheet and withdrawable Steer/Follow-up inbox pills, inline multi-decision Approval/Question cards, zoomable Context Drawer, and divergent `440px` mobile/drawer + `>= 1024px` 3-pane desktop studio) served directly at `GET /` on default daemon startup.\\n- `rph` CLI (`serve`, `tui` & `connect` on `@earendil-works/chord/tui`, `run`, `exec --json` deterministic NDJSON + `--faux` with exit codes `0`/`2`/`3`, `migrate`, `mcp-serve`, `acp-serve`).\\n- Full MCP client (`pi-mcp`, OAuth 2.1, SHA-256 `OwnerGate` drift gate) and MCP server (`2025-11-25` & `2026-07-28` over stdio and `/mcp` Streamable HTTP with pluggable host domain action registry), plus ACP client (including unmodified `agy acp`) and ACP server (`rph acp-serve`)."},{"kind":"changed","text":"- Burned `patches/` down by `93.9%` (`401,202 B -> 24,633 B`, `< 25 KB` hard cap enforced by `bun run check:limits`) to only 7 minimal upstreamable Pi hooks (`D1a`, `D2`, `C1`, `A1`, `A2`, `M1`, `M2`), and removed legacy `1.2.2` silos and shims (~282,000 lines deleted across retired `src/` and `test/` modules; all remaining `src/` files `<= 800 LOC`)."},{"kind":"host","text":"- Import the new standalone `2.1.1` package subpaths: `.` (`createRphDaemon`, core/tools/protocols), `./contracts` (`CatalogContract`, `SessionContract`, `ConversationContract`, `RoomContract`, `ConfigContract`), `./client` / `./sdk` (`connectRphDaemon`), and `./ui` (`mountRphChat`, `RphUiSlots`).\\n- Retired `1.2.2` exports (`./contract`, `./helpers`, `./pi`, `./hosts/folder`, `./testing/rig`, `./testing/kit`, and `rph-folder`) are removed on `2.1.1`; `release/1.2.2` remains frozen for legacy hosts.\\n- Prebuilt hosts run `bun run build` and ship `dist/rph-server.js`, `dist/rph-worker.js`, and `dist/rph-app.js` together with `guidance/` (zero runtime `esbuild`)."}]},{"version":"1.2.2.5.06","type":"alpha","date":"17 Dec 2026","build":"Stock","sections":[{"kind":"mended","text":"- Starting several helpers together in a long conversation no longer reads the entire conversation for each helper. A change in the size of a window item saves just the size change. Earlier windows still open.\\n- When a session list needs rebuilding, the work runs a page at a time. A conversation that repeatedly stops at the same point during recovery pauses at the configured restart limit. You can continue it or stop it without losing the waiting message or the replies already received."},{"kind":"host","text":"- RPE 3.2.2.5.12 uses the optional work facts on trace summaries and the restart failure count on a paused conversation. Older traces still have their full details.\\n- Honor `after` on file listings and the optional ordered page on `StorePort.list`. Follow `sessions.list` through an empty page with `next` while the index rebuilds.\\n- The durable settings now include `contextReads`, `contextBytes` and `contextRetentionMs` for simultaneous reads, their estimated size and how long Pi keeps idle contexts. Shipped guidance is unchanged."}]},{"version":"1.2.2.5.05","type":"alpha","date":"17 Dec 2026","build":"Stock","sections":[{"kind":"mended","text":"- A conversation interrupted while waiting for helpers can continue after a restart. It keeps the answers already delivered and resumes the unfinished helper, even when that helper was reading several things at once.\\n- A second interruption before the conversation takes up your message keeps the link to the original work."},{"kind":"host","text":"- On startup, a local host can call `talks.recover` for an interrupted thread with a message already stored. Pass the original scope, run and agent, the reply sink and a check that the owner and thread are still current. Track the returned promise through shutdown. Settings and shipped guidance are unchanged."}]},{"version":"1.2.2.5.04","type":"alpha","date":"16 Dec 2026","build":"Stock","sections":[{"kind":"mended","text":"- A host can show which call started a helper, even when the same helper returns for another task. The live view picks up the next model call and waiting questions sooner.\\n- A conversation can return to the same approval after a restart. The harness checks the original task, tool, arguments and permissions again before it allows the write."},{"kind":"host","text":"- `watches.tracePage` includes the recorded parent run, agent and call in the optional `TraceSummary.parent` field. Older summaries may lack it. Settings and shipped guidance are unchanged."}]},{"version":"1.2.2.5.03","type":"alpha","date":"16 Dec 2026","build":"Stock","sections":[{"kind":"added","text":"- A host can show a page of standing sessions and check a single session again when you press a control. Opening the page no longer requires reading every session\'s history."},{"kind":"host","text":"- Use `sessions.standingPage` with the page\'s row and byte budgets. Follow `next` even after an empty page. Use `sessions.standingSummary` with the exact key before acting and compare both `incarnation` and `rev` alongside your current access and run checks. The existing `sessions.standing` read, settings and shipped guidance are unchanged."}]},{"version":"1.2.2.5.02","type":"alpha","date":"16 Dec 2026","build":"Stock","sections":[{"kind":"mended","text":"- A job can now read the queue while the host prepares it after a restart. Previously that read could wait forever for the same job to finish loading, leaving the Jobs page stuck."},{"kind":"host","text":"- Pin this build to pick up the fix. Calls from outside recovery still wait for the queue to be restored. The host contract, settings and shipped guidance are unchanged."}]},{"version":"1.2.2.5.01","type":"alpha","date":"16 Dec 2026","build":"Stock","sections":[{"kind":"added","text":"- Hosts can page talks, run watches and shared windows and fetch long fields by range. Evidence records which sources reached a recipient and how far delivery got.\\n- An assignment can contain smaller pieces of work, each with its own attempt and result. Artifacts keep earlier revisions. A workflow can require a particular revision, lock or approval before a phase, draft change or reply proceeds.\\n- Agents can ask `@player` a question. The owner can answer a waiting call, retry a failed call or choose a connection, model and effort with `runOn`. When several agents are thinking, the next waiting stretch in the same lane goes first."},{"kind":"changed","text":"- RPH now runs on Pi 1.10.0. Outside tools keep their declared permissions and recovery policy. Pi\u2019s `ContextView` supplies the history of a request. A host can display the exact running version and source revision with `buildIdentity`."},{"kind":"mended","text":"- On reopening a session, the harness reconciles waiting and running tasks with Pi\u2019s records. An answer belongs to the question that was open when the player sent it."},{"kind":"host","text":"- Install the pinned Pi packages and the matching patches in `package.json`. Bundle the Stock guidance with the tools. When packaging a pinned build, pass the verified commit and tag target to `buildIdentity` from `rp-harness/contract`.\\n- `createHarness(env)` mounts the local services by default. Authenticate the user in the app and call `localScope(env.id, scope)` from `rp-harness` with the session and turn the app selected. Keep grants, paths and generations out of request bodies. Hosts supplying an explicit authority still supply its matching ports.\\n- Keep each cursor with its original scope and query. Use the revision from the window head for every section of that snapshot. A missing coverage record leaves delivery unknown. Existing talk reads and live subscriptions remain available."}]},{"version":"1.2.2.4.21","type":"alpha","date":"15 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- A wait for a named helper follows that helper across a restart. It distinguishes an answer from an interruption and no longer takes silence for completion. Messages stored while a talk is busy keep their order across a restart.\\n- When a job asks another agent to do owed work, replaying the same `say` request rejoins the job or returns its saved result or refusal instead of starting it twice. The request counts once against the daily limit. If it never resumes, its reserved place can still count until it expires.\\n- Closing the harness waits for job starts already under way to reach the queue. Jobs released as it closes wait for restart. A child job\u2019s first call still needs a call left in its parent\u2019s allowance, even if the parent has finished.\\n- A job now logs missing items from its first agent\u2019s starting window together as information. Other missing attachments still draw warnings. The job record keeps both."},{"kind":"host","text":"- The contract additions are optional. Pass `talk`\u2019s `options.stored` to acknowledge storage, not an answer. Match approval requests and answers by `question` (`ApprovalAsk.id`), including after restart. Follow `resumed.previousRun` to the talk that continued. Older records may have neither field.\\n- Keep replay in the order delivered and resume by `seq` per run. A live interruption at close may not be in the saved record. Show only `call_ended.thinkingSummary` as a provider summary; if absent, never substitute raw thinking or streamed text.\\n- Bundle the updated `guidance/.tools/` files for `delegate`, `delegate.guide`, `job_start` and `say`. Update any overrides of their attachment labels and guide: a helper may get an outline rather than the full text."}]},{"version":"1.2.2.4.20","type":"alpha","date":"13 Dec 2026","build":"Michel Delving","sections":[{"kind":"changed","text":"- Backported the `@earendil-works/pi-ai` `1.10.0` built-in model catalogues onto `@earendil-works/pi-ai@1.8.0` via `patches/@earendil-works%2Fpi-ai@1.8.0.patch`, adding `gpt-6.3-astra` (\\"GPT-6.3 Astra\\") on `OpenAI`, `OpenAI Codex`, `Azure`, `OpenRouter`, and `Vercel AI Gateway` alongside updated `OpenRouter`, `Bedrock`, `Fireworks`, `MiniMax`, `OpenCode`, `Radius`, `Together`, `Hugging Face`, `NVIDIA`, and `Baseten` entries while keeping all Pi packages pinned on `1.8.0`."},{"kind":"host","text":"- A host bundling RPH with its own `@earendil-works/pi-ai@1.8.0` patch in `patchedDependencies` should copy `patches/@earendil-works%2Fpi-ai@1.8.0.patch`."}]},{"version":"1.2.2.4.19","type":"alpha","date":"13 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- `ModelsApi.models` now resolves saved connections by `id`, exact or case-insensitive `name`, `\\"default\\"`, or `null` (and `ModelsApi.limits` accepts `id`, `name`, `\\"default\\"`, or `null`), and accepts an unsaved/edited connection draft (`ModelPreviewAsk`) to preview models before saving while keeping stored keys and headers strictly bound to their saved provider and address.\\n- Built-in providers now query live `/models` endpoints (using provider-appropriate headers, `redirect: \\"error\\"`, bounded timeout, and `calls.maxModelListMiB`) and merge newly discovered models with Pi\'s catalogue while falling back cleanly to Pi\'s catalogue when no key is set, on OAuth sign-ins, or when `/models` is unavailable.\\n- `ModelChoice` now includes per-model supported thinking `efforts` read from Pi (`getSupportedThinkingLevels`) for known catalogue models (omitted for unknown live-only models so all efforts remain selectable), and `of: \\"embedding\\"` (`ModelListPurpose`) discovers live embedding models sorted first and merges well-known provider defaults for offline use."},{"kind":"host","text":"- Backward-compatible contract extension (`src/contract/models.ts`): `ModelListPurpose` and `ModelPreviewAsk` are exported, `ModelChoice.efforts` is optional, and `ModelsApi.models` widens its second argument to `string | null | ModelPreviewAsk` and third argument to `ModelListPurpose`."}]},{"version":"1.2.2.4.18","type":"alpha","date":"13 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- `write_reply` to a standing writer (`Turn.#writeStanding` and `Team.writeTo`) now passes `purpose: \\"part\\"` when waking the writer session, so folder-agent `for.part` settings and context (`given: { \\"reply:part\\": \\"on\\" }`, style instructions, and `chat:since`) take precedence over `as.session` (`given: { \\"*\\": \\"off\\" }`) instead of starving the writer of part context."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.17","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Urgent owner steers (`LiveApi.tell` / `Standing.tell` with `wake: true, urgent: true`) now immediately wake standing sessions parked in `listen` (including `listen({ from })`, `listen({ until: [\\"@peer\\"] })`, and helper-only `listen({ until: [\\"helper\\"] })`) before waited peers or helpers finish, without `HEARD_SIGNAL` ping-pong: `Standing.#give` now calls `#notifyHeard` before returning `at-work` for active steered stretches, `Standing.#unheard` marks urgent owner `rph.said` items as `steered` ahead of turn and `from` filters in both session-level and chat-level scans, and `Team.listen` passes `helpersPending` into `Standing.pollListen` so queued steers short-circuit before re-parking.\\n- `Turn.#writeStanding` and `Turn.#writeTurnWriter` now track `ReplyDraft` per-part revisions across each `write_reply` call and preserve prose written directly via `window_write(window: \\"reply\\", part)` (adopting its writer, beats, `reply_part` trace event, and `reply:<part>` window entry) instead of overwriting the draft part with the writer\'s final commentary or failing on an empty closing message.\\n- `Seat.adoptCompaction` and `CompactionTask.beforeCompact` now pass `inbox: loop.inboxPart` into `requestLaid` (and `adoptCompaction` marks kept `rph.said` entries as seen so `#adoptExternalSaid` never duplicates them while `newSaidEntries` matches `requestLaid`\'s consecutive same-`byTaskId` grouping), and empty-content `role: \\"system\\"` `toolsAdded`/`toolsRemoved` declarations are filtered consistently across `sent`, `#compared`, `adoptCompaction`, `beforeCompact`, `workLaid`, and `fixedContext` (delegating fresh declarations to Pi Durable\'s `pi.system` layer while still emitting legacy pre-`4.17` `rph.input` tool declarations in `Seat.laid()`), eliminating `Seat.laid()` record-vs-work mismatches after compaction, mid-stretch `rph.said`, and `window(let_go)`."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.16","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- `Team.#reach` now resolves a helper\'s owning standing session via `#starterKey(caller)` (not `d.key` alone) and `task`/`delegate` strip leading `@` from bare definition names, so standing-session `task` helpers naming their own standing definition spawn local sub-agent instances instead of routing back into their parked parent standing session and deadlocking.\\n- `Team.listen` with helper-only `until` targets now parks directly while named helpers remain active and polls with `onlyUnheard: true` once they have ended (never falling through into `#busyFor` on open ancestor standing sessions), filters a helper\'s ancestor standing session out of `until` and `ignoreBusy`, and `Team.say` / `Team.#toSession` auto-downgrade `wait: true` calls targeting a helper\'s own ancestor standing session to passive inbox delivery (`wait: false, wake: false`) while leaving `ask_author` intact.\\n- Disposable unkept `task` pieces under `tools.readerInTasks: false` now strip `task` and `delegate` (refusing direct calls via `not_allowed`) and raise their default result door floor to `tools.readerInlineTokens` when configured, letting leaf `task` workers read large query results inline in one call while standing leads retain their configured `results.doorTokens`."},{"kind":"host","text":"- Nothing to do: the contract did not change, and all bare RPH defaults (`tools.readerInTasks: true`) preserve existing behavior."}]},{"version":"1.2.2.4.15","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Concurrent parked `listen()` calls across multiple agents in the same chat no longer enter an infinite `HEARD_SIGNAL` ping-pong wake loop while another peer or helper is still working: `Team.parkListen` and `Standing.enterParkedListen` now register and notify only on a task\'s first park (tracking all parked `listen` task IDs per chat across both standing sessions and helpers), `Seat.notifyHeard` with `onlyOpenBusy: true` skips tasks waiting on explicit `until` / `untilHelpers` targets, and restart hydration (`resumeParked`) registers already-sleeping `listen` tasks with `notify: false`."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.14","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- Six backward-compatible reader controls under `tools.*` (`tools.readerMinTokens`, `tools.readerInTasks`, `tools.readerInlineTokens`, `tools.readerMaxCalls`, `tools.readersAtOnce`, and `tools.readersPerStretch`) so hosts can short-circuit small reader payloads inline, omit `question` inside disposable `task` pieces, run single-shot tool-less inline readers up to a token ceiling, cap tool-using reader calls, gate concurrent readers across a chat or team (default `3`), and cap readers per piece/stretch with clean direct fallback."},{"kind":"mended","text":"- Durable trace storage now writes records into immutable 128-record `rph.trace-chunk` pages with coalesced flushes and range-skipping reads (preserving full backward compatibility with pre-`4.14` inline `rph.trace-run` records) and removes full-turn `JSON.parse(JSON.stringify(...))` deep-clones on `readRun`/`readTurn`, eliminating quadratic SQLite base rewrites and main-thread stalls on large turns.\\n- Completed one-shot `reader` and finished ephemeral sub-agent conversations are now evicted immediately from `Seat.#loops` and per-conversation caches, `Seat.forget()` clears idle seat maps without disturbing recovered `taken-up` entries, `LiveHub` replaces $O(Q)$ queue `shift()` with a head pointer, and `runPattern` bounds its worker regex cache to 256 entries and terminates idle regex workers after 30 seconds.\\n- Pre-Call-1 external or cascaded aborts now settle as `status: \\"stopped\\"` instead of `status: \\"failed\\", failure: \\"model\\", error: \\"\\"`, and aborted tool calls no longer emit a duplicate reworded `tool_ended` claiming invalid arguments after `CUT_OFF`."},{"kind":"host","text":"- Nothing to do: the contract did not change, and all bare RPH defaults preserve existing behavior until a host configures the new `tools.reader*` settings."}]},{"version":"1.2.2.4.13","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- HTTP `429` responses asking for a wait (`Retry-After`) longer than `calls.maxRetryWaitSeconds` now classify as `credit` instead of `overloaded` (while short or un-asked `429` bursts keep retrying), and a shared per-connection cooldown circuit breaker keyed by `(user, connection.id, credentialFingerprint)` short-circuits queued calls in milliseconds with zero network spam until the reset window elapses (capped at one hour) or credentials change.\\n- Confined `reader` agents can now read and search their own spilled `queries/` and `cache/` output files while still refusing every other path or traversal in the tree, `gateToolSchemas` strips `question` (and unreachable `into`) from every tool\'s `properties` and `required` when running as a `reader`, and reader-backed `chat_read` calls with `question` read up to `Math.max(tools.perCall, 50)` messages per call while non-question `chat_read` keeps `tools.perCall`.\\n- Resumed standing conversations now hydrate still-allowed `AgentDoc.modelTools` tools into `AgentRunner` (and filter out tools cleared by a handoff/reset or no longer allowed) so Pi Durable and the runner agree on callable tools and `call_started.tools`, while unheld or aborted early returns from `AgentRunner.#execute` are marked errors so `Seat.#misfitOf` never logs false-positive `dataSchema` warnings.\\n- `window()` and standing handoff/holding views now exclude `call:*`, `piece:*`, `thinking:*`, and `work:*` items belonging to discarded off-path turns so standing sessions are not offered bring-back candidates from stopped swipes."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.12","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Cross-conversation `StandingRecord.begin`, `seat.byReference`, and `giveBackSaid` resolution now locate pre-fork entries across conversations and preserve `needsFork` and `carry-view` on `isEarlierBuild` sessions, automatically healing standing sessions left forked across conversations on swipe without manual database edits.\\n- `handoffWindow` now records its own decoupled housekeeping stretch (`handoff: true`, stopping both `requiredCoverOf` and `buildPastPieces` walks at the reset checkpoint) so swiping the preceding turn preserves manual housekeeping, while post-turn off-turn stretches (`turn === \\"\\"`) stay ordered at the tip after their base turn and `Scope` normalization omits empty `turn: \\"\\"` before reaching host ports.\\n- Standing setup and piece failures now emit `SAID_UPDATE` (`failed`) with the real failure reason before aborting the task and log visible trace fault events instead of reporting `\\"it was stopped\\"`; `SharedWindows.write` now honors `writeGranted`, turn-scoped scene/campfire window `carry` uses release-point watermarks, `closed-scenes` markers are scoped to their closing turn and reverted on `turnLeft`, and `@<CharacterName>` / `@character:<Name>` route via `NamesPort.played` to active ensemble and understudy sessions.\\n- Code-enforced `reader` path confinement now guards `file_read`, `file_find`, and `file_write` against out-of-scope access, the gate now exposes `into` only when `window` reach is granted and omits `question` inside `reader`, `keptName` hashes long names with bounded SHA-256 filenames (`< 100` bytes, preventing `ENAMETOOLONG`), and delegated `reply:part` references resolve through the host `ContextPort`.\\n- Standing-lead turns now match two-step `#writing`/`#written`/`#watch`/`#late` intent parity, watcher-backed guidance and settings caching with cold-open coalescing eliminates redundant startup reads, per-contentHash config warnings are deduplicated, and `window.guide.md` and `gap_check.md` clarify store boundaries."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.11","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- `SAID_REPORTER` now reads settled answers from `settled.conversationId` (and tracks `nextConversation` across `SAID_UPDATE` `retry` signals when `StandingRecord.begin` forks a standing session onto a new conversation on swipe or branch), fixing silently dropped empty answers (`\\"@gm answered:\\"`) across conversation forks.\\n- Pi Durable parked `listen()` calls now register and clear parked-listen task IDs on the caller\'s standing session, notify sleeping peers via `HEARD_SIGNAL` after the tool task commits `sleeping`, and consult durable parked `listen` and `say` tool states during `pollListen` / `#resting`, eliminating mutual-wait deadlocks between concurrent listening or waiting agents.\\n- Standing-lead turns now record `#leadOn` before `#playStandingLead` so orderly closes (`SIGTERM` / `harness.close()`) persist `halted` records, leave mid-setup and in-flight stretches cleanly without `\\"Session is closed\\"` error logs, report `parked: true` in `Harness.resumable` for standing-lead work, and resume both the standing lead and its parked peer stretches on `TurnRequest.resume` without replaying completed calls or duplicating the turn\'s input."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.10","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- `Jobs.#recover` now defers starting recovered jobs until recovery finishes and marks the user recovered before calling `#next()`, preventing a mutual-await deadlock whenever a resumed job\'s `given` view or tool calls `jobs.list()` during startup; sibling standing jobs sharing a `(chat, key)` no longer clobber a resumed job\'s `standingRestartRun`, pre-aborted `rph.job` tasks whose `pi.generation` already ended `\\"aborted\\"` are cleaned up and marked `\\"interrupted\\"`, and `Seat.close()` now releases waiting `rph.job` anchors so `Seats.close()` never hangs.\\n- Standing-session context reconciliation no longer fails with `\\"record differs from the agent\'s work\\"` after parallel tool-call restarts or window edits: `StandingRecord.begin` reads context up to `fromEntry` (`liveNow.first - 1`) to include recovery `pi.tool-result` entries written after `base.last`, `editsOf` splits multi-entry replacement spans across `assistant`/`toolResult`/`user` boundaries so `pi.assistant` messages are never merged into earlier entries, `Seat.#compared` aligns `wanted` to Pi Durable\'s `orderToolResults` invariant, and `buildPastPieces` guards against pre-existing merged `replace` entries.\\n- Stopped `wait: false` async helpers (`HELPER_REPORTER`) and stopped standing stretches (`Standing.#answer`) now deliver `helper_failed` and `said_failed` notices passively (`wake: false`, `urgent: false`) so stopping a turn, job, or session never wakes resting sessions back up.\\n- Non-waiting, unpurposed agent `say` calls to a resting standing turn lead after its turn has ended/released now land passively in the lead\'s inbox for the next player turn instead of waking a ghost turn between player messages."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.09","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Standing sessions that batch an older unplaced inbox item with a newer child turn\'s waking words now anchor their chat-line check and waking cause on the newest active standing-lead waiter or waking item rather than the oldest item, preventing live child turns and waited calls (`say` with `wait: true`) from being dropped as off-path.\\n- Dropped, off-path, stopped, or failed standing-generation items now always settle pending standing-lead waiters and parked `say` (`wait: true`) callers immediately instead of leaving turns or agents blocked indefinitely.\\n- Standing-lead turns now race their wait against the turn\'s halt signal so stopping a turn or hitting its time limit exits promptly even while the standing lead\'s piece is still queued behind earlier work.\\n- `LiveApi.stopTurn` now stops standing work in both owed-only (`only: \\"owed\\"`) and full-turn stop modes, halts turn-spawned jobs alongside standing stretches on a full stop without waking the lead with a failure notice, and disarms queued waking inbox waves before and after stopping active generations.\\n- `LiveApi.stopSession` now clears queued waking items and disarms queued inbox waves on the session even while an active stretch is running, settling any parked `say` (`wait: true`) waiters and bringing the session completely to rest with zero follow-up stretches."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.08","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Standing-session failure notices no longer trigger ping-pong wake loops when a failure-handling stretch itself fails: terminal answer and failure notices are never answered with further failure notices, stretches woken solely by terminal notices never trigger second-hop failure wakes, and account-wide credit or authentication failures (`402`, `401`, `403`) deliver failure notices passively into the recipient\'s inbox without waking resting sessions into doomed calls.\\n- `file_read` now honors `start` and `end` line ranges when `how: \\"whole\\"` is requested, returning the requested line slice unclipped without falling back to reading the entire file from line 1."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.07","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- `StandingWindowView.lastHandAt`: optional timestamp of the latest `letGo` or `handoff` performed by another\'s hand on a standing session (`SessionsApi.holding`), persisted in the session\'s `rph.standing` index."},{"kind":"mended","text":"- `Standing.#windowKey` now resolves a non-empty standing session id before calling `FilesPort` (`guidance` and `windowRatio`) whenever the chat has no known `\\"scene\\"` head session (`head().session === \\"\\"`), so `SessionsApi.holding`, `letGo`, and `handoff` never fail strict host `safeId` validation after a restart or update before Turn 1.\\n- `StandingRecord.begin` now stops classifying a carried earlier-build standing session as an un-reset `rph.view` stretch once a newer `pi.reset` exists after `rph.view` (such as from `SessionsApi.handoff`), and records the post-reset context in `laidAt` so the next piece starts cleanly from the handoff note instead of re-expanding the pre-handoff Build-4 window.\\n- `StandingRecords.holding`, `letGoWindow`, and `handoffWindow` now fall back to earlier-build `rph.stretch-window` and `rph.window-text` records when no native `rph.window` entry exists yet, restrict un-reset earlier-build reads to the active `rph.view` slice so dropped pre-`rph.view` tool results are never resurrected, report true context token counts after handoff, and immediately update the tip stretch\'s `window.tokens` so `SessionsApi.standing` and `SessionsApi.holding` agree without waiting for a model call."},{"kind":"host","text":"- Optional additive field `StandingWindowView.lastHandAt?: number`; no breaking contract changes."}]},{"version":"1.2.2.4.06","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Stopping or ending a resumed standing-session job after a restart (including answering `{ go: \\"end\\" }` to an `\\"asking\\"` job) now propagates its abort signal into `Standing.resumeJobStretch`, stops stretches whose cause aborted during asynchronous setup, aborts any surviving parked `pi.generation` task cleanly without keeping it live, and prevents `Seat.run` / `AgentRunner` from starting a fresh `continue` run or waking a `HOLD` gate after an abort."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.05","type":"alpha","date":"10 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Detached background jobs (`job_start` and `say` with `for: \\"owed\\"` and `wait: false`), background and parked helpers, and standing session generations no longer inherit the caller tool\'s Pi Durable call context, and `Seat` clears a tool call\'s active handle as soon as the call finishes so late background work never fails with `\\"Task <n> invocation has ended\\"`.\\n- `Images.processor()` now validates and locates `pi-images.wasm` without compiling the WebAssembly module on the harness\'s own thread, caching validated and compiled modules by file identity across harness instances.\\n- `NodeFileWatcher` in the patched `@earendil-works/pi-durable` environment now detects renames and recreations of watched ancestor folders on macOS and schedules multi-step FSEvents settle rescans under heavy load."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.04","type":"alpha","date":"10 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- **Agent definitions and profiles as folders.** An agent definition may be a folder (`<agents>/<name>/`: `agent.yml`, `PROMPT.md`, `config.yml`, `tools.yml`, `skills.yml`, `permissions.yml`, `context.yml`) merged key by key across `_all/`, `_tier.<tier>/`, `_lane.<lane>/` and the four levels, with scenario and purpose overrides (`as.<scenario>.*`, `for.<purpose>.*`); a profile is a folder under `.profiles/<slug>/` (`profile.yml` and `<row>/config.yml`). Single-file `<name>.md` definitions keep working alongside them.\\n- **Rights on tools, speech, starts, windows, replies and sessions.** `permissions.yml` governs whom an agent speaks to and starts, whether it draws, which shared windows it reads, writes or owns, whether it mends or releases a reply, which standing sessions it reads, pauses, stops or tidies, and host tool rights (`HostTool.right`). Tools whose right is `no` are neither offered nor found.\\n- **Standing leads, work owed and async helpers.** A turn\'s lead may itself be a standing session (`standing: true`), releasing the reply as soon as prose is ready while post-release housekeeping and owed work (`JobsApi.owe`, `say { for: \\"owed\\" }`) finish in the background (`TurnEvents.settled`). `delegate` and `task` accept `wait: false` on a session\'s seat, delivering finished answers as passive words (`listen { until }`).\\n- **Four-tier speech, mid-work hearing and helper speech.** `say` reports true delivery status (`at_work`, `woken`, `queued`, `window`), numbers lines in shared windows, steers waited-on questions into a working session when `hearsAtWork` is on, tells non-waiting speakers and the lead when a target\'s piece fails with why, lets helpers with `permissions.speak` speak to sessions and windows, and routes `ask_author` across four durable tiers.\\n- **Reply parts in flight and the `session` tool.** Any tagged piece holding `reply.mend` or `reply.release` may write, mend or release the turn\'s reply; `write_reply` takes `beats` and writes up to `reply.partsAtOnce` parts concurrently; `reply_release { through }` streams parts out one at a time when `reply.releaseParts` is on (`TurnEvents.partReleased`). The `session` tool lets permitted agents read, pause, stop, or apply zero-call `let_go` and `handoff` edits directly on another standing session\'s conversation.\\n- **The door on large answers, `into`, named session past and the net.** Reading tools (`HostTool.reading` and RPH\'s own) and attachments pass `results.doorTokens` (default `6000`), laying oversized texts as one line and an outline (`whole: true` brings the whole; `into: \\"<window>/<part>\\"` writes straight into a shared window). In standing sessions, `window` names `piece:<turn>`, `scene:<id>`, `thinking:<turn>` and `work:<n>..<m>`, and Pi Durable\'s net summarizes older pieces past `sizes.compactAtWorkTokens` or `sizes.compactAtCloseTokens` while keeping them recoverable by `bring_back`.\\n- **Code mode, picture drawing, classifier rules, deferred background calls and MCP sign-in.** Built on Pi 1.8.0: `codemode` runs sandboxed JavaScript over an agent\'s tools once switched on (`codemode.*`); `picture_draw` draws and fits images (`pictures.*`, `calls.pictureFitSeconds`); rule questions can run on a classifier model (`rules.classifier.*`); background jobs and owed work can ask for lower-price deferred execution (`calls.deferred*`); and HTTP MCP servers support OAuth 2.1 + PKCE sign-in (`external.signIn`, `mcp__<server>__<tool>`)."},{"kind":"changed","text":"- **Complete Pi 1.8.0 runtime foundation, one database per chat and one session record.** Every chat keeps one SQLite database (`DurablePort.file({ user, chat })`) carrying earlier root-session databases on first open without modifying them (`SessionsApi.earlier`), forgetting sessions cleanly (`SessionsApi.forget`, `compactStore`), and backing up via `copyStore`. Each session\'s record, cache, window edits (`rph.window`, `pi.reset`), approvals, parked waits, run compaction and swipes/forks live natively in Pi Durable entries and documents; legacy `.jsonl` session files are still read and never written again.\\n- **Cached opening threshold.** Each agent\'s opening block lives in Pi `SystemEntry` prompt sections; changes within `sessions.openingChangedShare` (`0.25`) preserve the cached opening prefix and lay section updates after the briefing.\\n- **List coercion and spend recovery.** Any tool schema expecting a list accepts a JSON-encoded list sent as text; cut runs record per-call spend (`jobs/spent/<job>`) and make up unrecorded call ends across restarts without double-counting; RPH requires Bun `1.4.4` or later where `durable` is given (`bun_too_old`)."},{"kind":"mended","text":"- `.rules/consent.md` is now `.rules/improvising.md` (`guidance/moves/rph.yml`), grounding improvisation in looking first with `gap_check`.\\n- Per-agent settings (`agents.*`), profile tables (`profiles.*`) and session profiles (`standing.<key>.profile`) moved out of `config.yml` into agent and profile folders, with `DefinitionsApi.unread` and `DefinitionsApi.compare` / `compareAll` supporting lossless host migration."},{"kind":"host","text":"- Require Bun `>= 1.4.4`, carry RPH\'s `patchedDependencies` and `patches/` (`pi-ai`, `pi-durable`, `pi-codemode`), allow `rp-harness/pi` (MCP protocol types and BM25 `rankDocuments`), and pass `{ codemode, pictures }` worker paths to `createHarness` in bundled builds.\\n- Update `DurablePort` (`file({ user, chat } | { user, session })`, `earlier`, `earlierSessions`), `FilesPort` (`readBytes` span, optional `watch`, `moved`, `carried`, `Layer.folders.profiles`), `ApprovalsPort` (`asked`, `settled`, `harness.approvals.answer`), `StorePort.jobs.delete`, `TurnEvents` (`partReleased`, `settled`, `picture`, `forgotten`), `SwitchesPort` (`code-mode`, `mcp-sign-in`), and `NamesPort` (`played.user`, `canRead`), and await `live` pause/letGo/stop promises.\\n- Use `harness.watches` (`watchConversation`, `watchLive`, `transcript`, `watchTaskGraph`, `runRecords`, `turnRecords`, `watchTrace`) and `harness.telemetry` instead of reading legacy transcript or trace files by path."}]},{"version":"1.2.2.4.03","type":"alpha","date":"6 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- **A wait into a shared window holds every member it wakes.** Since 1.2.2.4.01 each member\'s name was looked up just before that member was given the words, and a member whose stretch ended while a later name was still being found ended the wait with its own answer alone. Every name is now found first, every member found is put on the wait together, and only then are the words given.\\n- **A name among a window\'s members that finds nobody is told to the speaker.** That member is given nothing and makes no session; the others are given the words and answer as before; and after their answers the speaker reads, for each such name, the line a `say` to that name alone is answered with (`said_off`, with the nearest names where the host gives them). Where every name finds nobody, the answer is those lines alone and nobody is waited on.\\n- A wait into a window whose words could be given to no member answers at once that no member was woken (the `none` form of `said_window`). It used to wait until other words came into the window, which in a window with no other member meant the owner\'s.\\n- A wait is taken back when its words cannot be given (a lookup or a session\'s store that fails): the speaker\'s call fails with the cause, and the sessions it would have waited on are no longer held as busy."},{"kind":"host","text":"- Nothing to do: the contract did not change. `say` into a window may now answer with one line more for each name `names.played` finds nobody for.\\n- Known, and unchanged by this patch: a wait into a window that is given to members and wakes none of them (leads only, or `wake` false or left out) waits on the window\'s next words. Where the only other member is itself waiting on the speaker, both wait until the turn is stopped."}]},{"version":"1.2.2.4.02","type":"alpha","date":"6 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- **What is new since a session last worked stays in its work.** In 1.2.2.4.01 every item handed again took the place of the one before it. That is right for an item that says how things stand, and wrong for one that says what has happened since: a session lost what it had been handed a stretch earlier. A host\'s view now says which of the two it gives, and a standing session keeps every copy of an item that adds where it was laid: the newest as `given:<name>`, each earlier one as a thing of its own, `earlier:<n>:given:<name>`, which its agent lets go and brings back like any other."},{"kind":"host","text":"- `ContextBlock` may carry `adds: true`: what the block gives is added to what was handed under its name before, and never takes its place. A host marks so each view that gives what is new since a stretch (`AttachMoment.stretch`). A block without it is a state, replaced as in 1.2.2.4.01.\\n- A session played on 1.2.2.4.01 reads as it is: a copy that build replaced stays replaced, and the copy it kept becomes the first earlier one when the next piece comes.\\n- An item that adds and is also given at hand writes the provider\'s cache again from the stretch before at each new piece, because the earlier copy\'s line is made again under its new name. Given whole, nothing before the newest copy moves."}]},{"version":"1.2.2.4.01","type":"alpha","date":"6 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- **Things at hand.** A name in a definition\'s `given:`, `purposes:` or `opening:` written `at-hand:<name>` is found as any other and never laid whole: it stands in the agent\'s window as one line (what it is, its size, the call that brings it whole), and the agent brings it whole with `window` when its work needs it. `at-hand:prompt:kind(<kind>)` gives each slice of the kind as a thing of its own. An agent that holds no `window` is given such an item whole.\\n- **A web search that fails says why.** `WebSearchPort.search` may fail with a cause (a status, a web page where results were asked for, no answer in time, unreachable, sent elsewhere), and `web_search` tells the agent that cause in the words of `.prompts/base-tools.md`.\\n- The setting `embedding.inputTokens`: how much of one text is sent to the embedding model."},{"kind":"changed","text":"- **What a standing session\'s stretch is handed is a thing of its window**, `given:<name>`, which its agent lets go and brings back. An item handed again because its text changed takes the place of the one before it, so a session holds each item once.\\n- A request of an agent that holds no tool is not written to the provider\'s cache: it makes one call, and nothing reads it again. The lead, a turn\'s writer and a standing session\'s stretch are read again and ask what the settings say, tools or none; an agent\'s own `agents.<definition>.cacheRetention` stands over this.\\n- A turn\'s writer is kept warm between the parts of a reply for as long as the reply is not released, as an agent that waits on others is.\\n- `repeat: once per session` counts for a standing session alone: a rule that fired for one character\'s session still fires once for another\'s."},{"kind":"mended","text":"- **A session named by a name.** `say`, `listen` and a shared window\'s members resolve `@<definition>:<name>` through the host to the session\'s key, as `delegate` does. A name the host finds nobody for makes no session and is answered with the nearest names.\\n- An embedding call no longer fails on one text longer than the model takes: the text is embedded from its start, and where the model still refuses it, it is cut again and sent again.\\n- A writer\'s records in the trace name its tier and lane.\\n- **A thing brought back into a window was laid again at every later stretch** of a standing session, and at each restart of a lead whose session is kept on a seat: one copy more each time. It is in the session\'s work once.\\n- A thing let go in an earlier stretch is found again by what stood in its place when it was kept, whatever the words of its line are now; one that cannot be found is listed as gone and still comes back."},{"kind":"host","text":"- `NamesPort` may give the nearest names (`near`); a host that gives none is answered without them.\\n- A host that names a definition\'s items with `firstOff` names them with `marksOff`, which takes off `at-hand:` as well; both are in `rp-harness/helpers`, with `AT_HAND_MARK`.\\n- A host\'s web searcher fails with one of the contract\'s causes where it can tell one (`WebSearchCause`, as the error\'s `cause`); any other failure is worded as before.\\n- The trace\'s `window` event has one more action, `replaced`: the copy of a handed item that left when a newer one took its place.\\n- A host that replaces one of these files by name brings its copy up: in `.prompts/window.md` the lines `at_hand`, `replaced`, `unreadable` and `shared_no_member`, and `at_hand` in `item`; in `.prompts/delegation.md` the line `listen_nobody`, and `near` in `said_off`; in `.prompts/base-tools.md` the line `web_failed`; in `.tools/window.md` the sentences on handed items and on things at hand.\\n- A standing session\'s seat keeps each text its window holds once, in a document of a new kind (`rph.window-text`). Nothing an earlier build stored is changed or removed. A text that cannot be read from the store leaves its thing listed, answered with the line `unreadable`, and it comes back once the text can be read. A session this build has played is not for an earlier build to go on with.\\n- **A session an earlier build stored keeps the copies that build laid in it.** They are not things of its window, and where such an item later changes the older copy stays beside the new one until the session is compacted or opened afresh.\\n- A seat\'s record of each stretch still stores whole every message the window itself laid (a thing brought back after the work among them), once for each stretch. The requests carry it once."}]}]}'), id);
+    return decodeBuild(JSON.parse('{"state":"verified","id":"fa3b996d","identity":{"version":"4.1.1.3.02","type":"alpha","commit":"fa3b996dafd8a15078d074070f9793a00ff1ec5f","series":"Ulmo","release":"Himlad","build":"Camellia","harness":{"version":"2.1.1.12.01","type":"alpha","series":"Melian","release":"Barad Eithel","build":"Nobottle","commit":"55158f507f45e6f8180aa15f12649cc227f249e2","tag":"v2.1.1.12.01-alpha"}},"engine":[{"version":"4.1.1.3.02","type":"alpha","date":"19 Dec 2026","build":"Camellia","sections":[{"kind":"text","text":"Carries RPH 2.1.1.12.01 \\"Nobottle\\" on Pi 1.10.0."},{"kind":"changed","text":"- Re-engineered the one-way SQLite-to-PostgreSQL importer for multi-gigabyte databases: each table now imports inside its own checkpointed PostgreSQL transaction so restarts resume where an interrupted import stopped instead of re-reading earlier tables, and warm restarts check the saved import receipt and file size before hashing `rpe.db`, skipping completed imports in milliseconds.\\n- Recorded a durable completion receipt for legacy session carry-forward so warm restarts skip re-scanning legacy session folders and files, while direct upgrades from `3.2.2` import newly discovered legacy session partitions into PostgreSQL automatically.\\n- Optimized the harness SQLite migrator for multi-gigabyte shared session databases by indexing lightweight document headers without loading document bodies up front, skipping unowned `rph.read-index` cache rows, streaming selected partition documents in bounded `<= 4 MiB` pages, and batching revision replay."},{"kind":"mended","text":"- Authorized previously approved (`on` and `off`) rows in the `switch` table strictly inside the `switch` import transaction so upgrading an installation with active CLI-approved switches succeeds without weakening the switch guard on any subsequent operation.\\n- Sealed `0`-conversation and unmatched legacy session seats cleanly during migration so both seat and index receipts finish with zero errors and subsequent restarts skip re-import immediately.\\n- Added read-only legacy SQLite preflight checks to `rpe check` so schema constraint issues or unreadable legacy indexes are caught before swapping onto an update."}]},{"version":"4.1.1.3.01","type":"alpha","date":"19 Dec 2026","build":"Camellia","sections":[{"kind":"text","text":"Carries RPH 2.1.1.12.00 \\"Nobottle\\" on Pi 1.10.0."},{"kind":"mended","text":"- Automatic systemd service updates from `4.1.1.2.00` and earlier `3.2.2.5` installations now recognize the previous pre-start guard script across the PostgreSQL upgrade, allowing managed updates to complete and subsequent updates to refresh the guard script cleanly."}]},{"version":"4.1.1.3.00","type":"alpha","date":"19 Dec 2026","build":"Camellia","sections":[{"kind":"text","text":"Carries RPH 2.1.1.12.00 \\"Nobottle\\" on Pi 1.10.0."},{"kind":"added","text":"- Automatic local PostgreSQL storage for RPE and its harness with zero manual database setup (plus optional external PostgreSQL via `DATABASE_URL`), and an automatic, non-destructive one-way streaming import of your existing SQLite chat database and sessions on first startup. Your original `rpe.db` and legacy session databases remain untouched on disk.\\n- A calm, plain-English **Database** card on **Storage** and **Runtime** showing whether RPE is running on Local or External PostgreSQL, database size, backup controls, and the one-way SQLite import summary.\\n- Native **OpenAI-compatible Chat Completions** provider support in the harness so custom OpenAI-compatible endpoints work directly without being rewritten to the Responses API.\\n- A unified **Cast** character dossier bringing each character\'s identity and inner life (`Seed`, `Soul`, `Growth`, `Mind`, `Memories`, `Relationships`, `Perceptions`), material reality (`Location & Gear`, `Finances`, `Org Roles`), a **Known vs. Unknown Secrets** breakdown, and a direct link to the character\'s standing session into one view.\\n- Scene-entry **Personal stakes and material pressure** summaries alongside protagonist-driven character guidance\u2014giving simulated characters genuine lived self-interest, pride, leverage, and private initiative while keeping your player-character understudy strictly bound to your words, intent, and understudy setting."},{"kind":"changed","text":"- Opening **Assistant** threads, **Sessions**, **Live**, and world inspection views now reads directly from PostgreSQL without starting background worker processes, keeping thread switching and browsing instant even on long multi-hundred-message chats\u2014and keeping the thread library interactive if an individual thread fails to open.\\n- Redesigned **Assistant** and **Actor Studio** transcripts with collapsible **Thinking** blocks, full `Speaker \xB7 Connection \xB7 Model \xB7 Effort \xB7 Date & Time` headers, plain-English tool step cards (with raw request and output details one click deeper) alongside clear change receipts and one-click **Undo**, **Pin Context** controls, an enriched zoomable **Context** drawer, and a `This Chat / General` scope switcher built into the sidebar.\\n- Streamlined the Lumiverse drawer and web shell with compact headers, a single connection status indicator, a dismissible one-line file-update pill, an unclipped page bar with a grouped scrollable **More** menu, and clear active highlights on filter tabs across **Sessions**, **Jobs**, and **Lore**.\\n- Redesigned **Live** around a scene-first **View as** bar (`Referee (All)`, up to five named on-stage participants, and a searchable perspective picker), inline Referee and Director roll/trial cards, named private whispers, live Author beat outlines, and truthful idle vs. active indicators.\\n- Overhauled the desks, world pages, and system tools for plain-English clarity and speed:\\n  - **GM** now uses non-clipping responsive section tabs, a paged entity directory (**Entities**, **Create Person or Item**), and lighter item pickers so large worlds stay fast.\\n  - **Play** consolidates the scene header into a single card, **Build** displays last-edited timestamps alongside entity, place, and active-chat counts on every world card, **World** uses plain-English tabs (`Overview` with **Financial Ledgers**, `Browse`, `Hierarchy`, `Prompt Snapshot`, `Compare Turns`), **Story** highlights **Story Horizon / Author Course** plans, and **Bootstrap** presents a plain-English **Record Health Summary** with its chat picker restored.\\n  - **Turns** displays human headings (`Turn #N \xB7 Kind \xB7 Date & Time`) with raw IDs tucked under **Technical IDs**, plain action buttons (`Run Pending Updates`), and clear metrics (`weighted tokens`, `estimated`); **Sessions** resolves every standing row to its canonical human character name; **Agents** collapses update-migration notices into a dismissible one-line chip and shows consistent token budgets; **Jobs** puts **Active & Recent Jobs** first with a **+ Start a Job** dialog; **Files** clarifies previews, refresh controls, and agent-pinning status while agent lists load; **Settings** adds inline cross-page links; and **Connections** clarifies reply format (`Streaming Tags` vs. `Two-Step`) and default audio handling."},{"kind":"mended","text":"- **Usage** now computes totals directly in the database off the main thread, eliminating multi-second freezes when opening Usage on long histories.\\n- Serialized live WebSocket open, message, and close handling per connection to prevent intermittent handshake aborts.\\n- Fixed stale update-rollback markers on non-systemd restarts so a manual restart does not falsely revert an updated build.\\n- Allowed `localhost` and `127.0.0.1` loopback origins to work interchangeably in the Lumiverse drawer.\\n- Guarded **Runtime** database status reads during upgrades from older builds so the Runtime page stays usable mid-upgrade.\\n- Fixed a startup timing race when opening **GM \u2192 Entities** while chat edit settings are still loading."},{"kind":"upgrade","text":"- On first startup after updating, RPE initializes a local PostgreSQL cluster inside its data folder and automatically performs a one-way import of your existing `rpe.db` and legacy session databases. Your previous SQLite files are left intact and unmodified.\\n- Update Lumiverse and press Update for RPE as usual; no manual database setup is required."}]},{"version":"4.1.1.2.00","type":"alpha","date":"18 Dec 2026","build":"Balbo","sections":[{"kind":"text","text":"Carries RPH 2.1.1.9.00 \\"Woodhall\\" on Pi 1.10.0."},{"kind":"changed","text":"- Every hot desk and world view \u2014 Play, GM desks (People, Money, Organizations, Story, Routines), Cast, Places, Quests, World Search, and Turn summaries \u2014 now reads directly from indexed SQLite projections instead of replaying full chat histories on RPE\'s main thread, keeping page switches and live status responsive on large, multi-hundred-turn chats.\\n- Background and scheduled jobs, standing actor stretches, interrupted turn resumption, live Director steer/follow-up/stop controls, and confirmation-gated tools now run natively on the harness rather than through legacy compatibility shims.\\n- Live connections now use `/api/v1/rph/chord-ws` so reverse proxies that only forward `/api/v1/*` keep Direct streaming working, and automatically fall back within two seconds to a chunked, token-renewing Lumiverse relay when WebSockets are blocked.\\n- Switching between Assistant, Live, Jobs, Actor Studio, and Bootstrap now shares a single persistent live connection and keeps visited tabs ready so moving across desks is instant."},{"kind":"mended","text":"- Opening carried-forward Assistant threads, standing actors, or background jobs on Linux no longer fails with a startup environment-size error when the full toolset is attached, and multiple conversations sharing one large legacy database now coordinate safely inside one worker without colliding on database locks.\\n- Opening Play on carried-forward chats whose earlier turns predate live session IDs no longer fails with a \\"stale\\" error or blocks the server folding old history.\\n- Listing Assistant threads and chat sessions now filters inside SQLite so older Assistant threads are never crowded out by hundreds of background jobs.\\n- Tools set to ask for confirmation now pause on a native approval card that resumes cleanly across restarts instead of returning an error.\\n- Reloading the Lumiverse extension while the monitor is already running now settles the connection banner to Running within a second instead of stalling in Checking, and a single slow request no longer drops an otherwise healthy connection.\\n- Improved standalone Assistant composer sizing below banners and mobile navigation, cleaned up Actor Studio row layout, and fixed status banner spacing."},{"kind":"upgrade","text":"- Existing chat databases keep their current fold format; indexes build on demand off the main thread without replaying or altering saved history.\\n- Update Lumiverse and press Update for RPE as usual; no manual steps are needed."}]},{"version":"4.1.1.1.00","type":"alpha","date":"18 Dec 2026","build":"Adalgrim","sections":[{"kind":"text","text":"Carries RPH 2.1.1.8.00 \\"Budgeford\\" on Pi 1.10.0."},{"kind":"added","text":"- Dramatic Live Gatherings replace the old live activity feed with five focused views: **Campfire Stage** (separating the public scene stage from private whispers so secrets stay with the people who heard them, with inline GM roll and trial cards, outline beats, workflow progress, and live Director controls to steer, follow up, stop, or continue), **Tabletop** (a spatial view of the room, fixtures, placements, and perceptions beside the live stage), **Outline & Draft** (live outline beats and reply draft parts), **Sidecar** (direct conversation with any actor), and **Turn Review**.\\n- A redesigned studio workspace shared across **Assistant**, **Actor Studio**, **Jobs**, and **Bootstrap**, with smooth scrolling over thousands of messages, live streaming replies, pinned evidence chips in the composer, one-click Undo on worded change receipts, inline approval and question cards, and a zoomable Context window where you can let go of or bring back individual entries.\\n- Background indexing of each chat\'s current world, cast, story, and due items so opening desks, searching the world, and loading turn summaries stay fast even after a thousand turns."},{"kind":"changed","text":"- Every conversation, background job, standing actor, and story turn now runs on the new harness in its own isolated worker process, keeping the app responsive even while heavy model work or multi-actor scenes are running.\\n- Direct connections and Lumiverse-relayed connections now share the exact same live stream, controls, and interface on both desktop and phone drawers.\\n- Jobs now show their details inline above the conversation instead of covering the transcript or Context panel, and clearly name the current chat or global scope."},{"kind":"mended","text":"- Switching branches or swiping a reply now rebinds standing actors cleanly to the earlier turn, and edited or trimmed turns remove superseded knowledge before actors wake again.\\n- Private whispers between actors can no longer appear to onlookers who were not part of the whisper.\\n- Evidence records attached to a message now appear as readable chips instead of raw text inside the message box."},{"kind":"upgrade","text":"- Existing Assistant threads, background jobs, and standing actor conversations from earlier builds are carried forward automatically the first time RPE starts, with a safety backup saved before any conversation database is touched.\\n- Older chats build their fast world-state indexes automatically in the background without changing or replaying your saved history.\\n- Update Lumiverse and press Update for RPE as usual; no manual migration steps are needed."}]},{"version":"3.2.2.5.12","type":"alpha","date":"17 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.06 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- The Assistant can start several helpers together in a long thread without each one reading the entire thread again. Work shows earlier helpers across restarts, even when one tool call takes several pages. Stop stays available while Work catches up.\\n- Searches can share a read and wait their turn when several helpers look at the same world or chat. A busy search tells you it can be tried again. Saving a story item keeps its receipt even if the updated view cannot be read.\\n- If recovery keeps stopping at the same step, the Assistant pauses at the restart limit. Send another message to continue with the waiting one, or use Stop.\\n- RPE can reconnect to chat events after a stall while you are still signed in. The connection notice shows events and relay separately and tells you when to sign in again.\\n- Recovery offers Start when the service has stopped after too many starts. A service still answering and busy with your work can wait for idle."}]},{"version":"3.2.2.5.11","type":"alpha","date":"17 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.05 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- If RPE stopped while the Assistant was waiting for helpers, a message you had already sent could sit unanswered. On startup the Assistant now picks it up, keeps the replies that arrived and finishes the outstanding work.\\n- The Assistant shows what helpers did before a restart even when the earlier run spans several pages of activity.\\n- On Linux, `rpe up --systemd` can bring a stopped or failed service back after a switch without importing your old data again. The extension can confirm its connection while the service is starting."}]},{"version":"3.2.2.5.10","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.04 \\"Stock\\" on Pi 1.10.0."},{"kind":"changed","text":"- The Assistant opens a turn with an overview and can read the records of one run at a time.\\n- RPE now keeps six worked-out world states per chat in memory by default. Your own setting still applies."},{"kind":"mended","text":"- Asking which organizations someone belongs to or who can act for one could freeze RPE, even when the Assistant was continuing interrupted work after a restart.\\n- Long chats stay responsive while helpers read the cast, story, places, messages and Tidy up together. The Assistant shows live tool activity while grouping refreshes of the thread and its work."}]},{"version":"3.2.2.5.09","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.04 \\"Stock\\" on Pi 1.10.0."},{"kind":"changed","text":"- Assistant thread previews show up to two lines. In an open thread, the title stays on one line and the full message stays in the conversation. On a phone, Choose a record and Write at length share a row."},{"kind":"mended","text":"- Idle threads no longer show an empty Work panel with an unknown activity warning. Saved work and helper results stay available.\\n- On a phone, the drawer keeps the connection and Recovery on one line even while connecting or checking the service. Open Recovery for details.\\n- After a refresh, the drawer checks again if the service monitor was still starting. When a direct connection is slow to open, the drawer can switch back from Lumiverse after the page loads or when you reopen the drawer."}]},{"version":"3.2.2.5.08","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.04 \\"Stock\\" on Pi 1.10.0."},{"kind":"changed","text":"- On a phone, the drawer shows the connection, a healthy service and Recovery on one line. The pages fit in one scrollable row. Live opens on the scene, with Scene, Outline, Waiting, Operators and Steer within reach.\\n- The Assistant has more room for your message. Buttons, tabs and forms across the drawer and the web app are easier to use on a narrow screen."},{"kind":"mended","text":"- A quiet chat stays current while connected. Live keeps gaps in older history separate from what\u2019s happening now.\\n- The Assistant\u2019s Work panel shows what it and its helpers are doing, including waits, results and failures. If a detail arrives late, you can still see confirmed progress. Service memory shows the measured amount and the limit when one is set.\\n- A pending Assistant approval survives a service restart. RPE checks the original request and your current permissions before continuing.\\n- When Lumiverse updates the extension, RPE can restore an enrolled service\u2019s pairing after verifying the new build and the same account. The drawer checks again if it opened before the monitor was ready."}]},{"version":"3.2.2.5.07","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.03 \\"Stock\\" on Pi 1.10.0."},{"kind":"changed","text":"- Turns loads older carried turns on request. The Turns list and the World turn picker still use `pages.turnsPage` (30 as shipped). Requests that leave the page size to the server now get 10 entries by default, down from 50. This also applies to Rules and Prompts. Your own `turns.page` setting stays in effect."},{"kind":"mended","text":"- Live and the chat\u2019s activity line share their first Board read. Opening a long chat no longer waits for every standing session\u2019s history. A gap in older records no longer hides verified current activity.\\n- Stop recognizes the standing Author\u2019s current turn. RPE checks the turn attempt and the session you saw before acting.\\n- A hidden drawer pauses its reads and keeps your drafts. Visible pinned panes and the chat keep working.\\n- Opening the GM outline, World or Turns leaves RPE free to answer other requests."}]},{"version":"3.2.2.5.06","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- You can read and continue Assistant threads from before Build 5 in the Lumiverse drawer and the web app. This works for threads of a chat and threads of no chat, including ones you closed."}]},{"version":"3.2.2.5.05","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- The Assistant opens on a standard RPE server even when you have no threads yet. Threads of no chat and threads of the current chat now appear in their own lists after a restart, without the \u201CAssistant is not available here: unknown\u201D banner."}]},{"version":"3.2.2.5.04","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- Remote recovery now recognizes the installed extension when Lumiverse adds cache keys and asset paths to its manifest response. This fixes \u201CCannot verify the installed manifest.\u201D during setup and lets the monitor verify the extension after an update."},{"kind":"upgrade","text":"If setup failed with that message, retry `rpe allow --recovery` from the updated extension with the same service name, account and data folder."}]},{"version":"3.2.2.5.03","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- On Linux, Update and service startup now accept files and folders writable by the service account\u2019s private or primary group. RPE removes group and world write access from the copy it stages and leaves the extension\u2019s files alone."},{"kind":"upgrade","text":"If the older service still reports \u201CUnsafe build entry.\u201D after you update the extension in Lumiverse, run `rpe up --systemd` from the updated extension as the service account. Use the same Bun, service name and data folder as before."}]},{"version":"3.2.2.5.02","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.02 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- After a restart, an off-screen job can read the queue as it resumes without freezing the Jobs page or the end of a turn.\\n- Updates and recovery can tell when RPE is idle while the queue is loading. Running jobs still count as busy. Queued jobs count only when jobs are enabled and the queue is free to run.\\n- Local commands stay connected when RPE takes more than ten seconds to answer."}]},{"version":"3.2.2.5.01","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.01 \\"Stock\\" on Pi 1.10.0."},{"kind":"mended","text":"- Lumiverse staging can install the extension again without a \u201Cblocked frontend capabilities\u201D error. The drawer and widgets now use Lumiverse\u2019s `ctx.uuid.v4()` for operation IDs when available. The standalone web app and views without that helper use `crypto.getRandomValues`, which works over HTTP on a local network.\\n- The build now checks both the drawer and widget bundles for blocked UUID calls before shipping."}]},{"version":"3.2.2.5.00","type":"alpha","date":"16 Dec 2026","build":"Esmeralda","sections":[{"kind":"text","text":"Carries RPH 1.2.2.5.01 \\"Stock\\" on Pi 1.10.0."},{"kind":"added","text":"- Open **Live** on a phone or a desktop to see who is working, who is waiting and what each helper was asked to do. Follow the conversation at the table or inspect a window, the draft reply and the revisions of the outline.\\n- You can answer a question from an agent, choose **Go on** to leave the decision to them, or ask the Assistant to answer a particular question for you. Turn on **Ask at outline** if you want the Author to check with you before playing out a plan.\\n- You can retry a call or change the connection, model or effort for the next one. You can pause a lane, stop a session or send a message to a particular run.\\n- Select a saved record and ask the Assistant privately what a correction might affect. The preview leaves the story alone and says where the record runs out."},{"kind":"changed","text":"- The production workflow checks which version of the outline the company agreed on. When the plan changes, the Author locks the new version before releasing the reply.\\n- The status page identifies the running builds of both RPE and RPH. With your permission, a separate monitor can help you start a stopped service from Lumiverse."},{"kind":"mended","text":"- After a restart, a saved answer stays with the question that asked for it. Reopening an old question cannot answer a newer one.\\n- Undo on the GM\u2019s desk checks the saved change and its receipt together. If someone has changed the same record since, Undo leaves their work in place.\\n- An out-of-character ruling can settle as soon as the Author records the answer. The Keeper still follows up when play changes the story, cast or world.\\n- A crowded scene can include many people and objects without losing the cast\u2019s views from the turn folder."},{"kind":"upgrade","text":"Remote recovery needs a one-time enrollment for each account. As the service account, run `rpe status --data <folder>` and check the running service and account ID. Then run `rpe allow --recovery --name <name> --user <account-id> --data <folder>`, using the name between `rpe-` and `.service`. Check the recovery connection in Lumiverse. See [the installation guide](docs/install.md) for the checks and how to withdraw permission."}]},{"version":"3.2.2.4.13","type":"alpha","date":"15 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.21, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"changed","text":"- In the Assistant, you can follow each helper separately, live or when you come back. Where the record includes them, you can see the request, who or what the helper is waiting for, how long it has waited, and its answer or failure. A thinking summary appears only if the model provider supplied one. If you missed words while the answer was coming in, the live answer is marked incomplete until the saved answer arrives. You can answer an approval request only while that same question is still waiting in the saved record.\\n- A helper may get an outline of a long attachment instead of a full copy. The new guidance tells it to open the passages it needs and ask for anything missing. Update leaves your local guidance in place, so your own versions may still give the old instructions."},{"kind":"mended","text":"- The Assistant acknowledges your messages when they are saved, not when they are answered. Messages sent while it is busy keep their order across a restart. An agent waiting for a particular helper keeps waiting for that helper after a restart and can tell an interruption from an answer. Silence does not count as an answer.\\n- If a job repeats the same request for help with work still owed, it rejoins the work or gets the saved answer or refusal instead of starting a second job. The request counts once against the daily limit. If it never resumes, its reserved place can still count until it expires.\\n- When two people share a name, an edit must single one out before either record changes. A missing name no longer creates someone by mistake.\\n- When a reply changes, the Keeper corrects what each witness heard against the saved reply. Discarded words are not passed on to bystanders, and changing a line does not take away something a witness learned elsewhere.\\n- After an interruption, a missing answer need not mean that a story change or payment failed. The Assistant and Clerk can check the receipts for what was recorded. One payment listed under several replies is still one payment. If the books do not settle which debt it paid, the Clerk is told to flag it for checking rather than pay again.\\n- **Older changes** in World and **Older firings** in Rules now show the next page instead of repeating the first, and disappear at the end. Changing the value, turn or rule filter starts a fresh list."}]},{"version":"3.2.2.4.12","type":"alpha","date":"14 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.20, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- In a long chat, asking what came due on a turn or looking up the history of a change could leave RPE unresponsive. You can now keep using RPE while it reads back through the chat, even just after a restart. If it cannot finish the read, you can try again without restarting RPE.\\n- When several things finished at once, RPE could still show work as owed after an agent had finished it."}]},{"version":"3.2.2.4.11","type":"alpha","date":"13 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.20, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"changed","text":"- **Updated built-in model catalogs (`GPT-6.3 Astra` and latest provider entries):** backported the `@earendil-works/pi-ai` `1.10.0` model catalogs onto RPH\'s `1.8.0` runtime so `gpt-6.3-astra` (\\"GPT-6.3 Astra\\", with its context limits and thinking-effort choices) appears natively in model dropdowns for **OpenAI**, **OpenAI Codex** (ChatGPT Plus/Pro OAuth), **Azure**, **OpenRouter**, and **Vercel AI Gateway**, alongside updated **OpenRouter**, **Bedrock**, **Fireworks**, **MiniMax**, **OpenCode**, **Radius**, **Together**, **Hugging Face**, **NVIDIA**, and **Baseten** model lists."}]},{"version":"3.2.2.4.10","type":"alpha","date":"13 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.19, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"added","text":"- **Connection model dropdowns, live model loading, and effort pickers across the UI:** every model-name field across Connections, Pictures, Agents (bulk edit, profile rows, agent settings, and key overrides), Settings (`agents.<definition>.model`, `profiles.<profile>.<selector>.model`, `embedding.model`, `pictures.model`, `rules.classifier.model`, and `rules.classifier.connection`), and Turn and Job **Resume on\u2026** controls now pairs a connection-populated model dropdown and **Load models** button with direct manual typed input and thinking-effort choices.\\n- **Live provider `/models` discovery merged with built-in model catalogs:** loading models for a saved connection or unsaved connection draft queries the provider\'s live `/models` endpoint where available, merges newly discovered models with Pi\'s built-in catalog and per-model supported thinking-effort hints, and falls back cleanly to the built-in catalog when offline, keyless, or using OAuth sign-ins."}]},{"version":"3.2.2.4.09","type":"alpha","date":"13 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.18, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"changed","text":"- **Ledger-first mobile-safe Live page:** rebuilt the Live turn view around the turn ledger, lazy disclosure mounting, animation-frame scroll following, and bounded on-demand piece and job trace slices so watching long multi-agent turns and post-reply settling stays responsive and no longer crashes mobile browsers.\\n- **Dialogue craft guidance and balanced post-reply cast upkeep:** tightened `WRITING.md` against buried dialogue summaries, echoed player rulings, status-report replies, and muted scene regulars, declared `for.owed` on `co-writer`, and kept post-reply cast perception and memory passes at medium effort by default."},{"kind":"mended","text":"- **Standing narrator `for.part` context and `reply:part` voice fallbacks:** `write_reply` now wakes the standing narrator with `purpose: \\"part\\"` so `reply:part`, style, and instructions load over `as.session`, and `reply:part` falls back to on-stage characters, `told` notes, and compact `seed` temperament cues whenever a turn or swipe omits an `outline` window.\\n- **Post-reply main-thread fold elimination, canonical `owed` character keys, and bounded shutdown:** preserved turn-node fold caches across background job writes, moved remaining `Lore`, draft-answer, ledger-trace, and stage lookups off RPE\'s main thread, deduplicated `owed` character items to canonical `c-*` IDs, and bounded area stopping hooks during `app.close()` so self-restarts on Update complete cleanly."}]},{"version":"3.2.2.4.08","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.17, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"added","text":"- **In-flight Author steering and resume-with-steer:** added inline **Steer the Author** controls in the Play drawer and Turn detail view alongside Live, and an optional steer instruction box inside **Resume as it stood** so a stopped or failed turn can be given course-correction directions as it resumes."},{"kind":"changed","text":"- **Reply-first priority, promised-room play, and post-reply record gating:** updated shipped guidance across the company so pre-reply work covers only what the prose directly stands on, non-spatial `campfire` tables and spoken `line` turns play directly in staged or promised places without pre-reply 2D floorplan build-outs, and bulk `@keeper` and `@clerk` sweeps and deliveries stay strictly after `reply_release`."},{"kind":"mended","text":"- **Owner steers waking parked `listen` waits:** urgent owner messages to `@author` (or any working standing session) now wake parked `listen` calls immediately even when `from` or `until` filters wait on busy lanes or helpers.\\n- **Narrator `window:reply` drafts preserved over closing commentary:** when the narrator writes or edits a reply part through `window_write` on `reply` during `write_reply`, its closing summary message no longer overwrites the drafted prose.\\n- **Bounded `file_find` glob walks, off-thread `Lore` and `Ledger` promise folds, and `Seat.laid` alignment:** bounded `file_find` glob traversal by time, entry count and abort signal, moved `Lore` world-state lookups and `Ledger` promise reads onto worker-thread folds, and aligned `rph.said` inbox formatting and empty `toolsAdded` system entries across compaction and stretches."}]},{"version":"3.2.2.4.07","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.16, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"changed","text":"- **Leaf `task` helpers and inline query reads:** disposable `task` helpers now run as true leaf workers without `task` or `delegate` and read query answers up to `tools.readerInlineTokens` (32,000 tokens as shipped) inline in one call rather than paging through the 6,000-token standing-session door."},{"kind":"mended","text":"- **Parent-session helper deadlocks and helper-only `listen` wakes:** helpers started by a standing session can no longer deadlock waiting on their own parked parent session through `task`, `delegate`, `say` (`wait: true`), or `listen` (`until`), and `listen` with helper-only `until` targets returns as soon as those helpers finish rather than waiting on other busy sessions in the chat."}]},{"version":"3.2.2.4.06","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.15, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- **Concurrent `listen` calls across agents in the same chat:** concurrent `listen` calls across two or more agents in the same chat (such as the Author waiting on company heads while a head waits on its own helpers) no longer enter a mutual wake loop that stalls the turn and RPE\'s HTTP loop."}]},{"version":"3.2.2.4.05","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.14, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"added","text":"- **Reader controls and low default reader effort:** shipped `tools.readerMinTokens` (2,500 tokens), `tools.readerInTasks` (`false`), `tools.readerInlineTokens` (32,000 tokens), `tools.readerMaxCalls` (6), `tools.readersAtOnce` (3), and `tools.readersPerStretch` (8) alongside low default reader effort, so short answers return directly without starting a reader, task helpers read in their own disposable window, readers up to 32,000 tokens answer in one tool-less call, and concurrent readers queue cleanly.\\n- **The `mend` purpose for character and supporting-group sessions:** added a `mend` purpose so standing character and supporting-group sessions can receive targeted repair passes without falling back to general settings.\\n- **`MemoryHigh` systemd soft memory bound:** emitted `MemoryHigh` at 80% of `MemoryMax` in RPE\'s generated systemd service unit so Linux reclaims memory smoothly before hitting the hard limit."},{"kind":"mended","text":"- **Chunked run traces and throttled Play/Live polling:** chunked stored run traces into 128-record pages and throttled Play and Live trace polling (with lightweight `trace=line` and `trace=none` turn reads) so long multi-agent turns no longer stall RPE\'s event loop or re-fetch full turn traces on reconnect.\\n- **Sub-agent seat eviction and byte-capped file and reader caches:** evicted finished sub-agents from seat memory immediately and byte-capped file and reader caches so long sessions keep memory bounded.\\n- **Direct worker-pool grep matching and enqueue-based timeouts:** ran pool `file_find` matching directly without nested regex worker round-trips and started worker-pool timeouts at enqueue so queued jobs cannot linger silently.\\n- **Off-main-thread cast and chat-range reads with cached historical folds:** offloaded cast, interface, and chat-range reads off RPE\'s main thread, cached costly settled historical folds, and sped up warm Lumiverse path checks without missing revision updates.\\n- **Pre-first-call abort classification:** classified external aborts that arrive before an agent\'s first model call as stopped rather than empty model failures."}]},{"version":"3.2.2.4.04","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.13, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- **Parallel read queries, compact multi-person cast reads and fast Lumiverse database reads:** pure read-only host tools (such as `cast_query`, `world_query` and `story_query`) issued together in one response now run concurrently rather than one by one (while mutating reads such as `recall` stay serialized), parked `question:` reads reuse their fetched source across reader wakes instead of running the underlying query twice, multi-character `cast_query` calls with no specific `part` bound oversized carried files, base sections and verbose perception, history and knowledge lists so the `reader` receives a compact payload (while single-character and explicit-`part` calls remain verbatim), and Lumiverse SQLite message and breakdown reads avoid unnecessary full scans.\\n- **Bounded `turn:start` summaries, By-hand housekeeping and hidden stopped attempts:** large batches of recent world edits, ended jobs or lore notes on `turn:start` are capped inline with pointers to read the full records on demand rather than swelling the Author\'s prompt, **Housekeeping now \u2192 By hand** tidies character sessions and post-update older stretches cleanly while surfacing updated last-ordered timestamps on the Sessions page, and discarded turn folders left by stopped or unreleased attempts (along with off-path window calls) are hidden from agents\' file tools while remaining intact on disk and leaving the live turn\'s own folder untouched.\\n- **Reader spilled-query access, 50-message chat stretches, quota cooldowns and deduplicated notices:** `reader` sub-runs can read spilled query attachments cleanly, standing chat stretches accommodate 50-message spans cleanly, long provider rate-limit quota cooldowns trip a circuit breaker instead of retrying repeatedly against an exhausted quota, retired-setting warnings are logged once per setting rather than repeating on every config read, and duplicate `.rules/consent.md` move notices between RPE and RPH are deduplicated."}]},{"version":"3.2.2.4.03","type":"alpha","date":"12 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.12, a patch of \\"Michel Delving\\" (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- **Standing cast sessions across swipes, housekeeping and off-turn upkeep:** swiping a turn after **Housekeeping now \u2192 By hand** or off-turn upkeep no longer drops the manual housekeeping checkpoint or fails to start cast sessions forked across conversations (and automatically heals sessions already left in that state on their next wake), off-turn stretches keep their place after the chat\'s active turn line without passing empty turn ids into file paths, stretch startup failures report their real cause to callers and the Turn ledger instead of `\\"it was stopped\\"`, **Housekeeping now \u2192 By hand** preserves post-update open scenes on upgraded chats, `play_carry` refuses pre-watermark turns cleanly while carrying `scene`-life shared windows on watermarked turns, and `@<CharacterName>` routes to active ensemble or understudy sessions.\\n- **Reader confinement, large JSON reads and tool reach:** removed default call caps from `reader` and `director`, confined `reader` in code strictly to its handed source paths while hiding unreachable `into` and nested `question` fields, hashed long tool-call cache filenames so large raw-JSON reads never hit OS filename limits, unlocked `reader` and doored/rescued query reads for ensemble and cast sessions without leaking `cache/given/` into lasting cast folders, pretty-printed structured JSON answers from `cast_query` and `story_query` so `reader` and `file_read` read bounded line ranges cleanly, and taught `file_find` (`grep`) to scan across lines longer than `grepLineChars`.\\n- **Where things live, `turn:start`, context views and precision:** added an explicit store-and-window routing guide across `ALL-AGENTS.md`, `LORE-INDEX.md`, `world_query`, `gap_check`, `window` and lane prompts (plus character-voice tool descriptions for `ensemble`), fixed `turn:start` so post-history preset injections never replace your message, capped ended-job report previews with `job_read` pointers, surfaced `cast.line` and `chat_read`/`chat_search` pointers on `turn:start`, wired live `briefing:lore-map` for `co-writer` (`for: lore`) and `reply:part` for delegated `editor`, placed `sandbox` at hand for table referees and `turn:owed(director)` on off-stage owed wakes, added `WORLD` to `co-gm` and `author/notebook/course` to `clerk`, supported `who` lists across `cast_query`, filtered stopwords and ranked top matches on `story_record` `near`, woke `co-writer` on `cast.objections: \\"revise\\"`, gated post-reply Clerk wakes on actual world movement, kept targeted `dream` fades from dimming unrelated weak memories, fixed `summary.usage` double-counting and compaction-save piece states, and updated Agents-page tool-right inspection for `reply_edit` and `session`.\\n- **Main-thread folds and turn-start responsiveness:** offloaded `sceneOpenedCarried`, `scenesOf`, `stagesAt`, `dreamDue`, `castClock`, `worldAt`, `build-further`, `promises` and `roll` off RPE\'s main thread (preserving untouched historical worker folds across concurrent tip writes without main-thread stalls), and cached watched definition and guidance reads across RPE and RPH (`FOLD_VERSION` unchanged at 8)."}]},{"version":"3.2.2.4.02","type":"alpha","date":"11 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.11, a patch of \\"Michel Delving\\". Supersedes `3.2.2.4.01` with its source tag aligned across both repositories (if you are updating from `3.2.2.4.00` or earlier, read **To know before you update** under `3.2.2.4.01` below)."},{"kind":"mended","text":"- **Organization links on promised entities** now check `acts_for` (the organization pack\'s representation relation) alongside `member_of`, `employed_by`, `leads` and `owns` when judging whether a promised person\'s organization ties are already recorded.\\n- **Publishing a cut** pushes the source repository before the install repository so a refused source check leaves both repositories unpushed."}]},{"version":"3.2.2.4.01","type":"alpha","date":"11 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.11, a patch of \\"Michel Delving\\"."},{"kind":"added","text":"- **Each agent is a folder of small files, and its own files are the one home of its settings.** Every shipped agent under `guidance/.agents/` (and yours under `files/.agents/`, a character\'s `agents/` or a chat\'s `agents/`) splits into six YAML files (`agent.yml`, `config.yml`, `context.yml`, `tools.yml`, `permissions.yml`, `skills.yml`) and plain markdown parts (`identity.md`, `system-prompt.md`, scenario parts, and your own additive `<name>.md`), with shared defaults in `_all`, `_tier.head`, `_tier.cast`, `_lane.gm` and `_lane.build`, and multi-agent profiles in `.profiles/<slug>/`. Changing one key on the **Agents** or **Settings** page writes only that key, leaving our prose and future updates untouched. Scenario sections (`as.<way>`, `for.<purpose>`, `playing.user`, `session.<key>`) let one agent run with different models, tools, rights or context views by how and why it was started.\\n- **The Author now stands across turns, joined by the Co-writer and the Clerk.** The Author (`author`) is a standing session of the chat that keeps its plans in `author/notebook` and `author/scene` and wakes from a compact `turn:start` rather than re-reading the full prompt and briefing every turn. Two new standing lane heads join the GM, the director, the keeper and the narrator: the **Co-writer** (`co-writer`, formerly `author-assistant`), keeping story shape, lore, told beats (`plot` and `told`), raised improvisations and objections; and the **Clerk** (`clerk`), settling the world\'s record after a reply, delivering Promises, checking the books and building places further (`clerk/desk`). The GM\'s helper is now **Co-GM** (`co-gm`).\\n- **Played tables (`play/<name>`) and `look`.** The director and its referee helpers run played beats in turn windows `play/<name>` (with nested `play/<name>/<name>` windows for private knots and asides, using the skill `table`, which replaces `campfire`). Each character\'s session reads its spot through `look`, filtered in code by visibility rules and grid line-of-sight, and can reopen what reached it moment by moment after take-in with `self_read` `lived` (by scene, day or turn). `perceive` with `table` records an entire table\'s beats in one call while keeping asides private, and `perceive` with `landed` tells a window\'s members alone how a changed or dropped line landed.\\n- **Post-reply owed work, `turn.onNextMessage`, and the structured Turn page.** Once `reply_release` sends the reply, your chat is free while the keeper, Clerk and director settle what the turn owes in the background (`turn:owed`, `turn:staged`). Sending a new message while they are still working follows **When you write before the last turn is recorded** (`turn.onNextMessage`: `ask` as shipped, `wait`, or `go on`, which pauses owed work at its next call, keeps what it recorded, and finishes the rest after the new reply \u2014 nothing owed is ever dropped). The **Turn** page is now backed by a structured turn ledger (**Waiting on**, **The message**, **The outline**, **Work**, **The reply**, **Improvised**, **Trials**, **Promises**, **Owed**, **What landed otherwise**, **Said to each person**, **Written over a later turn** and **The engine\'s faults**), with **Go on**, **Record now** and **Stop what is owed**.\\n- **Look before making, six `improvise.*` boxes, trials, spots, Promises and building places further.** Agents check `near: true` before making new people, places or things (searching world records, place-bound lore, lore search and story records without writing anything) and mark what they make up as `improvised`, governed by `improvise.detail`, `improvise.things`, `improvise.past`, `improvise.lore`, `improvise.commitments` and `improvise.facts` (with **Accept**, **Mend** and **Strike** on the Turn page and under the reply when set to `asked`). Named `trial` sandboxes let the GM and referees run table beats or time spans without touching settled state (`keep` with `until` replays up to a beat with the same dice draws; `drop` leaves settled state untouched). `world:spot` and `stage` inspect and lay out a beat\'s spot (including spots along a route and interior grids on vehicles), marking unfinished detail as a **Promise** (`promise` / `deliver`) rather than guessing. **World \u2192 Overview** lists **Promised, and not yet built** (**Deliver now**), **Could be built further** (`worldState.buildFurther`, **Build further** and **Leave it**), and **Check the books**, and agents can log engine rough edges with `friction`.\\n- **Your character\'s understudy (`cast.understudy`), objections, and Cast upkeep presses.** `cast.understudy` (`spirit` as shipped; also `off`, `mind`, `free`) governs how far your own character is played when your message leaves room, carrying any earlier `cast.playerMind` choice and marking anything played for you on the reply and Turn page. `cast.objections` (`kept`, `ask`, `revise`) handles a character\'s objection to a told beat. The **Cast** page adds **Weigh what is carried** (each thing on a mind now keeps its `because` reason), **Go over what is known**, and **Prepare the understudy**.\\n- **Keeping played outcomes across a swipe (`play_carry`) and bounding off-stage tables (`offscreen.atOnce`).** On an `another-telling` swipe, `play_carry` carries the earlier attempt\'s pre-reply staged world state, dice draws, turn windows, table perceptions and cast play up to release without carrying the earlier prose or post-reply recording. `offscreen.atOnce` (1 as shipped) bounds concurrent off-stage tables while **Jobs at once** (`jobs.atOnce`) rises to 4.\\n- **Sessions page controls and Housekeeping now.** **Sessions** names every standing session by whom it plays or its lane (linking to Cast sheets), shows its held tokens against `sizes.tellTokens` and its largest items, offers **Speak to it**, **Ask it to put itself in order**, **Let go\u2026**, **Hand off\u2026**, **Pause**, **Resume** and **Stop**, and adds **Housekeeping now** for the whole chat: **By hand** folds earlier pieces (including pre-update pieces after an upgrade) down to named retrievable lines with zero model calls, and **By each session** asks each session to tidy itself in order (people first, heads next, the Author last).\\n- **One database per chat, full provider catalogue, money tracking, drawn pictures, deferred calls, code mode and MCP sign-in.** Built on Pi 1.8.0:\\n  - Every chat now keeps its sessions, standing sessions, jobs, talks and durable approvals in one SQLite database (`chats/<character>-<id>/<chat>-<id>/rph.sqlite`), carrying earlier per-session databases automatically on first open without modifying them; **Storage** adds **Compact database** and **Prune carried earlier databases**.\\n  - **Connections** offers every provider in the harness\'s catalogue dynamically with provider sign-in flows, per-connection price overrides and provenance, and a **Pictures** section (`pictures.*`) so agents granted the `draw` right can draw pictures for replies and the Turn page.\\n  - **Money in USD** (split into **Cached** and **Uncached**, **billed** vs **reckoned**, with **Pre-build** and **Unpriced** marked plainly) appears beside weighted tokens on **Turns**, **Usage**, **Live** and **Jobs**.\\n  - Background jobs and post-reply owed work can opt into lower-price deferred provider calls (`calls.deferred*`), external HTTP MCP servers support OAuth 2.1 browser and pasted-URL sign-in under **Server and service**, sandboxed **code mode** (`code-mode`, `codemode.*`) can be allowed via `rpe allow`, and `history.windowTokens` can bound prompt history in tokens alongside `history.window`."},{"kind":"changed","text":"- **Explicit rights on every writing tool** (`permissions.yml`): closing a right (`records.world`, `records.story`, `records.cast`, `reply.mend`, `reply.release`, `sessions.*`, `speak`, `start`, `windows`, `draw`) removes its tools from the agent\'s list and from `tool_search`, enforced in code.\\n- **The door on large answers and attachments** (`results.doorTokens`, 6,000 tokens as shipped): oversized reads enter context as one line and a short outline while the whole text stays in `cache/results/` for `file_read`, `question` (the reader now holds `file_read` and `file_find` to read large files in parts), `into` (writing straight into a shared window) or `whole: true`.\\n- **Part-by-part reply writing and streaming hold:** `write_reply` takes `beats`, `reply.partsAtOnce` (1 as shipped) bounds concurrent part writers, `reply.releaseParts` can stream finished parts out early, and when streaming is off `reply.wholeHoldSeconds` (540 seconds as shipped, replacing `lumiverse.reply.holdSeconds`) releases the chat connection cleanly with a notice while the turn keeps running (**Go on** on the Turn page brings the reply). `secrets.narrator.knowledge` and `secrets.narrator.secrets` now bind every writer of the telling \u2014 the narrator, the Author or a character.\\n- **Agents at once in a chat** (`limits.chat.agentsAtOnce`) is 16 as shipped (was 8), and an agent waiting on another holds no place meanwhile.\\n- **Weather, money and vehicles:** `weather_set` holds multi-stage weather patterns (`temp`, `until`, `stages`) and `weather_read` reads current and upcoming weather; `pay` reports the exact account and owner on line 1 and flags cross-party charges (`money_move`, `money_journal`, `order`, `calc`); vehicle reads support `tier`, tires, fluids, service history and `item_merge`.\\n- **Agents page inspector and Skills press:** opening an agent inspects all six folder parts by scenario, lists runs that fell back to general keys, offers **Add your own words** (`<name>.md`) ahead of **Replace ours**, and adds a one-press button on **Skills** (**Lay it before everyone who plays, leads, settles, tells or reads people**)."},{"kind":"mended","text":"- **Interrupted turns, post-reply owed work, jobs and owner approvals survive restarts** in the chat\'s `rph.sqlite` database: open turns (standing-lead turns included) wait for **Go on** / **Resume** without replaying finished work or losing their Resume chip, post-reply owed work and resumable jobs continue automatically (deferring job startup until recovery completes so views calling `jobs.list()` never block recovery, and cleaning up pre-aborted job tasks), stopping or ending a resumed standing job after a restart aborts it cleanly, standing context windows reconcile across parallel tool-call restarts and multi-entry window edits without message mismatches, and approvals can be answered after a restart from the drawer, web app or CLI.\\n- **Live and Turn pages read directly from durable harness watches**, so opening a page after a restart shows active runs, parked waits and traces without writing duplicate `trace.jsonl` files.\\n- **Displaced off-stage jobs on a swipe or delete** are stopped as off-path rather than marked cancelled by you.\\n- **Standing window reads and `Housekeeping now` by hand** work immediately after an update or restart on carried earlier-build standing sessions before any new turn runs, and starting the next turn preserves the handoff instead of re-expanding pre-update views.\\n- **Standing failure notices, batched inbox turns, swipe answers, parked `listen`, stop controls, single-delivery `turn:start`, pure `ruling` turns, whole-range `file_read` slices, and off-thread folds:** `say` calls that fork a standing session onto a new conversation on a swipe or branch return the session\'s full answer, concurrent Pi Durable `listen` calls track resting state without mutual waits, a standing stretch that fails while handling a failure notice never wakes the notifying session back in a loop (and account-wide `402`/`401` errors or stopped helpers and stretches record their notice passively without waking resting sessions), post-reply closing lines to the resting Author wait passively for your next message while `turn:start` is delivered at most once per turn run, out-of-character `ruling` turns with no world, story or cast changes open no owed items and settle immediately on release, older unplaced inbox items batched with a new turn\'s words never cause the live turn or waited `say` calls to be dropped as off-path, **Turn \u2192 Stop** and **Sessions \u2192 Stop** halt turn-spawned jobs and disarm queued inbox waves cleanly without follow-up stretches, `take-in` items (carried-forward ones on the path included) close cleanly when a character has nothing new to write, promised rooms count built-in drawn fixtures, `file_read` with `how: \\"whole\\"` honors `start` and `end` line ranges, and `world:since`, `world:spot`, `offscreen:due` and `world_query` fold long historical fact chains off RPE\'s main thread without cache thrashing."},{"kind":"upgrade","text":"- Three forward database migrations (files, world trials and turn ledger / call pricing), with RPE\'s database backed up automatically first. **No chat is folded again** (`FOLD_VERSION` is unchanged), and no world pack version moved.\\n- **Per-agent settings are carried automatically on install** from `RPE-global.yml` and each character\'s or chat\'s `RPE.yml` into `.agents/<name>/` (or `agents/<name>/`) YAML files and `.profiles/<slug>/`. If any agent and scenario resolved differently, RPE shows a carry report with **Open the Agents page**. Your `cast.playerMind` choice is carried to `cast.understudy` (`spirit` when on, `off` when set off).\\n- **Whole-file agent definitions (`<name>.md` with a YAML header) you copied in an earlier build are never overwritten or deleted automatically.** Until you split them, they run on their earlier single-file text without the new company\'s standing Author, Co-writer, Clerk or `look`. At your first message in a chat that holds one, RPE names each such file and offers **Bring the files up to date** or **Play as they are**; on the **Files** and **Agents** pages you can press **Split into its own files** on one definition or **Bring all up to date**. If you added your own section to `ALL-AGENTS.md`, move your section into your own `files/ALL-AGENTS.md` and list `ALL-AGENTS` under `stack.layered` in `files/RPE-global.yml` so your words layer after the updated shipped file on every future update.\\n- **Shipped files and names that moved** (`author-assistant` \u2192 `co-writer`, `gm-assistant` \u2192 `co-gm`, `skills/campfire` \u2192 `skills/table`, `rules/consent` \u2192 `rules/improvising`, `invented` \u2192 `improvised`, `near` naming someone \u2192 `beside`) keep working through `guidance/moves/rpe.yml` until you carry your copies under **Updates under your own files** on the **Files** page.\\n- **Chats played on build 4 carry large standing session windows.** Each chat\'s earlier per-session databases are carried into its single `rph.sqlite` automatically when the chat opens (leaving the earlier files untouched until you press **Prune carried earlier databases** on **Storage**). Before sending your first message in a long build-4 chat, open **Sessions** and press **Housekeeping now \u2192 By hand**: it folds every pre-update piece (the open scene\'s among them) down to named retrievable lines with zero model calls so every person and head starts light on the new build."}]},{"version":"3.2.2.4.00","type":"alpha","date":"6 Dec 2026","build":"Drogo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.4.03, a patch of \\"Michel Delving\\"."},{"kind":"added","text":"- **A turn is played by a company.** The Author leads. The GM (the world), the director (the story\'s shape), the keeper (the record) and the narrator (the telling) each keep a session of the chat that goes on from its own work across turns. Assistants and an editor are started for one piece of work.\\n- **Five ways to run a turn**, which the composer\'s **Depth** offers: `line` (one character you trust answers in its own words), `scene` (something in the reply must be right, and nobody who matters makes a choice), `production` (the story turns: an outline, the characters playing what is theirs to decide, the narrator\'s telling, an editor\'s read), `skip` (time passes) and `ruling` (a question out of character).\\n- **The Cast page is a character\'s sheet**: who they are, how they look, how they speak, what they want, whom they know, what they remember, their casting, the notes kept on them, and the session that plays them, with its state, its own profile, your trust for `line`, and how their life off stage is kept.\\n- **Groups.** Supporting characters are played together by their group\'s session. One who comes to matter moves up to a session of their own, and a principal the story has left can be parked.\\n- **Off-screen life.** People out of the scene spend the same time: played with their own sessions, told in a few lines, left to the world\'s own step, or not kept. The settings under `offscreen` say which, and each character\'s sheet can say otherwise.\\n- **Realities linked.** A reality can be linked to another world or revision. The HUD and the Map name the reality you are in, and the World and GM pages mark a person who is away.\\n- **Revising a past turn** through the Assistant: the Author writes that turn again with your change, and its reply is added as a new swipe. Nothing is edited or deleted, and flipping the swipe back undoes it. The setting `turn.revise.reply` says where the text goes.\\n- **A character\'s mind is what is on it now.** Each thing on a character\'s mind has an id, and the character changes it or takes it off when it is no longer so; what happened to it is kept as a memory and nowhere else. It is shown the newest of its mind whole and a line for each of the rest (the setting `cast.mindTokens`), and reads the rest back when it needs it.\\n- **Put in order**, on the Cast page and through the Assistant: one job in which the agent that plays a character brings its whole record in order. It takes in what the character has perceived and not taken in, files what an earlier build left with it and marks each file filed, and goes through everything on its mind, keeping what is live, keeping what happened as memories and taking the rest off. One character, or every character with something waiting; the members of a group together, by their group\'s session. The Cast page says what waits for each. It runs as a job on your account, and only on your press.\\n- **One record for each character.** What a character knows is one list, the same for the Author, for the character itself and on the Cast page. What an earlier build recorded that it knows is in that list, marked carried until its record is put in order, when each such statement becomes an entry of its own and the plans that build still held open are closed. A character\'s history in the story is written when a scene closes, for each principal it changed something for, and the keeper is reminded of it in the turn that closes the scene. A character on stage whose base lacks a part (how they look, a few lines of their own) is named to the keeper, which draws it. A memory can say when it happened, so one filed from the past stands in the past.\\n- **Things at hand.** A definition can give its agent a thing as one line (what it is, its size, how to bring it whole) in place of laying it whole: `at-hand:` before its name in `given:`. The shipped character and ensemble are given your preset\'s style parts so, and read the parts on speech before their first words.\\n- **A Test press for the web search provider** on the Connections page, which says whether it answers and, where it does not, why.\\n- `cast_query` reads what was written in one turn (`turn`), for one character or for the whole cast in one call.\\n- The Assistant can free RPE\'s memory and start a chat\'s lore indexing, on your word."},{"kind":"changed","text":"- The depths `direct`, `assisted` and `full` are withdrawn; the five workflows stand in their place. A copy of your own of one of them stays yours, and the Files page lists it under **Updates under your own files**.\\n- The reminders of the record (perceptions, memory work, dreams, messages about to leave the prompt) go to the keeper, and the engine\'s to the GM.\\n- A take-in is refused only while a job is already taking in for that character or putting its record in order. On the Cast page the take-in press is for a character a session of its own plays (a principal, or a supporting character in no group); a member of a group is taken in by its group\'s session, never by a session of its own. In a turn the keeper is told which session plays each character that has something to take in, and the memory work of a group\'s members goes to their group\'s session when the scene closes.\\n- GM \u2192 Edits follows changes without Refresh, and the drawer\'s row of pages wraps.\\n- **A character is handed only what changed.** Each time a character is called on within its session it is handed what has reached it since, which stays with it from then on, and who is with it, what is on its mind, how it feels about them and what it has only where one of them changed; a thing that changed takes the place of the one before it. The GM, the director and the keeper are handed what is new since they last worked in the same way. Before, all of it was laid again at every call, and a session filled in a turn.\\n- Your preset\'s style parts no longer stand whole in a character\'s or an ensemble\'s opening on every call; a job in which a character takes in, settles its mind or dreams is not sent them at all.\\n- The Author holds `file_read` among its own tools. The mark on an agent\'s tool list (`tools.fixedTokens`) is 10,000 tokens as shipped, where it was 9,500; a value you set yourself stands.\\n- A reader\'s request is no longer written to the provider\'s cache, which nothing read.\\n- The Live page\'s caption for the Author, its assistants and the readers is \\"The Author and its staff\\".\\n- Play \u2192 Story no longer has the tab **What you know**: it showed the record of the build before this series, which nothing has written since.\\n- Every shipped text an agent reads says \\"the user\\" and \\"they\\" of you."},{"kind":"mended","text":"- Build\'s job view said Running after its job had ended.\\n- A stretch of a session\'s work that failed now says why on the Live page and on the sheet.\\n- **A character named by its name is one session.** Saying a name to a character\'s session, or naming it a member of a window, reached a second session keyed by the name, with none of its memory. A name now reaches the session of the character it names, and a name of nobody is answered with the nearest names.\\n- **Web search against a SearXNG provider** failed on every call: RPE now asks it for JSON and reads its results\' excerpts, and a search that fails tells the agent and the log why.\\n- **Searching by meaning** failed on a chat that held one text longer than the embedding model takes: such a text is embedded from its start (the setting `embedding.inputTokens`), and where the model still refuses it, it is cut again and sent again.\\n- The narrator\'s second part of a reply found the provider\'s cache lapsed and sent its whole prompt again; the narrator is kept warm between parts. Its records name its tier and lane.\\n- A job\'s report was its answer to a reminder that reached it as it ended; an agent now ends again on its report.\\n- **A session grew by one more copy of anything its agent brought back into its window**, at every later call. It is there once.\\n- Taking in for a member of a group, from the Cast page or through the Assistant, started a session of that member\'s own beside its group\'s.\\n- An agent that spoke into a shared window with nobody else in it, and waited for an answer, waited until you spoke there or stopped the turn. It is told at once that its words woke nobody.\\n- The reminder of a write that names no source reached every agent of a turn for one agent\'s write, and each then worked again for nothing. An agent is told of its own writes alone."},{"kind":"upgrade","text":"- Two migrations (the cast\'s records and the turns\'), with the database copied first. No chat is folded again.\\n- Copies of your own of shipped definitions keep the wording they were made from: the company reaches a chat only once the Files page\'s update of each copy is taken.\\n- **A chat played on earlier builds has records to put in order, and they stay as they are until you press Put in order.** Each character still carries the mind files and notes of the build before this series, never filed, and everything its agent ever set down as on its mind. From this build a character keeps its mind true as it plays; the Cast page says what waits for each and has the press. Until you press it, nothing of theirs is changed. A record is put in order by the session that plays the character: a principal\'s own, a supporting character\'s group\'s, or, for a supporting character in no group, the session of its own that has played it.\\n- **A supporting character in no group goes on being played by a session of its own**, the one earlier builds gave it: its reminders and its presses go to that session. Give it a group on the Cast page and its group\'s session plays it from then on. Known, and for the next build: once such a character has a group, an agent may still speak to its old session out of habit, and nothing yet sends those words to its group\'s session.\\n- **A session that began on an earlier build keeps what that build laid in it**, each view again at every call, until it is compacted or opened afresh. From this build on nothing is laid twice.\\n- **The Assistant no longer edits a character\'s mind through the GM page\'s tools** (`gm_mind_edit` is gone, from the command line and the MCP server too). That tool wrote a record of the build before this series, which no character has read since. On the Cast page, or by asking the Assistant, a thing on a character\'s mind, a memory, a knowledge entry or a feeling for someone is struck, and brought back the same way. The words of a thing on a mind or of a memory are the character\'s own, and nothing else rewrites them.\\n- **A SearXNG provider** answers at `/search`, with the JSON format switched on in its own settings. The Connections page\'s Test says whether yours does."}]},{"version":"3.2.2.3.02","type":"alpha","date":"3 Dec 2026","build":"Camellia","sections":[{"kind":"mended","text":"- RPE\'s pages in Lumiverse\'s drawer, and the way to update RPE on the **Runtime** page, work while RPE on the server still runs an older build than the extension. Runtime names both builds at its top; a page that needs the newer build says so in its place, and the other pages keep working."}]},{"version":"3.2.2.3.01","type":"alpha","date":"3 Dec 2026","build":"Camellia","sections":[{"kind":"mended","text":"- Someone who travels back to a reality comes back as the same person, never as a second one."}]},{"version":"3.2.2.3.00","type":"alpha","date":"3 Dec 2026","build":"Camellia","sections":[{"kind":"text","text":"Carries RPH 1.2.2.3.00 \\"Bucklebury\\"."},{"kind":"added","text":"- **Each character has a session of its own.** A character the Author calls goes on from its own work, remembers the last time, and is given what is new. Its work follows the chat\'s path: a swipe or a delete takes back what it lived in that attempt. A restart loses nothing of it.\\n- **Agents speak to each other** and share named windows; the reply\'s draft is one of them.\\n- **Realities.** A chat can hold more than one reality, each with the world\'s whole state and its own clock. People travel between them, and the World, GM and Map pages look into any of them.\\n- Passing time can run the world\'s full step: routines, the world\'s processes, rules and tracks.\\n- **The Live page by session and lane**, with Pause, Let go, Stop and \\"Say to it\\" for a session.\\n- The Storage and Sessions pages list a chat\'s standing sessions and shared windows.\\n- The setting `limits.chat.agentsAtOnce`: how many agents work at once across a chat."},{"kind":"changed","text":"- The Author holds `agent_message` from its first call.\\n- The mark on an agent\'s own tools is 9,500 tokens, and the reply\'s tools do not count against it."},{"kind":"mended","text":"- A depth\'s workflow is loaded before it is followed, and each of its phases is marked.\\n- A turn\'s working files are named by their whole path.\\n- An open job\'s page reads the job again when its run ends.\\n- Files the operating system drops into folders are left out of every listing."},{"kind":"upgrade","text":"- Two migrations (the store\'s and the files\'), with the database copied first; every chat\'s files are measured again once. No chat is folded again."}]},{"version":"3.2.2.2.00","type":"alpha","date":"3 Dec 2026","build":"Balbo","sections":[{"kind":"text","text":"Carries RPH 1.2.2.2.00 \\"Tuckborough\\"."},{"kind":"added","text":"- **How a turn is run is a workflow**, a file of its own that you can read and change. The composer\'s **Depth** names one, and a turn that is not an ordinary one (a swipe, an edit, a deletion) has its own.\\n- **The Agents page by tier and lane**: what each agent is handed, a definition\'s whole form, one chat\'s own parts, and a grid of skills. A profile\'s rows pick agents by tier and lane.\\n- **The Rules and Files pages** say what each thing is for and where it is used, and a rule can name several agents.\\n- **Skills in brief.** A skill can stand before an agent as a short brief and be loaded whole when the work needs it.\\n- **Shipped files that moved are carried.** A copy of your own of a file an update moved is offered carried to its new name, at your press."},{"kind":"changed","text":"- Tool descriptions are short, and each tool\'s guide is read when it is needed.\\n- A long answer comes back as a receipt and a file.\\n- Work that can be done apart is given to parts, the mapper\'s and Build\'s jobs among it.\\n- A definition\'s header is written whole when you save it."},{"kind":"mended","text":"- What build 3.2.2.1.00\'s play found on the Agents, Turn and Play views."}]},{"version":"3.2.2.1.00","type":"alpha","date":"3 Dec 2026","build":"Adalgrim","sections":[{"kind":"text","text":"Carries RPH 1.2.2.1.00 \\"Bywater\\"."},{"kind":"added","text":"- **Going on with a stopped turn.** A turn that a failure, a stop or a restart cut short is kept, and can be gone on with from where it stopped.\\n- **Profiles**: a named set of connection, model and effort that agents run on, with a Profiles page and a bulk edit of agents.\\n- **The Update checks first.** The Runtime page says how much room an update needs and how much the disk has; the new build is tried on a copy of your data before RPE restarts onto it; and the Files page lists your own files that stand behind a shipped file an update changed."},{"kind":"changed","text":"- The spoiler gates are gone from the pages.\\n- A lead is told when its guidance changed since its session opened."},{"kind":"mended","text":"- The heaviest folds no longer run on RPE\'s own thread.\\n- The Turn page\'s list of a turn\'s files failed while the turn was writing.\\n- Messages hidden inside the open scene were handed to agents.\\n- A Timelapse press carries its own stops and routine, and finds a stop anywhere in what falls due.\\n- A chat\'s prune of closed sessions keeps as many as the setting says, and says so.\\n- A character\'s agent can read its own answers that were cut short.\\n- A job whose agent\'s start is larger than its model has room for says so.\\n- The chat\'s reply box on a phone, and a crash of the browser tab."},{"kind":"upgrade","text":"- One migration (the files\'), with the database copied first."}]}],"harness":[{"version":"2.1.1.12.01","type":"alpha","date":"19 Dec 2026","build":"Nobottle","sections":[{"kind":"changed","text":"- Indexed legacy SQLite seat documents from lightweight headers without loading `documents.record` payloads up front, skipped unowned `rph.read-index` cache rows without parsing them, streamed selected partition documents in `<= 250`-row / `<= 4 MiB` pages, and batched `document_revisions` replay (`readLegacyDocs`) in `<= 200`-document chunks across seat keys, document routing, and partition imports."},{"kind":"mended","text":"- Sealed `0`-conversation and unmatched shared `rph.sqlite` seats cleanly during `index.sqlite` migration so both seat and index completion receipts record without `missing_partition_target` errors and warm restarts skip re-import in milliseconds.\\n- Imported catalog-registered `.sqlite` sessions located outside the harness data directory (such as direct upgrades from earlier hosts) on `migrateLegacy()` with per-session completion receipts checked in a single query."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.12.01-alpha` (`2.1.1.12.01`); no host API or settings changes from `2.1.1.12.00`."}]},{"version":"2.1.1.12.00","type":"alpha","date":"19 Dec 2026","build":"Nobottle","sections":[{"kind":"mended","text":"- Corrected the `2.1.1.11.00` changelog heading to match the canonical build name (`\\"Needlehole\\"`) in `names.json` so downstream host offline build-identity verification parses `CHANGELOG.md` cleanly."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.12.00-alpha` (`2.1.1.12.00`); no code or API changes from `2.1.1.11.00`."}]},{"version":"2.1.1.11.00","type":"alpha","date":"19 Dec 2026","build":"Needlehole","sections":[{"kind":"changed","text":"- Replaced whole-database in-memory SQLite seat loading in the PostgreSQL migrator with bounded-memory SQL-paged streaming (`<= 250` rows and `<= 4 MiB` UTF-8 bytes per batch across entries, tasks, submissions, and document revisions, plus single-step delta replay in `readLegacyDoc`), keeping multi-gigabyte `rph.sqlite` imports well within tight service memory limits."},{"kind":"mended","text":"- Isolated `scope_kind = \\"session\\"` documents when partitioning shared multi-session SQLite files into PostgreSQL so `rph.key` maps and unrelated sibling session documents (`rph.said`, `rph.helper-outcome`, `rph.inbox`, `rph.standing`, `rph.stretch`, `rph.shared.head`, and room documents) never duplicate into every session partition.\\n- Tracked per-seat import completion receipts in `migrateSqliteTreeToPostgres` and skipped catalog upserts and index sealing when an existing seat database fails to open or import, so transient errors never permanently seal empty sessions and remain cleanly retryable on restart."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.11.00-alpha` (`2.1.1.11.00`); no host API changes from `2.1.1.10.00`."}]},{"version":"2.1.1.10.00","type":"alpha","date":"19 Dec 2026","build":"Overhill","sections":[{"kind":"added","text":"- Added native `PostgresStorage` on `porsager/postgres` as the default Pi Durable storage backend (32/32 Pi Durable storage conformance tests passing on Bun and Node with zero Pi patches), isolating every session by `session_id` under MVCC row locks and removing cross-session lock and actor contention.\\n- Added zero-DBA PostgreSQL cluster management (`<dataDir>/pg` local cluster lifecycle with `DATABASE_URL` server-mode support), PostgreSQL-backed `SessionCatalog`, and a `< 5 ms` Worker-Free Read Plane (`readConversation`, `readContextWindow`, `readStandingSummary`, `readRooms`, `readApprovals`, `readQuestions`) so passive browsing and inspection never spawn `SessionWorker` processes.\\n- Added an idempotent, non-destructive one-way SQLite-to-PostgreSQL migrator (`migrateLegacy`) that imports legacy SQLite catalogs and session databases into PostgreSQL while leaving original SQLite files untouched.\\n- Added native Pi `openai-compatible` Chat Completions provider registration (`openAICompletionsApi`) in `src/models/index.ts` and `host-bridge.ts` dispatch so OpenAI-compatible Chat Completions endpoints run natively without being rewritten to the OpenAI Responses API.\\n- Added `mode=\\"assistant\\" | \\"actor\\" | \\"studio\\"` feature gating, Read-Plane passive conversation opening (`useConversationRead`), non-blocking `<Library />` error recovery, collapsible streaming and persisted Thinking blocks, `Display Name \xB7 Connection \xB7 Model \xB7 Effort \xB7 MM/DD/YYYY, h:mm AM/PM` provenance headers (`rph.provenance`), paired human-readable tool step cards, enriched full-window `ContextDrawer` with per-item drop/restore and fresh-window controls, and `rph tui` parity across `rp-harness/ui` and the CLI."},{"kind":"mended","text":"- Wired headless assistant provenance recording into the session-runtime turn lifecycle across root, child-actor, and background conversations (without backfilling inherited entries on forks), and paired completed tool calls with their results in `rph tui` so settled calls print `Completed` rather than `Interrupted`.\\n- Fixed Read-Plane pending approval and question document reads to query hyphenated document kinds (`rph.pending-approvals`, `rph.pending-questions`) and `.byTask`, and added PID-reuse checks to stale postmaster cleanup."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.10.00-alpha` (`2.1.1.10.00`), supply a PostgreSQL `databaseUrl` (or let the managed local cluster start automatically), use `host.daemon.readPlane` for worker-free passive reads, and pass `mode=\\"assistant\\" | \\"actor\\" | \\"studio\\"`, `speakerName`, and `models` into `rp-harness/ui` desks."}]},{"version":"2.1.1.9.00","type":"alpha","date":"18 Dec 2026","build":"Woodhall","sections":[{"kind":"added","text":"- Added `requiresApproval?: boolean` and `approvalPreview` metadata on `HostToolSpec`, plus `approved?: boolean` on `HostToolCall` (`rp-harness/contracts`), wiring confirm-lane host tools natively into Pi Durable\'s `createApprovalGateExtension` (`ApprovalSignal` and `PendingApprovals`) so approvals park durably across worker restarts.\\n- Added SQLite `WHERE` scope filtering (`chat`, `chatNone`, `user`, `keyPrefix`) to `SessionCatalog.listSessions` and `CatalogContract.listSessions` so chat-scoped queries never truncate older Assistant or standing sessions behind newer job sessions.\\n- Exported `formatChordError` so hosts format structured Chord failure objects cleanly without lossy `\\"[object Object]\\"` log output."},{"kind":"mended","text":"- Eliminated `env.RPH_START` from prebuilt worker spawning (`prebuilt-supervisor.ts`, `prebuilt-worker-entry.ts`), delivering `Start` payloads (`hostTools` and `hostModels`) over V8 IPC so hosts with large tool catalogs never hit Linux\'s `128 KiB` `MAX_ARG_STRLEN` (`E2BIG`) limit, and attached the Chord IPC handshake before heavy SQLite hydration.\\n- Multiplexed multiple sessions sharing the same canonical `realpath(dbPath)` inside one worker process (`busyTimeoutMs: 30_000`) with conversation-safe legacy binding (`SessionBindings.byConversation`), eliminating `processLock` / `SQLITE_BUSY` collisions and `actor_mismatch` failures on consolidated carried-forward databases while isolating `PendingApprovals` and `PendingQuestions` per owning session (including child actor/fork conversations across restarts).\\n- Preserved explicit non-root WebSocket pathnames (such as `/api/v1/rph/chord-ws`) in `connectRphDaemon({ url })` instead of unconditionally appending `/chord`, and passed `core.models` directly to `createListWindow`."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.9.00-alpha` (`2.1.1.9.00`), connect browser clients to an `/api/v1/*` Chord WebSocket path, pass `scope` directly to `SessionCatalog.listSessions`, and mark confirm-lane host tools with `requiresApproval: true` so approvals run natively on Pi Durable `ApprovalSignal`."}]},{"version":"2.1.1.8.00","type":"alpha","date":"18 Dec 2026","build":"Budgeford","sections":[{"kind":"mended","text":"- Added ordered root layering to `guidanceText(...roots)` (`src/tools/files/guidance-text.ts`) and wired `[chat, world, user, shipped, resolveShippedGuidanceDir()]` in `session-runtime.ts`, so host-shipped tool guides (`.tools/<name>.guide.md`) and user/world/chat overrides resolve ahead of the harness defaults.\\n- Aligned `tool_search` (`src/tools/files/search.ts`) with `guidance/.tools/tool_search.md`: supports `guide`, `words`, and `query`, resolves `.tools/<name>.guide.md` guides (both explicit `{ guide }` and `<name> guide` queries), and searches both active callable tools and deferred tools (returning `control.addTools` only for matched deferred tools).\\n- Surfaced nested tool `output` error text in `codemode` (`src/tools/codemode/extension.ts`) when a nested tool returns `isError: true` without structured output, replacing the generic no-reason error."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.8.00-alpha` (`2.1.1.8.00`) so agents can read host-shipped `.tools/*.guide.md` guides via `tool_search`, find active and deferred tools by name or words, and see exact error guidance from nested `codemode` calls."}]},{"version":"2.1.1.7.00","type":"alpha","date":"18 Dec 2026","build":"Whitfurrows","sections":[{"kind":"mended","text":"- Enriched `window({})` / `window({ action: \\"list\\" })` entries in `session-runtime.ts` with self-describing fields (`entryId`, `name`, `kind`, `role`, `tool`, `state: \\"carried\\" | \\"let_go\\"`, `inContext`, `tokens`, and a 1-line `preview`) while filtering out `pi.system`, `rph.window`, `rph.excise`, and non-model meta-entries per `guidance/.tools/window.md`.\\n- Made `window({ action: \\"bring_back\\" })` partition requested IDs into `restored` vs `alreadyCarried` and skip no-op `windowOp` commits so calling `bring_back` on entries already in context returns `{ action: \\"bring_back\\", restored: [], alreadyCarried }` cleanly without `entry_retracted` errors."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.7.00-alpha` (`2.1.1.7.00`) so standing agents calling `window({})` immediately recognize already-carried entries and avoid redundant `bring_back` loops."}]},{"version":"2.1.1.6.00","type":"alpha","date":"18 Dec 2026","build":"Frogmorton","sections":[{"kind":"mended","text":"- Aligned the `window` tool (`src/tools/window/tools.ts`, `src/daemon/workers/session-runtime.ts`) with `guidance/.tools/window.md`: `window({})` and `window({ action: \\"list\\" })` return the conversation\'s live context inventory (`entries`, `tokens`, `capacity`) and visible shared rooms (`rooms`), `window({ open })` / `window({ name })` inspect visible shared rooms (or `{ name, exists: false }` when not yet created), and `let_go`, `bring_back`, `handoff`, `close`, and `lock` shorthands work without triggering `action_missing`."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.6.00-alpha` (`2.1.1.6.00`) so standing agents inspecting their window or shared rooms via `window({})` or `window({ open })` receive live inventory and room snapshots directly."}]},{"version":"2.1.1.5.00","type":"alpha","date":"18 Dec 2026","build":"Stock","sections":[{"kind":"added","text":"- Added optional `deferred?: boolean` on `HostToolSpec` (`rp-harness/contracts`) and forwarded it in `createHostToolsExtension` so host-registered reachable tools stay out of Call #1 schemas and load on demand via `tool_search`.\\n- Added layer-prefixed `unreached` rules (`\\"chat:...\\"`, `\\"world:...\\"`, `\\"user:...\\"`, `\\"shipped:...\\"`) and optional `allowedTopDirs` on `FileOptions` and `HostGuidanceRoots` so nested host layers can structurally hide sibling chat folders and restrict traversal per layer."},{"kind":"mended","text":"- Fixed nested-root `locate` and `walk` in `createLayeredFileTools` (`src/tools/files/layered.ts`) so inner child layers (such as `chat` under `world` under `user`) can read, walk, and `file_write` inside their own roots while outer parent layers skip and reject deeper peer roots and identical roots remain rejected."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.5.00-alpha` (`2.1.1.5.00`), set `allowedTopDirs` and layer-prefixed `unreached` rules on `hostGuidance.roots` for nested directory trees, and mark non-held reachable host tools with `deferred: true` (plus `namespace`) so Call #1 schemas stay lean and `tool_search` discovers them on demand."}]},{"version":"2.1.1.4.00","type":"alpha","date":"18 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- Extended `HostModelResolved` and `HostModelsContract` (`rp-harness/contracts`) with `HostModelInfo` metadata (`targetProvider`, `name`, `connectionName`, `api`, `baseUrl`, `contextWindow`, `maxTokens`, `supportsImages`, `reasoning`, `cost`, `thinkingLevel`) plus `listModels` and `defaultModel` RPCs, and exposed `ConfigContract.listModels` through `CatalogClient.listModels` and `SessionClient.listModels`.\\n- Added configured-model selection to `ModelPicker` in `rp-harness/ui` (`Composer.tsx`) populated from `ConfigContract.listModels` (labeled by connection/provider name and model ID) while keeping manual Provider and Model ID inputs for custom models."},{"kind":"mended","text":"- Hydrated host-configured connection models into worker `models` before `Harness.open` and dynamically on `ensureActor`, `configure`, `submit`, `continueRun`, and `compact`, remapping connection UUIDs and `openai-compatible` aliases to their target Pi provider during `stream`/`streamSimple` while keeping `apiKey` and `headers` strictly live over IPC.\\n- Resolved per-session `defaultModel` (and optional `thinkingLevel`) in `createRphDaemon` worker startup when no static daemon model is pinned so new Assistant and standing actor sessions boot with the host\'s configured connection and model instead of `undefined`."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.4.00-alpha` (`2.1.1.4.00`), and implement optional `listModels` and `defaultModel` on `hostModels` alongside `targetProvider` and model limits on `resolve` so connection UUIDs, unlisted custom models, and `openai-compatible` endpoints hydrate and stream cleanly across story, job, and Assistant sessions."}]},{"version":"2.1.1.3.00","type":"alpha","date":"18 Dec 2026","build":"Bucklebury","sections":[{"kind":"mended","text":"- Resolved stamped relative `RPH_GUIDANCE_DIR` paths against `import.meta.url` instead of `process.cwd()` in `SHIPPED_GUIDANCE` (`rp-harness/helpers`), `resolveShippedGuidanceDir`, and `guidanceText`, and added `../guidance-harness`, `./guidance-harness`, `../guidance`, and `./guidance` module-relative fallbacks so bundled apps and `workers/rph-worker.js` start cleanly from any working directory.\\n- Wired `createBundledPiImages` to resolve `RPH_IMAGES_WORKER` / sibling `pi-images-worker.js` and `RPH_IMAGES_WASM` / sibling `pi-images.wasm` relative to `import.meta.url` so bundled workers prepare images without `node_modules`."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.3.00-alpha` (`2.1.1.3.00`), and bundle `node_modules/rp-harness/src/tools/images/worker.ts` as `workers/pi-images-worker.js` alongside `workers/pi-images.wasm`."}]},{"version":"2.1.1.2.00","type":"alpha","date":"18 Dec 2026","build":"Tuckborough","sections":[{"kind":"added","text":"- Host-embedding Chord IPC facets (`HostToolsContract`, `HostModelsContract`, `HostGuidanceContract`) bridging host-owned domain tools (callable directly and inside `codemode`, storing returned `{ receipt }` on durable Pi entries), live per-call provider credentials, and per-session 4-layer guidance roots between `createRphDaemon` and isolated `rph-worker.js` workers in both `plugins` and `prebuilt` modes.\\n- Custom `Link` transport seam (`daemon.acceptLink(link, principal)`, pluggable `authenticator`, `daemon.handleMcp`, `daemon.stopSession`, and `connectRphDaemon({ url?, openLink?, subprotocols? })`) so embedded hosts run `rp-harness/client` and `rp-harness/ui` identically over authenticated WebSockets or relayed message pipes.\\n- Pure zero-Pi host utility and protocol entries (`rp-harness/helpers` for settings, templates, definitions, and host disk operations; `rp-harness/mcp` for JSON-RPC 2.0 MCP types and parsing), plus release provenance (`buildIdentity` in `rp-harness/contracts`, `\\"2.1\\": \\"Melian\\"` and `\\"2.1.1\\": \\"Barad Eithel\\"` in `names.json`).\\n- Multi-actor story and room RPCs on `SessionContract` and `RoomContract`: `ensureActor` (name, standing, system prompt, model), `fork` with `rebindActorId`, branch-aware `excise`, dual private whisper knot syntax (`play/<stage>/<a>+<b>` and `play/<a>/<b>`), actor-scoped `listRoomsForActor` / `listMessages` / `updatePart`, native `window` room creation (`make` / `members`) and `window_write` backed by `RoomEngine`, and bounded `setWorkflow` / `listArtifacts` / `readArtifact` / `mutateArtifact` RPCs.\\n- Public legacy carry-forward readers (`prepareLegacySeat`, `openLegacyReader`, `readLegacyDoc`), provider catalog re-exports (`builtinProviders`, `getSupportedThinkingLevels`), bundled `RPH_CODEMODE_WORKER` / `RPH_CODEMODE_WASM` prebuilt worker asset resolution, and `BACKGROUND_CONTEXT` / `lifetime` host lifecycle exports."},{"kind":"changed","text":"- Aligned pure `FilesPort` and supporting host contract types in `rp-harness/contracts` with mounted layered host trees, allowed `identity.md` and `system-prompt.md` fallbacks alongside `PROMPT.md`, and buffered concurrent actor-routed faux response factories so parallel scripted actors never starve the response queue."},{"kind":"host","text":"- Pin `rp-harness` to tag `v2.1.1.2.00-alpha` (`2.1.1.2.00`), embed `createRphDaemon` with `workerMode: \\"prebuilt\\"` pointing at your bundled `rph-worker.js` (and sibling `codemode-worker.js` / `quickjs.wasm`), and register domain tools, live model resolvers, and 4-layer guidance roots through `hostTools`, `hostModels`, and `hostGuidance`.\\n- Import shared host types and provenance from `rp-harness/contracts`, pure host utilities from `rp-harness/helpers`, and MCP protocol helpers from `rp-harness/mcp`."}]},{"version":"2.1.1.1.00","type":"alpha","date":"17 Dec 2026","build":"Bywater","sections":[{"kind":"added","text":"- Standalone `RPH 2.1.1` daemon (`createRphDaemon` / `rph serve`) built on Chord and Pi Durable with per-session worker isolation (`plugins` mode via `createWorkers` and zero-`esbuild` `prebuilt` mode via `bun run build` emitting `dist/rph-server.js`, `dist/rph-worker.js`, and `dist/rph-app.js`), `index.sqlite` `O(1)` session catalog, and automatic `1.2.2 -> 2.1.1` pre-open `VACUUM INTO` backup + `pi.generation` `v4 -> v3` SQLite forward migration.\\n- Unified Pi-Durable session, actor, and shared-room core (`src/core/`, `src/context/`, `src/guidance/`, `src/models/`): private per-actor conversations with structural epistemic walls, `say`/`listen` rooms and private knots, `O(1)` `asOf` forks, zoomable `window` (`ContextEdit` `let_go`/`bring_back`/`handoff`) + pre-wake `excise()`, 4-state attachment fidelity (`required_read`, `required_outlined`, `reference`, `missing`), guidance-framed native `CompactionTask`, learned `Model.estimate` calibration, and `D43` refusal fallback routing.\\n- Tool suite (`src/tools/`): layered file tools (`unreached` wall + CAS), `tool_search`, `codemode` on `pi-codemode`, bundled `pi-images` `ImageProcessor`, foreground and `{ background: true }` `delegate`, canonical `ApprovalSignal` & `QuestionSignal` gates, and declarative YAML workflow artifact obligations.\\n- Framework-agnostic headless client (`rp-harness/client`, `rp-harness/sdk`) with zero-polling `ConversationContract` `openChild(conversationId)` and embeddable Preact `11.0.1` virtualized Web Chat UI Kit (`rp-harness/ui`: `mountRphChat`, `O(visible)` virtualized transcript, 100 ms `pi.live` streaming, sticky `\\"Jump to latest\\"`, collapsible subagent `TaskGraph`, writer-grade composer with full-screen drafting sheet and withdrawable Steer/Follow-up inbox pills, inline multi-decision Approval/Question cards, zoomable Context Drawer, and divergent `440px` mobile/drawer + `>= 1024px` 3-pane desktop studio) served directly at `GET /` on default daemon startup.\\n- `rph` CLI (`serve`, `tui` & `connect` on `@earendil-works/chord/tui`, `run`, `exec --json` deterministic NDJSON + `--faux` with exit codes `0`/`2`/`3`, `migrate`, `mcp-serve`, `acp-serve`).\\n- Full MCP client (`pi-mcp`, OAuth 2.1, SHA-256 `OwnerGate` drift gate) and MCP server (`2025-11-25` & `2026-07-28` over stdio and `/mcp` Streamable HTTP with pluggable host domain action registry), plus ACP client (including unmodified `agy acp`) and ACP server (`rph acp-serve`)."},{"kind":"changed","text":"- Burned `patches/` down by `93.9%` (`401,202 B -> 24,633 B`, `< 25 KB` hard cap enforced by `bun run check:limits`) to only 7 minimal upstreamable Pi hooks (`D1a`, `D2`, `C1`, `A1`, `A2`, `M1`, `M2`), and removed legacy `1.2.2` silos and shims (~282,000 lines deleted across retired `src/` and `test/` modules; all remaining `src/` files `<= 800 LOC`)."},{"kind":"host","text":"- Import the new standalone `2.1.1` package subpaths: `.` (`createRphDaemon`, core/tools/protocols), `./contracts` (`CatalogContract`, `SessionContract`, `ConversationContract`, `RoomContract`, `ConfigContract`), `./client` / `./sdk` (`connectRphDaemon`), and `./ui` (`mountRphChat`, `RphUiSlots`).\\n- Retired `1.2.2` exports (`./contract`, `./helpers`, `./pi`, `./hosts/folder`, `./testing/rig`, `./testing/kit`, and `rph-folder`) are removed on `2.1.1`; `release/1.2.2` remains frozen for legacy hosts.\\n- Prebuilt hosts run `bun run build` and ship `dist/rph-server.js`, `dist/rph-worker.js`, and `dist/rph-app.js` together with `guidance/` (zero runtime `esbuild`)."}]},{"version":"1.2.2.5.06","type":"alpha","date":"17 Dec 2026","build":"Stock","sections":[{"kind":"mended","text":"- Starting several helpers together in a long conversation no longer reads the entire conversation for each helper. A change in the size of a window item saves just the size change. Earlier windows still open.\\n- When a session list needs rebuilding, the work runs a page at a time. A conversation that repeatedly stops at the same point during recovery pauses at the configured restart limit. You can continue it or stop it without losing the waiting message or the replies already received."},{"kind":"host","text":"- RPE 3.2.2.5.12 uses the optional work facts on trace summaries and the restart failure count on a paused conversation. Older traces still have their full details.\\n- Honor `after` on file listings and the optional ordered page on `StorePort.list`. Follow `sessions.list` through an empty page with `next` while the index rebuilds.\\n- The durable settings now include `contextReads`, `contextBytes` and `contextRetentionMs` for simultaneous reads, their estimated size and how long Pi keeps idle contexts. Shipped guidance is unchanged."}]},{"version":"1.2.2.5.05","type":"alpha","date":"17 Dec 2026","build":"Stock","sections":[{"kind":"mended","text":"- A conversation interrupted while waiting for helpers can continue after a restart. It keeps the answers already delivered and resumes the unfinished helper, even when that helper was reading several things at once.\\n- A second interruption before the conversation takes up your message keeps the link to the original work."},{"kind":"host","text":"- On startup, a local host can call `talks.recover` for an interrupted thread with a message already stored. Pass the original scope, run and agent, the reply sink and a check that the owner and thread are still current. Track the returned promise through shutdown. Settings and shipped guidance are unchanged."}]},{"version":"1.2.2.5.04","type":"alpha","date":"16 Dec 2026","build":"Stock","sections":[{"kind":"mended","text":"- A host can show which call started a helper, even when the same helper returns for another task. The live view picks up the next model call and waiting questions sooner.\\n- A conversation can return to the same approval after a restart. The harness checks the original task, tool, arguments and permissions again before it allows the write."},{"kind":"host","text":"- `watches.tracePage` includes the recorded parent run, agent and call in the optional `TraceSummary.parent` field. Older summaries may lack it. Settings and shipped guidance are unchanged."}]},{"version":"1.2.2.5.03","type":"alpha","date":"16 Dec 2026","build":"Stock","sections":[{"kind":"added","text":"- A host can show a page of standing sessions and check a single session again when you press a control. Opening the page no longer requires reading every session\'s history."},{"kind":"host","text":"- Use `sessions.standingPage` with the page\'s row and byte budgets. Follow `next` even after an empty page. Use `sessions.standingSummary` with the exact key before acting and compare both `incarnation` and `rev` alongside your current access and run checks. The existing `sessions.standing` read, settings and shipped guidance are unchanged."}]},{"version":"1.2.2.5.02","type":"alpha","date":"16 Dec 2026","build":"Stock","sections":[{"kind":"mended","text":"- A job can now read the queue while the host prepares it after a restart. Previously that read could wait forever for the same job to finish loading, leaving the Jobs page stuck."},{"kind":"host","text":"- Pin this build to pick up the fix. Calls from outside recovery still wait for the queue to be restored. The host contract, settings and shipped guidance are unchanged."}]},{"version":"1.2.2.5.01","type":"alpha","date":"16 Dec 2026","build":"Stock","sections":[{"kind":"added","text":"- Hosts can page talks, run watches and shared windows and fetch long fields by range. Evidence records which sources reached a recipient and how far delivery got.\\n- An assignment can contain smaller pieces of work, each with its own attempt and result. Artifacts keep earlier revisions. A workflow can require a particular revision, lock or approval before a phase, draft change or reply proceeds.\\n- Agents can ask `@player` a question. The owner can answer a waiting call, retry a failed call or choose a connection, model and effort with `runOn`. When several agents are thinking, the next waiting stretch in the same lane goes first."},{"kind":"changed","text":"- RPH now runs on Pi 1.10.0. Outside tools keep their declared permissions and recovery policy. Pi\u2019s `ContextView` supplies the history of a request. A host can display the exact running version and source revision with `buildIdentity`."},{"kind":"mended","text":"- On reopening a session, the harness reconciles waiting and running tasks with Pi\u2019s records. An answer belongs to the question that was open when the player sent it."},{"kind":"host","text":"- Install the pinned Pi packages and the matching patches in `package.json`. Bundle the Stock guidance with the tools. When packaging a pinned build, pass the verified commit and tag target to `buildIdentity` from `rp-harness/contract`.\\n- `createHarness(env)` mounts the local services by default. Authenticate the user in the app and call `localScope(env.id, scope)` from `rp-harness` with the session and turn the app selected. Keep grants, paths and generations out of request bodies. Hosts supplying an explicit authority still supply its matching ports.\\n- Keep each cursor with its original scope and query. Use the revision from the window head for every section of that snapshot. A missing coverage record leaves delivery unknown. Existing talk reads and live subscriptions remain available."}]},{"version":"1.2.2.4.21","type":"alpha","date":"15 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- A wait for a named helper follows that helper across a restart. It distinguishes an answer from an interruption and no longer takes silence for completion. Messages stored while a talk is busy keep their order across a restart.\\n- When a job asks another agent to do owed work, replaying the same `say` request rejoins the job or returns its saved result or refusal instead of starting it twice. The request counts once against the daily limit. If it never resumes, its reserved place can still count until it expires.\\n- Closing the harness waits for job starts already under way to reach the queue. Jobs released as it closes wait for restart. A child job\u2019s first call still needs a call left in its parent\u2019s allowance, even if the parent has finished.\\n- A job now logs missing items from its first agent\u2019s starting window together as information. Other missing attachments still draw warnings. The job record keeps both."},{"kind":"host","text":"- The contract additions are optional. Pass `talk`\u2019s `options.stored` to acknowledge storage, not an answer. Match approval requests and answers by `question` (`ApprovalAsk.id`), including after restart. Follow `resumed.previousRun` to the talk that continued. Older records may have neither field.\\n- Keep replay in the order delivered and resume by `seq` per run. A live interruption at close may not be in the saved record. Show only `call_ended.thinkingSummary` as a provider summary; if absent, never substitute raw thinking or streamed text.\\n- Bundle the updated `guidance/.tools/` files for `delegate`, `delegate.guide`, `job_start` and `say`. Update any overrides of their attachment labels and guide: a helper may get an outline rather than the full text."}]},{"version":"1.2.2.4.20","type":"alpha","date":"13 Dec 2026","build":"Michel Delving","sections":[{"kind":"changed","text":"- Backported the `@earendil-works/pi-ai` `1.10.0` built-in model catalogues onto `@earendil-works/pi-ai@1.8.0` via `patches/@earendil-works%2Fpi-ai@1.8.0.patch`, adding `gpt-6.3-astra` (\\"GPT-6.3 Astra\\") on `OpenAI`, `OpenAI Codex`, `Azure`, `OpenRouter`, and `Vercel AI Gateway` alongside updated `OpenRouter`, `Bedrock`, `Fireworks`, `MiniMax`, `OpenCode`, `Radius`, `Together`, `Hugging Face`, `NVIDIA`, and `Baseten` entries while keeping all Pi packages pinned on `1.8.0`."},{"kind":"host","text":"- A host bundling RPH with its own `@earendil-works/pi-ai@1.8.0` patch in `patchedDependencies` should copy `patches/@earendil-works%2Fpi-ai@1.8.0.patch`."}]},{"version":"1.2.2.4.19","type":"alpha","date":"13 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- `ModelsApi.models` now resolves saved connections by `id`, exact or case-insensitive `name`, `\\"default\\"`, or `null` (and `ModelsApi.limits` accepts `id`, `name`, `\\"default\\"`, or `null`), and accepts an unsaved/edited connection draft (`ModelPreviewAsk`) to preview models before saving while keeping stored keys and headers strictly bound to their saved provider and address.\\n- Built-in providers now query live `/models` endpoints (using provider-appropriate headers, `redirect: \\"error\\"`, bounded timeout, and `calls.maxModelListMiB`) and merge newly discovered models with Pi\'s catalogue while falling back cleanly to Pi\'s catalogue when no key is set, on OAuth sign-ins, or when `/models` is unavailable.\\n- `ModelChoice` now includes per-model supported thinking `efforts` read from Pi (`getSupportedThinkingLevels`) for known catalogue models (omitted for unknown live-only models so all efforts remain selectable), and `of: \\"embedding\\"` (`ModelListPurpose`) discovers live embedding models sorted first and merges well-known provider defaults for offline use."},{"kind":"host","text":"- Backward-compatible contract extension (`src/contract/models.ts`): `ModelListPurpose` and `ModelPreviewAsk` are exported, `ModelChoice.efforts` is optional, and `ModelsApi.models` widens its second argument to `string | null | ModelPreviewAsk` and third argument to `ModelListPurpose`."}]},{"version":"1.2.2.4.18","type":"alpha","date":"13 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- `write_reply` to a standing writer (`Turn.#writeStanding` and `Team.writeTo`) now passes `purpose: \\"part\\"` when waking the writer session, so folder-agent `for.part` settings and context (`given: { \\"reply:part\\": \\"on\\" }`, style instructions, and `chat:since`) take precedence over `as.session` (`given: { \\"*\\": \\"off\\" }`) instead of starving the writer of part context."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.17","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Urgent owner steers (`LiveApi.tell` / `Standing.tell` with `wake: true, urgent: true`) now immediately wake standing sessions parked in `listen` (including `listen({ from })`, `listen({ until: [\\"@peer\\"] })`, and helper-only `listen({ until: [\\"helper\\"] })`) before waited peers or helpers finish, without `HEARD_SIGNAL` ping-pong: `Standing.#give` now calls `#notifyHeard` before returning `at-work` for active steered stretches, `Standing.#unheard` marks urgent owner `rph.said` items as `steered` ahead of turn and `from` filters in both session-level and chat-level scans, and `Team.listen` passes `helpersPending` into `Standing.pollListen` so queued steers short-circuit before re-parking.\\n- `Turn.#writeStanding` and `Turn.#writeTurnWriter` now track `ReplyDraft` per-part revisions across each `write_reply` call and preserve prose written directly via `window_write(window: \\"reply\\", part)` (adopting its writer, beats, `reply_part` trace event, and `reply:<part>` window entry) instead of overwriting the draft part with the writer\'s final commentary or failing on an empty closing message.\\n- `Seat.adoptCompaction` and `CompactionTask.beforeCompact` now pass `inbox: loop.inboxPart` into `requestLaid` (and `adoptCompaction` marks kept `rph.said` entries as seen so `#adoptExternalSaid` never duplicates them while `newSaidEntries` matches `requestLaid`\'s consecutive same-`byTaskId` grouping), and empty-content `role: \\"system\\"` `toolsAdded`/`toolsRemoved` declarations are filtered consistently across `sent`, `#compared`, `adoptCompaction`, `beforeCompact`, `workLaid`, and `fixedContext` (delegating fresh declarations to Pi Durable\'s `pi.system` layer while still emitting legacy pre-`4.17` `rph.input` tool declarations in `Seat.laid()`), eliminating `Seat.laid()` record-vs-work mismatches after compaction, mid-stretch `rph.said`, and `window(let_go)`."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.16","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- `Team.#reach` now resolves a helper\'s owning standing session via `#starterKey(caller)` (not `d.key` alone) and `task`/`delegate` strip leading `@` from bare definition names, so standing-session `task` helpers naming their own standing definition spawn local sub-agent instances instead of routing back into their parked parent standing session and deadlocking.\\n- `Team.listen` with helper-only `until` targets now parks directly while named helpers remain active and polls with `onlyUnheard: true` once they have ended (never falling through into `#busyFor` on open ancestor standing sessions), filters a helper\'s ancestor standing session out of `until` and `ignoreBusy`, and `Team.say` / `Team.#toSession` auto-downgrade `wait: true` calls targeting a helper\'s own ancestor standing session to passive inbox delivery (`wait: false, wake: false`) while leaving `ask_author` intact.\\n- Disposable unkept `task` pieces under `tools.readerInTasks: false` now strip `task` and `delegate` (refusing direct calls via `not_allowed`) and raise their default result door floor to `tools.readerInlineTokens` when configured, letting leaf `task` workers read large query results inline in one call while standing leads retain their configured `results.doorTokens`."},{"kind":"host","text":"- Nothing to do: the contract did not change, and all bare RPH defaults (`tools.readerInTasks: true`) preserve existing behavior."}]},{"version":"1.2.2.4.15","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Concurrent parked `listen()` calls across multiple agents in the same chat no longer enter an infinite `HEARD_SIGNAL` ping-pong wake loop while another peer or helper is still working: `Team.parkListen` and `Standing.enterParkedListen` now register and notify only on a task\'s first park (tracking all parked `listen` task IDs per chat across both standing sessions and helpers), `Seat.notifyHeard` with `onlyOpenBusy: true` skips tasks waiting on explicit `until` / `untilHelpers` targets, and restart hydration (`resumeParked`) registers already-sleeping `listen` tasks with `notify: false`."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.14","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- Six backward-compatible reader controls under `tools.*` (`tools.readerMinTokens`, `tools.readerInTasks`, `tools.readerInlineTokens`, `tools.readerMaxCalls`, `tools.readersAtOnce`, and `tools.readersPerStretch`) so hosts can short-circuit small reader payloads inline, omit `question` inside disposable `task` pieces, run single-shot tool-less inline readers up to a token ceiling, cap tool-using reader calls, gate concurrent readers across a chat or team (default `3`), and cap readers per piece/stretch with clean direct fallback."},{"kind":"mended","text":"- Durable trace storage now writes records into immutable 128-record `rph.trace-chunk` pages with coalesced flushes and range-skipping reads (preserving full backward compatibility with pre-`4.14` inline `rph.trace-run` records) and removes full-turn `JSON.parse(JSON.stringify(...))` deep-clones on `readRun`/`readTurn`, eliminating quadratic SQLite base rewrites and main-thread stalls on large turns.\\n- Completed one-shot `reader` and finished ephemeral sub-agent conversations are now evicted immediately from `Seat.#loops` and per-conversation caches, `Seat.forget()` clears idle seat maps without disturbing recovered `taken-up` entries, `LiveHub` replaces $O(Q)$ queue `shift()` with a head pointer, and `runPattern` bounds its worker regex cache to 256 entries and terminates idle regex workers after 30 seconds.\\n- Pre-Call-1 external or cascaded aborts now settle as `status: \\"stopped\\"` instead of `status: \\"failed\\", failure: \\"model\\", error: \\"\\"`, and aborted tool calls no longer emit a duplicate reworded `tool_ended` claiming invalid arguments after `CUT_OFF`."},{"kind":"host","text":"- Nothing to do: the contract did not change, and all bare RPH defaults preserve existing behavior until a host configures the new `tools.reader*` settings."}]},{"version":"1.2.2.4.13","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- HTTP `429` responses asking for a wait (`Retry-After`) longer than `calls.maxRetryWaitSeconds` now classify as `credit` instead of `overloaded` (while short or un-asked `429` bursts keep retrying), and a shared per-connection cooldown circuit breaker keyed by `(user, connection.id, credentialFingerprint)` short-circuits queued calls in milliseconds with zero network spam until the reset window elapses (capped at one hour) or credentials change.\\n- Confined `reader` agents can now read and search their own spilled `queries/` and `cache/` output files while still refusing every other path or traversal in the tree, `gateToolSchemas` strips `question` (and unreachable `into`) from every tool\'s `properties` and `required` when running as a `reader`, and reader-backed `chat_read` calls with `question` read up to `Math.max(tools.perCall, 50)` messages per call while non-question `chat_read` keeps `tools.perCall`.\\n- Resumed standing conversations now hydrate still-allowed `AgentDoc.modelTools` tools into `AgentRunner` (and filter out tools cleared by a handoff/reset or no longer allowed) so Pi Durable and the runner agree on callable tools and `call_started.tools`, while unheld or aborted early returns from `AgentRunner.#execute` are marked errors so `Seat.#misfitOf` never logs false-positive `dataSchema` warnings.\\n- `window()` and standing handoff/holding views now exclude `call:*`, `piece:*`, `thinking:*`, and `work:*` items belonging to discarded off-path turns so standing sessions are not offered bring-back candidates from stopped swipes."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.12","type":"alpha","date":"12 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Cross-conversation `StandingRecord.begin`, `seat.byReference`, and `giveBackSaid` resolution now locate pre-fork entries across conversations and preserve `needsFork` and `carry-view` on `isEarlierBuild` sessions, automatically healing standing sessions left forked across conversations on swipe without manual database edits.\\n- `handoffWindow` now records its own decoupled housekeeping stretch (`handoff: true`, stopping both `requiredCoverOf` and `buildPastPieces` walks at the reset checkpoint) so swiping the preceding turn preserves manual housekeeping, while post-turn off-turn stretches (`turn === \\"\\"`) stay ordered at the tip after their base turn and `Scope` normalization omits empty `turn: \\"\\"` before reaching host ports.\\n- Standing setup and piece failures now emit `SAID_UPDATE` (`failed`) with the real failure reason before aborting the task and log visible trace fault events instead of reporting `\\"it was stopped\\"`; `SharedWindows.write` now honors `writeGranted`, turn-scoped scene/campfire window `carry` uses release-point watermarks, `closed-scenes` markers are scoped to their closing turn and reverted on `turnLeft`, and `@<CharacterName>` / `@character:<Name>` route via `NamesPort.played` to active ensemble and understudy sessions.\\n- Code-enforced `reader` path confinement now guards `file_read`, `file_find`, and `file_write` against out-of-scope access, the gate now exposes `into` only when `window` reach is granted and omits `question` inside `reader`, `keptName` hashes long names with bounded SHA-256 filenames (`< 100` bytes, preventing `ENAMETOOLONG`), and delegated `reply:part` references resolve through the host `ContextPort`.\\n- Standing-lead turns now match two-step `#writing`/`#written`/`#watch`/`#late` intent parity, watcher-backed guidance and settings caching with cold-open coalescing eliminates redundant startup reads, per-contentHash config warnings are deduplicated, and `window.guide.md` and `gap_check.md` clarify store boundaries."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.11","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- `SAID_REPORTER` now reads settled answers from `settled.conversationId` (and tracks `nextConversation` across `SAID_UPDATE` `retry` signals when `StandingRecord.begin` forks a standing session onto a new conversation on swipe or branch), fixing silently dropped empty answers (`\\"@gm answered:\\"`) across conversation forks.\\n- Pi Durable parked `listen()` calls now register and clear parked-listen task IDs on the caller\'s standing session, notify sleeping peers via `HEARD_SIGNAL` after the tool task commits `sleeping`, and consult durable parked `listen` and `say` tool states during `pollListen` / `#resting`, eliminating mutual-wait deadlocks between concurrent listening or waiting agents.\\n- Standing-lead turns now record `#leadOn` before `#playStandingLead` so orderly closes (`SIGTERM` / `harness.close()`) persist `halted` records, leave mid-setup and in-flight stretches cleanly without `\\"Session is closed\\"` error logs, report `parked: true` in `Harness.resumable` for standing-lead work, and resume both the standing lead and its parked peer stretches on `TurnRequest.resume` without replaying completed calls or duplicating the turn\'s input."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.10","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- `Jobs.#recover` now defers starting recovered jobs until recovery finishes and marks the user recovered before calling `#next()`, preventing a mutual-await deadlock whenever a resumed job\'s `given` view or tool calls `jobs.list()` during startup; sibling standing jobs sharing a `(chat, key)` no longer clobber a resumed job\'s `standingRestartRun`, pre-aborted `rph.job` tasks whose `pi.generation` already ended `\\"aborted\\"` are cleaned up and marked `\\"interrupted\\"`, and `Seat.close()` now releases waiting `rph.job` anchors so `Seats.close()` never hangs.\\n- Standing-session context reconciliation no longer fails with `\\"record differs from the agent\'s work\\"` after parallel tool-call restarts or window edits: `StandingRecord.begin` reads context up to `fromEntry` (`liveNow.first - 1`) to include recovery `pi.tool-result` entries written after `base.last`, `editsOf` splits multi-entry replacement spans across `assistant`/`toolResult`/`user` boundaries so `pi.assistant` messages are never merged into earlier entries, `Seat.#compared` aligns `wanted` to Pi Durable\'s `orderToolResults` invariant, and `buildPastPieces` guards against pre-existing merged `replace` entries.\\n- Stopped `wait: false` async helpers (`HELPER_REPORTER`) and stopped standing stretches (`Standing.#answer`) now deliver `helper_failed` and `said_failed` notices passively (`wake: false`, `urgent: false`) so stopping a turn, job, or session never wakes resting sessions back up.\\n- Non-waiting, unpurposed agent `say` calls to a resting standing turn lead after its turn has ended/released now land passively in the lead\'s inbox for the next player turn instead of waking a ghost turn between player messages."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.09","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Standing sessions that batch an older unplaced inbox item with a newer child turn\'s waking words now anchor their chat-line check and waking cause on the newest active standing-lead waiter or waking item rather than the oldest item, preventing live child turns and waited calls (`say` with `wait: true`) from being dropped as off-path.\\n- Dropped, off-path, stopped, or failed standing-generation items now always settle pending standing-lead waiters and parked `say` (`wait: true`) callers immediately instead of leaving turns or agents blocked indefinitely.\\n- Standing-lead turns now race their wait against the turn\'s halt signal so stopping a turn or hitting its time limit exits promptly even while the standing lead\'s piece is still queued behind earlier work.\\n- `LiveApi.stopTurn` now stops standing work in both owed-only (`only: \\"owed\\"`) and full-turn stop modes, halts turn-spawned jobs alongside standing stretches on a full stop without waking the lead with a failure notice, and disarms queued waking inbox waves before and after stopping active generations.\\n- `LiveApi.stopSession` now clears queued waking items and disarms queued inbox waves on the session even while an active stretch is running, settling any parked `say` (`wait: true`) waiters and bringing the session completely to rest with zero follow-up stretches."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.08","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Standing-session failure notices no longer trigger ping-pong wake loops when a failure-handling stretch itself fails: terminal answer and failure notices are never answered with further failure notices, stretches woken solely by terminal notices never trigger second-hop failure wakes, and account-wide credit or authentication failures (`402`, `401`, `403`) deliver failure notices passively into the recipient\'s inbox without waking resting sessions into doomed calls.\\n- `file_read` now honors `start` and `end` line ranges when `how: \\"whole\\"` is requested, returning the requested line slice unclipped without falling back to reading the entire file from line 1."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.07","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- `StandingWindowView.lastHandAt`: optional timestamp of the latest `letGo` or `handoff` performed by another\'s hand on a standing session (`SessionsApi.holding`), persisted in the session\'s `rph.standing` index."},{"kind":"mended","text":"- `Standing.#windowKey` now resolves a non-empty standing session id before calling `FilesPort` (`guidance` and `windowRatio`) whenever the chat has no known `\\"scene\\"` head session (`head().session === \\"\\"`), so `SessionsApi.holding`, `letGo`, and `handoff` never fail strict host `safeId` validation after a restart or update before Turn 1.\\n- `StandingRecord.begin` now stops classifying a carried earlier-build standing session as an un-reset `rph.view` stretch once a newer `pi.reset` exists after `rph.view` (such as from `SessionsApi.handoff`), and records the post-reset context in `laidAt` so the next piece starts cleanly from the handoff note instead of re-expanding the pre-handoff Build-4 window.\\n- `StandingRecords.holding`, `letGoWindow`, and `handoffWindow` now fall back to earlier-build `rph.stretch-window` and `rph.window-text` records when no native `rph.window` entry exists yet, restrict un-reset earlier-build reads to the active `rph.view` slice so dropped pre-`rph.view` tool results are never resurrected, report true context token counts after handoff, and immediately update the tip stretch\'s `window.tokens` so `SessionsApi.standing` and `SessionsApi.holding` agree without waiting for a model call."},{"kind":"host","text":"- Optional additive field `StandingWindowView.lastHandAt?: number`; no breaking contract changes."}]},{"version":"1.2.2.4.06","type":"alpha","date":"11 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Stopping or ending a resumed standing-session job after a restart (including answering `{ go: \\"end\\" }` to an `\\"asking\\"` job) now propagates its abort signal into `Standing.resumeJobStretch`, stops stretches whose cause aborted during asynchronous setup, aborts any surviving parked `pi.generation` task cleanly without keeping it live, and prevents `Seat.run` / `AgentRunner` from starting a fresh `continue` run or waking a `HOLD` gate after an abort."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.05","type":"alpha","date":"10 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- Detached background jobs (`job_start` and `say` with `for: \\"owed\\"` and `wait: false`), background and parked helpers, and standing session generations no longer inherit the caller tool\'s Pi Durable call context, and `Seat` clears a tool call\'s active handle as soon as the call finishes so late background work never fails with `\\"Task <n> invocation has ended\\"`.\\n- `Images.processor()` now validates and locates `pi-images.wasm` without compiling the WebAssembly module on the harness\'s own thread, caching validated and compiled modules by file identity across harness instances.\\n- `NodeFileWatcher` in the patched `@earendil-works/pi-durable` environment now detects renames and recreations of watched ancestor folders on macOS and schedules multi-step FSEvents settle rescans under heavy load."},{"kind":"host","text":"- Nothing to do: the contract did not change."}]},{"version":"1.2.2.4.04","type":"alpha","date":"10 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- **Agent definitions and profiles as folders.** An agent definition may be a folder (`<agents>/<name>/`: `agent.yml`, `PROMPT.md`, `config.yml`, `tools.yml`, `skills.yml`, `permissions.yml`, `context.yml`) merged key by key across `_all/`, `_tier.<tier>/`, `_lane.<lane>/` and the four levels, with scenario and purpose overrides (`as.<scenario>.*`, `for.<purpose>.*`); a profile is a folder under `.profiles/<slug>/` (`profile.yml` and `<row>/config.yml`). Single-file `<name>.md` definitions keep working alongside them.\\n- **Rights on tools, speech, starts, windows, replies and sessions.** `permissions.yml` governs whom an agent speaks to and starts, whether it draws, which shared windows it reads, writes or owns, whether it mends or releases a reply, which standing sessions it reads, pauses, stops or tidies, and host tool rights (`HostTool.right`). Tools whose right is `no` are neither offered nor found.\\n- **Standing leads, work owed and async helpers.** A turn\'s lead may itself be a standing session (`standing: true`), releasing the reply as soon as prose is ready while post-release housekeeping and owed work (`JobsApi.owe`, `say { for: \\"owed\\" }`) finish in the background (`TurnEvents.settled`). `delegate` and `task` accept `wait: false` on a session\'s seat, delivering finished answers as passive words (`listen { until }`).\\n- **Four-tier speech, mid-work hearing and helper speech.** `say` reports true delivery status (`at_work`, `woken`, `queued`, `window`), numbers lines in shared windows, steers waited-on questions into a working session when `hearsAtWork` is on, tells non-waiting speakers and the lead when a target\'s piece fails with why, lets helpers with `permissions.speak` speak to sessions and windows, and routes `ask_author` across four durable tiers.\\n- **Reply parts in flight and the `session` tool.** Any tagged piece holding `reply.mend` or `reply.release` may write, mend or release the turn\'s reply; `write_reply` takes `beats` and writes up to `reply.partsAtOnce` parts concurrently; `reply_release { through }` streams parts out one at a time when `reply.releaseParts` is on (`TurnEvents.partReleased`). The `session` tool lets permitted agents read, pause, stop, or apply zero-call `let_go` and `handoff` edits directly on another standing session\'s conversation.\\n- **The door on large answers, `into`, named session past and the net.** Reading tools (`HostTool.reading` and RPH\'s own) and attachments pass `results.doorTokens` (default `6000`), laying oversized texts as one line and an outline (`whole: true` brings the whole; `into: \\"<window>/<part>\\"` writes straight into a shared window). In standing sessions, `window` names `piece:<turn>`, `scene:<id>`, `thinking:<turn>` and `work:<n>..<m>`, and Pi Durable\'s net summarizes older pieces past `sizes.compactAtWorkTokens` or `sizes.compactAtCloseTokens` while keeping them recoverable by `bring_back`.\\n- **Code mode, picture drawing, classifier rules, deferred background calls and MCP sign-in.** Built on Pi 1.8.0: `codemode` runs sandboxed JavaScript over an agent\'s tools once switched on (`codemode.*`); `picture_draw` draws and fits images (`pictures.*`, `calls.pictureFitSeconds`); rule questions can run on a classifier model (`rules.classifier.*`); background jobs and owed work can ask for lower-price deferred execution (`calls.deferred*`); and HTTP MCP servers support OAuth 2.1 + PKCE sign-in (`external.signIn`, `mcp__<server>__<tool>`)."},{"kind":"changed","text":"- **Complete Pi 1.8.0 runtime foundation, one database per chat and one session record.** Every chat keeps one SQLite database (`DurablePort.file({ user, chat })`) carrying earlier root-session databases on first open without modifying them (`SessionsApi.earlier`), forgetting sessions cleanly (`SessionsApi.forget`, `compactStore`), and backing up via `copyStore`. Each session\'s record, cache, window edits (`rph.window`, `pi.reset`), approvals, parked waits, run compaction and swipes/forks live natively in Pi Durable entries and documents; legacy `.jsonl` session files are still read and never written again.\\n- **Cached opening threshold.** Each agent\'s opening block lives in Pi `SystemEntry` prompt sections; changes within `sessions.openingChangedShare` (`0.25`) preserve the cached opening prefix and lay section updates after the briefing.\\n- **List coercion and spend recovery.** Any tool schema expecting a list accepts a JSON-encoded list sent as text; cut runs record per-call spend (`jobs/spent/<job>`) and make up unrecorded call ends across restarts without double-counting; RPH requires Bun `1.4.4` or later where `durable` is given (`bun_too_old`)."},{"kind":"mended","text":"- `.rules/consent.md` is now `.rules/improvising.md` (`guidance/moves/rph.yml`), grounding improvisation in looking first with `gap_check`.\\n- Per-agent settings (`agents.*`), profile tables (`profiles.*`) and session profiles (`standing.<key>.profile`) moved out of `config.yml` into agent and profile folders, with `DefinitionsApi.unread` and `DefinitionsApi.compare` / `compareAll` supporting lossless host migration."},{"kind":"host","text":"- Require Bun `>= 1.4.4`, carry RPH\'s `patchedDependencies` and `patches/` (`pi-ai`, `pi-durable`, `pi-codemode`), allow `rp-harness/pi` (MCP protocol types and BM25 `rankDocuments`), and pass `{ codemode, pictures }` worker paths to `createHarness` in bundled builds.\\n- Update `DurablePort` (`file({ user, chat } | { user, session })`, `earlier`, `earlierSessions`), `FilesPort` (`readBytes` span, optional `watch`, `moved`, `carried`, `Layer.folders.profiles`), `ApprovalsPort` (`asked`, `settled`, `harness.approvals.answer`), `StorePort.jobs.delete`, `TurnEvents` (`partReleased`, `settled`, `picture`, `forgotten`), `SwitchesPort` (`code-mode`, `mcp-sign-in`), and `NamesPort` (`played.user`, `canRead`), and await `live` pause/letGo/stop promises.\\n- Use `harness.watches` (`watchConversation`, `watchLive`, `transcript`, `watchTaskGraph`, `runRecords`, `turnRecords`, `watchTrace`) and `harness.telemetry` instead of reading legacy transcript or trace files by path."}]},{"version":"1.2.2.4.03","type":"alpha","date":"6 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- **A wait into a shared window holds every member it wakes.** Since 1.2.2.4.01 each member\'s name was looked up just before that member was given the words, and a member whose stretch ended while a later name was still being found ended the wait with its own answer alone. Every name is now found first, every member found is put on the wait together, and only then are the words given.\\n- **A name among a window\'s members that finds nobody is told to the speaker.** That member is given nothing and makes no session; the others are given the words and answer as before; and after their answers the speaker reads, for each such name, the line a `say` to that name alone is answered with (`said_off`, with the nearest names where the host gives them). Where every name finds nobody, the answer is those lines alone and nobody is waited on.\\n- A wait into a window whose words could be given to no member answers at once that no member was woken (the `none` form of `said_window`). It used to wait until other words came into the window, which in a window with no other member meant the owner\'s.\\n- A wait is taken back when its words cannot be given (a lookup or a session\'s store that fails): the speaker\'s call fails with the cause, and the sessions it would have waited on are no longer held as busy."},{"kind":"host","text":"- Nothing to do: the contract did not change. `say` into a window may now answer with one line more for each name `names.played` finds nobody for.\\n- Known, and unchanged by this patch: a wait into a window that is given to members and wakes none of them (leads only, or `wake` false or left out) waits on the window\'s next words. Where the only other member is itself waiting on the speaker, both wait until the turn is stopped."}]},{"version":"1.2.2.4.02","type":"alpha","date":"6 Dec 2026","build":"Michel Delving","sections":[{"kind":"mended","text":"- **What is new since a session last worked stays in its work.** In 1.2.2.4.01 every item handed again took the place of the one before it. That is right for an item that says how things stand, and wrong for one that says what has happened since: a session lost what it had been handed a stretch earlier. A host\'s view now says which of the two it gives, and a standing session keeps every copy of an item that adds where it was laid: the newest as `given:<name>`, each earlier one as a thing of its own, `earlier:<n>:given:<name>`, which its agent lets go and brings back like any other."},{"kind":"host","text":"- `ContextBlock` may carry `adds: true`: what the block gives is added to what was handed under its name before, and never takes its place. A host marks so each view that gives what is new since a stretch (`AttachMoment.stretch`). A block without it is a state, replaced as in 1.2.2.4.01.\\n- A session played on 1.2.2.4.01 reads as it is: a copy that build replaced stays replaced, and the copy it kept becomes the first earlier one when the next piece comes.\\n- An item that adds and is also given at hand writes the provider\'s cache again from the stretch before at each new piece, because the earlier copy\'s line is made again under its new name. Given whole, nothing before the newest copy moves."}]},{"version":"1.2.2.4.01","type":"alpha","date":"6 Dec 2026","build":"Michel Delving","sections":[{"kind":"added","text":"- **Things at hand.** A name in a definition\'s `given:`, `purposes:` or `opening:` written `at-hand:<name>` is found as any other and never laid whole: it stands in the agent\'s window as one line (what it is, its size, the call that brings it whole), and the agent brings it whole with `window` when its work needs it. `at-hand:prompt:kind(<kind>)` gives each slice of the kind as a thing of its own. An agent that holds no `window` is given such an item whole.\\n- **A web search that fails says why.** `WebSearchPort.search` may fail with a cause (a status, a web page where results were asked for, no answer in time, unreachable, sent elsewhere), and `web_search` tells the agent that cause in the words of `.prompts/base-tools.md`.\\n- The setting `embedding.inputTokens`: how much of one text is sent to the embedding model."},{"kind":"changed","text":"- **What a standing session\'s stretch is handed is a thing of its window**, `given:<name>`, which its agent lets go and brings back. An item handed again because its text changed takes the place of the one before it, so a session holds each item once.\\n- A request of an agent that holds no tool is not written to the provider\'s cache: it makes one call, and nothing reads it again. The lead, a turn\'s writer and a standing session\'s stretch are read again and ask what the settings say, tools or none; an agent\'s own `agents.<definition>.cacheRetention` stands over this.\\n- A turn\'s writer is kept warm between the parts of a reply for as long as the reply is not released, as an agent that waits on others is.\\n- `repeat: once per session` counts for a standing session alone: a rule that fired for one character\'s session still fires once for another\'s."},{"kind":"mended","text":"- **A session named by a name.** `say`, `listen` and a shared window\'s members resolve `@<definition>:<name>` through the host to the session\'s key, as `delegate` does. A name the host finds nobody for makes no session and is answered with the nearest names.\\n- An embedding call no longer fails on one text longer than the model takes: the text is embedded from its start, and where the model still refuses it, it is cut again and sent again.\\n- A writer\'s records in the trace name its tier and lane.\\n- **A thing brought back into a window was laid again at every later stretch** of a standing session, and at each restart of a lead whose session is kept on a seat: one copy more each time. It is in the session\'s work once.\\n- A thing let go in an earlier stretch is found again by what stood in its place when it was kept, whatever the words of its line are now; one that cannot be found is listed as gone and still comes back."},{"kind":"host","text":"- `NamesPort` may give the nearest names (`near`); a host that gives none is answered without them.\\n- A host that names a definition\'s items with `firstOff` names them with `marksOff`, which takes off `at-hand:` as well; both are in `rp-harness/helpers`, with `AT_HAND_MARK`.\\n- A host\'s web searcher fails with one of the contract\'s causes where it can tell one (`WebSearchCause`, as the error\'s `cause`); any other failure is worded as before.\\n- The trace\'s `window` event has one more action, `replaced`: the copy of a handed item that left when a newer one took its place.\\n- A host that replaces one of these files by name brings its copy up: in `.prompts/window.md` the lines `at_hand`, `replaced`, `unreadable` and `shared_no_member`, and `at_hand` in `item`; in `.prompts/delegation.md` the line `listen_nobody`, and `near` in `said_off`; in `.prompts/base-tools.md` the line `web_failed`; in `.tools/window.md` the sentences on handed items and on things at hand.\\n- A standing session\'s seat keeps each text its window holds once, in a document of a new kind (`rph.window-text`). Nothing an earlier build stored is changed or removed. A text that cannot be read from the store leaves its thing listed, answered with the line `unreadable`, and it comes back once the text can be read. A session this build has played is not for an earlier build to go on with.\\n- **A session an earlier build stored keeps the copies that build laid in it.** They are not things of its window, and where such an item later changes the older copy stays beside the new one until the session is compacted or opened afresh.\\n- A seat\'s record of each stretch still stores whole every message the window itself laid (a thing brought back after the work among them), once for each stretch. The requests carry it once."}]}]}'), id);
   } catch {
     return Object.freeze({ state: "unverified", id });
   }
@@ -284057,6 +284066,114 @@ var init_server2 = __esm(() => {
   cachedBundles = new Map;
 });
 
+// node_modules/rp-harness/src/daemon/migrate/pg-pages.ts
+function* chunks(rows, size = 200) {
+  for (let i = 0;i < rows.length; i += size)
+    yield rows.slice(i, i + size);
+}
+function* batches(rows, sizeOf) {
+  let bytes = 0;
+  let batch = [];
+  for (const row of rows) {
+    const size = sizeOf(row);
+    if (batch.length && (batch.length === MAX_ROWS || bytes + size > MAX_BYTES)) {
+      yield batch;
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(row);
+    bytes += size;
+  }
+  if (batch.length)
+    yield batch;
+}
+async function* entryPages(db, conversationIds) {
+  for (const ids of chunks(conversationIds)) {
+    let last = 0;
+    while (true) {
+      const page = await db.all(`SELECT id, octet_length(record) AS bytes FROM entries
+         WHERE conversation_id IN (${placeholders(ids)}) AND id > ? ORDER BY id ASC LIMIT ${MAX_ROWS}`, ...ids, last);
+      for (const part of batches(page, (r) => r.bytes)) {
+        yield await db.all(`SELECT id, conversation_id, head, commit_seq, record FROM entries
+           WHERE id IN (${placeholders(part)}) ORDER BY id`, ...part.map((r) => r.id));
+      }
+      if (page.length < MAX_ROWS)
+        break;
+      last = page.at(-1).id;
+    }
+  }
+}
+async function* revisionContentPages(db, rows) {
+  for (const part of batches(rows, (r) => r.bytes)) {
+    yield await db.all(`SELECT document_id, seq, kind, version, content FROM document_revisions
+       WHERE (document_id, seq) IN (VALUES ${part.map(() => "(?,?)").join(",")})
+       ORDER BY document_id ASC, seq ASC`, ...part.flatMap((r) => [r.document_id, r.seq]));
+  }
+}
+async function* revisionPages(db, documentIds) {
+  for (const ids of chunks(documentIds)) {
+    let remaining = ids;
+    let tail;
+    while (remaining.length || tail) {
+      const group = tail ? [tail.document_id] : remaining;
+      const page = await db.all(`SELECT document_id, seq, octet_length(content) AS bytes FROM document_revisions
+         WHERE document_id IN (${placeholders(group)}) AND seq > ?
+         ORDER BY document_id, seq LIMIT ${MAX_ROWS}`, ...group, tail?.seq ?? -1);
+      yield* revisionContentPages(db, page);
+      if (!tail && page.length < MAX_ROWS)
+        break;
+      if (!tail)
+        remaining = remaining.filter((id) => id > page.at(-1).document_id);
+      tail = page.length === MAX_ROWS ? page.at(-1) : undefined;
+    }
+  }
+}
+async function* recordIds(db, table, ids) {
+  for (const group of chunks(ids)) {
+    const page = await db.all(`SELECT id, octet_length(record) AS bytes FROM ${table} WHERE id IN (${placeholders(group)}) ORDER BY id`, ...group);
+    for (const part of batches(page, (r) => r.bytes))
+      yield part.map((r) => r.id);
+  }
+}
+async function* documentMetadataPages(db, ids) {
+  for await (const part of recordIds(db, "documents", ids)) {
+    yield await db.all(`SELECT id, record FROM documents WHERE id IN (${placeholders(part)}) ORDER BY id`, ...part);
+  }
+}
+async function* recordPages(db, table, ids) {
+  for await (const part of recordIds(db, table, ids)) {
+    yield await db.all(`SELECT ${columns2[table]} FROM ${table} WHERE id IN (${placeholders(part)}) ORDER BY id`, ...part);
+  }
+}
+function bindBytes(row) {
+  let bytes = 0;
+  for (const value of Object.values(row)) {
+    if (value !== null)
+      bytes += Buffer.byteLength(String(value), "utf8");
+  }
+  return bytes;
+}
+async function insertRows2(tx, table, sessionId, rows) {
+  for (const page of batches(rows, (row) => bindBytes(row) + Buffer.byteLength(sessionId))) {
+    const batch = page.map((row) => ({ session_id: sessionId, ...row }));
+    if (table !== "document_revisions") {
+      const claims = batch.map((row) => ({ session_id: sessionId, id: row.id, record_type: recordType[table] }));
+      await tx`INSERT INTO rph_record_ids ${tx(claims)} ON CONFLICT (session_id, id) DO NOTHING`;
+    }
+    await tx`INSERT INTO ${tx("rph_" + table)} ${tx(batch)} ON CONFLICT DO NOTHING`;
+  }
+}
+var MAX_ROWS = 250, MAX_BYTES, placeholders = (rows) => rows.map(() => "?").join(","), columns2, recordType;
+var init_pg_pages = __esm(() => {
+  MAX_BYTES = 4 * 1024 * 1024;
+  columns2 = {
+    tasks: "id, conversation_id, record",
+    submissions: "id, conversation_id, request_id, status, record",
+    documents: "id, kind, family, key_value, scope_kind, owner_id, created_at, retired_at, record"
+  };
+  recordType = { conversations: "conversation", entries: "entry", tasks: "task", submissions: "submission", documents: "document" };
+});
+
 // node_modules/rp-harness/src/daemon/migrate/sqlite-migrator.ts
 import { stat as stat7 } from "fs/promises";
 import { pathToFileURL } from "url";
@@ -284096,10 +284213,43 @@ async function readLegacyDoc(db, id) {
   }
   return { value, version: base.version };
 }
+async function readLegacyDocs(db, documentIds) {
+  const result = new Map;
+  for (const ids of chunks([...new Set(documentIds)])) {
+    const rows = await db.all(`SELECT document_id, seq, kind, version, octet_length(content) AS bytes FROM document_revisions
+       WHERE document_id IN (${placeholders(ids)}) ORDER BY document_id ASC, seq ASC`, ...ids);
+    const bases = new Map;
+    for (const row of rows)
+      if (row.kind === "base")
+        bases.set(row.document_id, row);
+    if (bases.size !== ids.length)
+      throw new Error("missing_document_base");
+    const current = rows.filter((row) => {
+      const base = bases.get(row.document_id);
+      if (row.seq < base.seq)
+        return false;
+      if (row.version !== base.version)
+        throw new Error("invalid_document_delta");
+      return true;
+    });
+    for await (const page of revisionContentPages(db, current)) {
+      for (const { document_id, kind, version, content } of page) {
+        if (kind === "base")
+          result.set(document_id, { value: JSON.parse(content), version });
+        else {
+          const doc = result.get(document_id);
+          doc.value = apply2(doc.value, JSON.parse(content));
+        }
+      }
+    }
+  }
+  return result;
+}
 var readOnly, missing3 = (error) => error.code === "ENOENT";
 var init_sqlite_migrator = __esm(() => {
   init_delta();
   init_node6();
+  init_pg_pages();
   readOnly = { mode: "read-only" };
 });
 
@@ -284191,10 +284341,7 @@ async function indexDocuments(seat) {
     const name = owner?.split(/[:/]/, 1)[0];
     return name && (seat.sessions.has(name) || names.get(name)) ? name : undefined;
   }
-  function metadata(doc) {
-    if (doc.owner_id)
-      return [doc.owner_id];
-    const record = JSON.parse(doc.record);
+  function recordOwners(doc, record) {
     const explicit = references(record);
     if (explicit.length)
       return explicit;
@@ -284206,6 +284353,8 @@ async function indexDocuments(seat) {
     return [];
   }
   const session = [];
+  const unowned = new Map;
+  const metadata = new Map;
   for (const doc of seat.documents) {
     if (doc.scope_kind === "conversation")
       add(docs, doc.owner_id, doc);
@@ -284213,8 +284362,19 @@ async function indexDocuments(seat) {
       const owner = seat.taskOwners.get(doc.owner_id);
       if (owner !== undefined)
         add(docs, owner, doc);
-    } else if (doc.scope_kind === "session" && doc.kind !== "rph.key")
+    } else if (doc.scope_kind === "session") {
+      if (doc.kind === "rph.key" || doc.kind === "rph.read-index" && doc.owner_id === 0)
+        continue;
       session.push(doc);
+      if (doc.owner_id)
+        metadata.set(doc.id, [doc.owner_id]);
+      else
+        unowned.set(doc.id, doc);
+    }
+  }
+  for await (const page of documentMetadataPages(seat.db, [...unowned.keys()])) {
+    for (const { id, record } of page)
+      metadata.set(id, recordOwners(unowned.get(id), JSON.parse(record)));
   }
   function roomOwners(value) {
     const refs = references(value);
@@ -284227,11 +284387,13 @@ async function indexDocuments(seat) {
     });
   }
   const indexes = ["rph.actors", "rph.rooms", "rph.pending-approvals", "rph.pending-questions", "rph.session.bindings"];
+  const active = session.filter((doc) => doc.retired_at === null && indexes.includes(doc.kind));
+  const values = await readLegacyDocs(seat.db, active.map((doc) => doc.id));
   for (const kind of indexes) {
-    for (const doc of session) {
-      if (doc.kind !== kind || doc.retired_at !== null)
+    for (const doc of active) {
+      if (doc.kind !== kind)
         continue;
-      const { value, version } = await readLegacyDoc(seat.db, doc.id);
+      const { value, version } = values.get(doc.id);
       if (kind === "rph.session.bindings") {
         for (const [key, id] of Object.entries(value.bySession ?? {})) {
           if (typeof id !== "number")
@@ -284247,7 +284409,7 @@ async function indexDocuments(seat) {
       }
       const field = kind.startsWith("rph.pending-") ? "byTask" : "byId";
       if (kind === "rph.rooms" && !object6(value.byId)) {
-        for (const owner of [...metadata(doc), ...references(value)])
+        for (const owner of [...metadata.get(doc.id), ...references(value)])
           add(docs, owner, doc);
         continue;
       }
@@ -284273,17 +284435,8 @@ async function indexDocuments(seat) {
       }
     }
   }
-  async function route(doc) {
-    let owners = metadata(doc);
-    if (!owners.length && doc.kind === "rph.room.message")
-      owners = rooms.get(doc.key_value.replace(/:\d+$/, "")) ?? [];
-    if (!owners.length && doc.kind === "rph.room.part" && doc.key_value.startsWith("[")) {
-      owners = rooms.get("room:" + JSON.parse(doc.key_value)[0]) ?? [];
-    }
-    if (!owners.length)
-      owners = standing.get(doc.kind + ":" + doc.key_value) ?? [];
-    if (doc.retired_at === null && (doc.kind === "rph.standing" || !owners.length && (legacyKinds.has(doc.kind) || ["rph.room", "rph.room.inbox", "rph.delegate", "rph.evidence", "rph.actor.state"].includes(doc.kind)))) {
-      const { value } = await readLegacyDoc(seat.db, doc.id);
+  function route(doc, owners, value) {
+    if (value !== undefined) {
       if (!owners.length && object6(value.legacySource)) {
         const source = knownAddress(value.legacySource.owner) ?? knownAddress(value.legacySource.key);
         if (source !== undefined)
@@ -284310,12 +284463,32 @@ async function indexDocuments(seat) {
     for (const owner of new Set(owners))
       add(docs, owner, doc);
   }
-  for (const doc of session)
-    if (doc.kind === "rph.standing" || doc.kind === "rph.room")
-      await route(doc);
-  for (const doc of session)
-    if (!indexes.includes(doc.kind) && doc.kind !== "rph.standing" && doc.kind !== "rph.room")
-      await route(doc);
+  const parents = session.filter((doc) => doc.kind === "rph.standing" || doc.kind === "rph.room");
+  const parentValues = await readLegacyDocs(seat.db, parents.filter((doc) => doc.retired_at === null && (doc.kind === "rph.standing" || !metadata.get(doc.id).length)).map((doc) => doc.id));
+  for (const doc of parents)
+    route(doc, metadata.get(doc.id), parentValues.get(doc.id)?.value);
+  const unresolved = [];
+  for (const doc of session) {
+    if (indexes.includes(doc.kind) || doc.kind === "rph.standing" || doc.kind === "rph.room")
+      continue;
+    let owners = metadata.get(doc.id);
+    if (!owners.length && doc.kind === "rph.room.message")
+      owners = rooms.get(doc.key_value.replace(/:\d+$/, "")) ?? [];
+    if (!owners.length && doc.kind === "rph.room.part" && doc.key_value.startsWith("[")) {
+      owners = rooms.get("room:" + JSON.parse(doc.key_value)[0]) ?? [];
+    }
+    if (!owners.length)
+      owners = standing.get(doc.kind + ":" + doc.key_value) ?? [];
+    if (!owners.length && doc.retired_at === null && (legacyKinds.has(doc.kind) || ["rph.room.inbox", "rph.delegate", "rph.evidence", "rph.actor.state"].includes(doc.kind))) {
+      unresolved.push(doc);
+    } else
+      route(doc, owners);
+  }
+  for (const group of chunks(unresolved)) {
+    const states = await readLegacyDocs(seat.db, group.map((doc) => doc.id));
+    for (const doc of group)
+      route(doc, [], states.get(doc.id).value);
+  }
   function select(sessionId, target, convSet) {
     const owners = new Set([sessionId, ...convSet]);
     for (const id of convSet)
@@ -284346,6 +284519,7 @@ async function indexDocuments(seat) {
 }
 var legacyKinds;
 var init_pg_documents = __esm(() => {
+  init_pg_pages();
   init_sqlite_migrator();
   legacyKinds = new Set([
     "rph.said",
@@ -284355,97 +284529,6 @@ var init_pg_documents = __esm(() => {
     "rph.stretch",
     "rph.shared.head"
   ]);
-});
-
-// node_modules/rp-harness/src/daemon/migrate/pg-pages.ts
-function* chunks(rows, size) {
-  for (let i = 0;i < rows.length; i += size)
-    yield rows.slice(i, i + size);
-}
-function* batches(rows, sizeOf) {
-  let bytes = 0;
-  let batch = [];
-  for (const row of rows) {
-    const size = sizeOf(row);
-    if (batch.length && (batch.length === MAX_ROWS || bytes + size > MAX_BYTES)) {
-      yield batch;
-      batch = [];
-      bytes = 0;
-    }
-    batch.push(row);
-    bytes += size;
-  }
-  if (batch.length)
-    yield batch;
-}
-async function* entryPages(db, conversationIds) {
-  for (const ids of chunks(conversationIds, 200)) {
-    let last = 0;
-    while (true) {
-      const page = await db.all(`SELECT id, octet_length(record) AS bytes FROM entries
-         WHERE conversation_id IN (${placeholders(ids)}) AND id > ? ORDER BY id ASC LIMIT ${MAX_ROWS}`, ...ids, last);
-      for (const part of batches(page, (r) => r.bytes)) {
-        yield await db.all(`SELECT id, conversation_id, head, commit_seq, record FROM entries
-           WHERE id IN (${placeholders(part)}) ORDER BY id`, ...part.map((r) => r.id));
-      }
-      if (page.length < MAX_ROWS)
-        break;
-      last = page.at(-1).id;
-    }
-  }
-}
-async function* revisionPages(db, documentIds) {
-  for (const ids of chunks(documentIds, 200)) {
-    let remaining = ids;
-    let tail;
-    while (remaining.length || tail) {
-      const group = tail ? [tail.document_id] : remaining;
-      const page = await db.all(`SELECT document_id, seq, octet_length(content) AS bytes FROM document_revisions
-         WHERE document_id IN (${placeholders(group)}) AND seq > ?
-         ORDER BY document_id, seq LIMIT ${MAX_ROWS}`, ...group, tail?.seq ?? -1);
-      for (const part of batches(page, (r) => r.bytes)) {
-        yield await db.all(`SELECT document_id, seq, kind, version, content FROM document_revisions
-           WHERE (document_id, seq) IN (VALUES ${part.map(() => "(?,?)").join(",")})`, ...part.flatMap((r) => [r.document_id, r.seq]));
-      }
-      if (!tail && page.length < MAX_ROWS)
-        break;
-      if (!tail)
-        remaining = remaining.filter((id) => id > page.at(-1).document_id);
-      tail = page.length === MAX_ROWS ? page.at(-1) : undefined;
-    }
-  }
-}
-async function* recordPages(db, table, ids) {
-  for (const group of chunks(ids, 200)) {
-    const page = await db.all(`SELECT id, octet_length(record) AS bytes FROM ${table} WHERE id IN (${placeholders(group)}) ORDER BY id`, ...group);
-    for (const part of batches(page, (r) => r.bytes)) {
-      const columns = table === "tasks" ? "id, conversation_id, record" : "id, conversation_id, request_id, status, record";
-      yield await db.all(`SELECT ${columns} FROM ${table} WHERE id IN (${placeholders(part)}) ORDER BY id`, ...part.map((r) => r.id));
-    }
-  }
-}
-function bindBytes(row) {
-  let bytes = 0;
-  for (const value of Object.values(row)) {
-    if (value !== null)
-      bytes += Buffer.byteLength(String(value), "utf8");
-  }
-  return bytes;
-}
-async function insertRows2(tx, table, sessionId, rows) {
-  for (const page of batches(rows, (row) => bindBytes(row) + Buffer.byteLength(sessionId))) {
-    const batch = page.map((row) => ({ session_id: sessionId, ...row }));
-    if (table !== "document_revisions") {
-      const claims = batch.map((row) => ({ session_id: sessionId, id: row.id, record_type: recordType[table] }));
-      await tx`INSERT INTO rph_record_ids ${tx(claims)} ON CONFLICT (session_id, id) DO NOTHING`;
-    }
-    await tx`INSERT INTO ${tx("rph_" + table)} ${tx(batch)} ON CONFLICT DO NOTHING`;
-  }
-}
-var MAX_ROWS = 250, MAX_BYTES, placeholders = (rows) => rows.map(() => "?").join(","), recordType;
-var init_pg_pages = __esm(() => {
-  MAX_BYTES = 4 * 1024 * 1024;
-  recordType = { conversations: "conversation", entries: "entry", tasks: "task", submissions: "submission", documents: "document" };
 });
 
 // node_modules/rp-harness/src/daemon/migrate/pg-seat.ts
@@ -284473,7 +284556,7 @@ async function readSeat(db) {
     keys: Object.create(null),
     bindings: new Map,
     sessions: new Set,
-    documents: await db.all("SELECT id, kind, family, key_value, scope_kind, owner_id, created_at, retired_at, record FROM documents ORDER BY id")
+    documents: await db.all("SELECT id, kind, family, key_value, scope_kind, owner_id, created_at, retired_at FROM documents ORDER BY id")
   };
   for (const table of ["tasks", "submissions"]) {
     for (const row of await db.all(`SELECT id, conversation_id FROM ${table} ORDER BY id`)) {
@@ -284491,14 +284574,12 @@ async function readSeat(db) {
     if (owner !== undefined)
       addTo(seat.children, owner, row.id);
   }
-  for (const doc of seat.documents) {
-    if (doc.scope_kind !== "session" || doc.retired_at !== null)
-      continue;
-    if (doc.kind === "rph.key") {
-      const { value } = await readLegacyDoc(db, doc.id);
-      if (typeof value.id === "number")
-        seat.keys[doc.key_value] = value.id;
-    }
+  const keys = seat.documents.filter((doc) => doc.scope_kind === "session" && doc.kind === "rph.key" && doc.retired_at === null);
+  const values = await readLegacyDocs(db, keys.map((doc) => doc.id));
+  for (const doc of keys) {
+    const { value } = values.get(doc.id);
+    if (typeof value.id === "number")
+      seat.keys[doc.key_value] = value.id;
   }
   return seat;
 }
@@ -284626,6 +284707,7 @@ async function importPartitionToPostgres(sql, sessionId, seat, options) {
     const existing = new Set(documents.filter((d) => d.scope_kind === "session" && d.family && d.retired_at === null).map((d) => d.kind + ":" + d.key_value));
     const projected = [];
     const rewritten = [];
+    const rewrittenIds = new Set;
     let pendingBytes = 0;
     async function flush() {
       await insertRows2(tx, "documents", sessionId, projected);
@@ -284634,6 +284716,7 @@ async function importPartitionToPostgres(sql, sessionId, seat, options) {
     }
     async function base(id, { value, version }) {
       const content = JSON.stringify(value);
+      rewrittenIds.add(id);
       rewritten.push({ document_id: id, seq: nextSeq++, kind: "base", version, content });
       pendingBytes += Buffer.byteLength(content);
       if (rewritten.length >= MAX_ROWS || pendingBytes >= MAX_BYTES)
@@ -284707,46 +284790,45 @@ async function importPartitionToPostgres(sql, sessionId, seat, options) {
       await insertRows2(tx, "tasks", sessionId, fixedTasks);
       await insertRows2(tx, "entries", sessionId, extraEntries);
     }
-    await insertRows2(tx, "documents", sessionId, documents);
-    const unchanged = [];
-    for (const doc of documents) {
+    const documentIds = documents.map((doc) => doc.id);
+    for await (const page of recordPages(db, "documents", documentIds)) {
       signal?.throwIfAborted();
-      const replacement = replacements.get(doc.id);
-      if (replacement) {
-        await base(doc.id, replacement);
-        continue;
-      }
-      if (doc.retired_at === null) {
+      await insertRows2(tx, "documents", sessionId, page);
+    }
+    const candidates = documents.filter((doc) => replacements.has(doc.id) || doc.retired_at === null && (doc.kind === "pi.live" || isolatePartition && doc.kind === "rph.actor.state" && doc.owner_id === target || legacyKinds.has(doc.kind)));
+    for (const group of chunks(candidates)) {
+      signal?.throwIfAborted();
+      const states = await readLegacyDocs(db, group.filter((doc) => !replacements.has(doc.id)).map((doc) => doc.id));
+      for (const doc of group) {
+        const replacement = replacements.get(doc.id);
+        if (replacement) {
+          await base(doc.id, replacement);
+          continue;
+        }
+        const { value, version } = states.get(doc.id);
         if (doc.kind === "pi.live") {
-          const { value, version } = await readLegacyDoc(db, doc.id);
           if (value.generation && typeof value.generation === "object" && "gate" in value.generation) {
             delete value.generation.gate;
             await base(doc.id, { value, version });
-            continue;
           }
-        } else if (isolatePartition && doc.kind === "rph.actor.state" && doc.owner_id === target) {
-          const { value, version } = await readLegacyDoc(db, doc.id);
+        } else if (doc.kind === "rph.actor.state") {
           if (typeof value.id === "string" && value.id.startsWith("lead:")) {
             if (value.name === value.id)
               value.name = "lead";
             value.id = "lead";
             await base(doc.id, { value, version });
-            continue;
           }
-        } else if (legacyKinds.has(doc.kind)) {
-          const { value } = await readLegacyDoc(db, doc.id);
-          if ((doc.kind !== "rph.said" || Array.isArray(value.items) && value.items.length) && (doc.kind !== "rph.helper-outcome" || value.outcome)) {
-            const kind = doc.kind === "rph.shared.head" ? "rph.room" : doc.kind === "rph.standing" || doc.kind === "rph.stretch" ? "rph.actor.state" : "rph.room.inbox";
-            await project(kind, `legacy:${doc.kind}:${doc.id}`, {
-              ...value,
-              legacySource: { id: doc.id, owner: doc.owner_id, key: doc.key_value }
-            });
-          }
+        } else if ((doc.kind !== "rph.said" || Array.isArray(value.items) && value.items.length) && (doc.kind !== "rph.helper-outcome" || value.outcome)) {
+          const kind = doc.kind === "rph.shared.head" ? "rph.room" : doc.kind === "rph.standing" || doc.kind === "rph.stretch" ? "rph.actor.state" : "rph.room.inbox";
+          await project(kind, `legacy:${doc.kind}:${doc.id}`, {
+            ...value,
+            legacySource: { id: doc.id, owner: doc.owner_id, key: doc.key_value }
+          });
         }
       }
-      unchanged.push(doc.id);
     }
     await flush();
+    const unchanged = documentIds.filter((id) => !rewrittenIds.has(id));
     for await (const revisions of revisionPages(db, unchanged)) {
       signal?.throwIfAborted();
       await insertRows2(tx, "document_revisions", sessionId, revisions);
@@ -284778,6 +284860,30 @@ import { createHash as createHash12 } from "crypto";
 import { existsSync as existsSync7 } from "fs";
 import { opendir as opendir2, readFile as readFile14, stat as stat8 } from "fs/promises";
 import { basename as basename6, dirname as dirname9, join as join18, relative as relative3, resolve as resolve10, sep as sep3 } from "path";
+async function seatExists(path) {
+  try {
+    await stat8(path);
+    return true;
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      throw error;
+    return false;
+  }
+}
+async function indexGroup(seat, group) {
+  seat.sessions = new Set(group.map((row) => row.id));
+  seat.index = await indexDocuments(seat);
+}
+function resolveConversation(seat, id, key, single) {
+  const match = seat.bindings.get(id) ?? seat.keys[String(key ?? id)];
+  if (match !== undefined || !single)
+    return match;
+  const keyed = new Set(Object.values(seat.keys));
+  if (keyed.size === 1)
+    return keyed.values().next().value;
+  if (seat.conversations.size === 1)
+    return seat.conversations.keys().next().value;
+}
 async function* walkFiles(dir, depth = 0) {
   const contents = await opendir2(dir).catch((error) => {
     if (error.code !== "ENOENT")
@@ -284804,10 +284910,13 @@ async function migrateSqliteTreeToPostgres(dataDir, catalog, signal) {
   const indexPath = join18(root, "index.sqlite");
   const indexSeatKey = (path) => `index-seat:${indexPath}#${path}`;
   const hasIndex = existsSync7(indexPath);
+  const receipts = new Set((await catalog.sql`
+    SELECT source_key FROM rph_pg_migration_import
+  `).map((row) => row.source_key));
   const importedDbPaths = new Set;
   if (hasIndex) {
     const sourceKey = `index:${indexPath}`;
-    if (await catalog.hasMigrationImport(sourceKey)) {
+    if (receipts.has(sourceKey)) {
       report.skipped = (report.skipped ?? 0) + 1;
     } else {
       try {
@@ -284838,16 +284947,14 @@ async function migrateSqliteTreeToPostgres(dataDir, catalog, signal) {
               return report;
             importedDbPaths.add(dbPath);
             const seatKey = indexSeatKey(dbPath);
-            if (await catalog.hasMigrationImport(seatKey)) {
+            if (receipts.has(seatKey)) {
               report.skipped = (report.skipped ?? 0) + 1;
               continue;
             }
             const isolatePartition = group.length > 1 || basename6(dbPath) === "rph.sqlite";
             async function importGroup(seat) {
-              if (seat && isolatePartition) {
-                seat.sessions = new Set(group.map((row) => row.id));
-                seat.index = await indexDocuments(seat);
-              }
+              if (seat && isolatePartition)
+                await indexGroup(seat, group);
               for (const row of group) {
                 signal?.throwIfAborted();
                 report.discovered++;
@@ -284855,17 +284962,10 @@ async function migrateSqliteTreeToPostgres(dataDir, catalog, signal) {
                 const scope = JSON.parse(row.scope_json);
                 let convId = typeof meta.conversationId === "number" ? meta.conversationId : undefined;
                 let title = row.title, preview = "";
-                if (seat) {
-                  if (isolatePartition && convId === undefined) {
-                    convId = seat.bindings.get(row.id) ?? seat.keys[String(meta.key ?? row.id)];
-                    if (convId === undefined && group.length === 1) {
-                      const keyed = new Set(Object.values(seat.keys));
-                      if (keyed.size === 1)
-                        convId = keyed.values().next().value;
-                      else if (seat.conversations.size === 1)
-                        convId = seat.conversations.keys().next().value;
-                    }
-                  }
+                if (seat && isolatePartition && convId === undefined) {
+                  convId = resolveConversation(seat, row.id, meta.key, group.length === 1);
+                }
+                if (seat && (!isolatePartition || convId !== undefined)) {
                   const result = await importPartitionToPostgres(catalog.sql, row.id, seat, {
                     targetConversationId: convId,
                     isolatePartition,
@@ -284891,12 +284991,7 @@ async function migrateSqliteTreeToPostgres(dataDir, catalog, signal) {
               }
             }
             try {
-              const exists = await stat8(dbPath).catch((error) => {
-                if (error.code !== "ENOENT")
-                  throw error;
-                return;
-              });
-              if (exists) {
+              if (await seatExists(dbPath)) {
                 await withSqliteSeat(dbPath, importGroup);
                 await catalog.recordMigrationImport(seatKey, dbPath, { sessions: group.length });
               } else
@@ -284952,10 +285047,11 @@ async function migrateSqliteTreeToPostgres(dataDir, catalog, signal) {
     if (importedDbPaths.has(absPath))
       continue;
     const sourceKey = `seat:${absPath}`;
-    if (hasIndex && await catalog.hasMigrationImport(indexSeatKey(absPath)) || await catalog.hasMigrationImport(sourceKey)) {
+    if (receipts.has(indexSeatKey(absPath)) || receipts.has(sourceKey)) {
       report.skipped = (report.skipped ?? 0) + 1;
       continue;
     }
+    importedDbPaths.add(absPath);
     try {
       await withSqliteSeat(absPath, async (seat) => {
         const { keys } = seat;
@@ -285065,6 +285161,61 @@ async function migrateSqliteTreeToPostgres(dataDir, catalog, signal) {
             sanitizedGenerations: res.sanitizedGenerations,
             sanitizedAborted: res.sanitizedAborted
           });
+        }
+      });
+    } catch {
+      if (signal?.aborted)
+        return report;
+      report.errors.push({ path: absPath, code: "seat_unreadable" });
+    }
+  }
+  if (signal?.aborted)
+    return report;
+  const registered = await catalog.sql`
+    SELECT id, kind, title, preview, scope, archived, created_at, updated_at, conversation_id, meta
+    FROM rph_catalog_sessions WHERE meta->>'dbPath' LIKE '%.sqlite'
+  `;
+  const pending = new Map;
+  for (const row of registered) {
+    if (typeof row.meta.dbPath !== "string")
+      continue;
+    const path = resolve10(row.meta.dbPath);
+    if (importedDbPaths.has(path) || receipts.has(`seat:${path}#${row.id}`) || receipts.has(indexSeatKey(path)) || receipts.has(`seat:${path}`))
+      continue;
+    const group = pending.get(path) ?? [];
+    group.push(row);
+    pending.set(path, group);
+  }
+  for (const [absPath, group] of pending) {
+    if (signal?.aborted)
+      return report;
+    try {
+      if (!await seatExists(absPath))
+        continue;
+      await withSqliteSeat(absPath, async (seat) => {
+        const isolatePartition = group.length > 1 || basename6(absPath) === "rph.sqlite";
+        if (isolatePartition)
+          await indexGroup(seat, group);
+        for (const row of group) {
+          signal?.throwIfAborted();
+          report.discovered++;
+          const { meta } = row;
+          const convId = row.conversation_id !== null ? Number(row.conversation_id) : typeof meta.conversationId === "number" ? meta.conversationId : resolveConversation(seat, row.id, meta.key, group.length === 1);
+          if (!isolatePartition || convId !== undefined) {
+            const result = await importPartitionToPostgres(catalog.sql, row.id, seat, {
+              targetConversationId: convId,
+              isolatePartition,
+              signal
+            });
+            const derived = result.deriveTitleAndPreview(row.title, Number(row.created_at), row.kind);
+            await catalog.touchSession(row.id, {
+              autoTitle: derived.title,
+              preview: derived.preview,
+              ...convId !== undefined ? { conversationId: convId } : {}
+            });
+            report.imported = (report.imported ?? 0) + 1;
+          }
+          await catalog.recordMigrationImport(`seat:${absPath}#${row.id}`, absPath, { sessionId: row.id });
         }
       });
     } catch {
@@ -312348,7 +312499,7 @@ __export(exports_carry_forward, {
 });
 import { createHash as createHash22 } from "crypto";
 import { readdir as readdir25, lstat as lstat16 } from "fs/promises";
-import { join as join57, relative as relative8 } from "path";
+import { join as join57, relative as relative8, resolve as resolve17 } from "path";
 async function prepareSeat(path, _dataDir) {
   const db = await openLegacyReader(path);
   try {
@@ -312411,9 +312562,14 @@ async function* identities2(app) {
   }
 }
 async function carryForwardLegacySessions({ app, service }) {
+  const sourcePath = resolve17(app.paths.files);
+  const started = performance.now();
+  const existing = await app.db.get("SELECT status FROM rpe_pg_migration_import WHERE source_kind = 'carry-forward' AND source_path = $1", [sourcePath]);
+  const report = { prepared: 0, indexed: 0, failed: 0 };
+  if (existing?.status === "imported")
+    return { ...report, skipped: true };
   const owner = app.auth.owner ?? app.config.lumiverse.user ?? "";
   const catalog = service.daemon.catalog;
-  const report = { prepared: 0, indexed: 0, failed: 0 };
   const bySession = new Map;
   const byChat = new Map;
   const group = (user, chat) => JSON.stringify([user, chat]);
@@ -312518,7 +312674,21 @@ async function carryForwardLegacySessions({ app, service }) {
     }
     await Bun.sleep(0);
   }
-  return report;
+  if (report.indexed > 0) {
+    const migrated = await service.daemon.migrateLegacy();
+    report.failed += migrated.errors.length;
+    for (const error of migrated.errors)
+      app.log.warn("A legacy session could not be imported.", error);
+  }
+  if (report.failed === 0) {
+    await app.db.run(`INSERT INTO rpe_pg_migration_import (
+         source_kind, source_path, source_sha256, source_bytes, imported_at, elapsed_ms, status, counts, warnings
+       ) VALUES ('carry-forward', $1, '', 0, $2, $3, 'imported', $4, '[]')
+       ON CONFLICT (source_kind, source_path) DO UPDATE SET
+         imported_at = EXCLUDED.imported_at, elapsed_ms = EXCLUDED.elapsed_ms, status = EXCLUDED.status,
+         counts = EXCLUDED.counts, warnings = EXCLUDED.warnings`, [sourcePath, app.now(), Math.round(performance.now() - started), JSON.stringify(report)]);
+  }
+  return { ...report, skipped: false };
 }
 var init_carry_forward = __esm(() => {
   init_src2();
@@ -334488,9 +334658,9 @@ function skippedWords(skipped) {
 }
 
 // src/app/commands/backup.ts
-import { resolve as resolve17 } from "path";
+import { resolve as resolve18 } from "path";
 async function backupCommand(paths, config, out, io) {
-  const at = out === undefined ? undefined : resolve17(out);
+  const at = out === undefined ? undefined : resolve18(out);
   const made = await backupByServer(paths, config, io, at) ?? await exclusive2(paths.root, "backup", () => makeBackup(paths, io.now(), at));
   for (const line of skippedWords(made.skipped))
     io.out(line);
@@ -334501,6 +334671,419 @@ var init_backup2 = __esm(() => {
   init_operation();
   init_backup();
   init_writer2();
+});
+
+// src/migrate/postgres/import-sqlite.ts
+import { Database as Database3 } from "bun:sqlite";
+import { createHash as createHash23 } from "crypto";
+import { closeSync as closeSync8, existsSync as existsSync15, openSync as openSync7, readSync as readSync3, statSync as statSync6 } from "fs";
+import { join as join59, resolve as resolve19 } from "path";
+function sha256File(path) {
+  const hash = createHash23("sha256");
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  let bytes = 0;
+  const fd = openSync7(path, "r");
+  try {
+    for (;; ) {
+      const n = readSync3(fd, buffer, 0, buffer.length, null);
+      if (n === 0)
+        break;
+      hash.update(buffer.subarray(0, n));
+      bytes += n;
+    }
+  } finally {
+    closeSync8(fd);
+  }
+  return { sha256: hash.digest("hex"), bytes };
+}
+function openSqliteReadOnly(sqlitePath) {
+  let reader;
+  try {
+    reader = new Database3(sqlitePath, { readonly: true });
+    reader.query("SELECT 1 FROM sqlite_master LIMIT 1").get();
+    return reader;
+  } catch {
+    reader?.close();
+    const uri = `file:${encodeURI(resolve19(sqlitePath))}?mode=ro&immutable=1`;
+    return new Database3(uri, { readonly: true });
+  }
+}
+function preflightLegacySqlite(paths) {
+  if (existsSync15(paths.database)) {
+    const db = openSqliteReadOnly(paths.database);
+    try {
+      const tables = new Set(db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name));
+      if (tables.has("switch") && db.query(`SELECT state FROM "switch" WHERE state IS NULL OR state NOT IN ('waiting', 'on', 'off') LIMIT 1`).get()) {
+        throw new Error("Invalid switch.state in rpe.db. Expected waiting, on or off.");
+      }
+      if (tables.has("page_token") && db.query("SELECT kind FROM page_token WHERE kind IS NULL OR kind NOT IN ('page', 'web', 'extension') LIMIT 1").get()) {
+        throw new Error("Invalid page_token.kind in rpe.db. Expected page, web or extension.");
+      }
+      if (tables.has("provider_key") && db.query("SELECT taken FROM provider_key WHERE taken IS NULL OR taken NOT IN (0, 1) LIMIT 1").get()) {
+        throw new Error("Invalid provider_key.taken in rpe.db. Expected 0 or 1.");
+      }
+    } finally {
+      db.close();
+    }
+  }
+  const index = join59(paths.root, "rph", "index.sqlite");
+  if (existsSync15(index)) {
+    const db = openSqliteReadOnly(index);
+    try {
+      db.query("SELECT 1 FROM sqlite_master LIMIT 1").get();
+    } finally {
+      db.close();
+    }
+  }
+}
+function orderImportTables(tables) {
+  const parents = tables.filter((t) => !CHILD_FK_TABLES.has(t)).sort();
+  const children = tables.filter((t) => CHILD_FK_TABLES.has(t)).sort();
+  return [...parents, ...children];
+}
+function normalizePgValue(value, pgType, table, col) {
+  if (value === null || value === undefined)
+    return null;
+  if (value instanceof Uint8Array)
+    return value;
+  if (typeof value === "boolean")
+    return pgType === "boolean" ? value : value ? 1 : 0;
+  if (typeof value === "bigint")
+    return Number(value);
+  if (typeof value === "number") {
+    if (!Number.isFinite(value))
+      return null;
+    if (pgType === "bigint" || pgType === "integer" || pgType === "smallint") {
+      return Math.trunc(value);
+    }
+    return value;
+  }
+  if (typeof value === "string") {
+    if (pgType === "bigint" || pgType === "integer" || pgType === "smallint") {
+      const n = Number(value);
+      return Number.isFinite(n) ? Math.trunc(n) : 0;
+    }
+    if (pgType === "double precision" || pgType === "real" || pgType === "numeric") {
+      const n = Number(value);
+      return Number.isFinite(n) ? n : 0;
+    }
+  }
+  const text = typeof value === "string" ? value : String(value);
+  if (!text.includes("\x00"))
+    return text;
+  return text.replaceAll("\x00", COMPOSITE_KEY_COLUMNS.has(`${table}.${col}`) ? "\x1F" : "");
+}
+async function importTable2(tx, table, columns, colTypes, rows) {
+  const qTable = quotePgIdent(table);
+  const qCols = columns.map(quotePgIdent).join(", ");
+  const maxRows = Math.min(BATCH_ROWS, Math.floor(60000 / columns.length));
+  const batch = [];
+  let batchBytes = 0;
+  let inserted;
+  async function flush() {
+    let p = 0;
+    const tuples = batch.map((row) => `(${row.map(() => `$${++p}`).join(", ")})`);
+    const res = await tx.run(`INSERT INTO ${qTable} (${qCols}) VALUES ${tuples.join(", ")} ON CONFLICT DO NOTHING`, batch.flat());
+    inserted = (inserted ?? 0) + res.changes;
+    batch.length = 0;
+    batchBytes = 0;
+  }
+  for (const row of rows) {
+    const values = [];
+    let rowBytes = columns.length * 4;
+    for (const col of columns) {
+      const value = normalizePgValue(row[col], colTypes.get(col) ?? "text", table, col);
+      values.push(value);
+      rowBytes += value instanceof Uint8Array ? value.byteLength : typeof value === "string" ? Buffer.byteLength(value, "utf8") : 16;
+    }
+    if (batch.length && batchBytes + rowBytes > BATCH_BYTES)
+      await flush();
+    batch.push(values);
+    batchBytes += rowBytes;
+    if (batch.length >= maxRows || batchBytes >= BATCH_BYTES)
+      await flush();
+  }
+  if (batch.length)
+    await flush();
+  return inserted;
+}
+function slugifyName(name) {
+  return name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+function deriveShortTitle(text) {
+  const firstLine = text.replace(/\s+/g, " ").trim();
+  if (!firstLine)
+    return "";
+  return firstLine.length <= 64 ? firstLine : `${firstLine.slice(0, 61).trimEnd()}\u2026`;
+}
+function userTitle(entry) {
+  if (!isRecord(entry))
+    return "";
+  const first = Array.isArray(entry.model) ? entry.model[0] : undefined;
+  const message = isRecord(first) ? first : undefined;
+  if (entry.kind !== "pi.user" && message?.role !== "user")
+    return "";
+  const content = message?.content;
+  const text = typeof content === "string" ? content : Array.isArray(content) ? content.flatMap((block) => isRecord(block) && block.type === "text" && typeof block.text === "string" ? [block.text] : []).join(" ") : "";
+  return deriveShortTitle(text) || (isRecord(entry.data) && typeof entry.data.text === "string" ? deriveShortTitle(entry.data.text) : "");
+}
+async function postProcessImportedSessions(tx, warnings = []) {
+  const hasCatalog = await tx.get("SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'rph_catalog_sessions'");
+  if (!hasCatalog)
+    return { canonicalizedCharacters: 0, autoTitledSessions: 0 };
+  let canonicalizedCharacters = 0;
+  let autoTitledSessions = 0;
+  let changedSession;
+  const characters = await tx.all('SELECT "user", chat, id, name, name_key FROM "character"');
+  const byChatLookup = new Map;
+  for (const ch of characters) {
+    const prefix = `${ch.user}\x00${ch.chat}\x00`;
+    byChatLookup.set(`${prefix}${ch.id.toLowerCase()}`, { id: ch.id, name: ch.name });
+    byChatLookup.set(`${prefix}character:${ch.id.toLowerCase()}`, { id: ch.id, name: ch.name });
+    byChatLookup.set(`${prefix}character-${ch.id.toLowerCase()}`, { id: ch.id, name: ch.name });
+    if (ch.name_key) {
+      byChatLookup.set(`${prefix}${ch.name_key.toLowerCase()}`, { id: ch.id, name: ch.name });
+      byChatLookup.set(`${prefix}character:${ch.name_key.toLowerCase()}`, { id: ch.id, name: ch.name });
+      byChatLookup.set(`${prefix}character-${ch.name_key.toLowerCase()}`, { id: ch.id, name: ch.name });
+    }
+    const slug = slugifyName(ch.name);
+    if (slug) {
+      byChatLookup.set(`${prefix}${slug}`, { id: ch.id, name: ch.name });
+      byChatLookup.set(`${prefix}character:${slug}`, { id: ch.id, name: ch.name });
+      byChatLookup.set(`${prefix}character-${slug}`, { id: ch.id, name: ch.name });
+    }
+  }
+  const hasEntries = await tx.get("SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'rph_entries'");
+  const sessions = await tx.all("SELECT id, kind, title, scope, archived, updated_at FROM rph_catalog_sessions ORDER BY updated_at DESC");
+  const seenCanonical = new Set;
+  for (const row of sessions) {
+    let scope = row.scope;
+    if (typeof scope === "string") {
+      try {
+        scope = JSON.parse(scope);
+      } catch {
+        warnings.push(`Could not parse scope for session ${row.id}.`);
+        continue;
+      }
+    }
+    if (!isRecord(scope))
+      continue;
+    const { user, chat } = scope;
+    if (row.kind === "standing" && typeof user === "string" && typeof chat === "string" && (!scope.definition || scope.definition === "character")) {
+      const rawKey = scope.key ?? scope.entity ?? row.id;
+      if (typeof rawKey !== "string")
+        continue;
+      const key = rawKey.toLowerCase().replace(/^st-/, "");
+      const match = byChatLookup.get(`${user}\x00${chat}\x00${key}`);
+      if (match) {
+        const canonicalKey = `character:${match.id}`;
+        const dedupKey = `${user}\x00${chat}\x00${canonicalKey}`;
+        const nextScope = { ...scope, key: canonicalKey, entity: match.id, definition: "character" };
+        const nextTitle = !row.title || RAW_TITLE_RE2.test(row.title) || row.title.toLowerCase().replace(/^st-/, "") === key ? match.name : row.title;
+        const archived = Boolean(row.archived);
+        const nextArchived = archived || seenCanonical.has(dedupKey);
+        if (!archived)
+          seenCanonical.add(dedupKey);
+        if (scope.key !== canonicalKey || scope.entity !== match.id || scope.definition !== "character" || nextTitle !== row.title || nextArchived !== archived) {
+          await tx.run("UPDATE rph_catalog_sessions SET scope = ($1::text)::jsonb, title = $2, archived = $3 WHERE id = $4", [JSON.stringify(nextScope), nextTitle, nextArchived, row.id]);
+          changedSession ??= { id: row.id, updatedAt: row.updated_at };
+          canonicalizedCharacters++;
+        }
+        continue;
+      }
+    }
+    const rawTitle = (row.title ?? "").trim();
+    if (!hasEntries || rawTitle && !RAW_TITLE_RE2.test(rawTitle))
+      continue;
+    const entries = await tx.all("SELECT record FROM rph_entries WHERE session_id = $1 ORDER BY id ASC LIMIT 12", [row.id]);
+    for (const entry of entries) {
+      let title;
+      try {
+        title = userTitle(JSON.parse(entry.record));
+      } catch {
+        warnings.push(`Could not parse entry JSON while auto-titling session ${row.id}.`);
+        continue;
+      }
+      if (!title)
+        continue;
+      await tx.run("UPDATE rph_catalog_sessions SET title = $1 WHERE id = $2", [title, row.id]);
+      changedSession ??= { id: row.id, updatedAt: row.updated_at };
+      autoTitledSessions++;
+      break;
+    }
+  }
+  return { canonicalizedCharacters, autoTitledSessions, ...changedSession && { changedSession } };
+}
+async function importSqliteRpeToPostgres(options) {
+  const started = performance.now();
+  const sourcePath = resolve19(options.sqlitePath);
+  const now = options.now ?? Date.now;
+  function skipped(sourceBytes, receipt) {
+    const counts = JSON.parse(receipt?.counts || "{}");
+    return {
+      sourcePath,
+      sourceSha256: receipt?.source_sha256 ?? "",
+      sourceBytes,
+      skipped: true,
+      elapsedMs: Math.round(performance.now() - started),
+      totalRows: Object.values(counts).reduce((sum, n) => sum + n, 0),
+      counts,
+      canonicalizedCharacters: 0,
+      autoTitledSessions: 0,
+      warnings: JSON.parse(receipt?.warnings || "[]")
+    };
+  }
+  if (!existsSync15(sourcePath))
+    return skipped(0);
+  const fileSize = statSync6(sourcePath).size;
+  const existing = await options.db.get("SELECT source_sha256, source_bytes, status, counts, warnings FROM rpe_pg_migration_import WHERE source_kind = 'rpe.db' AND source_path = $1", [sourcePath]);
+  if (!options.force && existing?.status === "imported" && Number(existing.source_bytes) === fileSize && existing.source_sha256.length === 64) {
+    return skipped(fileSize, existing);
+  }
+  const { sha256, bytes } = sha256File(sourcePath);
+  if (!options.force && existing?.status === "imported" && existing.source_sha256 === sha256)
+    return skipped(bytes, existing);
+  if (options.db.inTransaction)
+    throw new Error("SQLite import requires its own PostgreSQL transactions.");
+  const lock = { lockKey: "rpe:sqlite:import" };
+  const checkpointed = await options.db.tx(async (tx) => {
+    await tx.exec(PG_MIGRATION_TABLE_DDL);
+    if (options.force) {
+      await tx.run("DELETE FROM rpe_pg_migration_table WHERE source_path = $1", [sourcePath]);
+    } else {
+      await tx.run("DELETE FROM rpe_pg_migration_table WHERE source_path = $1 AND source_sha256 <> $2", [sourcePath, sha256]);
+    }
+    if (existing?.status === "imported") {
+      await tx.run("UPDATE rpe_pg_migration_import SET status = 'importing' WHERE source_kind = 'rpe.db' AND source_path = $1", [sourcePath]);
+    }
+    const saved = await tx.all("SELECT table_name, row_count FROM rpe_pg_migration_table WHERE source_path = $1 AND source_sha256 = $2", [sourcePath, sha256]);
+    return new Map(saved.map((row) => [row.table_name, Number(row.row_count)]));
+  }, lock);
+  const reader = openSqliteReadOnly(sourcePath);
+  const warnings = [];
+  const counts = {};
+  let totalRows = 0;
+  try {
+    const pgColRows = await options.db.all("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public'");
+    const pgColsByTable = new Map;
+    for (const r of pgColRows) {
+      let map = pgColsByTable.get(r.table_name);
+      if (!map) {
+        map = new Map;
+        pgColsByTable.set(r.table_name, map);
+      }
+      map.set(r.column_name, r.data_type);
+    }
+    const sqliteTables = reader.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'");
+    const tablesToImport = [];
+    for (const { name } of sqliteTables.iterate()) {
+      if (pgColsByTable.has(name))
+        tablesToImport.push(name);
+    }
+    const sqliteCols = reader.query("SELECT name FROM pragma_table_info(?)");
+    for (const table of orderImportTables(tablesToImport)) {
+      const saved = checkpointed.get(table);
+      if (saved !== undefined) {
+        if (saved >= 0) {
+          counts[table] = saved;
+          totalRows += saved;
+        }
+        continue;
+      }
+      const pgColMap = pgColsByTable.get(table);
+      const sharedCols = [];
+      for (const { name } of sqliteCols.iterate(table)) {
+        if (pgColMap.has(name))
+          sharedCols.push(name);
+      }
+      if (sharedCols.length === 0)
+        continue;
+      const qSqliteTable = `"${table.replace(/"/g, '""')}"`;
+      const qSqliteCols = sharedCols.map((c) => `"${c.replace(/"/g, '""')}"`).join(", ");
+      let rows;
+      try {
+        rows = reader.query(`SELECT ${qSqliteCols} FROM ${qSqliteTable}`).iterate();
+      } catch (error) {
+        warnings.push(`Skipped table ${table}: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
+      const inserted = await options.db.tx(async (tx) => {
+        if (table === "switch")
+          await tx.get("SELECT set_config('rpe.switch_command', '1', true)");
+        const inserted = await importTable2(tx, table, sharedCols, pgColMap, rows);
+        await tx.run(`INSERT INTO rpe_pg_migration_table (source_path, source_sha256, table_name, row_count, imported_at)
+           VALUES ($1, $2, $3, $4, $5) ON CONFLICT (source_path, source_sha256, table_name)
+           DO UPDATE SET row_count = EXCLUDED.row_count, imported_at = EXCLUDED.imported_at`, [sourcePath, sha256, table, inserted ?? -1, now()]);
+        return inserted;
+      }, lock);
+      if (inserted !== undefined) {
+        counts[table] = inserted;
+        totalRows += inserted;
+      }
+    }
+    const post = await options.db.tx(async (tx) => {
+      await syncRpeSequences(tx);
+      const sessionCleanup = await postProcessImportedSessions(tx, warnings);
+      const elapsedMs = Math.round(performance.now() - started);
+      await tx.run(`INSERT INTO rpe_pg_migration_import (
+           source_kind, source_path, source_sha256, source_bytes,
+           imported_at, elapsed_ms, status, counts, warnings
+         ) VALUES ($1, $2, $3, $4, $5, $6, 'imported', $7, $8)
+         ON CONFLICT (source_kind, source_path) DO UPDATE SET
+           source_sha256 = EXCLUDED.source_sha256,
+           source_bytes = EXCLUDED.source_bytes,
+           imported_at = EXCLUDED.imported_at,
+           elapsed_ms = EXCLUDED.elapsed_ms,
+           status = EXCLUDED.status,
+           counts = EXCLUDED.counts,
+           warnings = EXCLUDED.warnings`, [
+        "rpe.db",
+        sourcePath,
+        sha256,
+        bytes,
+        now(),
+        elapsedMs,
+        JSON.stringify(counts),
+        JSON.stringify(warnings)
+      ]);
+      await tx.run("DELETE FROM rpe_pg_migration_table WHERE source_path = $1", [sourcePath]);
+      return { ...sessionCleanup, elapsedMs };
+    }, lock);
+    return {
+      sourcePath,
+      sourceSha256: sha256,
+      sourceBytes: bytes,
+      skipped: false,
+      elapsedMs: post.elapsedMs,
+      totalRows,
+      counts,
+      canonicalizedCharacters: post.canonicalizedCharacters,
+      autoTitledSessions: post.autoTitledSessions,
+      warnings
+    };
+  } finally {
+    reader.close();
+  }
+}
+var RAW_TITLE_RE2, CHILD_FK_TABLES, COMPOSITE_KEY_COLUMNS, BATCH_ROWS = 400, BATCH_BYTES;
+var init_import_sqlite = __esm(() => {
+  init_json();
+  init_postgres();
+  RAW_TITLE_RE2 = /^(?:talk|chat|session|assistant|thread|standing|actor|room|conv|conversation|run|job|work|item)[-_]?[0-9a-f-]{6,}$/i;
+  CHILD_FK_TABLES = new Set(["dependency_choice", "effect_receipt"]);
+  COMPOSITE_KEY_COLUMNS = new Set([
+    "migration_put.what",
+    "turn_ledger_meta.key",
+    "turn_read.key",
+    "index_doc.id",
+    "index_doc.scope"
+  ]);
+  BATCH_BYTES = 4 * 1024 * 1024;
+});
+
+// src/migrate/postgres/index.ts
+var init_postgres5 = __esm(() => {
+  init_import_sqlite();
 });
 
 // src/app/commands/ports.ts
@@ -334521,10 +335104,10 @@ function firstFreePort(first, last, free = (port) => portFree("127.0.0.1", port)
 }
 
 // src/app/commands/check.ts
-import { existsSync as existsSync15 } from "fs";
+import { existsSync as existsSync16 } from "fs";
 import { mkdir as mkdir21, mkdtemp as mkdtemp4, rm as rm18, writeFile as writeFile5 } from "fs/promises";
 import { tmpdir as tmpdir2 } from "os";
-import { join as join59 } from "path";
+import { join as join60 } from "path";
 function freeLoopbackPort() {
   for (;; ) {
     const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(null) });
@@ -334542,10 +335125,10 @@ async function startsForReal(work, paths, config, appFile, version, withinMs, io
   const user = config.lumiverse.user;
   if (user === null)
     throw new Error("RPE's config names no Lumiverse user, so there is nothing to start on.");
-  const scratch = join59(work, "data");
+  const scratch = join60(work, "data");
   await mkdir21(scratch, { recursive: true });
   const port = freeLoopbackPort();
-  await writeFile5(join59(scratch, "config.json"), JSON.stringify({ v: 1, port, lumiverse: { url: null, user, database: null, connections: [], models: config.lumiverse.models } }));
+  await writeFile5(join60(scratch, "config.json"), JSON.stringify({ v: 1, port, lumiverse: { url: null, user, database: null, connections: [], models: config.lumiverse.models } }));
   const child = Bun.spawn([process.execPath, appFile, "serve", "--data", scratch], { env: scratchEnv(io.env, port, user), stdout: "ignore", stderr: "pipe", stdin: "ignore" });
   const said = new Response(child.stderr).text();
   const exited = child.exited.then((code) => ({ code }));
@@ -334562,7 +335145,7 @@ async function startsForReal(work, paths, config, appFile, version, withinMs, io
       if (isRecord(answered) && answered.name === "rpe") {
         if (answered.version !== version)
           throw new Error(`the build answered its status as build ${String(answered.version)}, not as ${version}`);
-        if (!existsSync15(join59(scratch, FILES_FOLDER, SHIPPED_FOLDER)))
+        if (!existsSync16(join60(scratch, FILES_FOLDER, SHIPPED_FOLDER)))
           throw new Error("the build answered, but laid none of its shipped files");
         return `RPE ${version} starts on a scratch copy of ${paths.root}: its areas mounted, its PostgreSQL database took this build's tables, its shipped files laid, and its status answered with its build (the scratch copy is gone again).`;
       }
@@ -334578,7 +335161,8 @@ async function startsForReal(work, paths, config, appFile, version, withinMs, io
   }
 }
 async function checkCommand(paths, config, into, within, io, options) {
-  const work = await mkdtemp4(join59(into ?? tmpdir2(), "rpe-check-"));
+  preflightLegacySqlite(paths);
+  const work = await mkdtemp4(join60(into ?? tmpdir2(), "rpe-check-"));
   try {
     if (options.appFile !== undefined) {
       io.out(await startsForReal(work, paths, config, options.appFile, options.version, within === undefined ? config.commandLine.startMs : within * 1000, io));
@@ -334603,6 +335187,7 @@ async function checkCommand(paths, config, into, within, io, options) {
   return 0;
 }
 var init_check = __esm(() => {
+  init_postgres5();
   init_json();
   init_config();
   init_migrations3();
@@ -334747,12 +335332,12 @@ var init_connection2 = __esm(() => {
 });
 
 // src/app/recovery/enrollment-journal.ts
-import { Database as Database3 } from "bun:sqlite";
-import { appendFileSync, closeSync as closeSync8, fsyncSync as fsyncSync5, lstatSync as lstatSync11, openSync as openSync7, readFileSync as readFileSync7 } from "fs";
-import { join as join60 } from "path";
+import { Database as Database4 } from "bun:sqlite";
+import { appendFileSync, closeSync as closeSync9, fsyncSync as fsyncSync5, lstatSync as lstatSync11, openSync as openSync8, readFileSync as readFileSync7 } from "fs";
+import { join as join61 } from "path";
 function files(data, generation) {
   requireFact(isId(generation));
-  const stem = join60(operationRoot(data), "operations-" + generation);
+  const stem = join61(operationRoot(data), "operations-" + generation);
   return { database: stem + ".db", intents: stem + ".ids" };
 }
 function identity7(path) {
@@ -334761,7 +335346,7 @@ function identity7(path) {
   return st.dev + "/" + st.ino;
 }
 function append(path, value) {
-  const fd = openSync7(path, "r+");
+  const fd = openSync8(path, "r+");
   try {
     const previous = readFileSync7(fd, "utf8");
     appendFileSync(fd, value + `
@@ -334770,7 +335355,7 @@ function append(path, value) {
     requireFact(readFileSync7(path, "utf8") === previous + value + `
 `);
   } finally {
-    closeSync8(fd);
+    closeSync9(fd);
   }
 }
 function initializeJournal(data, key) {
@@ -334778,8 +335363,8 @@ function initializeJournal(data, key) {
   const generation = newId3();
   const paths = files(data, generation);
   for (const path of Object.values(paths))
-    closeSync8(openSync7(path, "wx", 384));
-  const db = new Database3(paths.database, { create: false, readwrite: true });
+    closeSync9(openSync8(path, "wx", 384));
+  const db = new Database4(paths.database, { create: false, readwrite: true });
   try {
     db.run("PRAGMA synchronous = FULL");
     db.run("CREATE TABLE enrollment (generation TEXT PRIMARY KEY, owner TEXT NOT NULL, total INTEGER NOT NULL)");
@@ -334804,7 +335389,7 @@ class Journal {
     this.capacity = capacity;
     this.paths = files(data, ref.generation);
     this.checkFiles();
-    this.db = new Database3(this.paths.database, { create: false, readwrite: true });
+    this.db = new Database4(this.paths.database, { create: false, readwrite: true });
     try {
       this.db.run("PRAGMA synchronous = FULL");
       this.db.run("PRAGMA trusted_schema = OFF");
@@ -335092,7 +335677,7 @@ var init_service2 = __esm(() => {
 });
 
 // src/adapter/lumiverse/recovery-session.ts
-import { Database as Database4 } from "bun:sqlite";
+import { Database as Database5 } from "bun:sqlite";
 function sessionState(file, enrolled, user, now, limit) {
   if (!enrolled || enrolled !== user)
     return "inactive";
@@ -335102,7 +335687,7 @@ function sessionState(file, enrolled, user, now, limit) {
     throw new RangeError("Invalid session limit.");
   let db;
   try {
-    db = new Database4(file, { readonly: true });
+    db = new Database5(file, { readonly: true });
     db.run("PRAGMA busy_timeout = 0");
     db.run("PRAGMA trusted_schema = OFF");
     const rows = db.query(`
@@ -335130,9 +335715,9 @@ function sessionState(file, enrolled, user, now, limit) {
 var init_recovery_session = () => {};
 
 // src/app/commands/recovery.ts
-import { constants as constants6, unlinkSync as unlinkSync4, closeSync as closeSync9, existsSync as existsSync16, fsyncSync as fsyncSync6, lstatSync as lstatSync12, openSync as openSync8, readFileSync as readFileSync8, renameSync as renameSync7, rmSync as rmSync4, statSync as statSync6, writeFileSync as writeFileSync3 } from "fs";
+import { constants as constants6, unlinkSync as unlinkSync4, closeSync as closeSync10, existsSync as existsSync17, fsyncSync as fsyncSync6, lstatSync as lstatSync12, openSync as openSync9, readFileSync as readFileSync8, renameSync as renameSync7, rmSync as rmSync4, statSync as statSync7, writeFileSync as writeFileSync3 } from "fs";
 import { lstat as lstat17, readFile as readFile23, rm as rm19 } from "fs/promises";
-import { dirname as dirname28, join as join61, resolve as resolve18 } from "path";
+import { dirname as dirname28, join as join62, resolve as resolve20 } from "path";
 async function identity8(data, uid) {
   safePath(data, uid, true);
   const st = await lstat17(data, { bigint: true });
@@ -335171,7 +335756,7 @@ async function verifyExecutables(c) {
 }
 async function verifyMonitor(paths, io, config, c) {
   const { data, uid, monitor } = c;
-  checkOwner(resolve18(paths.root), process.getuid?.() ?? 0, c, io);
+  checkOwner(resolve20(paths.root), process.getuid?.() ?? 0, c, io);
   requireFact(c.bun === process.execPath && c.device === await identity8(data, uid));
   const command = enrolledCommand(config, c);
   safePath(monitor.file, uid);
@@ -335183,7 +335768,7 @@ async function verifyMonitor(paths, io, config, c) {
   return ctl;
 }
 async function reconcileUpdate(paths, config, io, service, approval, build, hash, signal) {
-  const data = resolve18(paths.root);
+  const data = resolve20(paths.root);
   const permission = fragment2(consentFile(data));
   if (!permission)
     return;
@@ -335192,7 +335777,7 @@ async function reconcileUpdate(paths, config, io, service, approval, build, hash
   checkOwner(data, process.getuid?.() ?? 0, c, io);
   requireFact(c.journal.generation === approval.generation && c.binding.base === config.lumiverse.url && binding.user === config.lumiverse.user && c.target === target(config) && c.bun === process.execPath && c.device === await identity8(data, uid) && permission.text === JSON.stringify(c));
   const monitor = monitorFile(data);
-  const statement = join61(dirname28(monitor), STATEMENT_FILE);
+  const statement = join62(dirname28(monitor), STATEMENT_FILE);
   const stamp = (path) => {
     safePath(path, uid);
     const s = lstatSync12(path, { bigint: true });
@@ -335207,10 +335792,10 @@ async function reconcileUpdate(paths, config, io, service, approval, build, hash
     service.file,
     appCopyPlaces(data).source,
     c.source,
-    join61(dirname28(c.source), STATEMENT_FILE)
+    join62(dirname28(c.source), STATEMENT_FILE)
   ];
   const stamps = files.map(stamp);
-  const valid = () => !signal.aborted && !existsSync16(deniedFile(data)) && !existsSync16(stagingFile(data)) && fragment2(consentFile(data))?.stamp === permission.stamp && files.every((file, i) => stamp(file) === stamps[i]);
+  const valid = () => !signal.aborted && !existsSync17(deniedFile(data)) && !existsSync17(stagingFile(data)) && fragment2(consentFile(data))?.stamp === permission.stamp && files.every((file, i) => stamp(file) === stamps[i]);
   requireFact(valid() && fragment2(c.monitor.file)?.text === enrolledCommand(config, c).text && c.statement === await digest(statement, uid));
   await verifyExecutables(c);
   const snapshot = await recoverySnapshot(data, service, fragment2(service.file)?.text, { build, hash }, c.target);
@@ -335250,20 +335835,20 @@ async function verifyLocal(paths, io, config, c, expected) {
 }
 async function enroll(paths, config, io, name, user) {
   await loadManagedConfig(paths, io.env, config);
-  const data = resolve18(paths.root);
+  const data = resolve20(paths.root);
   const uid = process.getuid?.() ?? 0;
   const bun = process.execPath;
   const ctl = localManager(uid, config.commandLine.waitMs);
   const { runtime, monitor } = units2(data, io, name);
   const device = await identity8(data, uid);
-  requireFact(config.lumiverse.user === user && !existsSync16(consentFile(data)) && !existsSync16(deniedFile(data)) && !existsSync16(stagingFile(data)));
+  requireFact(config.lumiverse.user === user && !existsSync17(consentFile(data)) && !existsSync17(deniedFile(data)) && !existsSync17(stagingFile(data)));
   const source = await recordedSource(data);
   requireFact(source && (await rpeServiceOf(data, io.env, io.home))?.file === runtime.file);
   const update = await settings2(paths);
   const text = unitFor({ config, bun, service: runtime, update, data });
   const { text: monitorText, command } = monitorUnit(data, bun, config, update.startTries, update.startWindowMs);
   const check = async () => {
-    requireFact(!existsSync16(monitor.file) && !existsSync16(consentFile(data)) && !existsSync16(deniedFile(data)) && !existsSync16(stagingFile(data)));
+    requireFact(!existsSync17(monitor.file) && !existsSync17(consentFile(data)) && !existsSync17(deniedFile(data)) && !existsSync17(stagingFile(data)));
     requireFact(device === await identity8(data, uid) && target(await loadManagedConfig(paths, io.env, config)) === target(config));
     for (const file of [runtime.file, appCopyPlaces(data).beforeStart, paths.secrets, bun, source])
       safePath(file, uid);
@@ -335289,11 +335874,11 @@ async function enroll(paths, config, io, name, user) {
     const location = await repository(source);
     delete installed.value.rpeRecovery;
     const build = await runtimeBuild(data, uid);
-    requireFact(build.build === current.build && build.hash === await digest(join61(dirname28(source), STATEMENT_FILE), uid));
+    requireFact(build.build === current.build && build.hash === await digest(join62(dirname28(source), STATEMENT_FILE), uid));
     const folder = dirname28(monitorFile(data));
-    requireFact(!existsSync16(folder));
+    requireFact(!existsSync17(folder));
     const places = appCopyPlaces(data);
-    requireFact(!existsSync16(places.swapped));
+    requireFact(!existsSync17(places.swapped));
     let undo;
     let binding;
     let staged;
@@ -335340,7 +335925,7 @@ async function enroll(paths, config, io, name, user) {
       requireFact(actual.installation === host.installation && actual.scope === host.scope);
       await rm19(startedFile(data), { force: true });
       consentChange(data, () => {
-        requireFact(!existsSync16(deniedFile(data)) && !existsSync16(consentFile(data)) && readFileSync8(stagingFile(data), "utf8") === JSON.stringify(consent));
+        requireFact(!existsSync17(deniedFile(data)) && !existsSync17(consentFile(data)) && readFileSync8(stagingFile(data), "utf8") === JSON.stringify(consent));
         renameSync7(stagingFile(data), consentFile(data));
       });
       undo = await replaceUnit(ctl, monitor, monitorText, () => effective(ctl, monitor, monitorText, [command]), true, true);
@@ -335365,19 +335950,19 @@ async function enroll(paths, config, io, name, user) {
       await rm19(folder, { recursive: true, force: true });
       if (binding)
         requireFact(await control(data, config.commandLine.waitMs, "erase", eraseId(data, binding.publicKey)) === true);
-      if (staged && existsSync16(deniedFile(data)))
+      if (staged && existsSync17(deniedFile(data)))
         retire(data, staged);
       throw error;
     }
   });
 }
 function consentChange(data, change) {
-  const file = join61(operationRoot(data), "withdrawal.lock");
-  if (existsSync16(file))
+  const file = join62(operationRoot(data), "withdrawal.lock");
+  if (existsSync17(file))
     safePath(file, process.getuid?.() ?? 0);
   let fd;
   try {
-    fd = openSync8(file, constants6.O_CREAT | constants6.O_EXCL | constants6.O_RDWR, 384);
+    fd = openSync9(file, constants6.O_CREAT | constants6.O_EXCL | constants6.O_RDWR, 384);
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "EEXIST") {
       try {
@@ -335391,7 +335976,7 @@ function consentChange(data, change) {
           throw error;
       }
       rmSync4(file, { force: true });
-      fd = openSync8(file, constants6.O_CREAT | constants6.O_EXCL | constants6.O_RDWR, 384);
+      fd = openSync9(file, constants6.O_CREAT | constants6.O_EXCL | constants6.O_RDWR, 384);
     } else {
       throw error;
     }
@@ -335401,18 +335986,18 @@ function consentChange(data, change) {
 `);
     return change();
   } finally {
-    closeSync9(fd);
+    closeSync10(fd);
     rmSync4(file, { force: true });
   }
 }
 function withdraw2(paths, io, user) {
-  const data = resolve18(paths.root);
-  if (![consentFile(data), stagingFile(data), deniedFile(data)].some((file) => existsSync16(file)))
+  const data = resolve20(paths.root);
+  if (![consentFile(data), stagingFile(data), deniedFile(data)].some((file) => existsSync17(file)))
     return null;
   return consentChange(data, () => select3(data, io, user));
 }
 function select3(data, io, user, expected) {
-  const files = [consentFile(data), stagingFile(data), deniedFile(data)].filter((file) => existsSync16(file));
+  const files = [consentFile(data), stagingFile(data), deniedFile(data)].filter((file) => existsSync17(file));
   if (!files.length)
     return null;
   const file = files[0];
@@ -335425,19 +336010,19 @@ function select3(data, io, user, expected) {
     requireFact(JSON.stringify(c) === JSON.stringify(expected));
   if (file !== deniedFile(data)) {
     renameSync7(file, deniedFile(data));
-    const fd = openSync8(operationRoot(data), "r");
+    const fd = openSync9(operationRoot(data), "r");
     try {
       fsyncSync6(fd);
     } finally {
-      closeSync9(fd);
+      closeSync10(fd);
     }
   }
   return c;
 }
 function stillWithdrawn(data, selected) {
-  requireFact(!existsSync16(consentFile(data)) && !existsSync16(stagingFile(data)));
+  requireFact(!existsSync17(consentFile(data)) && !existsSync17(stagingFile(data)));
   if (selected === null)
-    return requireFact(!existsSync16(deniedFile(data)));
+    return requireFact(!existsSync17(deniedFile(data)));
   safePath(deniedFile(data), selected.uid);
   requireFact(readFileSync8(deniedFile(data), "utf8") === JSON.stringify(selected));
 }
@@ -335448,7 +336033,7 @@ function retire(data, selected) {
   });
 }
 async function revoke2(paths, config, io, c) {
-  const data = resolve18(paths.root);
+  const data = resolve20(paths.root);
   checkOwner(data, process.getuid?.() ?? 0, c, io);
   const owner = lease(data);
   const check = () => {
@@ -335462,7 +336047,7 @@ async function revoke2(paths, config, io, c) {
   const current = await secrets.read(RECOVERY_KEY);
   requireFact(current === null || isRecord(current) && current.publicKey === c.binding.publicKey);
   check();
-  if (existsSync16(c.monitor.file)) {
+  if (existsSync17(c.monitor.file)) {
     const ctl = localManager(c.uid, config.service.managerStopMs + config.commandLine.waitMs);
     safePath(c.monitor.file, c.uid);
     const command = [c.bun, monitorFile(data), "serve", "--monitor", "--data", data];
@@ -335489,7 +336074,7 @@ async function revoke2(paths, config, io, c) {
     requireFact(await secrets.read(RECOVERY_KEY) === null);
   }
   const folder = dirname28(monitorFile(data));
-  if (existsSync16(folder)) {
+  if (existsSync17(folder)) {
     safePath(folder, c.uid, true);
     requireFact(c.program === await digest(monitorFile(data), c.uid) && "statement" in await verifyBuild(folder, c.statement));
     check();
@@ -335503,12 +336088,12 @@ async function revoke2(paths, config, io, c) {
 }
 async function monitorCommand(paths, config, io, start) {
   await loadManagedConfig(paths, io.env, config);
-  const data = resolve18(paths.root);
+  const data = resolve20(paths.root);
   const raw = await readFile23(consentFile(data), "utf8");
   safePath(consentFile(data), process.getuid?.() ?? 0);
   const c = JSON.parse(raw);
   await verifyMonitor(paths, io, config, c);
-  const lock = await takeFolderLock(join61(operationRoot(data), "instance"), "monitor", { waitMs: 0 });
+  const lock = await takeFolderLock(join62(operationRoot(data), "instance"), "monitor", { waitMs: 0 });
   try {
     return await runMonitor(paths, config, io, start, raw, c);
   } finally {
@@ -335516,7 +336101,7 @@ async function monitorCommand(paths, config, io, start) {
   }
 }
 async function runMonitor(paths, config, io, start, raw, c) {
-  const data = resolve18(paths.root);
+  const data = resolve20(paths.root);
   const { uid, binding, runtime, bun } = c;
   checkOwner(data, process.getuid?.() ?? 0, c, io);
   const secrets = new SecretsFile(paths.secrets);
@@ -335524,13 +336109,13 @@ async function runMonitor(paths, config, io, start, raw, c) {
   io.stopped().then(() => stop.abort());
   const permission = () => {
     try {
-      return !stop.signal.aborted && readFileSync8(consentFile(data), "utf8") === raw && !existsSync16(deniedFile(data));
+      return !stop.signal.aborted && readFileSync8(consentFile(data), "utf8") === raw && !existsSync17(deniedFile(data));
     } catch {
       return false;
     }
   };
   const stamp = () => {
-    const st = statSync6(paths.secrets, { bigint: true });
+    const st = statSync7(paths.secrets, { bigint: true });
     return [st.dev, st.ino, st.ctimeNs].join("/");
   };
   let snapshot;
@@ -335679,7 +336264,7 @@ async function runMonitor(paths, config, io, start, raw, c) {
     }
   }
 }
-var startedFile = (data) => join61(operationRoot(data), "started");
+var startedFile = (data) => join62(operationRoot(data), "started");
 var init_recovery2 = __esm(() => {
   init_lease();
   init_json();
@@ -336033,11 +336618,11 @@ var init_migration_reads = __esm(() => {
 });
 
 // src/migrate/quiet-db.ts
-import { Database as Database5 } from "bun:sqlite";
+import { Database as Database6 } from "bun:sqlite";
 import { readFileSync as readFileSync9 } from "fs";
 function openQuiet(path) {
   try {
-    const db = new Database5(`file:${encodeURI(path)}?immutable=1`, { readonly: true });
+    const db = new Database6(`file:${encodeURI(path)}?immutable=1`, { readonly: true });
     return { db, close: () => db.close() };
   } catch {
     return openCopy(path);
@@ -336049,15 +336634,15 @@ function openCopy(path) {
     bytes[18] = 1;
     bytes[19] = 1;
   }
-  const db = Database5.deserialize(bytes, { readonly: true });
+  const db = Database6.deserialize(bytes, { readonly: true });
   return { db, close: () => db.close() };
 }
 var init_quiet_db = () => {};
 
 // src/migrate/lumiverse-db.ts
-import { Database as Database6 } from "bun:sqlite";
-import { existsSync as existsSync17 } from "fs";
-import { join as join62 } from "path";
+import { Database as Database7 } from "bun:sqlite";
+import { existsSync as existsSync18 } from "fs";
+import { join as join63 } from "path";
 function textHash2(text) {
   return new Bun.CryptoHasher("sha256").update(text).digest("hex").slice(0, 32);
 }
@@ -336070,11 +336655,11 @@ class LumiverseDb {
     this.opened = opened;
   }
   static open(dataDir, userId) {
-    const path = join62(dataDir, DATABASE_FILE2);
-    if (!existsSync17(path))
+    const path = join63(dataDir, DATABASE_FILE2);
+    if (!existsSync18(path))
       throw new Error(`There is no Lumiverse database at ${path}.`);
-    if (existsSync17(`${path}-wal`) || existsSync17(`${path}-shm`)) {
-      const db = new Database6(path, { readonly: true });
+    if (existsSync18(`${path}-wal`) || existsSync18(`${path}-shm`)) {
+      const db = new Database7(path, { readonly: true });
       return new LumiverseDb(migrationReads({ db, close: () => db.close() }, userId), "locked");
     }
     return new LumiverseDb(migrationReads(openQuiet(path), userId), "immutable");
@@ -336224,15 +336809,15 @@ var init_contract2 = __esm(() => {
 });
 
 // src/migrate/files.ts
-import { createHash as createHash23 } from "crypto";
+import { createHash as createHash24 } from "crypto";
 import { lstat as lstat18, readFile as readFile24 } from "fs/promises";
-import { join as join63 } from "path";
+import { join as join64 } from "path";
 function missing4(error) {
   const code = error instanceof Error ? error.code : undefined;
   return code === "ENOENT" || code === "ENOTDIR";
 }
 function sha2564(data) {
-  return createHash23("sha256").update(data).digest("hex");
+  return createHash24("sha256").update(data).digest("hex");
 }
 async function readBytes2(path) {
   try {
@@ -336251,7 +336836,7 @@ async function namedFiles(root, paths) {
   const out = [];
   for (const path of [...paths].sort()) {
     try {
-      const info = await lstat18(join63(root, path));
+      const info = await lstat18(join64(root, path));
       if (info.isFile() || info.isSymbolicLink())
         out.push({ path, bytes: info.size, mode: info.mode, mtimeMs: info.mtimeMs, link: info.isSymbolicLink() });
     } catch (error) {
@@ -338568,9 +339153,9 @@ var init_shipped_texts = __esm(() => {
 });
 
 // src/migrate/today/prompt-texts.ts
-import { createHash as createHash24 } from "crypto";
+import { createHash as createHash25 } from "crypto";
 function textFingerprint(text) {
-  return createHash24("sha256").update(text).digest("hex");
+  return createHash25("sha256").update(text).digest("hex");
 }
 function shippedText(id) {
   return BY_ID.get(id);
@@ -339795,7 +340380,7 @@ var init_settings10 = __esm(() => {
 
 // src/migrate/own-files.ts
 import { mkdir as mkdir22, rm as rm20, rmdir as rmdir4 } from "fs/promises";
-import { dirname as dirname29, join as join64 } from "path";
+import { dirname as dirname29, join as join65 } from "path";
 var {YAML: YAML3 } = globalThis.Bun;
 async function agentsWorkspace(today, history, chat) {
   const text = async (hash) => hash === undefined ? null : today.userView.read(`agents/blobs/${hash}`);
@@ -339909,7 +340494,7 @@ async function carryOwnFiles(today, items, places, history, models) {
       out.leftOut++;
       return false;
     }
-    const disk = join64(places.root, base, path);
+    const disk = join65(places.root, base, path);
     const held = await readBytes2(disk);
     const heldAs = held === null ? null : sha2564(held);
     if (heldAs !== null && heldAs !== sha2564(body) && heldAs !== earlier.get(`${base}\x00${path}`)) {
@@ -340063,7 +340648,7 @@ async function carryOwnFiles(today, items, places, history, models) {
       continue;
     const character = row === undefined || row.character === null ? null : today.db.character(row.character);
     const folder = `${await places.chat(id, { character, chat: { name: row?.name ?? "" } })}/${places.notes}`;
-    const config = join64(places.root, dirname29(folder), "RPE.yml");
+    const config = join65(places.root, dirname29(folder), "RPE.yml");
     const mine = { chat: id, notes: 0, versions: 0, learned: 0 };
     for (const f of now)
       if (await put(id, folder, f.path, f.text)) {
@@ -340128,7 +340713,7 @@ async function carryOwnFiles(today, items, places, history, models) {
       stays.push(f);
       continue;
     }
-    const disk = join64(places.root, f.base, f.path);
+    const disk = join65(places.root, f.base, f.path);
     const bytes = await readBytes2(disk);
     if (bytes === null)
       continue;
@@ -340137,7 +340722,7 @@ async function carryOwnFiles(today, items, places, history, models) {
       continue;
     }
     await rm20(disk);
-    await pruneEmpty(disk, join64(places.root, f.base));
+    await pruneEmpty(disk, join65(places.root, f.base));
     out.removed++;
     if (f.base === IMPORTED2 && f.path.startsWith("chats/"))
       out.oldLayout++;
@@ -341945,7 +342530,7 @@ var init_classify = __esm(() => {
 });
 
 // src/migrate/no-runtime.ts
-import { existsSync as existsSync18 } from "fs";
+import { existsSync as existsSync19 } from "fs";
 function disownedOf(folders, read, registered, off) {
   const runtime = read.runtimes[0] ?? null;
   const undecided = read.undecided !== null;
@@ -341973,7 +342558,7 @@ function disownedOf(folders, read, registered, off) {
   if (off > 0)
     notCarried.push({ what: "Chats pinned to a connection in Lumiverse that reaches the runtime, which are on RPE's connections only with it, and are listed as still off RPE", count: off, unit: "chat(s)" });
   return {
-    folders: { configDir: folders.configDir, dataDir: folders.dataDir, configThere: existsSync18(folders.configDir), dataThere: existsSync18(folders.dataDir) },
+    folders: { configDir: folders.configDir, dataDir: folders.dataDir, configThere: existsSync19(folders.configDir), dataThere: existsSync19(folders.dataDir) },
     registered: [...registered],
     runtime: runtime === null ? null : { name: runtime.name, why: runtime.why },
     archived: read.archived,
@@ -342969,7 +343554,7 @@ var init_old_records = __esm(() => {
 
 // src/migrate/chat-settings.ts
 import { mkdir as mkdir23 } from "fs/promises";
-import { dirname as dirname30, join as join65 } from "path";
+import { dirname as dirname30, join as join66 } from "path";
 function metadataChoices(meta) {
   const prefs = chatKnowledgePrefsOf(meta);
   const out = [];
@@ -343014,7 +343599,7 @@ async function carryChatSettings(input) {
     if (row === undefined)
       continue;
     const character = row.character === null ? null : today.db.character(row.character);
-    const config = join65(places.root, await places.chat(chat, { character, chat: { name: row.name ?? "" } }), "RPE.yml");
+    const config = join66(places.root, await places.chat(chat, { character, chat: { name: row.name ?? "" } }), "RPE.yml");
     const wanted = [...metadataChoices(row.metadata), ...storyChoices(lumiah, chat)];
     const prefs = await today.userView.json(`runs/${chat}/prefs.json`);
     if (isRecord(prefs)) {
@@ -343402,7 +343987,7 @@ var init_connections2 = __esm(() => {
 
 // src/migrate/pins.ts
 import { mkdir as mkdir24, readdir as readdir26, rm as rm21, rmdir as rmdir5 } from "fs/promises";
-import { dirname as dirname31, join as join66 } from "path";
+import { dirname as dirname31, join as join67 } from "path";
 async function shippedAgents(dir) {
   const out = new Set;
   try {
@@ -343410,7 +343995,7 @@ async function shippedAgents(dir) {
       if (entry.isFile() && entry.name.endsWith(".md")) {
         out.add(entry.name.slice(0, -3));
       } else if (entry.isDirectory() && entry.name !== "_all" && !entry.name.startsWith("_tier.") && !entry.name.startsWith("_lane.")) {
-        const inner = await readdir26(join66(dir, entry.name)).catch(() => []);
+        const inner = await readdir26(join67(dir, entry.name)).catch(() => []);
         if (inner.includes("agent.yml") || inner.includes("identity.md") || inner.includes("system-prompt.md"))
           out.add(entry.name);
       }
@@ -343419,8 +344004,8 @@ async function shippedAgents(dir) {
   return out;
 }
 function contextFileFor(config, globalConfig, agentsFolder, agent) {
-  const base = join66(dirname31(config), config === globalConfig ? agentsFolder : "agents");
-  return { base, file: join66(base, agent, "context.yml") };
+  const base = join67(dirname31(config), config === globalConfig ? agentsFolder : "agents");
+  return { base, file: join67(base, agent, "context.yml") };
 }
 function pinnedFilesIn(text, where) {
   const out = new Set;
@@ -343617,7 +344202,7 @@ var init_people2 = __esm(() => {
 
 // src/migrate/stand-in.ts
 import { lstat as lstat19, readdir as readdir27 } from "fs/promises";
-import { resolve as resolve19, sep as sep11 } from "path";
+import { resolve as resolve21, sep as sep11 } from "path";
 
 class StorageView {
   store;
@@ -343637,8 +344222,8 @@ class StorageView {
   file(path) {
     if (this.root === null)
       throw new Error(`There is no folder for the ${this.store}.`);
-    const base = resolve19(this.root);
-    const target = resolve19(base, path);
+    const base = resolve21(this.root);
+    const target = resolve21(base, path);
     if (target !== base && !target.startsWith(`${base}${sep11}`))
       throw new Error("Path traversal detected");
     return target;
@@ -343719,7 +344304,7 @@ class StorageView {
             found.add(path);
         }
       };
-      await visit(base === "" ? resolve19(this.root) : this.file(base), base);
+      await visit(base === "" ? resolve21(this.root) : this.file(base), base);
     }
     const under = (path) => base === "" || path.startsWith(`${base}/`);
     for (const layer of [this.pending, this.written]) {
@@ -343943,14 +344528,14 @@ var init_stand_in = __esm(() => {
 });
 
 // src/migrate/worlds.ts
-import { join as join67 } from "path";
+import { join as join68 } from "path";
 async function carryWorlds(db, user, folder, items, run, plays = new Set) {
   const files = [];
   for (const item of items) {
     const match = item.where === "user storage" && item.row === "worlds" && item.fate === "carried" ? WORLD_FILE.exec(item.path) : null;
     if (!match || folder === null)
       continue;
-    const bytes = await readBytes2(join67(folder, item.path));
+    const bytes = await readBytes2(join68(folder, item.path));
     if (bytes !== null)
       files.push({ world: match[1] ?? "", file: match[2] ?? "", bytes });
   }
@@ -344609,7 +345194,7 @@ var init_build_things = __esm(() => {
 });
 
 // src/migrate/carry.ts
-import { join as join68 } from "path";
+import { join as join69 } from "path";
 async function placesOf5(today, items, tree, lane = false) {
   const runtime = today.runtime.runtimes[0]?.name ?? null;
   const trouble = runtime === null ? null : await bookTrouble(runtime, today.runtime.files);
@@ -344644,7 +345229,7 @@ async function carry(input) {
   const chats = (report.imports ?? []).filter((c) => c.outcome === "imported" || c.outcome === "replaced").map((c) => c.chatId);
   const turnAreas = new TurnAreas(today, db, s, report.items);
   const ownFiles = tree === null ? null : await carryOwnFiles(today, report.items, tree, { db, s, areas: turnAreas, carried: new Set(chats) }, matcher);
-  const pinned = tree === null || ownFiles === null ? null : await carryPins({ wanted: ownFiles.pins, globalConfig: paths.globalConfig, shipped: join68(paths.files, SHIPPED_FOLDER, tree.agents), own: new Set(ownFiles.agentIds), earlier, agentsFolder: tree.agents });
+  const pinned = tree === null || ownFiles === null ? null : await carryPins({ wanted: ownFiles.pins, globalConfig: paths.globalConfig, shipped: join69(paths.files, SHIPPED_FOLDER, tree.agents), own: new Set(ownFiles.agentIds), earlier, agentsFolder: tree.agents });
   if (pinned !== null)
     await keepPutPrints(db, user, pinned.put);
   if (ownFiles !== null)
@@ -344754,14 +345339,14 @@ var init_carry4 = __esm(() => {
 });
 
 // src/migrate/failures.ts
-import { existsSync as existsSync19, readdirSync as readdirSync2, readFileSync as readFileSync10 } from "fs";
+import { existsSync as existsSync20, readdirSync as readdirSync2, readFileSync as readFileSync10 } from "fs";
 import { rm as rm22 } from "fs/promises";
-import { dirname as dirname32, join as join69 } from "path";
+import { dirname as dirname32, join as join70 } from "path";
 function failuresFolder(root) {
-  return join69(root, "migration-failures");
+  return join70(root, "migration-failures");
 }
 function failureFile(root, chat) {
-  return join69(failuresFolder(root), `${encodeURIComponent(chat)}.json`);
+  return join70(failuresFolder(root), `${encodeURIComponent(chat)}.json`);
 }
 async function keepFailure(root, failure) {
   await ownerOnlyFolder(failuresFolder(root));
@@ -344772,7 +345357,7 @@ async function keepFailure(root, failure) {
 }
 function readFailure(root, chat) {
   const file = failureFile(root, chat);
-  if (!existsSync19(file))
+  if (!existsSync20(file))
     return null;
   try {
     const raw = JSON.parse(readFileSync10(file, "utf8"));
@@ -344783,20 +345368,20 @@ function readFailure(root, chat) {
 }
 function failedChats(root) {
   const folder = failuresFolder(root);
-  if (!existsSync19(folder))
+  if (!existsSync20(folder))
     return [];
   return readdirSync2(folder).filter((name) => name.endsWith(".json")).map((name) => decodeURIComponent(name.slice(0, -".json".length))).sort();
 }
 async function closeFailure(root, chat) {
   const file = failureFile(root, chat);
-  if (!existsSync19(file))
+  if (!existsSync20(file))
     return null;
   const was = readFailure(root, chat);
   await rm22(file, { force: true });
   return { at: was?.at ?? null };
 }
 function unreadFile(root) {
-  return join69(failuresFolder(root), "files", "unread.json");
+  return join70(failuresFolder(root), "files", "unread.json");
 }
 async function keepUnread(root, unread) {
   const file = unreadFile(root);
@@ -345701,11 +346286,11 @@ var init_own_path = __esm(() => {
 });
 
 // src/migrate/import-chats.ts
-import { join as join70 } from "path";
+import { join as join71 } from "path";
 function storageFile(today, path) {
   if (today.pending.has(path))
     return { store: "runtime-copy", path };
-  return { store: "user-storage", path: today.user === null ? path : join70(today.user, path) };
+  return { store: "user-storage", path: today.user === null ? path : join71(today.user, path) };
 }
 function switchedOn(doc) {
   return isRecord(doc) && isRecord(doc.on) ? new Set(Object.keys(doc.on)) : null;
@@ -345715,7 +346300,7 @@ async function chatsToImport(today) {
   const chats = [];
   const notOpened = [];
   const switched = switchedOn(await today.userView.json("harness/chats.json"));
-  const database = join70(today.sources.lumiverse, DATABASE_FILE2);
+  const database = join71(today.sources.lumiverse, DATABASE_FILE2);
   for (const row of today.chats) {
     const run = readRun(row.metadata);
     if (!run)
@@ -348325,18 +348910,18 @@ var init_ledger_io = __esm(() => {
 
 // src/migrate/backup.ts
 import { open as open9, readFile as readFile25 } from "fs/promises";
-import { join as join71 } from "path";
+import { join as join72 } from "path";
 async function backupSources(folders, runtime) {
   const out = [];
   if (folders.user !== null) {
     for (const f of await walk9(folders.user))
       if (!f.link)
-        out.push({ name: `user/${f.path}`, disk: join71(folders.user, f.path) });
+        out.push({ name: `user/${f.path}`, disk: join72(folders.user, f.path) });
   }
   if (folders.extension !== null && folders.extension !== folders.user) {
     for (const f of await namedFiles(folders.extension, EXTENSION_WIDE))
       if (!f.link)
-        out.push({ name: `extension/${f.path}`, disk: join71(folders.extension, f.path) });
+        out.push({ name: `extension/${f.path}`, disk: join72(folders.extension, f.path) });
   }
   for (const f of runtime)
     if (!f.link)
@@ -348351,7 +348936,7 @@ function backupSize(files, chats) {
 async function makeBackup2(input) {
   const made = (input.now?.() ?? new Date).toISOString();
   await ownerOnlyFolder(input.dest);
-  const path = join71(input.dest, `rpe-migration-backup-${made.replace(/[:.]/g, "-")}.tar`);
+  const path = join72(input.dest, `rpe-migration-backup-${made.replace(/[:.]/g, "-")}.tar`);
   try {
     await (await open9(path, "wx", OWNER_ONLY_FILE)).close();
   } catch (error) {
@@ -350465,26 +351050,26 @@ var init_config2 = __esm(() => {
 });
 
 // src/migrate/runtime-folders.ts
-import { existsSync as existsSync20 } from "fs";
+import { existsSync as existsSync21 } from "fs";
 import { readdir as readdir28 } from "fs/promises";
-import { basename as basename15, dirname as dirname33, join as join72 } from "path";
+import { basename as basename15, dirname as dirname33, join as join73 } from "path";
 function runtimeFoldersOf(env, home) {
   const data = env.XDG_DATA_HOME;
   return { configDir: configDir(env, home), dataDir: `${data !== undefined && data.startsWith("/") ? data : `${home}/.local/share`}/lumiah` };
 }
 function installedScript(dataDir, identifier) {
-  return join72(dataDir, identifier === EXTENSION_IDENTIFIER2 ? "" : identifier, "lumiah.js");
+  return join73(dataDir, identifier === EXTENSION_IDENTIFIER2 ? "" : identifier, "lumiah.js");
 }
 function runtimeUnit(config, folders) {
   if (config.service !== null)
     return config.service;
   const unit = unitName(config.name);
-  const file = join72(dirname33(folders.configDir), "systemd", "user", unit);
-  return existsSync20(file) ? { unit, file, script: installedScript(folders.dataDir, config.extension) } : null;
+  const file = join73(dirname33(folders.configDir), "systemd", "user", unit);
+  return existsSync21(file) ? { unit, file, script: installedScript(folders.dataDir, config.extension) } : null;
 }
 async function runtimeConfig(folders, identifier, name) {
   for (const f of (await walk9(folders.configDir)).filter((f) => !f.path.includes("/") && f.path.endsWith(".json"))) {
-    const disk = join72(folders.configDir, f.path);
+    const disk = join73(folders.configDir, f.path);
     let config;
     try {
       config = configOf3(await readText2(disk), disk);
@@ -350501,12 +351086,12 @@ function copyFolderOf(base, username, identifier) {
 }
 async function copiesIn(dataDir, damaged) {
   const out = [];
-  for (const runtime of await names(join72(dataDir, "runtimes"))) {
+  for (const runtime of await names(join73(dataDir, "runtimes"))) {
     if (!RUNTIME_NAME.test(runtime))
       continue;
-    for (const folder of await names(join72(dataDir, "runtimes", runtime, "store"))) {
-      const dir = join72(dataDir, "runtimes", runtime, "store", folder);
-      const identity = await parseFile(join72(dir, "identity.json"), damaged);
+    for (const folder of await names(join73(dataDir, "runtimes", runtime, "store"))) {
+      const dir = join73(dataDir, "runtimes", runtime, "store", folder);
+      const identity = await parseFile(join73(dir, "identity.json"), damaged);
       if (!isRecord(identity) || typeof identity.extension !== "string")
         continue;
       out.push({ runtime, folder, dir, extension: identity.extension, user: typeof identity.user === "string" ? identity.user : null, lumiverse: typeof identity.lumiverse === "string" ? identity.lumiverse : null, copy: typeof identity.copy === "string" ? identity.copy : null });
@@ -350565,22 +351150,22 @@ async function names(dir) {
   }
 }
 async function beside2(dir, name, label) {
-  return (await walk9(dir)).filter((f) => f.path === name || f.path.startsWith(`${name}.`) && f.path.endsWith(".tmp") && !f.path.includes("/")).map((f) => ({ ...f, path: `${label}/${f.path}`, disk: join72(dir, f.path) }));
+  return (await walk9(dir)).filter((f) => f.path === name || f.path.startsWith(`${name}.`) && f.path.endsWith(".tmp") && !f.path.includes("/")).map((f) => ({ ...f, path: `${label}/${f.path}`, disk: join73(dir, f.path) }));
 }
 async function unsentOf(copyDir, damaged) {
   const files = new Map;
-  for (const name of await names(join72(copyDir, "journal"))) {
+  for (const name of await names(join73(copyDir, "journal"))) {
     if (name.startsWith("b.") && BLOB_HASH2.test(name.slice(2))) {
       const hash = name.slice(2);
-      const text = await readText2(join72(copyDir, "blobs", hash.slice(0, 2), hash));
+      const text = await readText2(join73(copyDir, "blobs", hash.slice(0, 2), hash));
       if (text !== null)
         files.set(`harness/blobs/${hash.slice(0, 2)}/${hash}`, text);
       continue;
     }
-    const held = await parseFile(join72(copyDir, "journal", name), damaged);
+    const held = await parseFile(join73(copyDir, "journal", name), damaged);
     if (!isRecord(held) || typeof held.path !== "string" || !DOC_PATH.test(held.path) || held.path === MARK_PATH || name !== `d.${sha2564(held.path)}`)
       continue;
-    const text = await readText2(join72(copyDir, "docs", held.path));
+    const text = await readText2(join73(copyDir, "docs", held.path));
     if (text !== null)
       files.set(`harness/docs/${held.path}`, text === "" ? null : text);
   }
@@ -350592,7 +351177,7 @@ async function readRuntimeFolders(folders, identifier, owner, mirrorMark) {
   const unreadable = [];
   const configured = new Set;
   for (const f of (await walk9(folders.configDir)).filter((f) => !f.path.includes("/") && f.path.endsWith(".json"))) {
-    const disk = join72(folders.configDir, f.path);
+    const disk = join73(folders.configDir, f.path);
     configured.add(f.path.slice(0, -".json".length));
     let config;
     try {
@@ -350653,7 +351238,7 @@ async function readRuntimeFolders(folders, identifier, owner, mirrorMark) {
   for (const name of unreadable)
     out.leftAlone.push({ name, why: "its config can't be read, so whose it is can't be told" });
   const told = owner.told ?? {};
-  for (const name of await names(join72(folders.dataDir, "runtimes"))) {
+  for (const name of await names(join73(folders.dataDir, "runtimes"))) {
     if (configured.has(name) || !RUNTIME_NAME.test(name))
       continue;
     const here = copies.filter((c) => c.runtime === name);
@@ -350665,10 +351250,10 @@ async function readRuntimeFolders(folders, identifier, owner, mirrorMark) {
     const answer = told[name];
     const verdict = answer === "mine" ? "his" : answer === "theirs" ? "told not his" : verdicts.every((v) => v === "his") ? "his" : elsewhere !== undefined && verdicts.every((v) => v !== "his" && v !== "unknown") ? "not his" : "unknown";
     if (verdict === "his") {
-      const root = join72(folders.dataDir, "runtimes", name);
+      const root = join73(folders.dataDir, "runtimes", name);
       const note = `a file of the runtime folder ${name}, which no config names, so the previous build never runs it; its working copy is this user's${answer === "mine" ? " (as you said)" : ""}`;
       const apart = here.filter((c) => !ofThis.includes(c) || c.user !== null && c.user !== owner.username).map((c) => `store/${c.folder}/`);
-      out.files.push(...(await walk9(root)).filter((f) => !apart.some((p) => f.path.startsWith(p))).map((f) => ({ ...f, path: `runtimes/${name}/${f.path}`, disk: join72(root, f.path), working: note })));
+      out.files.push(...(await walk9(root)).filter((f) => !apart.some((p) => f.path.startsWith(p))).map((f) => ({ ...f, path: `runtimes/${name}/${f.path}`, disk: join73(root, f.path), working: note })));
       for (const c of ofThis) {
         const files = await unsentOf(c.dir, out.damaged);
         if (files.size > 0)
@@ -350689,9 +351274,9 @@ async function readRuntimeFolders(folders, identifier, owner, mirrorMark) {
     taken = { name, config, file };
     out.runtimes.push({ name, config, why });
     out.files.push(...await beside2(folders.configDir, file, "config"));
-    const root = join72(folders.dataDir, "runtimes", name);
+    const root = join73(folders.dataDir, "runtimes", name);
     const another = copies.filter((c) => c.runtime === name && c.user !== null && c.user !== owner.username).map((c) => `store/${c.folder}/`);
-    out.files.push(...(await walk9(root)).filter((f) => !another.some((p) => f.path.startsWith(p))).map((f) => ({ ...f, path: `runtimes/${name}/${f.path}`, disk: join72(root, f.path) })));
+    out.files.push(...(await walk9(root)).filter((f) => !another.some((p) => f.path.startsWith(p))).map((f) => ({ ...f, path: `runtimes/${name}/${f.path}`, disk: join73(root, f.path) })));
   }
   const script = taken?.config.service?.script ?? (taken !== null || identifier !== EXTENSION_IDENTIFIER2 ? installedScript(folders.dataDir, identifier) : null);
   if (script !== null)
@@ -350702,10 +351287,10 @@ async function readRuntimeFolders(folders, identifier, owner, mirrorMark) {
   if (taken !== null) {
     const { name, config } = taken;
     const mark = markOf2(parse6(mirrorMark, "user storage: harness/docs/mirror.json", out.damaged));
-    const copyDir = join72(folders.dataDir, "runtimes", name, "store", copyFolderOf(config.base, config.session.username, identifier));
+    const copyDir = join73(folders.dataDir, "runtimes", name, "store", copyFolderOf(config.base, config.session.username, identifier));
     const files = await unsentOf(copyDir, out.damaged);
     if (files.size > 0) {
-      const identity = await parseFile(join72(copyDir, "identity.json"), out.damaged);
+      const identity = await parseFile(join73(copyDir, "identity.json"), out.damaged);
       const copy = isRecord(identity) && identity.v === 1 && identity.kind === "working-copy" && typeof identity.copy === "string" ? identity.copy : null;
       const count = isRecord(identity) && typeof identity.count === "number" && Number.isSafeInteger(identity.count) && identity.count >= 0 ? identity.count : 0;
       const outcome = mark === null ? { kept: false, why: "the extension's storage names no runtime as keeping it, so the previous runtime would throw its copy away, with what it hadn't sent" } : mark.copy !== copy ? { kept: true, why: "another copy keeps the extension's storage, and the previous runtime sends what it hadn't sent as its own writes" } : count < mark.count ? { kept: false, why: "the copy is behind what the extension's storage took from it (a copy restored or moved), so the previous runtime would throw it away, with what it hadn't sent" } : { kept: true, why: "the copy is the one the extension's storage keeps, and the previous runtime sends what it hadn't sent" };
@@ -350725,10 +351310,10 @@ var init_runtime_folders = __esm(() => {
 });
 
 // src/migrate/today.ts
-import { existsSync as existsSync21 } from "fs";
-import { join as join73 } from "path";
+import { existsSync as existsSync22 } from "fs";
+import { join as join74 } from "path";
 function storageFolders(sources) {
-  return { user: join73(sources.lumiverse, "users", sources.userId, "extensions", sources.identifier), extension: join73(sources.lumiverse, "extensions", sources.identifier, "storage") };
+  return { user: join74(sources.lumiverse, "users", sources.userId, "extensions", sources.identifier), extension: join74(sources.lumiverse, "extensions", sources.identifier, "storage") };
 }
 async function openToday(sources) {
   const db = LumiverseDb.open(sources.lumiverse, sources.userId);
@@ -350736,10 +351321,10 @@ async function openToday(sources) {
     const username = db.username();
     const install = db.install(sources.identifier);
     const folders = storageFolders(sources);
-    const user = existsSync21(folders.user) ? folders.user : null;
-    const extension = existsSync21(folders.extension) ? folders.extension : null;
-    const mark = user === null ? null : await readText2(join73(user, "harness", "docs", "mirror.json"));
-    const registry = user === null ? null : await readText2(join73(user, "harness", "registry.json"));
+    const user = existsSync22(folders.user) ? folders.user : null;
+    const extension = existsSync22(folders.extension) ? folders.extension : null;
+    const mark = user === null ? null : await readText2(join74(user, "harness", "docs", "mirror.json"));
+    const registry = user === null ? null : await readText2(join74(user, "harness", "registry.json"));
     const owner = { username, registry, named: sources.runtimeName ?? null, ...sources.runtimeFolders ? { told: sources.runtimeFolders } : {} };
     const runtime = sources.runtime === null ? EMPTY_RUNTIME : await readRuntimeFolders(sources.runtime, sources.identifier, owner, mark);
     const disowned = sources.runtime === null && sources.ignored !== undefined ? await readRuntimeFolders(sources.ignored, sources.identifier, owner, mark) : null;
@@ -350762,7 +351347,7 @@ async function openToday(sources) {
       extension,
       runtime,
       disowned,
-      runtimeMissing: sources.runtime !== null && !existsSync21(sources.runtime.configDir) && !existsSync21(sources.runtime.dataDir) ? sources.runtime : null,
+      runtimeMissing: sources.runtime !== null && !existsSync22(sources.runtime.configDir) && !existsSync22(sources.runtime.dataDir) ? sources.runtime : null,
       pending,
       writes,
       userView,
@@ -350789,9 +351374,9 @@ var init_today2 = __esm(() => {
 });
 
 // src/migrate/rehearse.ts
-import { existsSync as existsSync22 } from "fs";
+import { existsSync as existsSync23 } from "fs";
 import { statfs as statfs3 } from "fs/promises";
-import { dirname as dirname34, join as join74, resolve as resolve20 } from "path";
+import { dirname as dirname34, join as join75, resolve as resolve22 } from "path";
 function measured(value) {
   const text = JSON.stringify(value) ?? "null";
   return { bytes: new TextEncoder().encode(text).length, sha256: sha2564(text) };
@@ -350873,7 +351458,7 @@ async function storageItems(where, root, files, pending, context, unreadable) {
       out.push(itemOf5(where, f.path, measuredText(fresher), found, "taken from the runtime's working copy, which hadn't sent it yet"));
       continue;
     }
-    const size = { bytes: f.bytes, sha256: sha2564(await readBytes2(join74(root ?? "", f.path)) ?? new Uint8Array) };
+    const size = { bytes: f.bytes, sha256: sha2564(await readBytes2(join75(root ?? "", f.path)) ?? new Uint8Array) };
     if (fresher === null)
       out.push(itemOf5(where, f.path, size, found && { ...found, fate: "archived" }, "removed in the runtime's working copy, which hadn't sent that yet"));
     else
@@ -350893,8 +351478,8 @@ function forgottenOf(raw) {
   return new Set(isRecord(raw) && isRecord(raw.chats) ? Object.keys(raw.chats) : []);
 }
 async function freeAt(target) {
-  let at = resolve20(target);
-  while (!existsSync22(at) && dirname34(at) !== at)
+  let at = resolve22(target);
+  while (!existsSync23(at) && dirname34(at) !== at)
     at = dirname34(at);
   const s = await statfs3(at);
   return s.bavail * s.bsize;
@@ -351539,7 +352124,7 @@ var init_migrate = __esm(() => {
 });
 
 // src/migrate/not-carried.ts
-import { existsSync as existsSync23 } from "fs";
+import { existsSync as existsSync24 } from "fs";
 function notCarriedOf(report) {
   return (report?.imports ?? []).flatMap((c) => c.notCarried === undefined ? [] : [{ chat: c.chatId, ...c.notCarried }]);
 }
@@ -351592,7 +352177,7 @@ function notCarriedLines(report, steps, from, root) {
   const carried = closed.map((c) => say("migration_carried_now", { label: label5(c.chat, names), failed: c.failed }));
   const failed = list.length === 0 ? [] : [say("migration_not_carried_head", { count: list.length, folder: failuresFolder(root) }), ...list.flatMap((c) => [`  ${chatLine2(c, names, root)}`, ...notCarriedSteps(c, steps).map((line) => `    ${line}`)])];
   const still = open.length === 0 ? "" : say("migration_still_open", { count: open.length, folder: failuresFolder(root), chats: open.map((chat) => label5(chat, names)).join(", ") });
-  const unread = unreadable === 0 ? "" : say("migration_unread", { count: unreadable, file: existsSync23(unreadFile(root)) ? unreadFile(root) : null });
+  const unread = unreadable === 0 ? "" : say("migration_unread", { count: unreadable, file: existsSync24(unreadFile(root)) ? unreadFile(root) : null });
   return [...carried, ...failed, still, unread, ""].filter((line, i, all) => line !== "" || i === all.length - 1);
 }
 function notCarriedEnd(list, switched) {
@@ -351617,7 +352202,7 @@ var init_not_carried = __esm(() => {
 });
 
 // src/migrate/swap.ts
-import { join as join75 } from "path";
+import { join as join76 } from "path";
 function healthProof(secret, at) {
   const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
   return `${at}.${nonce}.${new Bun.CryptoHasher("sha256", secret).update(`lumiah healthz
@@ -351716,11 +352301,11 @@ async function otherBuildInstalled(input) {
   const missing = granted === undefined ? [] : LIGHT_PERMISSIONS.filter((p) => !granted.includes(p));
   if (missing.length > 0)
     return stop(`Lumiverse has not granted the extension (${identifier}) ${missing.join(", ")}, and the new build of the extension cannot play without ${missing.length === 1 ? "it" : "them"}: the switch stops here, before stopping the previous build's service. In Lumiverse's extension settings, grant ${missing.length === 1 ? "it" : "each of them"}, then run rpe up again.`);
-  const repo = join75(input.lumiverse, "extensions", identifier, "repo");
-  const backend = join75(repo, "dist", "backend.js");
+  const repo = join76(input.lumiverse, "extensions", identifier, "repo");
+  const backend = join76(repo, "dist", "backend.js");
   const what = `Switch the installed extension to the new build's branch in Lumiverse, or put the new build's files in its folder (${repo}) and switch the extension off and on in Lumiverse so that it runs them, then run rpe up again.`;
   if (version === FROM_SOURCES)
-    return stop(`This rpe runs from its sources and has no build of its own, so whether the extension Lumiverse has installed (${identifier}) is this build can't be told: run the switch with a built copy, such as ${join75(repo, "dist", "rpe.js")} once the extension holds the new build.`);
+    return stop(`This rpe runs from its sources and has no build of its own, so whether the extension Lumiverse has installed (${identifier}) is this build can't be told: run the switch with a built copy, such as ${join76(repo, "dist", "rpe.js")} once the extension holds the new build.`);
   const text = await readText2(backend);
   if (text === null)
     return stop(`Lumiverse has the extension (${identifier}) installed, and its backend is not at ${backend}, where Lumiverse loads it from. ${what}`);
@@ -352055,7 +352640,7 @@ var init_sign_in2 = __esm(() => {
 });
 
 // src/app/commands/down.ts
-import { resolve as resolve21 } from "path";
+import { resolve as resolve23 } from "path";
 async function unmark(ids, paths, config, io) {
   const url = config.lumiverse.url;
   const username = url === null ? null : await keptUsername(url, paths, config);
@@ -352080,7 +352665,7 @@ async function downCommand(argv, io) {
     throw new UsageError("rpe down takes no words.");
   const paths = dataPaths(flags.data ?? defaultDataFolder(io.env, io.home));
   const config = await loadConfig(paths, io.env);
-  const data = resolve21(paths.root);
+  const data = resolve23(paths.root);
   const consent = withdraw2(paths, io);
   const selected = await rpeServiceOf(data, io.env, io.home);
   const before = selected && fragment2(selected.file);
@@ -352199,8 +352784,8 @@ var init_key = __esm(() => {
 });
 
 // src/app/commands/lumiverse.ts
-import { existsSync as existsSync24, statSync as statSync7 } from "fs";
-import { resolve as resolve22 } from "path";
+import { existsSync as existsSync25, statSync as statSync8 } from "fs";
+import { resolve as resolve24 } from "path";
 async function showLumiverse(paths, config, io) {
   const { url, user, database, connections } = config.lumiverse;
   const kept = await new SecretsFile(paths.secrets).read(SIGN_IN_PART);
@@ -352226,8 +352811,8 @@ async function lumiverseCommand(flags, paths, config, io, version) {
     throw new UsageError("rpe lumiverse needs --url and --user to sign in; with no flags it shows what is set.");
   const url = webAddress(flags.url, "--url");
   const connection = flags.connection === undefined ? undefined : plainText(flags.connection, "--connection");
-  const database = flags.database === undefined ? undefined : resolve22(flags.database);
-  if (database !== undefined && !(existsSync24(database) && statSync7(database).isFile()))
+  const database = flags.database === undefined ? undefined : resolve24(flags.database);
+  if (database !== undefined && !(existsSync25(database) && statSync8(database).isFile()))
     throw new Error(`There is no file at ${database}: give --database the path of Lumiverse's database file, or leave it out to read Lumiverse over HTTP.`);
   await signInTo(url, username, { ...database === undefined ? {} : { database }, ...connection === undefined ? {} : { connections: [connection] } }, { paths, config, io, version, what: "rpe lumiverse" }, oneUser(paths, config));
   await showLumiverse(paths, await loadConfig(paths, io.env), io);
@@ -354435,7 +355020,7 @@ function addUsage2(into, usage, ended = into.calls) {
 }
 
 // src/turn/evidence/scope.ts
-import { createHash as createHash25 } from "crypto";
+import { createHash as createHash26 } from "crypto";
 function requireEvidence(ok, code = "invalid") {
   if (!ok)
     throw new EvidenceError(code);
@@ -354452,7 +355037,7 @@ function encode4(value) {
   });
 }
 function digest4(value) {
-  return createHash25("sha256").update(encode4(value)).digest("hex");
+  return createHash26("sha256").update(encode4(value)).digest("hex");
 }
 function same5(a, b) {
   return encode4(a) === encode4(b);
@@ -356062,7 +356647,7 @@ var init_models_api = __esm(() => {
 // src/turn/rph/definitions-api.ts
 var {YAML: YAML4 } = globalThis.Bun;
 import { readdir as readdir29 } from "fs/promises";
-import { join as join76 } from "path";
+import { join as join77 } from "path";
 function registerRphService(getService) {
   serviceProviders.add(getService);
   return () => {
@@ -356072,7 +356657,7 @@ function registerRphService(getService) {
 function findRphService(app, explicit) {
   if (explicit !== undefined)
     return typeof explicit === "function" ? explicit() ?? undefined : explicit;
-  const target = join76(app.paths.root, "rph");
+  const target = join77(app.paths.root, "rph");
   for (const get of serviceProviders) {
     const svc = get();
     if (svc && svc.dataDir === target)
@@ -356110,7 +356695,7 @@ function clampEffort(provider, model, effort) {
   return available[0] ?? "off";
 }
 function harnessTools() {
-  return toolNames ??= readdir29(join76(SHIPPED_GUIDANCE, ".tools")).then((fs) => fs.flatMap((n) => /^[\w-]+\.md$/.test(n) ? [n.slice(0, -3)] : []));
+  return toolNames ??= readdir29(join77(SHIPPED_GUIDANCE, ".tools")).then((fs) => fs.flatMap((n) => /^[\w-]+\.md$/.test(n) ? [n.slice(0, -3)] : []));
 }
 function merged4(base, override) {
   const value = { ...base };
@@ -357039,8 +357624,8 @@ var init_definitions_api = __esm(() => {
 });
 
 // src/turn/rooms/company.ts
-import { createHash as createHash26 } from "crypto";
-import { join as join77 } from "path";
+import { createHash as createHash27 } from "crypto";
+import { join as join78 } from "path";
 function segment3(value) {
   if (!value.trim() || /[+/\x00-\x1f]/.test(value))
     throw new Error("invalid_room_segment");
@@ -357049,7 +357634,7 @@ function segment3(value) {
 function companyId({ user, chat }, job) {
   if (!user || !chat && !job)
     throw new Error("missing_story_scope");
-  return (job ? "job-" : "story-") + createHash26("sha256").update(JSON.stringify([user, chat, job])).digest("hex");
+  return (job ? "job-" : "story-") + createHash27("sha256").update(JSON.stringify([user, chat, job])).digest("hex");
 }
 async function registerCompany(host, place, job) {
   const { user, chat } = place;
@@ -357069,7 +357654,7 @@ async function registerCompany(host, place, job) {
       updatedAt: now,
       archived: false,
       scope: job ? { user, ...chat && { chat }, job: job.id, definition: job.actor, ...job.for && { for: job.for } } : { user, chat },
-      dbPath: join77(host.dataDir, "sessions", id, "session.sqlite"),
+      dbPath: join78(host.dataDir, "sessions", id, "session.sqlite"),
       meta: {}
     }, true);
     existing = await catalog.getSession(id);
@@ -367126,7 +367711,7 @@ var init_jobs3 = __esm(() => {
 
 // src/turn/rooms/turn-ops.ts
 import { rm as rm23 } from "fs/promises";
-import { join as join78 } from "path";
+import { join as join79 } from "path";
 function turnServices(app, env, host, mounted, changed) {
   const { catalog, hostInstance, readPlane } = host.daemon;
   const readCtx = BG_CONTEXT;
@@ -367314,7 +367899,7 @@ function turnServices(app, env, host, mounted, changed) {
           jobs: row.scope.job ? [row.scope.job] : []
         };
       const { dbPath, meta } = await catalog.location(session);
-      if (meta.legacy || dbPath !== join78(host.dataDir, "sessions", session, "session.sqlite"))
+      if (meta.legacy || dbPath !== join79(host.dataDir, "sessions", session, "session.sqlite"))
         return { session, refused: "held", code: "seat_held", path: dbPath };
       const bytes = Bun.file(dbPath).size;
       if (!how?.plan) {
@@ -367322,7 +367907,7 @@ function turnServices(app, env, host, mounted, changed) {
         if (activeStory(host, session))
           throw new RouteError(409, "session_busy");
         if (await catalog.deleteSession(session))
-          await rm23(join78(host.dataDir, "sessions", session), { recursive: true, force: true });
+          await rm23(join79(host.dataDir, "sessions", session), { recursive: true, force: true });
       }
       return {
         session,
@@ -367829,7 +368414,7 @@ function turnServices(app, env, host, mounted, changed) {
   };
 }
 async function readLines2(folder, name, takes, log) {
-  const file = Bun.file(join78(folder, name));
+  const file = Bun.file(join79(folder, name));
   if (!await file.exists())
     return [];
   const rows = [];
@@ -369580,7 +370165,7 @@ var init_connections3 = __esm(() => {
 
 // src/agents/inspect.ts
 import { readdir as readdir30 } from "fs/promises";
-import { join as join79 } from "path";
+import { join as join80 } from "path";
 function normalizeYamlFile(raw) {
   const cleaned = raw.trim().replace(/\.ya?ml$/i, "");
   return AGENT_YAML_FILES3.includes(cleaned) ? cleaned : null;
@@ -369776,9 +370361,9 @@ async function inspectAgentFolder(filesRoot, loc, agent) {
     const base = levelBase(loc, level);
     if (agentsFolder === undefined || base === null)
       continue;
-    const agentsDisk = join79(loc.files, ...base, agentsFolder);
+    const agentsDisk = join80(loc.files, ...base, agentsFolder);
     for (const candidateName of [agent.name, ...moves.formerly(agent.name)]) {
-      const wholeDisk = join79(agentsDisk, `${candidateName}.md`);
+      const wholeDisk = join80(agentsDisk, `${candidateName}.md`);
       const wholeText = await readText(wholeDisk);
       if (wholeText !== null) {
         files.push({
@@ -369792,7 +370377,7 @@ async function inspectAgentFolder(filesRoot, loc, agent) {
       }
     }
     for (const { folder, shared } of chain) {
-      const folderDisk = join79(agentsDisk, folder);
+      const folderDisk = join80(agentsDisk, folder);
       let entries;
       try {
         entries = (await readdir30(folderDisk, { withFileTypes: true })).filter((e) => e.isFile()).map((e) => e.name).sort();
@@ -369806,7 +370391,7 @@ async function inspectAgentFolder(filesRoot, loc, agent) {
         const yamlKind = normalizeYamlFile(fileName);
         if (yamlKind !== null && (fileName.endsWith(".yml") || fileName.endsWith(".yaml"))) {
           files.push({ name: shared ? `${folder}/${fileName}` : fileName, folder, path: vPath, level, kind: "yaml", shared });
-          const doc = await readYamlMap2(join79(folderDisk, fileName));
+          const doc = await readYamlMap2(join80(folderDisk, fileName));
           if (doc === null)
             continue;
           for (const k of collectSectionKeys(yamlKind, doc, true)) {
@@ -369840,7 +370425,7 @@ async function inspectAgentFolder(filesRoot, loc, agent) {
           files.push({ name: fileName, folder, path: vPath, level, kind: "markdown", shared: false });
           const stem = fileName.slice(0, -".md".length);
           if (stem === agent.name && level !== "shipped") {
-            const text = await readText(join79(folderDisk, fileName)) ?? "";
+            const text = await readText(join80(folderDisk, fileName)) ?? "";
             ownWords.push({ path: vPath, level, text });
           } else if (stem !== agent.name) {
             partMap.set(stem, { name: stem, path: vPath, level, replaced: level !== "shipped" });
@@ -370537,7 +371122,7 @@ var init_docs_rank = __esm(() => {
 
 // src/assistant/tools/docs-sources.ts
 import { readdir as readdir31, readFile as readFile26 } from "fs/promises";
-import { join as join80 } from "path";
+import { join as join81 } from "path";
 import { fileURLToPath as fileURLToPath9 } from "url";
 function linesOf7(text) {
   const lines = text.split(`
@@ -370562,7 +371147,7 @@ async function readSource2(source, folder) {
   const docs = [];
   for (const name of names) {
     try {
-      const text = await readFile26(join80(folder, name), "utf8");
+      const text = await readFile26(join81(folder, name), "utf8");
       docs.push({ name: `${source}/${name}`, source, text, lines: linesOf7(text).length });
     } catch {}
   }
@@ -370599,7 +371184,7 @@ class DocsCorpus {
     const kept = this.#lumiverse.get(named);
     if (kept !== undefined && keptMs > 0 && now - kept.at < keptMs)
       return kept.corpus;
-    const [user, developer] = [await readSource2("lumiverse-user", join80(named, LUMIVERSE_SETS[0].folder)), await readSource2("lumiverse-developer", join80(named, LUMIVERSE_SETS[1].folder))];
+    const [user, developer] = [await readSource2("lumiverse-user", join81(named, LUMIVERSE_SETS[0].folder)), await readSource2("lumiverse-developer", join81(named, LUMIVERSE_SETS[1].folder))];
     const more = [...user ?? [], ...developer ?? []];
     const corpus = user === null && developer === null ? { docs: own.docs, sections: own.sections, lumiverse: { state: "missing", folder: named } } : { docs: [...own.docs, ...more], sections: [...own.sections, ...sectionsOfDocs(more)], lumiverse: { state: "read", folder: named, user: user?.length ?? 0, developer: developer?.length ?? 0 } };
     this.#lumiverse.set(named, { at: now, corpus });
@@ -370651,7 +371236,7 @@ var init_docs_sources = __esm(() => {
 });
 
 // src/assistant/tools/yourfiles-support.ts
-import { createHash as createHash27 } from "crypto";
+import { createHash as createHash28 } from "crypto";
 function textOf9(args, name) {
   const value = args[name];
   return typeof value === "string" ? value : undefined;
@@ -370705,7 +371290,7 @@ function slimEntry(entry) {
   };
 }
 function hashOfText(text) {
-  return createHash27("sha256").update(text).digest("hex");
+  return createHash28("sha256").update(text).digest("hex");
 }
 function changesOf(lines) {
   const changes = [];
@@ -371276,7 +371861,7 @@ function holdsOf3(value) {
     return `${Object.keys(value).slice(0, 60).join(", ")}`;
   return "it holds no more";
 }
-function resolve23(root, tokens) {
+function resolve25(root, tokens) {
   let value = root;
   const at = [];
   for (const token of tokens) {
@@ -371454,7 +372039,7 @@ var init_gm_desk = __esm(() => {
         } catch {
           return reply.line("gm_bad_path", { at: path ?? "" }).fail();
         }
-        const found = resolve23(answer.value, tokens);
+        const found = resolve25(answer.value, tokens);
         if ("holds" in found)
           return reply.line("gm_nothing_at", { part, at: path ?? "", holds: found.holds }).fail();
         const from = wholeOf2(args, "from");
@@ -374695,9 +375280,9 @@ var init_view12 = __esm(() => {
 
 // src/play/service.ts
 import { readFile as readFile27 } from "fs/promises";
-import { join as join81 } from "path";
+import { join as join82 } from "path";
 async function playAnswers(guidance) {
-  return readPart(await readFile27(join81(guidance, ".prompts", `${PLAY_ANSWERS}.md`), "utf8"), `.prompts/${PLAY_ANSWERS}.md`);
+  return readPart(await readFile27(join82(guidance, ".prompts", `${PLAY_ANSWERS}.md`), "utf8"), `.prompts/${PLAY_ANSWERS}.md`);
 }
 function answerWords2(part, line, fields = {}, codes = {}) {
   const said = Object.fromEntries(Object.entries(codes).map(([name, list]) => [name, [...new Set(list.map((code) => own(part.keys, code) ?? code))]]));
@@ -375567,9 +376152,9 @@ var init_approvals2 = __esm(() => {
 
 // src/turn/card-words.ts
 import { readFile as readFile28 } from "fs/promises";
-import { join as join82 } from "path";
+import { join as join83 } from "path";
 async function engineAnswers(guidance) {
-  return Lines.parse(await readFile28(join82(guidance, ".prompts", `${ANSWERS_PART}.md`), "utf8"), `.prompts/${ANSWERS_PART}.md`);
+  return Lines.parse(await readFile28(join83(guidance, ".prompts", `${ANSWERS_PART}.md`), "utf8"), `.prompts/${ANSWERS_PART}.md`);
 }
 function changeSaid(part, registry, world, state, change) {
   const way = wayOf(change);
@@ -387777,7 +388362,7 @@ function haltedShownOf(row, r) {
 var rowOf9 = (user, r) => ({ user, turn: r.turn, chat: r.chat, run: r.run, session: r.session, message: r.message, cause: r.cause, at: r.at, tried: r.tried });
 
 // src/turn/lane.ts
-import { join as join83 } from "path";
+import { join as join84 } from "path";
 function servedFiles(owner, make, written) {
   let made = null;
   const now = () => {
@@ -388152,7 +388737,7 @@ ${e.text}` })))
     file: {
       folder: async (user, chat) => {
         const folders = await chats.folders(user, chat);
-        return folders === null ? null : join83(app.paths.files, CHATS_FOLDER, folders.character, folders.chat);
+        return folders === null ? null : join84(app.paths.files, CHATS_FOLDER, folders.character, folders.chat);
       },
       lines: (at) => loreLines(loadGuidance(files, chatLevels(at)))
     },
@@ -395208,7 +395793,7 @@ function names3(v, max, count) {
   }
   return out.slice(0, count);
 }
-function indexGroup(p) {
+function indexGroup2(p) {
   const v = isRecord(p.value) ? p.value : {};
   return typeof v.title === "string" ? loreTerm(v.title) : p.key;
 }
@@ -395216,7 +395801,7 @@ function checkIndexProposals(world, raw, max, drops = new Map) {
   const drop = (why, fields) => addDrop(drops, why, fields);
   const chosen = new Map;
   for (const p of raw) {
-    const group = indexGroup(p);
+    const group = indexGroup2(p);
     if (chosen.has(group))
       drop("replaced_title");
     chosen.delete(group);
@@ -396337,7 +396922,7 @@ var init_kinds3 = __esm(() => {
           raw.push(...fresh);
           const after = new Map;
           const kept = checkIndexProposals(last, raw, from.limits.proposals, after);
-          const replaced = made(fresh.map((p) => ({ same: indexGroup(p), shown: isRecord(p.value) && typeof p.value.title === "string" ? p.value.title : p.key })), by, say);
+          const replaced = made(fresh.map((p) => ({ same: indexGroup2(p), shown: isRecord(p.value) && typeof p.value.title === "string" ? p.value.title : p.key })), by, say);
           return { answer: { read: fresh.length, standing: kept.length, dropped: droppedBy(before, after, say), ...replaced }, unusable: fresh.length === 0 };
         },
         proposals: () => checkIndexProposals(last, raw, from.limits.proposals),
@@ -398961,365 +399546,6 @@ var init_area11 = __esm(() => {
   init_secrets3();
 });
 
-// src/migrate/postgres/import-sqlite.ts
-import { Database as Database7 } from "bun:sqlite";
-import { createHash as createHash28 } from "crypto";
-import { closeSync as closeSync10, existsSync as existsSync25, openSync as openSync9, readSync as readSync3 } from "fs";
-import { resolve as resolve24 } from "path";
-function sha256File(path) {
-  const hash = createHash28("sha256");
-  const buffer = Buffer.allocUnsafe(1024 * 1024);
-  let bytes = 0;
-  const fd = openSync9(path, "r");
-  try {
-    for (;; ) {
-      const n = readSync3(fd, buffer, 0, buffer.length, null);
-      if (n === 0)
-        break;
-      hash.update(buffer.subarray(0, n));
-      bytes += n;
-    }
-  } finally {
-    closeSync10(fd);
-  }
-  return { sha256: hash.digest("hex"), bytes };
-}
-function openSqliteReadOnly(sqlitePath) {
-  try {
-    const reader = new Database7(sqlitePath, { readonly: true });
-    reader.query("SELECT 1 FROM sqlite_master LIMIT 1").get();
-    return reader;
-  } catch {
-    const uri = `file:${encodeURI(resolve24(sqlitePath))}?mode=ro&immutable=1`;
-    return new Database7(uri, { readonly: true });
-  }
-}
-function orderImportTables(tables) {
-  const parents = tables.filter((t) => !CHILD_FK_TABLES.has(t)).sort();
-  const children = tables.filter((t) => CHILD_FK_TABLES.has(t)).sort();
-  return [...parents, ...children];
-}
-function normalizePgValue(value, pgType, table, col) {
-  if (value === null || value === undefined)
-    return null;
-  if (value instanceof Uint8Array)
-    return value;
-  if (typeof value === "boolean")
-    return pgType === "boolean" ? value : value ? 1 : 0;
-  if (typeof value === "bigint")
-    return Number(value);
-  if (typeof value === "number") {
-    if (!Number.isFinite(value))
-      return null;
-    if (pgType === "bigint" || pgType === "integer" || pgType === "smallint") {
-      return Math.trunc(value);
-    }
-    return value;
-  }
-  if (typeof value === "string") {
-    if (pgType === "bigint" || pgType === "integer" || pgType === "smallint") {
-      const n = Number(value);
-      return Number.isFinite(n) ? Math.trunc(n) : 0;
-    }
-    if (pgType === "double precision" || pgType === "real" || pgType === "numeric") {
-      const n = Number(value);
-      return Number.isFinite(n) ? n : 0;
-    }
-  }
-  const text = typeof value === "string" ? value : String(value);
-  if (!text.includes("\x00"))
-    return text;
-  return text.replaceAll("\x00", COMPOSITE_KEY_COLUMNS.has(`${table}.${col}`) ? "\x1F" : "");
-}
-async function importTable2(tx, table, columns, colTypes, rows) {
-  const qTable = quotePgIdent(table);
-  const qCols = columns.map(quotePgIdent).join(", ");
-  const maxRows = Math.min(BATCH_ROWS, Math.floor(60000 / columns.length));
-  const batch = [];
-  let batchBytes = 0;
-  let inserted;
-  async function flush() {
-    let p = 0;
-    const tuples = batch.map((row) => `(${row.map(() => `$${++p}`).join(", ")})`);
-    const res = await tx.run(`INSERT INTO ${qTable} (${qCols}) VALUES ${tuples.join(", ")} ON CONFLICT DO NOTHING`, batch.flat());
-    inserted = (inserted ?? 0) + res.changes;
-    batch.length = 0;
-    batchBytes = 0;
-  }
-  for (const row of rows) {
-    const values = [];
-    let rowBytes = columns.length * 4;
-    for (const col of columns) {
-      const value = normalizePgValue(row[col], colTypes.get(col) ?? "text", table, col);
-      values.push(value);
-      rowBytes += value instanceof Uint8Array ? value.byteLength : typeof value === "string" ? Buffer.byteLength(value, "utf8") : 16;
-    }
-    if (batch.length && batchBytes + rowBytes > BATCH_BYTES)
-      await flush();
-    batch.push(values);
-    batchBytes += rowBytes;
-    if (batch.length >= maxRows || batchBytes >= BATCH_BYTES)
-      await flush();
-  }
-  if (batch.length)
-    await flush();
-  return inserted;
-}
-function slugifyName(name) {
-  return name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-}
-function deriveShortTitle(text) {
-  const firstLine = text.replace(/\s+/g, " ").trim();
-  if (!firstLine)
-    return "";
-  return firstLine.length <= 64 ? firstLine : `${firstLine.slice(0, 61).trimEnd()}\u2026`;
-}
-function userTitle(entry) {
-  if (!isRecord(entry))
-    return "";
-  const first = Array.isArray(entry.model) ? entry.model[0] : undefined;
-  const message = isRecord(first) ? first : undefined;
-  if (entry.kind !== "pi.user" && message?.role !== "user")
-    return "";
-  const content = message?.content;
-  const text = typeof content === "string" ? content : Array.isArray(content) ? content.flatMap((block) => isRecord(block) && block.type === "text" && typeof block.text === "string" ? [block.text] : []).join(" ") : "";
-  return deriveShortTitle(text) || (isRecord(entry.data) && typeof entry.data.text === "string" ? deriveShortTitle(entry.data.text) : "");
-}
-async function postProcessImportedSessions(tx, warnings = []) {
-  const hasCatalog = await tx.get("SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'rph_catalog_sessions'");
-  if (!hasCatalog)
-    return { canonicalizedCharacters: 0, autoTitledSessions: 0 };
-  let canonicalizedCharacters = 0;
-  let autoTitledSessions = 0;
-  let changedSession;
-  const characters = await tx.all('SELECT "user", chat, id, name, name_key FROM "character"');
-  const byChatLookup = new Map;
-  for (const ch of characters) {
-    const prefix = `${ch.user}\x00${ch.chat}\x00`;
-    byChatLookup.set(`${prefix}${ch.id.toLowerCase()}`, { id: ch.id, name: ch.name });
-    byChatLookup.set(`${prefix}character:${ch.id.toLowerCase()}`, { id: ch.id, name: ch.name });
-    byChatLookup.set(`${prefix}character-${ch.id.toLowerCase()}`, { id: ch.id, name: ch.name });
-    if (ch.name_key) {
-      byChatLookup.set(`${prefix}${ch.name_key.toLowerCase()}`, { id: ch.id, name: ch.name });
-      byChatLookup.set(`${prefix}character:${ch.name_key.toLowerCase()}`, { id: ch.id, name: ch.name });
-      byChatLookup.set(`${prefix}character-${ch.name_key.toLowerCase()}`, { id: ch.id, name: ch.name });
-    }
-    const slug = slugifyName(ch.name);
-    if (slug) {
-      byChatLookup.set(`${prefix}${slug}`, { id: ch.id, name: ch.name });
-      byChatLookup.set(`${prefix}character:${slug}`, { id: ch.id, name: ch.name });
-      byChatLookup.set(`${prefix}character-${slug}`, { id: ch.id, name: ch.name });
-    }
-  }
-  const hasEntries = await tx.get("SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'rph_entries'");
-  const sessions = await tx.all("SELECT id, kind, title, scope, archived, updated_at FROM rph_catalog_sessions ORDER BY updated_at DESC");
-  const seenCanonical = new Set;
-  for (const row of sessions) {
-    let scope = row.scope;
-    if (typeof scope === "string") {
-      try {
-        scope = JSON.parse(scope);
-      } catch {
-        warnings.push(`Could not parse scope for session ${row.id}.`);
-        continue;
-      }
-    }
-    if (!isRecord(scope))
-      continue;
-    const { user, chat } = scope;
-    if (row.kind === "standing" && typeof user === "string" && typeof chat === "string" && (!scope.definition || scope.definition === "character")) {
-      const rawKey = scope.key ?? scope.entity ?? row.id;
-      if (typeof rawKey !== "string")
-        continue;
-      const key = rawKey.toLowerCase().replace(/^st-/, "");
-      const match = byChatLookup.get(`${user}\x00${chat}\x00${key}`);
-      if (match) {
-        const canonicalKey = `character:${match.id}`;
-        const dedupKey = `${user}\x00${chat}\x00${canonicalKey}`;
-        const nextScope = { ...scope, key: canonicalKey, entity: match.id, definition: "character" };
-        const nextTitle = !row.title || RAW_TITLE_RE2.test(row.title) || row.title.toLowerCase().replace(/^st-/, "") === key ? match.name : row.title;
-        const archived = Boolean(row.archived);
-        const nextArchived = archived || seenCanonical.has(dedupKey);
-        if (!archived)
-          seenCanonical.add(dedupKey);
-        if (scope.key !== canonicalKey || scope.entity !== match.id || scope.definition !== "character" || nextTitle !== row.title || nextArchived !== archived) {
-          await tx.run("UPDATE rph_catalog_sessions SET scope = ($1::text)::jsonb, title = $2, archived = $3 WHERE id = $4", [JSON.stringify(nextScope), nextTitle, nextArchived, row.id]);
-          changedSession ??= { id: row.id, updatedAt: row.updated_at };
-          canonicalizedCharacters++;
-        }
-        continue;
-      }
-    }
-    const rawTitle = (row.title ?? "").trim();
-    if (!hasEntries || rawTitle && !RAW_TITLE_RE2.test(rawTitle))
-      continue;
-    const entries = await tx.all("SELECT record FROM rph_entries WHERE session_id = $1 ORDER BY id ASC LIMIT 12", [row.id]);
-    for (const entry of entries) {
-      let title;
-      try {
-        title = userTitle(JSON.parse(entry.record));
-      } catch {
-        warnings.push(`Could not parse entry JSON while auto-titling session ${row.id}.`);
-        continue;
-      }
-      if (!title)
-        continue;
-      await tx.run("UPDATE rph_catalog_sessions SET title = $1 WHERE id = $2", [title, row.id]);
-      changedSession ??= { id: row.id, updatedAt: row.updated_at };
-      autoTitledSessions++;
-      break;
-    }
-  }
-  return { canonicalizedCharacters, autoTitledSessions, ...changedSession && { changedSession } };
-}
-async function importSqliteRpeToPostgres(options) {
-  const started = performance.now();
-  const sourcePath = resolve24(options.sqlitePath);
-  const now = options.now ?? Date.now;
-  if (!existsSync25(sourcePath)) {
-    return {
-      sourcePath,
-      sourceSha256: "",
-      sourceBytes: 0,
-      skipped: true,
-      elapsedMs: Math.round(performance.now() - started),
-      totalRows: 0,
-      counts: {},
-      canonicalizedCharacters: 0,
-      autoTitledSessions: 0,
-      warnings: []
-    };
-  }
-  const { sha256, bytes } = sha256File(sourcePath);
-  if (!options.force) {
-    const existing = await options.db.get("SELECT source_sha256, status, counts, warnings FROM rpe_pg_migration_import WHERE source_kind = 'rpe.db' AND source_path = $1", [sourcePath]);
-    if (existing && existing.status === "imported" && existing.source_sha256 === sha256) {
-      const counts = JSON.parse(existing.counts || "{}");
-      const totalRows = Object.values(counts).reduce((sum, n) => sum + n, 0);
-      return {
-        sourcePath,
-        sourceSha256: sha256,
-        sourceBytes: bytes,
-        skipped: true,
-        elapsedMs: Math.round(performance.now() - started),
-        totalRows,
-        counts,
-        canonicalizedCharacters: 0,
-        autoTitledSessions: 0,
-        warnings: JSON.parse(existing.warnings || "[]")
-      };
-    }
-  }
-  const reader = openSqliteReadOnly(sourcePath);
-  const warnings = [];
-  const counts = {};
-  let totalRows = 0;
-  try {
-    const pgColRows = await options.db.all("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public'");
-    const pgColsByTable = new Map;
-    for (const r of pgColRows) {
-      let map = pgColsByTable.get(r.table_name);
-      if (!map) {
-        map = new Map;
-        pgColsByTable.set(r.table_name, map);
-      }
-      map.set(r.column_name, r.data_type);
-    }
-    const sqliteTables = reader.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'");
-    const tablesToImport = [];
-    for (const { name } of sqliteTables.iterate()) {
-      if (pgColsByTable.has(name))
-        tablesToImport.push(name);
-    }
-    const sqliteCols = reader.query("SELECT name FROM pragma_table_info(?)");
-    const post = await options.db.tx(async (tx) => {
-      for (const table of orderImportTables(tablesToImport)) {
-        const pgColMap = pgColsByTable.get(table);
-        const sharedCols = [];
-        for (const { name } of sqliteCols.iterate(table)) {
-          if (pgColMap.has(name))
-            sharedCols.push(name);
-        }
-        if (sharedCols.length === 0)
-          continue;
-        const qSqliteTable = `"${table.replace(/"/g, '""')}"`;
-        const qSqliteCols = sharedCols.map((c) => `"${c.replace(/"/g, '""')}"`).join(", ");
-        let rows;
-        try {
-          rows = reader.query(`SELECT ${qSqliteCols} FROM ${qSqliteTable}`).iterate();
-        } catch (error) {
-          warnings.push(`Skipped table ${table}: ${error instanceof Error ? error.message : String(error)}`);
-          continue;
-        }
-        const inserted = await importTable2(tx, table, sharedCols, pgColMap, rows);
-        if (inserted === undefined)
-          continue;
-        counts[table] = inserted;
-        totalRows += inserted;
-      }
-      await syncRpeSequences(tx);
-      const sessionCleanup = await postProcessImportedSessions(tx, warnings);
-      const elapsedMs = Math.round(performance.now() - started);
-      await tx.run(`INSERT INTO rpe_pg_migration_import (
-           source_kind, source_path, source_sha256, source_bytes,
-           imported_at, elapsed_ms, status, counts, warnings
-         ) VALUES ($1, $2, $3, $4, $5, $6, 'imported', $7, $8)
-         ON CONFLICT (source_kind, source_path) DO UPDATE SET
-           source_sha256 = EXCLUDED.source_sha256,
-           source_bytes = EXCLUDED.source_bytes,
-           imported_at = EXCLUDED.imported_at,
-           elapsed_ms = EXCLUDED.elapsed_ms,
-           status = EXCLUDED.status,
-           counts = EXCLUDED.counts,
-           warnings = EXCLUDED.warnings`, [
-        "rpe.db",
-        sourcePath,
-        sha256,
-        bytes,
-        now(),
-        elapsedMs,
-        JSON.stringify(counts),
-        JSON.stringify(warnings)
-      ]);
-      return { ...sessionCleanup, elapsedMs };
-    }, { lockKey: "rpe:sqlite:import" });
-    return {
-      sourcePath,
-      sourceSha256: sha256,
-      sourceBytes: bytes,
-      skipped: false,
-      elapsedMs: post.elapsedMs,
-      totalRows,
-      counts,
-      canonicalizedCharacters: post.canonicalizedCharacters,
-      autoTitledSessions: post.autoTitledSessions,
-      warnings
-    };
-  } finally {
-    reader.close();
-  }
-}
-var RAW_TITLE_RE2, CHILD_FK_TABLES, COMPOSITE_KEY_COLUMNS, BATCH_ROWS = 400, BATCH_BYTES;
-var init_import_sqlite = __esm(() => {
-  init_json();
-  init_postgres();
-  RAW_TITLE_RE2 = /^(?:talk|chat|session|assistant|thread|standing|actor|room|conv|conversation|run|job|work|item)[-_]?[0-9a-f-]{6,}$/i;
-  CHILD_FK_TABLES = new Set(["dependency_choice", "effect_receipt"]);
-  COMPOSITE_KEY_COLUMNS = new Set([
-    "migration_put.what",
-    "turn_ledger_meta.key",
-    "turn_read.key",
-    "index_doc.id",
-    "index_doc.scope"
-  ]);
-  BATCH_BYTES = 4 * 1024 * 1024;
-});
-
-// src/migrate/postgres/index.ts
-var init_postgres5 = __esm(() => {
-  init_import_sqlite();
-});
-
 // src/migrate/rehearse-job.ts
 class Rehearsals {
   read;
@@ -399497,8 +399723,8 @@ var init_answers2 = __esm(() => {
 });
 
 // src/migrate/page.ts
-import { existsSync as existsSync26, readdirSync as readdirSync3, readFileSync as readFileSync11, statSync as statSync8 } from "fs";
-import { dirname as dirname35, join as join84 } from "path";
+import { existsSync as existsSync26, readdirSync as readdirSync3, readFileSync as readFileSync11, statSync as statSync9 } from "fs";
+import { dirname as dirname35, join as join85 } from "path";
 function summaryOf3(report) {
   return {
     mode: report.mode,
@@ -399622,13 +399848,13 @@ async function migrationPage(input) {
   if (out.run !== null)
     out.run.counts.offRpe = out.offRpe.filter((c) => !c.done).length;
   const tree = input.tree;
-  const at = (path) => tree !== undefined && existsSync26(join84(tree.files, path));
+  const at = (path) => tree !== undefined && existsSync26(join85(tree.files, path));
   const own = report.carried?.ownFiles ?? null;
   const pins = report.carried?.pins ?? null;
   if (own !== null && own.guidance > 0)
     out.waiting.push({ kind: "guidance", path: `${IMPORTED2}/GUIDANCE.md`, done: at("AGENTS.md") });
   if (tree !== undefined) {
-    const agentDir = join84(tree.files, IMPORTED2, IMPORTED_AGENTS);
+    const agentDir = join85(tree.files, IMPORTED2, IMPORTED_AGENTS);
     const folderIds = idsIn2(agentDir, false);
     const seenAgents = new Set(folderIds);
     for (const id of folderIds) {
@@ -399639,13 +399865,13 @@ async function migrationPage(input) {
         continue;
       out.waiting.push({ kind: "agent", id, path: `${IMPORTED2}/${IMPORTED_AGENTS}/${id}.md`, done: at(`${tree.agents}/${id}.md`) || at(`${tree.agents}/${id}`), pins: (pins?.forOwn ?? []).filter((p) => p.agent === id).map((p) => p.file), deadTools: (own?.deadTools ?? []).filter((t) => t.agent === id).map((t) => t.tool) });
     }
-    for (const id of idsIn2(join84(tree.files, IMPORTED2, IMPORTED_SKILLS), false))
+    for (const id of idsIn2(join85(tree.files, IMPORTED2, IMPORTED_SKILLS), false))
       out.waiting.push({ kind: "skill", id, path: `${IMPORTED2}/${IMPORTED_SKILLS}/${id}/SKILL.md`, done: at(`${tree.skills}/${id}/SKILL.md`) });
   }
   for (const c of report.carried?.modelChoices ?? []) {
     if (c.carried !== null)
       continue;
-    const file = c.to === null || tree === undefined ? null : join84(tree.files, IMPORTED2, c.to.path);
+    const file = c.to === null || tree === undefined ? null : join85(tree.files, IMPORTED2, c.to.path);
     const model = file === null ? null : headerModel(file);
     out.waiting.push({ kind: "connection", where: c.where, connection: c.connection, agent: c.to?.agent ?? null, path: c.to === null ? null : `${IMPORTED2}/${c.to.path}`, done: model !== null && model !== "default" });
   }
@@ -399680,7 +399906,7 @@ async function migrationPage(input) {
   for (const t of own?.textsSetApart ?? [])
     out.waiting.push({ kind: "text", id: t.id, reason: t.reason, missing: t.missing, path: `${IMPORTED2}/${tree?.prompts ?? ""}/${SET_APART}/${t.reason.replaceAll("_", "-")}/${t.id}.md`, done: false });
   const b = report.backup;
-  out.backup = b === null ? null : { ...b, present: existsSync26(b.path) && statSync8(b.path).size === b.bytes };
+  out.backup = b === null ? null : { ...b, present: existsSync26(b.path) && statSync9(b.path).size === b.bytes };
   return out;
 }
 function rowsOf5(report) {
@@ -399879,13 +400105,13 @@ var init_shapes7 = __esm(() => {
 
 // src/migrate/switch-on.ts
 import { readdir as readdir32 } from "fs/promises";
-import { join as join85 } from "path";
+import { join as join86 } from "path";
 async function heldAgentText(base, agents, id) {
-  const legacy = await readText(join85(base, `${agents}/${id}.md`));
+  const legacy = await readText(join86(base, `${agents}/${id}.md`));
   if (legacy !== null)
     return legacy;
   for (const name of ["system-prompt.md", "identity.md", "agent.yml", "config.yml"]) {
-    const text = await readText(join85(base, `${agents}/${id}/${name}`));
+    const text = await readText(join86(base, `${agents}/${id}/${name}`));
     if (text !== null)
       return text;
   }
@@ -399903,7 +400129,7 @@ function targetOf3(path, folders) {
 async function switchOn2(path, deps) {
   const folderAgent = new RegExp(`^${IMPORTED2}/${IMPORTED_AGENTS}/([^/]+)$`).exec(path)?.[1];
   if (folderAgent !== undefined && !folderAgent.endsWith(".md") && !folderAgent.endsWith(".json")) {
-    const srcDir = join85(deps.root, path);
+    const srcDir = join86(deps.root, path);
     const entries = await readdir32(srcDir, { withFileTypes: true }).catch(() => null);
     if (entries === null)
       throw new SwitchOnRefused(path, "the agent folder is not there");
@@ -399911,14 +400137,14 @@ async function switchOn2(path, deps) {
     if (files.length === 0)
       throw new SwitchOnRefused(path, "the agent folder holds no files to switch on");
     const to = `${deps.folders.agents}/${folderAgent}`;
-    const preview = await readText(join85(srcDir, "system-prompt.md")) ?? await readText(join85(srcDir, files[0])) ?? "";
+    const preview = await readText(join86(srcDir, "system-prompt.md")) ?? await readText(join86(srcDir, files[0])) ?? "";
     for (const [level, base] of [["global", deps.root], ["shipped", deps.shipped]]) {
       const held = await heldAgentText(base, deps.folders.agents, folderAgent);
       if (held !== null)
         return { switched: false, from: path, to, inForce: { level, text: held }, attached: preview };
     }
     for (const name of files) {
-      const text = await readText(join85(srcDir, name));
+      const text = await readText(join86(srcDir, name));
       if (text !== null)
         await deps.write(`${to}/${name}`, text);
     }
@@ -399927,12 +400153,12 @@ async function switchOn2(path, deps) {
   const to = targetOf3(path, deps.folders);
   if (to === null)
     throw new SwitchOnRefused(path, `only your GUIDANCE.md and your agents and skills under ${IMPORTED2}/ are switched on`);
-  const attached = await readText(join85(deps.root, path));
+  const attached = await readText(join86(deps.root, path));
   if (attached === null)
     throw new SwitchOnRefused(path, "the file is not there");
   const legacyAgent = new RegExp(`^${IMPORTED2}/${IMPORTED_AGENTS}/([^/]+)\\.md$`).exec(path)?.[1];
   for (const [level, base] of [["global", deps.root], ["shipped", deps.shipped]]) {
-    const held = legacyAgent !== undefined ? await heldAgentText(base, deps.folders.agents, legacyAgent) : await readText(join85(base, to));
+    const held = legacyAgent !== undefined ? await heldAgentText(base, deps.folders.agents, legacyAgent) : await readText(join86(base, to));
     if (held !== null)
       return { switched: false, from: path, to, inForce: { level, text: held }, attached };
   }
@@ -399951,7 +400177,7 @@ var init_switch_on = __esm(() => {
 });
 
 // src/migrate/routes.ts
-import { join as join86, dirname as dirname36 } from "path";
+import { join as join87, dirname as dirname36 } from "path";
 function withModel(text, connection) {
   const head = /^---\n([\s\S]*?)\n---/.exec(text);
   if (head === null)
@@ -400082,7 +400308,7 @@ function migrationActs(deps) {
       const folders = needs3(presses?.folders, "the file tree's folders");
       const write = needs3(presses?.writeAsUser, "the file tree's writer");
       try {
-        return await switchOn2(path, { root: deps.paths.files, shipped: join86(deps.paths.files, SHIPPED_FOLDER), folders, write: (path, text) => write(user, path, text) });
+        return await switchOn2(path, { root: deps.paths.files, shipped: join87(deps.paths.files, SHIPPED_FOLDER), folders, write: (path, text) => write(user, path, text) });
       } catch (error) {
         if (error instanceof SwitchOnRefused)
           throw new RouteError(400, error.message);
@@ -400096,13 +400322,13 @@ function migrationActs(deps) {
         throw new RouteError(400, `${agent} names no agent of yours.`);
       const written = [];
       for (const path of [`${IMPORTED2}/${IMPORTED_AGENTS}/${agent}/config.yml`, `${folders.agents}/${agent}/config.yml`]) {
-        const text = await readText(join86(deps.paths.files, path));
+        const text = await readText(join87(deps.paths.files, path));
         if (text !== null)
           written.push(await write(user, path, setYamlKey(text, ["connection"], connection)));
       }
       if (written.length === 0) {
         for (const path of [`${IMPORTED2}/${IMPORTED_AGENTS}/${agent}.md`, `${folders.agents}/${agent}.md`]) {
-          const text = await readText(join86(deps.paths.files, path));
+          const text = await readText(join87(deps.paths.files, path));
           if (text !== null)
             written.push(await write(user, path, withModel(text, connection)));
         }
@@ -400339,7 +400565,7 @@ var init_routes12 = __esm(() => {
 
 // src/migrate/area.ts
 import { existsSync as existsSync27 } from "fs";
-import { join as join87 } from "path";
+import { join as join88 } from "path";
 function migrateArea(takes) {
   let pressed = null;
   let read = null;
@@ -400362,7 +400588,7 @@ function migrateArea(takes) {
       }
     },
     mount: async (at) => {
-      const sqlitePath = join87(at.paths.root, "rpe.db");
+      const sqlitePath = join88(at.paths.root, "rpe.db");
       if (existsSync27(sqlitePath)) {
         const imported = await importSqliteRpeToPostgres({ sqlitePath, db: at.db, now: at.now });
         if (!imported.skipped) {
@@ -404649,7 +404875,7 @@ var init_routes16 = __esm(() => {
 
 // src/turn/rph/service.ts
 import { existsSync as existsSync28 } from "fs";
-import { isAbsolute as isAbsolute4, join as join88 } from "path";
+import { isAbsolute as isAbsolute4, join as join89 } from "path";
 import { fileURLToPath as fileURLToPath10 } from "url";
 function resolveWorkerBundle(explicit) {
   if (explicit && existsSync28(explicit))
@@ -404715,7 +404941,7 @@ function defaultDomainMcpActions(app, getDaemon) {
 }
 async function createRphService(options) {
   const { app } = options;
-  const dataDir = options.dataDir ?? join88(app.paths.root, "rph");
+  const dataDir = options.dataDir ?? join89(app.paths.root, "rph");
   const workerBundlePath = resolveWorkerBundle(options.workerBundlePath);
   const workerMode = options.workerMode ?? (workerBundlePath ? "prebuilt" : "plugins");
   let activeHostTools = options.hostTools;
@@ -404752,10 +404978,10 @@ async function createRphService(options) {
       const user = ask.scope?.user ?? app.auth.owner ?? "";
       const chat = ask.scope?.chat;
       const folders = chat && options.resolveChatFolders ? await options.resolveChatFolders(user, chat) : null;
-      const worldDir = folders ? join88(filesRoot, "chats", folders.character) : undefined;
-      const chatDir = folders ? join88(filesRoot, "chats", folders.character, folders.chat) : undefined;
+      const worldDir = folders ? join89(filesRoot, "chats", folders.character) : undefined;
+      const chatDir = folders ? join89(filesRoot, "chats", folders.character, folders.chat) : undefined;
       return {
-        shipped: existsSync28(join88(filesRoot, "defaults")) ? join88(filesRoot, "defaults") : existsSync28(RPE_GUIDANCE) ? RPE_GUIDANCE : SHIPPED_GUIDANCE,
+        shipped: existsSync28(join89(filesRoot, "defaults")) ? join89(filesRoot, "defaults") : existsSync28(RPE_GUIDANCE) ? RPE_GUIDANCE : SHIPPED_GUIDANCE,
         user: filesRoot,
         ...worldDir ? { world: worldDir } : {},
         ...chatDir ? { chat: chatDir } : {},
@@ -404849,7 +405075,7 @@ function rphArea(options) {
         closeLinks = mounted.closeLinks;
         app.routes.add("rph", mounted.routes);
         ready = carryForwardLegacySessions({ app, service: current }).then(async (carried) => {
-          if (carried.indexed)
+          if (carried.indexed > 0)
             await options.finishImport(app, current, true);
         }).catch((error) => {
           app.log.warn("Legacy session indexing failed.", { error: String(error) });
@@ -406050,7 +406276,7 @@ var init_compose = __esm(() => {
 
 // src/app/commands/tree-layout.ts
 import { readdir as readdir33 } from "fs/promises";
-import { join as join89 } from "path";
+import { join as join90 } from "path";
 async function toolsIn(folder) {
   const names = await readdir33(folder).catch(() => []);
   return names.flatMap((name) => /\.(md|json)$/.test(name) ? [name.replace(/\.(md|json)$/, "")] : []);
@@ -406068,11 +406294,11 @@ function treeLayout() {
     tables: TREE_TABLES,
     chatFolder: async (db, files, user, chat, names) => {
       const at = await new TreeChats(db, { run: async (write) => await db.tx((tx) => Promise.resolve(write(tx))) }, files).place(user, chat, names);
-      return join89(CHATS_FOLDER, at.character, at.chat);
+      return join90(CHATS_FOLDER, at.character, at.chat);
     },
     recordVersion: (db, files, user, chat, turn, path, before, after, by, at, stands) => notesOf2(db, files).recordVersion(user, chat, turn, path, before, after, by, at, stands),
     forgetVersions: (db, files, user, chat) => notesOf2(db, files).forgetCarried(user, chat),
-    toolNames: async (files) => [...new Set((await Promise.all([SHIPPED_GUIDANCE, RPE_GUIDANCE, files].map((root) => toolsIn(join89(root, GLOBAL_FOLDERS.tools))))).flat())]
+    toolNames: async (files) => [...new Set((await Promise.all([SHIPPED_GUIDANCE, RPE_GUIDANCE, files].map((root) => toolsIn(join90(root, GLOBAL_FOLDERS.tools))))).flat())]
   };
 }
 var init_tree_layout = __esm(() => {
@@ -406084,7 +406310,7 @@ var init_tree_layout = __esm(() => {
 });
 
 // src/app/commands/migrate.ts
-import { resolve as resolve25 } from "path";
+import { resolve as resolve26 } from "path";
 async function migrateCommand(rest, io, version) {
   let read = null;
   try {
@@ -406106,7 +406332,7 @@ async function migrateCommand(rest, io, version) {
   const config = await loadConfig(paths, io.env);
   const answer = await serverAnswer(config, io);
   if (answer !== null && "rpe" in answer) {
-    const service = await rpeServiceOf(resolve25(paths.root), io.env, io.home);
+    const service = await rpeServiceOf(resolve26(paths.root), io.env, io.home);
     io.err(`RPE is running at ${serverUrl(config)}, the address this data folder's config gives it: stop it (${service === null ? runLine(io, paths, "serve") : `systemctl --user stop ${service.unit}`}), then run ${runLine(io, paths, "migrate")} again${service === null ? "" : `, and start it again after (systemctl --user start ${service.unit})`}. Nothing was read or changed.`);
     return 1;
   }
@@ -406148,9 +406374,9 @@ var init_migrate2 = __esm(() => {
 });
 
 // src/app/run-record.ts
-import { join as join90 } from "path";
+import { join as join91 } from "path";
 async function readRun2(root) {
-  const text = await readText(join90(root, RUN_FILE));
+  const text = await readText(join91(root, RUN_FILE));
   if (text === null)
     return null;
   try {
@@ -406174,14 +406400,14 @@ function isEnding(value) {
   return why === "restart" || why === "stop" || why === "update" && typeof to === "string" || why === "failed" && typeof error === "string";
 }
 async function beginRun(root, build, started) {
-  await writeWhole(join90(root, RUN_FILE), `${JSON.stringify({ build, started, ending: null })}
+  await writeWhole(join91(root, RUN_FILE), `${JSON.stringify({ build, started, ending: null })}
 `);
 }
 async function endRun2(root, ending, at) {
   const run = await readRun2(root);
   if (run === null)
     return;
-  await writeWhole(join90(root, RUN_FILE), `${JSON.stringify({ ...run, ending: { ...ending, at } })}
+  await writeWhole(join91(root, RUN_FILE), `${JSON.stringify({ ...run, ending: { ...ending, at } })}
 `);
 }
 function startedLine(previous, build, service, fresh) {
@@ -406474,7 +406700,7 @@ var init_serve = __esm(() => {
 // src/app/commands/status.ts
 import { existsSync as existsSync30 } from "fs";
 import { readFile as readFile29 } from "fs/promises";
-import { join as join91 } from "path";
+import { join as join92 } from "path";
 async function serviceLines(paths, io, config) {
   const service = await rpeServiceOf(paths.root, io.env, io.home);
   if (service === null)
@@ -406528,7 +406754,7 @@ async function statusCommand(paths, config, io, version) {
   const runtime = runtimeFoldersOf(io.env, io.home);
   const there = (folder) => `${folder} (${existsSync30(folder) ? "there" : "not there"})`;
   io.out(`Previous build's runtime, read by rpe up and rpe migrate: config ${there(runtime.configDir)}, data ${there(runtime.dataDir)}; --runtime-config and --runtime-data name others.`);
-  const pgDir = join91(paths.root, "pg", "data");
+  const pgDir = join92(paths.root, "pg", "data");
   const hasExternal = Boolean(io.env.RPE_DATABASE_URL || io.env.DATABASE_URL);
   const user = config.lumiverse.user;
   if (said !== null) {
@@ -406865,7 +407091,7 @@ var init_web_token = __esm(() => {
 });
 
 // src/app/commands/swap-up.ts
-import { join as join92, resolve as resolve26 } from "path";
+import { join as join93, resolve as resolve27 } from "path";
 function stopSignals(stop) {
   const handlers = STOP_SIGNALS.map((signal) => {
     const handler = () => {
@@ -406917,7 +407143,7 @@ async function priorRuntime(d, runtime, bun, folder, configs, data, identifier, 
   const uid = process.getuid?.();
   requireFact(uid && uid > 0 && runtime.extension === identifier && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(name));
   const unit = "lumiah-" + name + ".service";
-  const file = join92(folder, unit);
+  const file = join93(folder, unit);
   const script = installedPath(data, identifier);
   const config = configPathOf(configs, name);
   requireFact(service?.unit === unit && service.file === file && service.script === script);
@@ -407040,7 +407266,7 @@ async function swapUp(line, io, version) {
   const d = line.driver ?? driver(accountSystemctl(io.env, process.getuid?.() ?? null, current.service.managerStopMs + current.commandLine.waitMs));
   const installation = {
     service,
-    data: resolve26(paths.root),
+    data: resolve27(paths.root),
     bun: line.bun,
     text: line.unitText,
     config: current,
@@ -407052,7 +407278,7 @@ async function swapUp(line, io, version) {
     now: io.now(),
     verifySettings: verifySettings(paths, io, line.bun, service, line.unitText, line.keep, line.memory)
   };
-  const prior = (runtime, expected) => priorRuntime(d, runtime, line.bun, unitFolder(io.env, io.home), resolve26(folderPair.configDir), resolve26(folderPair.dataDir), identifier, expected);
+  const prior = (runtime, expected) => priorRuntime(d, runtime, line.bun, unitFolder(io.env, io.home), resolve27(folderPair.configDir), resolve27(folderPair.dataDir), identifier, expected);
   let standingUnit;
   const verifyStopped = async () => {
     const file = existing && fragment2(existing.file);
@@ -407352,8 +407578,8 @@ var init_swap_up = __esm(() => {
 });
 
 // src/app/commands/up.ts
-import { existsSync as existsSync32, realpathSync as realpathSync6, statSync as statSync9 } from "fs";
-import { basename as basename16, dirname as dirname38, resolve as resolve27 } from "path";
+import { existsSync as existsSync32, realpathSync as realpathSync6, statSync as statSync10 } from "fs";
+import { basename as basename16, dirname as dirname38, resolve as resolve28 } from "path";
 function inClear(base) {
   const url = new URL(base);
   if (url.protocol !== "http:")
@@ -407434,7 +407660,7 @@ async function upCommand(argv, io, options, serveHere) {
       port = next;
     }
   }
-  const data = resolve27(paths.root);
+  const data = resolve28(paths.root);
   const existing = await rpeServiceOf(data, io.env, io.home);
   const service = rpeService(flags.name ?? existing?.name ?? serviceNameOf(username), io.env, io.home);
   const nameTaken = service.unit !== existing?.unit && existsSync32(service.file);
@@ -407443,8 +407669,8 @@ async function upCommand(argv, io, options, serveHere) {
     io.err(nameWords);
     return 1;
   }
-  const database = flags.database === undefined ? undefined : resolve27(flags.database);
-  if (database !== undefined && !(existsSync32(database) && statSync9(database).isFile()))
+  const database = flags.database === undefined ? undefined : resolve28(flags.database);
+  if (database !== undefined && !(existsSync32(database) && statSync10(database).isFile()))
     throw new Error(`There is no file at ${database}: give --database the path of Lumiverse's database file. Nothing was changed.`);
   const runs = manager?.systemd === true || existing !== null;
   const update = await updateSettingsOf(paths, lineLog(io.err, io.now));
@@ -407465,11 +407691,11 @@ async function upCommand(argv, io, options, serveHere) {
   const call = (method, path, body) => session.request(method, path, body);
   const identifier = flags.identifier ?? EXTENSION_IDENTIFIER;
   const here = options.appFile === undefined ? null : lumiverseFolderOf(options.appFile);
-  let lumiverse = flags.lumiverse !== undefined ? resolve27(flags.lumiverse) : here?.data ?? (database !== undefined && basename16(database) === LUMIVERSE_DATABASE ? dirname38(database) : null);
+  let lumiverse = flags.lumiverse !== undefined ? resolve28(flags.lumiverse) : here?.data ?? (database !== undefined && basename16(database) === LUMIVERSE_DATABASE ? dirname38(database) : null);
   if (lumiverse === null && !installed && await installedExtension(call, identifier) !== null) {
     const said = await io.ask("Lumiverse's data folder, if Lumiverse runs on this machine (it is where RPE finds the previous build's runtime to take over); leave it empty if it does not: ");
     if (said !== null && said.trim() !== "")
-      lumiverse = resolve27(said.trim());
+      lumiverse = resolve28(said.trim());
   }
   const userId = current.lumiverse.user;
   const folders = runtimeFoldersOf(io.env, io.home);
@@ -408200,5 +408426,5 @@ if (Bun.isMainThread) {
     stopped: stopped2,
     fetch: (url, init) => fetch(url, init),
     invoked: invokedAs(process.execPath, Bun.main)
-  }, { version: "c795ad74", areas, recovery: startRecoveryTransport, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
+  }, { version: "fa3b996d", areas, recovery: startRecoveryTransport, appFile: Bun.main, host: { platform: process.platform, uid: process.getuid?.() ?? null, bun: process.execPath } });
 }
