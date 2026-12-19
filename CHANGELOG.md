@@ -2,6 +2,43 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.3.00 "Camellia" (alpha), 19 Dec 2026
+
+Carries RPH 2.1.1.12.00 "Nobottle" on Pi 1.10.0.
+
+### Added
+
+- Automatic local PostgreSQL storage for RPE and its harness with zero manual database setup (plus optional external PostgreSQL via `DATABASE_URL`), and an automatic, non-destructive one-way streaming import of your existing SQLite chat database and sessions on first startup. Your original `rpe.db` and legacy session databases remain untouched on disk.
+- A calm, plain-English **Database** card on **Storage** and **Runtime** showing whether RPE is running on Local or External PostgreSQL, database size, backup controls, and the one-way SQLite import summary.
+- Native **OpenAI-compatible Chat Completions** provider support in the harness so custom OpenAI-compatible endpoints work directly without being rewritten to the Responses API.
+- A unified **Cast** character dossier bringing each character's identity and inner life (`Seed`, `Soul`, `Growth`, `Mind`, `Memories`, `Relationships`, `Perceptions`), material reality (`Location & Gear`, `Finances`, `Org Roles`), a **Known vs. Unknown Secrets** breakdown, and a direct link to the character's standing session into one view.
+- Scene-entry **Personal stakes and material pressure** summaries alongside protagonist-driven character guidance—giving simulated characters genuine lived self-interest, pride, leverage, and private initiative while keeping your player-character understudy strictly bound to your words, intent, and understudy setting.
+
+### Changed
+
+- Opening **Assistant** threads, **Sessions**, **Live**, and world inspection views now reads directly from PostgreSQL without starting background worker processes, keeping thread switching and browsing instant even on long multi-hundred-message chats—and keeping the thread library interactive if an individual thread fails to open.
+- Redesigned **Assistant** and **Actor Studio** transcripts with collapsible **Thinking** blocks, full `Speaker · Connection · Model · Effort · Date & Time` headers, plain-English tool step cards (with raw request and output details one click deeper) alongside clear change receipts and one-click **Undo**, **Pin Context** controls, an enriched zoomable **Context** drawer, and a `This Chat / General` scope switcher built into the sidebar.
+- Streamlined the Lumiverse drawer and web shell with compact headers, a single connection status indicator, a dismissible one-line file-update pill, an unclipped page bar with a grouped scrollable **More** menu, and clear active highlights on filter tabs across **Sessions**, **Jobs**, and **Lore**.
+- Redesigned **Live** around a scene-first **View as** bar (`Referee (All)`, up to five named on-stage participants, and a searchable perspective picker), inline Referee and Director roll/trial cards, named private whispers, live Author beat outlines, and truthful idle vs. active indicators.
+- Overhauled the desks, world pages, and system tools for plain-English clarity and speed:
+  - **GM** now uses non-clipping responsive section tabs, a paged entity directory (**Entities**, **Create Person or Item**), and lighter item pickers so large worlds stay fast.
+  - **Play** consolidates the scene header into a single card, **Build** displays last-edited timestamps alongside entity, place, and active-chat counts on every world card, **World** uses plain-English tabs (`Overview` with **Financial Ledgers**, `Browse`, `Hierarchy`, `Prompt Snapshot`, `Compare Turns`), **Story** highlights **Story Horizon / Author Course** plans, and **Bootstrap** presents a plain-English **Record Health Summary** with its chat picker restored.
+  - **Turns** displays human headings (`Turn #N · Kind · Date & Time`) with raw IDs tucked under **Technical IDs**, plain action buttons (`Run Pending Updates`), and clear metrics (`weighted tokens`, `estimated`); **Sessions** resolves every standing row to its canonical human character name; **Agents** collapses update-migration notices into a dismissible one-line chip and shows consistent token budgets; **Jobs** puts **Active & Recent Jobs** first with a **+ Start a Job** dialog; **Files** clarifies previews, refresh controls, and agent-pinning status while agent lists load; **Settings** adds inline cross-page links; and **Connections** clarifies reply format (`Streaming Tags` vs. `Two-Step`) and default audio handling.
+
+### Mended
+
+- **Usage** now computes totals directly in the database off the main thread, eliminating multi-second freezes when opening Usage on long histories.
+- Serialized live WebSocket open, message, and close handling per connection to prevent intermittent handshake aborts.
+- Fixed stale update-rollback markers on non-systemd restarts so a manual restart does not falsely revert an updated build.
+- Allowed `localhost` and `127.0.0.1` loopback origins to work interchangeably in the Lumiverse drawer.
+- Guarded **Runtime** database status reads during upgrades from older builds so the Runtime page stays usable mid-upgrade.
+- Fixed a startup timing race when opening **GM → Entities** while chat edit settings are still loading.
+
+### To know before you update
+
+- On first startup after updating, RPE initializes a local PostgreSQL cluster inside its data folder and automatically performs a one-way import of your existing `rpe.db` and legacy session databases. Your previous SQLite files are left intact and unmodified.
+- Update Lumiverse and press Update for RPE as usual; no manual database setup is required.
+
 ## 4.1.1.2.00 "Balbo" (alpha), 18 Dec 2026
 
 Carries RPH 2.1.1.9.00 "Woodhall" on Pi 1.10.0.

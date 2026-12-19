@@ -105221,8 +105221,9 @@ var package_default = {
     "bun-types": "^1.4.2",
     esbuild: "0.28.2",
     "lumiverse-spindle-types": "0.6.81",
+    postgres: "4.3.0",
     preact: "11.0.1",
-    "rp-harness": "github:TheLiquorPriest/RPHarness#739dc3cc98824c44576cc8dace921cad0f74786f",
+    "rp-harness": "github:TheLiquorPriest/RPHarness#f5624a0a549832cdec5e7d7ae5a521b3e7fc524c",
     typescript: "7.0.2",
     ws: "8.23.0"
   },
@@ -105266,7 +105267,7 @@ var package_default = {
 // src/cli/version.ts
 var CLI_NAME = "lumirpengine";
 var CLI_VERSION = package_default.version;
-var BUILD = "e774483c";
+var BUILD = "c7e723aa";
 function runtimeCannotFollow(bun) {
   if (bun === undefined)
     return null;
