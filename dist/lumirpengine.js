@@ -202561,7 +202561,7 @@ import { join as join34, resolve as resolve18 } from "path";
 // src/api/server/index.ts
 init_dist13();
 init_dist5();
-import { realpath as realpath5, rm as rm16, stat as stat12 } from "fs/promises";
+import { realpath as realpath6, rm as rm16, stat as stat12 } from "fs/promises";
 import { join as join33, resolve as resolve17, sep as sep3 } from "path";
 
 // src/kernel/index.ts
@@ -202903,20 +202903,57 @@ async function receipt2(c, op, key, after, targets = [], take = "v4", index = 0,
 }
 
 // src/kernel/migrate/sqlite-reader.ts
-import { Database } from "bun:sqlite";
-import { stat as stat6 } from "fs/promises";
-import { pathToFileURL as pathToFileURL2 } from "url";
-async function fileHash(path, sample) {
-  for (const suffix of ["-wal", "-journal"]) {
-    try {
-      if ((await stat6(path + suffix)).size)
-        throw new Error("SQLite source has an outstanding journal");
-    } catch (error) {
-      if (error.code !== "ENOENT")
-        throw error;
-    }
+import { constants as constants3, Database } from "bun:sqlite";
+import { realpath as realpath3, stat as stat6 } from "fs/promises";
+async function sidecarSize(path) {
+  try {
+    return (await stat6(path)).size;
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      throw error;
   }
+}
+async function fileHash(path, sample) {
+  if (await sidecarSize(path + "-journal"))
+    throw new Error("SQLite source has an outstanding journal");
   return hashFile2(path, sample);
+}
+function closeSnapshot(db) {
+  try {
+    db.run("ROLLBACK");
+  } catch {}
+  db.close();
+}
+function snapshot(path, temporaryIndex) {
+  const db = temporaryIndex ? new Database(path, { readwrite: true, create: false, safeIntegers: true }) : new Database(path, { readonly: true, safeIntegers: true });
+  try {
+    db.run("PRAGMA busy_timeout=5000");
+    db.run("PRAGMA query_only=ON");
+    if (Number(db.query("PRAGMA query_only").get()?.query_only) !== 1)
+      throw new Error("SQLite source is not query-only");
+    if (temporaryIndex) {
+      db.run("PRAGMA wal_autocheckpoint=0");
+      if (db.fileControl(constants3.SQLITE_FCNTL_PERSIST_WAL, new Int32Array([0, 0])) !== 0)
+        throw new Error("Cannot disable persistent WAL for SQLite source");
+    }
+    db.run("BEGIN");
+    db.query("SELECT 1 FROM sqlite_schema LIMIT 1").get();
+    return { db, [Symbol.dispose]() {
+      closeSnapshot(db);
+    } };
+  } catch (error) {
+    closeSnapshot(db);
+    throw error;
+  }
+}
+async function openSnapshot(path, walSize) {
+  try {
+    return snapshot(path, false);
+  } catch (error) {
+    if (error.code !== "SQLITE_CANTOPEN" || walSize || (await Bun.file(path).slice(0, 20).bytes())[18] !== 2 || await sidecarSize(path + "-journal") || await sidecarSize(path + "-wal") || await sidecarSize(path + "-shm") !== undefined)
+      throw error;
+    return snapshot(path, true);
+  }
 }
 function clean(value, key) {
   if (typeof value === "bigint") {
@@ -202958,10 +202995,20 @@ async function importedTables(tx, digest) {
   return row?.tables;
 }
 async function readSqlite(tx, path, digests, sample, media, combined) {
+  path = await realpath3(path);
   const before = await fileHash(path, sample);
   const imported = combined && await importedTables(tx, before);
-  using db = new Database(pathToFileURL2(path).href + "?mode=ro&immutable=1", { readonly: true, safeIntegers: true });
-  db.run("PRAGMA query_only=ON");
+  const wal = path + "-wal", walSize = await sidecarSize(wal);
+  const walBefore = walSize === undefined ? undefined : await hashFile2(wal, sample);
+  {
+    using source = await openSnapshot(path, walSize);
+    await readTables(source.db, tx, digests, sample, media, imported);
+  }
+  if (walBefore === undefined ? await sidecarSize(wal) : walBefore !== await hashFile2(wal, sample))
+    throw new Error("SQLite WAL changed during migration");
+  return before;
+}
+async function readTables(db, tx, digests, sample, media, imported) {
   let last = "", found = 0;
   for (;; ) {
     const tables = db.query("SELECT name FROM sqlite_schema WHERE type='table' AND name>? ORDER BY name LIMIT 200").all(last);
@@ -203034,14 +203081,12 @@ async function readSqlite(tx, path, digests, sample, media, combined) {
   }
   if (!found)
     throw new Error("No v4 tables found in SQLite");
-  return before;
 }
 
 // src/kernel/migrate/lumiverse-reader.ts
 import { Database as Database2 } from "bun:sqlite";
-import { realpath as realpath3, stat as stat7 } from "fs/promises";
+import { realpath as realpath4, stat as stat7 } from "fs/promises";
 import { join as join11, resolve as resolve10 } from "path";
-import { pathToFileURL as pathToFileURL3 } from "url";
 async function configuredLumiverse(dataDir) {
   if (!dataDir)
     return;
@@ -203089,50 +203134,59 @@ class SourceUnavailable extends Error {
     super("Lumiverse history was unavailable or changed while being read. Will retry on a later boot.");
   }
 }
-async function stamp3(path) {
-  const files = await Promise.all(["", "-wal", "-journal"].map(async (suffix) => {
-    try {
-      const s = await stat7(path + suffix, { bigint: true });
-      if (!s.isFile() || suffix === "-journal" && s.size)
-        throw new SourceUnavailable;
-      return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":");
-    } catch (error) {
-      if (suffix && error.code === "ENOENT")
-        return "";
+async function sourceFile(path) {
+  const file = await stat7(path, { bigint: true });
+  if (!file.isFile())
+    throw new SourceUnavailable;
+  try {
+    if ((await stat7(path + "-journal")).size > 0)
       throw new SourceUnavailable;
-    }
-  }));
-  return files;
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      throw new SourceUnavailable;
+  }
+  return file;
+}
+function closeSource(db) {
+  try {
+    db.run("ROLLBACK");
+  } catch {}
+  db.close();
 }
 async function openSource(path, queries) {
   let db;
   try {
-    path = await realpath3(path);
-    const before = await stamp3(path);
-    const header = await Bun.file(path).slice(0, 20).bytes();
-    if (header[18] === 2 && !before[1])
-      throw new SourceUnavailable;
-    db = new Database2(pathToFileURL3(path).href + "?mode=ro&vfs=unix-none", { readonly: true });
-    db.run("PRAGMA locking_mode=EXCLUSIVE");
+    path = await realpath4(path);
+    const before = await sourceFile(path);
+    db = new Database2(path, { readonly: true });
+    db.run("PRAGMA busy_timeout=5000");
     db.run("PRAGMA query_only=ON");
     if (db.query("PRAGMA query_only").get()?.query_only !== 1)
       throw new SourceUnavailable;
     db.run("BEGIN");
+    const probe = db.query("SELECT 1 FROM sqlite_schema LIMIT 1");
+    probe.get();
     for (const query of queries)
       db.query(query);
     return {
       db,
       async verify() {
-        const after = await stamp3(path);
-        if (after.some((s, i) => s !== before[i]))
+        try {
+          const after = await sourceFile(path);
+          if (before.dev !== after.dev || before.ino !== after.ino)
+            throw new SourceUnavailable;
+          probe.get();
+        } catch {
           throw new SourceUnavailable;
+        }
       },
       [Symbol.dispose]() {
-        this.db.close();
+        closeSource(this.db);
       }
     };
   } catch {
-    db?.close();
+    if (db)
+      closeSource(db);
     console.warn(new SourceUnavailable().message);
   }
 }
@@ -205385,7 +205439,7 @@ init_dist13();
 
 // src/api/acp/store.ts
 init_dist13();
-import { constants as constants3, watch } from "fs";
+import { constants as constants4, watch } from "fs";
 import { open as open8, rename as rename6, rm as rm8 } from "fs/promises";
 import { join as join13 } from "path";
 async function ensureAcpSchema(sql) {
@@ -205408,7 +205462,7 @@ async function ensureAcpSchema(sql) {
   });
 }
 async function readPrivate(path) {
-  const file = await open8(path, constants3.O_RDONLY | constants3.O_NOFOLLOW | constants3.O_NONBLOCK).catch((e) => {
+  const file = await open8(path, constants4.O_RDONLY | constants4.O_NOFOLLOW | constants4.O_NONBLOCK).catch((e) => {
     if (e.code !== "ENOENT")
       throw e;
   });
@@ -208833,7 +208887,7 @@ init_dist();
 init_dist13();
 init_supervisor();
 import { join as join21 } from "path";
-import { lstat as lstat7, readFile as readFile10, realpath as realpath4 } from "fs/promises";
+import { lstat as lstat7, readFile as readFile10, realpath as realpath5 } from "fs/promises";
 var layers2 = ["shipped", "user_global", "world", "branch"];
 var layer = oneOf(layers2);
 var scope5 = { worldId: opt(id3), branchId: opt(id3) };
@@ -208934,7 +208988,7 @@ async function shipped(tx, root, name) {
   const dest = join21(root, name);
   let content;
   try {
-    if (!(await lstat7(dest)).isFile() || await realpath4(dest) !== dest)
+    if (!(await lstat7(dest)).isFile() || await realpath5(dest) !== dest)
       invalid6();
     content = await readFile10(dest, "utf8");
   } catch (e) {
@@ -208954,7 +209008,7 @@ async function indexFiles(c) {
   if (known)
     return await known;
   const task = sql.begin(async (tx) => {
-    const root = await realpath4(c.owner.providers.workspace);
+    const root = await realpath5(c.owner.providers.workspace);
     await tx`select pg_advisory_xact_lock(7245012)`;
     await tx`delete from rpe_v5.rpe_system_file where layer='shipped'`;
     for await (const name of new Bun.Glob("**/*").scan({ cwd: root, dot: true, onlyFiles: true, followSymlinks: false }))
@@ -209079,7 +209133,7 @@ async function listFiles(c, q, updates = false) {
   });
 }
 async function readScopedFile(c, q) {
-  const dir = await realpath4(c.owner.providers.workspace);
+  const dir = await realpath5(c.owner.providers.workspace);
   return c.sql.begin(async (tx) => {
     c.signal.throwIfAborted();
     await tx`select pg_advisory_xact_lock_shared(7245013)`;
@@ -209097,7 +209151,7 @@ var fileRequestOp = defineAsyncOp({
   memoryBudgetMiB: 128,
   inputSchema: obj({ connectionUrl: str(), root: str(), action: oneOf(["write", "delete", "merge"]), input: map(unknown()) }),
   async fn({ signal }, { connectionUrl, root, action, input }) {
-    const dir = await realpath4(root);
+    const dir = await realpath5(root);
     await using sql = createPostgresPool(connectionUrl, { max: 1 });
     return await sql.begin(async (tx) => {
       await tx`select pg_advisory_xact_lock_shared(7245013)`;
@@ -210565,9 +210619,9 @@ async function projection3(sql, s, v, seq, templates, seats = [v.seat], navigati
 }
 
 // src/api/server/template.ts
-var snapshot = new AsyncLocalStorage2;
+var snapshot2 = new AsyncLocalStorage2;
 var { evaluate: evaluate2 } = defineMacroOperations(defineSyncOp, () => {
-  const value = snapshot.getStore();
+  const value = snapshot2.getStore();
   if (!value)
     throw new Error("Missing authenticated macro projection");
   return value;
@@ -210600,7 +210654,7 @@ async function preview2(c, q) {
   if (!c.runSync)
     return { results: evaluateMacroForAudiences(q.template, context, q.audiences, resolver) };
   try {
-    return { results: snapshot.run({ context, resolver }, () => c.runSync(evaluate2, { ...pinned, branchId: c.b })) };
+    return { results: snapshot2.run({ context, resolver }, () => c.runSync(evaluate2, { ...pinned, branchId: c.b })) };
   } catch (error) {
     if (!c.macroBatch || !(error instanceof Error) || error.message !== "macros.evaluate exceeded maxSyncCpuMs" && error.name !== "TimeoutError")
       throw error;
@@ -225307,7 +225361,7 @@ async function hostTools(providers, daemon, kernel, dataDir) {
 }
 
 // src/api/server/index.ts
-var version4 = "156ffa62";
+var version4 = "9d86b460";
 var source = import.meta.url.endsWith(".ts");
 var security = {
   "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss:; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -225320,12 +225374,12 @@ async function studio3(dir, url) {
     return new Response(null, { status: 302, headers: { location: "/ui/" } });
   const suffix = url.pathname.slice(4).replace(/\/$/, "");
   const path = suffix ? pathParts("/" + suffix) : ["index.html"];
-  const root = await realpath5(dir).catch(missing2);
-  let file = await realpath5(join33(root, ...path)).catch(() => {
+  const root = await realpath6(dir).catch(missing2);
+  let file = await realpath6(join33(root, ...path)).catch(() => {
     return;
   });
   if (!file && !path.at(-1)?.includes("."))
-    file = await realpath5(join33(root, "index.html")).catch(missing2);
+    file = await realpath6(join33(root, "index.html")).catch(missing2);
   if (!file || !file.startsWith(root + sep3) || !(await stat12(file)).isFile())
     missing2();
   return new Response(Bun.file(file), suffix.endsWith(".webmanifest") ? { headers: { "content-type": "application/manifest+json" } } : {});
@@ -226233,7 +226287,7 @@ async function runLumirpengineCli(argv, io = {}) {
   let local;
   try {
     if (argv.length === 1 && ["version", "--version", "help", "--help"].includes(argv[0])) {
-      print(argv[0].endsWith("version") ? "lumirpengine " + "156ffa62" : help);
+      print(argv[0].endsWith("version") ? "lumirpengine " + "9d86b460" : help);
       return 0;
     }
     const parsed = parse7(argv);
