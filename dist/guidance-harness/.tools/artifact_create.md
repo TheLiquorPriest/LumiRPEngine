@@ -1,12 +1,9 @@
 ---
-description: When to use artifact_create and what each argument means.
-doing: starting an artifact
+description: Create a versioned text artifact.
+doing: creating an artifact
 arguments:
-  artifact: A new id for this artifact.
-  definition: The full reference to the definition, including its revision and digest. Copy it from the workflow or the artifact.
-  parts: One entry for each part you are writing.
-  parts.key: The part’s name in the definition.
-  parts.value: The entire new value for this part, in the form the definition calls for.
-  parts.sources: The exact references you used for this value. Give an empty list if there were none.
+  id: A new artifact ID.
+  kind: The artifact type.
+  text: The initial contents.
 ---
-Starts a versioned artifact from a definition. You can keep it independently of a turn or workflow. To use it for a pending requirement, bind the exact version you intend.
+Create an artifact with an ID, kind and text. For a workflow requirement, use the exact ID and kind it specifies. Keep the returned revision with the ID for later review and updates.

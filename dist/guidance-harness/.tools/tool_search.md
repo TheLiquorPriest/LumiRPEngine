@@ -1,9 +1,11 @@
 ---
-description: tool_search as the model is told it - what the tool does, and what each of its arguments is.
-doing: looking for a tool
+description: Find tools and read their guides.
+doing: looking up tools
 arguments:
-  words: What to look for - what the tool does, its name, or its family.
-  limit: The most tools to give.
-  guide: A tool's name or a family's, for its guide whole; words may then be left out.
+  words: A tool name or a description of what you want to do.
+  query: Another way to provide the search terms. Use either words or query.
+  limit: The maximum number of results to return.
+  schemas: Set to true to include schemas in the results.
+  guide: The tool name whose guide you want to read.
 ---
-{{^loads}}Finds the tools you can call through tool_use beyond your own, by words in their names, families and descriptions.{{/loads}}{{#loads}}Finds the tools you can use beyond your own, by words in their names, families and descriptions, and loads each one it shows: from your next call it is a tool of your own, called by its own name.{{/loads}} Each tool found comes with its name, its family, a line on what it does, and the arguments it takes. With `guide`, it gives that guide whole: everything a tool's description leaves out, or how a family's tools are called. A description that names its guide leaves things out: read the guide before a call that needs what the description does not say.
+Search available tools by name or purpose. Ask for `schemas` to see how to call the matches. Use `guide` with a tool name for its full guide or, when it has none, its description. Matching deferred tools become available for subsequent calls.

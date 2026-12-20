@@ -1,13 +1,9 @@
 ---
-description: When to use artifact_revise and what each argument means.
+description: Replace the body of an unlocked artifact.
 doing: revising an artifact
 arguments:
-  artifact: The artifact’s id.
-  definition: The full reference to the definition, including its revision and digest. Copy it from the workflow or the artifact.
-  expectedRev: The current version you inspected. If it changed, read the changes before deciding what still applies.
-  parts: One entry for each part you are writing.
-  parts.key: The part’s name in the definition.
-  parts.value: The entire new value for this part, in the form the definition calls for.
-  parts.sources: The exact references you used for this value. Give an empty list if there were none.
+  id: The artifact ID.
+  revision: The current revision you reviewed.
+  text: The complete replacement text for the body.
 ---
-Replaces the named parts and keeps the rest. A successful edit gives a new revision. Work bound to an earlier one still names that version. For a locked artifact use artifact_amend.
+Update the body of an unlocked artifact and receive its new revision. If another agent changed the artifact, read the latest version and reconcile the change before submitting your revision.

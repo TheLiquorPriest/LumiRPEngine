@@ -1,8 +1,8 @@
 ---
-description: ask_user as the model is told it - what the tool does, and what each of its arguments is.
+description: Ask the user a question.
 doing: asking the user
 arguments:
-  question: What you need to know from the user, in full.
-  choices: Optional short options the user may pick from instead of writing a free-form answer.
+  question: The full question for the user.
+  choices: Optional short answers the user can choose from.
 ---
-Pauses your turn and puts your question directly to the user. Your answer comes back as the result of this call, and you continue from where you stopped.
+Pause for the user's answer when their input is needed. The answer comes back as the result of this call. If the question expires, leave the decision open.

@@ -1,11 +1,8 @@
 ---
-description: When to use artifact_lock and what each argument means.
+description: Lock a reviewed artifact.
 doing: locking an artifact
 arguments:
-  artifact: The artifact’s id.
-  definition: The full reference to the definition, including its revision and digest. Copy it from the workflow or the artifact.
-  expectedRev: The current version you inspected. If it changed, read the changes before deciding what still applies.
-  parts: All the part references from that version, in their original order.
-  role: The role in which you act. It must be one you hold for this artifact.
+  id: The artifact ID.
+  revision: The exact current revision you reviewed.
 ---
-Locks the exact version you checked. First read the parts and check them against the definition. Recheck any work that depends on the lock.
+Lock the artifact after checking its contents against the requirement. Pass its ID and the revision you read with `artifact_read`. If the revision has changed, review the new version before deciding whether to lock it.

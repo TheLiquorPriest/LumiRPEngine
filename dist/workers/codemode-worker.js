@@ -1,12 +1,20 @@
-// @bun
-// node_modules/@earendil-works/pi-codemode/dist/runtime/worker.js
-import { parentPort, workerData } from "worker_threads";
-
-// node_modules/@earendil-works/pi-codemode/dist/runtime/protocol.js
-function isHostToWorkerMessage(value) {
-  return typeof value === "object" && value !== null && value.type === "result";
+// src/tools/codemode/worker.ts
+import { parentPort, workerData } from "node:worker_threads";
+// node_modules/@earendil-works/pi-codemode/dist/runtime/execution.js
+var RESERVED_GLOBALS = new Set([
+  "tools",
+  "ALL_TOOLS",
+  "console",
+  "text",
+  "image",
+  "exit",
+  "globalThis",
+  "store",
+  "load"
+]);
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
 }
-
 // node_modules/quickjs-wasi/dist/wasi-shim.js
 function createWasiShim(memoryAccessor) {
   const ERRNO_SUCCESS = 0;
@@ -2337,9 +2345,6 @@ var PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pend
 		let json;
 		try { json = stringify(value); } catch { return String(value); }
 		return json === undefined ? String(value) : shallow(json);
-		if (false) {
-			return String(value);
-		}
 	}
 
 	// The host requires string fields. A script can set an error's name or message to anything, so
@@ -2983,25 +2988,171 @@ async function startVm(options) {
   return session;
 }
 
-// node_modules/@earendil-works/pi-codemode/dist/runtime/worker.js
-function post(message) {
-  parentPort?.postMessage(message);
+// node_modules/@earendil-works/pi-codemode/dist/runtime/inline.js
+var DEFAULT_INTERRUPT_BUDGET = 1e5;
+var INLINE_MAX_STACK_SIZE = 256 * 1024;
+function inlineLauncher(wasm, interruptBudget = DEFAULT_INTERRUPT_BUDGET) {
+  return async (data, events) => {
+    let module;
+    try {
+      module = await wasm;
+    } catch (error) {
+      throw new Error(`Failed to load QuickJS: ${errorMessage(error)}`);
+    }
+    let stopped = false;
+    let settled = false;
+    let polls = 0;
+    let exhausted = false;
+    const session = await startVm({
+      data,
+      wasm: module,
+      maxStackSize: INLINE_MAX_STACK_SIZE,
+      interruptBudget,
+      shouldInterrupt: () => {
+        if (stopped || settled || exhausted)
+          return true;
+        if (++polls <= interruptBudget)
+          return false;
+        exhausted = true;
+        return true;
+      },
+      post: (message) => {
+        const terminal = message.type === "done" || message.type === "crash";
+        if (terminal && settled)
+          return;
+        if (terminal)
+          settled = true;
+        queueMicrotask(() => {
+          if (stopped)
+            return;
+          if (exhausted && (message.type === "done" || message.type === "crash")) {
+            events.failure({
+              kind: "timeout",
+              message: `Execution exceeded its interrupt budget of ${interruptBudget}`
+            });
+            return;
+          }
+          events.message(message);
+        });
+      }
+    });
+    return {
+      post: (message) => {
+        if (!stopped)
+          session.deliver(message);
+      },
+      stop: async () => {
+        if (stopped)
+          return;
+        stopped = true;
+        session.dispose();
+      }
+    };
+  };
 }
-async function main(data) {
-  const interrupt = new Int32Array(data.interrupt);
-  const session = await startVm({
-    data,
-    wasm: data.wasm,
-    post,
-    shouldInterrupt: () => Atomics.load(interrupt, 0) !== 0
-  });
-  parentPort?.on("message", (message) => {
-    if (isHostToWorkerMessage(message))
-      session.deliver(message);
+// node_modules/@earendil-works/pi-codemode/dist/runtime/remote.js
+var FLUSH_ITEMS = 1000;
+var FLUSH_CHARS = 1 << 20;
+function serveCodemodeRemote(request, exchange, options) {
+  const maxBudget = options.maxInterruptBudget ?? DEFAULT_INTERRUPT_BUDGET;
+  const budget = Math.min(request.interruptBudget ?? maxBudget, maxBudget);
+  const requestedMemory = request.data.memoryLimitBytes;
+  const maxMemory = options.maxMemoryLimitBytes;
+  const memoryLimitBytes = requestedMemory === undefined ? maxMemory : maxMemory === undefined ? requestedMemory : Math.min(requestedMemory, maxMemory);
+  const data = { ...request.data, memoryLimitBytes };
+  return new Promise((resolve) => {
+    let channel;
+    let ended = false;
+    let buffered = [];
+    let bufferedChars = 0;
+    const unsent = [];
+    const takeBuffer = () => {
+      const batch = buffered;
+      buffered = [];
+      bufferedChars = 0;
+      return batch;
+    };
+    const end = (terminal) => {
+      if (ended)
+        return;
+      ended = true;
+      const batch = takeBuffer();
+      const delivered = terminal ? exchange([...batch, terminal]).catch(() => null) : Promise.resolve();
+      delivered.then(() => channel?.stop()).catch(() => {
+        return;
+      }).then(() => resolve());
+    };
+    const reply = (message) => {
+      if (ended || message === null)
+        return;
+      if (message.type === "stop") {
+        end(undefined);
+        return;
+      }
+      if (channel)
+        channel.post(message);
+      else
+        unsent.push(message);
+    };
+    const onMessage = (message) => {
+      if (ended)
+        return;
+      const typed = message;
+      switch (typed.type) {
+        case "output": {
+          buffered.push(typed);
+          bufferedChars += typed.item.type === "text" ? typed.item.text.length : typed.item.data.length;
+          if (buffered.length >= FLUSH_ITEMS || bufferedChars >= FLUSH_CHARS) {
+            exchange(takeBuffer()).then(reply, () => end(undefined));
+          }
+          break;
+        }
+        case "started":
+          buffered.push(typed);
+          break;
+        case "call":
+        case "idle":
+          exchange([...takeBuffer(), typed]).then(reply, () => end(undefined));
+          break;
+        default:
+          end(typed);
+      }
+    };
+    const launch = inlineLauncher(options.wasm, budget);
+    Promise.resolve(launch(data, {
+      message: onMessage,
+      failure: (error) => end({ type: "failure", error })
+    })).then((started) => {
+      channel = started;
+      if (ended) {
+        started.stop().catch(() => {
+          return;
+        });
+        return;
+      }
+      for (const message of unsent.splice(0))
+        started.post(message);
+    }, (error) => end({ type: "failure", error: { kind: "sandbox", message: errorMessage(error) } }));
   });
 }
-if (parentPort) {
-  main(workerData).catch((error) => {
-    post({ type: "crash", message: error instanceof Error ? `${error.name}: ${error.message}` : String(error) });
+// src/tools/codemode/worker.ts
+var port = parentPort;
+if (port) {
+  const { wasm, interrupt, interruptBudget, ...data } = workerData;
+  const waiting = new Map;
+  port.on("message", (reply) => {
+    if (reply?.type !== "result")
+      return;
+    waiting.get(reply.id)?.(reply);
+    waiting.delete(reply.id);
   });
+  await serveCodemodeRemote({ data, interruptBudget }, async (messages) => {
+    if (Atomics.load(new Int32Array(interrupt), 0))
+      return { type: "stop" };
+    for (const message of messages)
+      port.postMessage(message);
+    const call = messages.find((item) => item.type === "call");
+    return call ? new Promise((resolve) => waiting.set(call.id, resolve)) : null;
+  }, { wasm, maxInterruptBudget: interruptBudget });
+  port.close();
 }

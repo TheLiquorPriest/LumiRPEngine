@@ -1,9 +1,9 @@
 ---
-description: delegate_control as the model is told it - how to steer, follow up, stop or continue a background delegated worker.
-doing: controlling delegated work
+description: Direct an existing background task.
+doing: directing delegated work
 arguments:
-  taskId: The task id returned when the background delegate started.
-  action: Choose steer to redirect an active worker, followUp to queue a next instruction, stop to cancel it, or continue to resume a settled worker from its latest entry.
-  text: The instruction to send with steer, followUp, or continue.
+  taskId: The task ID returned by a background delegation.
+  action: Choose steer, followUp, stop or continue.
+  text: Required for steer and followUp. Optional when continuing a task.
 ---
-Directs an existing background delegated worker without losing its conversation history.
+Use `steer` to redirect active work, `followUp` to queue instructions, or `stop` to cancel. Once a task has ended, `continue` starts a new background task from its last entry. Use the new task ID for further control or waiting.

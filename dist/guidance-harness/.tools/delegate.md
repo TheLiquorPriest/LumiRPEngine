@@ -1,16 +1,12 @@
 ---
-description: delegate as the model is told it - what the tool does, and what each of its arguments is. What it leaves out is its guide, delegate.guide.md.
-doing: giving another agent a task
+description: Give a task to another agent.
+doing: delegating work
 arguments:
-  agent: The name of the agent definition to start.
-  brief: Its task, in full. It sees nothing of your conversation, only this and what you give it.
-  attach: Give by name (file:<path>, chat:history[-30:], lore:<id>). Long texts may go as outlines.
-  plays: The character it plays, when it plays one.
-  returns: What to send back, in a form you want.
-  keep: true to keep the agent past this turn's reply.
-  for: The purpose you start it for, when its own files name purposes.
-  leave: Names its own files give it, not to give this time.
-  wait: false to start it and go on - the call answers at once with the name it goes by, and its answer comes back later as words said to you, which listen gives you. Left out, the call holds until it is done.
-  preview: true to start nobody and see what it would be given.
+  agent: The agent name.
+  role: The agent's role for this task. Defaults to the agent name.
+  prompt: The task, context and expected result.
+  forkAt: An entry ID to inherit the conversation through that entry.
+  background: Set to true to start the task and receive its ID immediately.
+  wait: If supplied, use true for foreground work or false for background work.
 ---
-Starts another agent on a task, as its own files say. It works until it is done, and what it last says comes back as the answer to this call, with the name it goes by this turn; a long answer comes back as a receipt, with the whole of it in a file. If it stops to ask you something, its question comes back instead, and agent_message answers it. Started with wait false, it works beside you: it may speak to a session and be answered, it may answer whoever asked the question it was started for, and it may outlast the piece of work that started it. Where you play a person, what you start is an instance of your own definition and plays that person, whatever definition you name; the answer says so. Every argument in full is in its guide: tool_search with guide delegate.
+Start a separate conversation for another agent. Give it a self-contained prompt or use `forkAt` to share history up to a specific entry. By default you receive the result when the agent finishes. With `background` set to true, keep the returned `taskId` for `delegate_control` and `delegate_wait`.

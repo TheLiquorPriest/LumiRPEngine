@@ -1,4 +1,4 @@
 ---
-description: The line that introduces the assembled prompt to the lead. It says what the prompt is. It asks for nothing.
+description: Introduce the instructions and messages supplied for a session.
 ---
-What follows is the prompt the chat application assembled for this reply, exactly as it was sent and in its own order. Its instructions are the contract for whatever is shown to the player. Its user and assistant messages, this conversation's turns, are the chat's latest messages: the player's and the replies, as the chat saved them.
+The following sections contain the instructions and conversation history supplied for this session. Messages appear in the order the workspace provided them.

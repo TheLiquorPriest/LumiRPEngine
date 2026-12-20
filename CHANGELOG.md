@@ -2,6 +2,33 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.4.00 "Drogo" (alpha), 20 Dec 2026
+
+Paired with RPH `2.1.1.13.00` "Tighfield" and `pi-multiplex` `1.0.0`.
+
+### Added
+
+- **Standalone RPE Studio & Lightweight Lumiverse Companion HUD:** A full first-party app organized around four workspaces (**Play**, **Stage**, **Wiki**, and **Workshop**) plus **System** controls, built for both desktop and phone, alongside a streamlined `356px` **Lumiverse Companion HUD** (`Now · Live · Assistant`) with a one-click jump into Full Studio.
+- **Persistent World Simulation & Instant Story Branching:** Every turn runs against PostgreSQL 17 world state with undoable change receipts, physical conservation of items and places, multi-floor metric maps with sightline and earshot overlays, instant branching and branch comparison, and **Shower Rehearsals** where you can try an alternate take and either promote it, keep only discovered world truths and story horizons while erasing the rehearsal's events and memories, or discard it cleanly.
+- **Living Character Minds & Visibility Boundaries:** Characters maintain private three-tier minds (active stakes and pressures, memories linked to what they actually witnessed or heard, and slower convictions and scars), a **Private Desk** for unsent letters and journals, understudy controls for your player character, and strict visibility boundaries so characters only know what reached them.
+- **Editorial Play Reader & Five-Channel Composer:** Smooth reading across thousand-turn stories with progressive chapter streaming, **Another Telling** (keeping dice and world outcomes) vs. **Replay Afresh**, partial beat revisions and historical forks, a five-channel composer (Action, Speech, Private Inner Thought, Director Cue, and Turn-Direction or Pure-Ruling OOC), and **Reading Comfort** controls across four curated World Surface Voices.
+- **Living World Wiki & Shared Macro Editor:** **Omniscient**, **Spoiler-Safe**, and **As Known By** reading lenses, **As of Turn** time-travel and comparison, clickable backlinks, **Protected Mysteries**, reusable Dossier templates, a live activation simulator for testing what lore loads on a beat, canon promotion proposals, and a shared macro editor with visual secret locks and multi-audience previews.
+- **Universal World Intake & Epoch History Forge:** Import novels, chat archives, character cards, world books, and stat tables with an upfront scope and budget preview, attendance-based character crystallization, and a five-tray review table that pins contradictions and lets you preserve conflicting claims as character testimony—or simulate a world's backstory from scratch with the **World Sovereignty** dial and interactive turning-point interrupts.
+- **Programmable World Blueprints:** Eleven built-in, sandboxed world-rule packs (**dice**, **character sheets**, **economy**, **organizations**, **gear**, **calendar**, **weather**, **character routines**, **vehicles**, **travel and tactics**, and **combat**) plus a Blueprint Forge with dry-run sandboxing, undoable rule updates, and custom panels across Play, Stage, and Wiki.
+- **Connections, External Tools & Connected Local App Support:** Direct provider connections with live model discovery and step-based sign-in, outbound and inbound `/mcp` external tool integrations with in-app approval queues, a **Local Connected App** connection (such as Antigravity, using ACP without handling your account credentials) with a built-in persona and isolation check, and updated `rpe` and `lumirpengine` command-line tools.
+- **Online Backups, Portable World Archives & Managed Updates:** Verified streaming backups and restore, portable `.rpe-world` export and import, Markdown/EPUB/JSON story export, and self-updating service management with automatic rollback.
+
+### Changed
+
+- Rebuilt RPE around standalone PostgreSQL 17 storage and isolated background workers, replacing the older extension-bound architecture.
+- Slimmed the Lumiverse extension into a lightweight companion panel and connection helper—RPE no longer intercepts or rewrites Lumiverse chat prompts.
+- Updated the shipped reference guides to match the new Studio, World Rules, Wiki, and System workflows.
+
+### To know before you update
+
+- Existing `4.1.1` installations are preserved untouched on disk. After updating, open the **Review 4.1.1 Upgrade** banner in the Library (or **System → Upgrade**) to inspect checksum verification, optionally import attached world books into Living Wiki collections, or crystallize legacy character memories.
+- Because the Lumiverse extension now acts purely as a companion drawer, use **Open Full Studio** from the drawer—or open Studio directly in your browser—for full Play, Stage, Wiki, Workshop, and System controls.
+
 ## 4.1.1.3.02 "Camellia" (alpha), 19 Dec 2026
 
 Carries RPH 2.1.1.12.01 "Nobottle" on Pi 1.10.0.

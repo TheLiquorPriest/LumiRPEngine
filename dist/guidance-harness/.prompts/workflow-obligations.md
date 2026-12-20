@@ -1,4 +1,8 @@
 ---
-description: Notice shown when required workflow artifacts are still missing or unlocked.
+description: Identify workflow requirements that still need an artifact or a lock.
 ---
-Required workflow artifacts are still incomplete before this step can finish: {{missing}}. Create, revise, or lock the required artifacts and then proceed.
+The following workflow requirements are still incomplete.
+
+{{missing}}
+
+Use `artifact_list` and `artifact_read` to check existing work. Use `artifact_create` for a missing artifact and `artifact_revise` to update its text. If a requirement calls for a lock, use `artifact_lock` with the ID and revision you reviewed.

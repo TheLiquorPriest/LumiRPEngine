@@ -1,7 +1,6 @@
-// @bun
-// node_modules/rp-harness/src/tools/images/worker.ts
-import { readFile } from "fs/promises";
-import { parentPort, workerData } from "worker_threads";
+// src/tools/images/worker.ts
+import { readFile } from "node:fs/promises";
+import { parentPort, workerData } from "node:worker_threads";
 
 // node_modules/@earendil-works/pi-images/dist/index.js
 function compileImages(bytes) {
@@ -401,7 +400,7 @@ function createPiImages(module, options = {}) {
   return new PiImages(module, { kind: "idle", ms: options.idleMs ?? DEFAULT_IDLE_MS }, options.onDropped);
 }
 
-// node_modules/rp-harness/src/tools/images/worker.ts
+// src/tools/images/worker.ts
 var { bytes, mimeType, limits, wasm } = workerData;
 var module = await compileImages(await readFile(wasm.startsWith("file:") ? new URL(wasm) : wasm));
 parentPort.postMessage(await createPiImages(module).prepare(bytes, mimeType, limits));

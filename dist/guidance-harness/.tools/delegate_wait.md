@@ -1,8 +1,8 @@
 ---
-description: delegate_wait as the model is told it - how to wait for one or more background delegated workers.
+description: Wait for background tasks started from this conversation.
 doing: waiting for delegated work
 arguments:
-  taskIds: One or more task ids returned when the background delegates started.
-  policy: Choose any to resume as soon as one worker settles, or allSettled to wait for every listed worker.
+  taskIds: One or more task IDs returned by background delegations.
+  policy: Choose any to resume when one task ends or allSettled to wait for every task.
 ---
-Suspends until the listed background delegated workers settle and returns their outcomes.
+Wait for all listed tasks by default. With `any`, the result includes the tasks that have already ended and the rest can continue. Check the status and result for each returned task ID.
