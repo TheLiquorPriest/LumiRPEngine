@@ -225361,7 +225361,7 @@ async function hostTools(providers, daemon, kernel, dataDir) {
 }
 
 // src/api/server/index.ts
-var version4 = "9d86b460";
+var version4 = "fb30e25e";
 var source = import.meta.url.endsWith(".ts");
 var security = {
   "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss:; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -225369,6 +225369,56 @@ var security = {
   "referrer-policy": "no-referrer",
   "cache-control": "no-store"
 };
+function firstForwarded(value) {
+  const pair = /\s*([^=,;"\s]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^,;"\s]+))\s*([;,]|$)/y;
+  const fields = {};
+  for (let match;match = pair.exec(value); ) {
+    const key = match[1].toLowerCase();
+    if (key === "proto" || key === "host")
+      fields[key] ??= match[2] ?? match[3];
+    if (match[4] !== ";")
+      break;
+  }
+  return fields;
+}
+function forwardedProtocol(value) {
+  const proto = value?.toLowerCase();
+  if (proto === "http" || proto === "https")
+    return proto;
+}
+function forwardedAuthority(protocol, host) {
+  if (!host || /[/\\@?#\s\x00-\x1f\x7f",;]|:$/.test(host))
+    return;
+  try {
+    const parsed = new URL(protocol + "//" + host);
+    if (parsed.hostname && !parsed.username && !parsed.password && parsed.pathname === "/" && !parsed.search && !parsed.hash)
+      return parsed;
+  } catch {}
+}
+function effectiveRequestUrl(req, server) {
+  const url = new URL(req.url);
+  const peer = server?.requestIP?.(req)?.address;
+  if (peer != null && !/^(?:127(?:\.\d{1,3}){3}|::1|::ffff:127(?:\.\d{1,3}){3})$/i.test(peer))
+    return url;
+  const forwarded = req.headers.get("forwarded");
+  const fields = forwarded ? firstForwarded(forwarded) : {};
+  const first = (name) => req.headers.get(name)?.split(",", 1)[0].trim();
+  const proto = forwardedProtocol(fields.proto) ?? forwardedProtocol(first("x-forwarded-proto"));
+  if (proto === "https")
+    url.protocol = "https:";
+  const authority = forwardedAuthority(url.protocol, fields.host) ?? forwardedAuthority(url.protocol, first("x-forwarded-host"));
+  if (authority) {
+    url.hostname = authority.hostname;
+    url.port = authority.port;
+  }
+  const origin = req.headers.get("origin");
+  if (url.protocol === "http:" && origin?.startsWith("https://")) {
+    const parsed = URL.parse(origin);
+    if (parsed?.origin === origin && parsed.protocol === "https:" && (parsed.host === url.host || !parsed.port && url.host === parsed.hostname + ":443"))
+      url.protocol = "https:";
+  }
+  return url;
+}
 async function studio3(dir, url) {
   if (url.pathname === "/" || url.pathname === "/ui")
     return new Response(null, { status: 302, headers: { location: "/ui/" } });
@@ -225570,7 +225620,7 @@ async function startRuntime(options) {
     const auth = authentication(pg.sql, secret, chord.disconnect, dataDir);
     const inbound = remote = await mcp(daemon, { daemon, kernel: supervisor, providers, dataDir }, auth.authenticate);
     async function fetch2(req, server) {
-      const url = new URL(req.url), path = url.pathname, method = req.method;
+      const url = effectiveRequestUrl(req, server), path = url.pathname, method = req.method;
       if (method === "GET" && (path === "/" || path === "/ui" || path.startsWith("/ui/")))
         return studio3(uiDir, url);
       const origin = req.headers.get("origin");
@@ -225590,7 +225640,7 @@ async function startRuntime(options) {
       if (path === "/mcp") {
         if (method === "GET")
           server.timeout(req, 0);
-        return inbound.handle(req);
+        return inbound.handle(url.href === req.url ? req : new Request(url.href, req));
       }
       if (!path.startsWith("/api/v1/"))
         missing2();
@@ -226287,7 +226337,7 @@ async function runLumirpengineCli(argv, io = {}) {
   let local;
   try {
     if (argv.length === 1 && ["version", "--version", "help", "--help"].includes(argv[0])) {
-      print(argv[0].endsWith("version") ? "lumirpengine " + "9d86b460" : help);
+      print(argv[0].endsWith("version") ? "lumirpengine " + "fb30e25e" : help);
       return 0;
     }
     const parsed = parse7(argv);
