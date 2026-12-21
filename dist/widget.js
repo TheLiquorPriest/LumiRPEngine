@@ -563,52 +563,52 @@ var channel = "rpe.companion";
 // src/studio/tokens/studio.css
 var studio_default = `/* UX-SPEC §§2–4 and 11. Studio voices, responsive primitives and reading surfaces. */
 [data-voice="parchment"][data-mode="light"] {
-  --bg-canvas: #F7F3EA; --bg-surface: #EFE9DC; --bg-elevated: #FAF7F0;
-  --fg-primary: #1E1A16; --fg-muted: #595046; --accent: #7C3A1D; --fg-on-accent: #FFFFFF;
-  --border-control: #877A6B; --border-subtle: #D8CFC0;
-  --tone-pos: #1F5F3A; --tone-warn: #7A4F01; --tone-neg: #9B2226; --tone-info: #1D4E7A;
+  --bg-canvas: oklch(96.4777% 0.012676 86.829); --bg-surface: oklch(93.5177% 0.018493 86.148); --bg-elevated: oklch(97.6520% 0.009800 87.470);
+  --fg-primary: oklch(22.0958% 0.009870 67.279); --fg-muted: oklch(43.6981% 0.019947 70.207); --accent: oklch(42.9790% 0.100811 42.877); --fg-on-accent: oklch(100.0000% 0.000000 89.876);
+  --border-control: oklch(58.7008% 0.027404 71.230); --border-subtle: oklch(85.7649% 0.022692 80.677);
+  --tone-pos: oklch(43.4218% 0.089388 154.487); --tone-warn: oklch(46.4520% 0.098469 73.086); --tone-neg: oklch(45.4415% 0.156764 24.587); --tone-info: oklch(41.3570% 0.090503 248.920);
 }
 [data-voice="parchment"][data-mode="dark"] {
-  --bg-canvas: #181512; --bg-surface: #221D19; --bg-elevated: #2C2621;
-  --fg-primary: #F0E9DC; --fg-muted: #B8AC9D; --accent: #E08E63; --fg-on-accent: #181512;
-  --border-control: #8C7F70; --border-subtle: #3A322B;
-  --tone-pos: #66C28A; --tone-warn: #E6B34B; --tone-neg: #F07167; --tone-info: #7AB8EB;
+  --bg-canvas: oklch(19.8139% 0.007615 67.365); --bg-surface: oklch(23.5062% 0.010816 60.917); --bg-elevated: oklch(27.3531% 0.012740 62.071);
+  --fg-primary: oklch(93.5972% 0.018907 83.064); --fg-muted: oklch(75.0348% 0.025183 73.530); --accent: oklch(72.2044% 0.115597 47.951); --fg-on-accent: oklch(19.8139% 0.007615 67.365);
+  --border-control: oklch(60.3899% 0.027222 71.250); --border-subtle: oklch(32.3373% 0.016681 63.385);
+  --tone-pos: oklch(74.2114% 0.120803 155.285); --tone-warn: oklch(79.4401% 0.133082 82.334); --tone-neg: oklch(69.7466% 0.158594 26.504); --tone-info: oklch(76.0044% 0.097576 244.395);
 }
 [data-voice="arcane"][data-mode="light"] {
-  --bg-canvas: #F2F4F8; --bg-surface: #E6EAF2; --bg-elevated: #FAFBFD;
-  --fg-primary: #141926; --fg-muted: #4A556E; --accent: #4B3FA6; --fg-on-accent: #FFFFFF;
-  --border-control: #77829B; --border-subtle: #CFD6E4;
-  --tone-pos: #176143; --tone-warn: #7A4B00; --tone-neg: #A4243B; --tone-info: #1D568C;
+  --bg-canvas: oklch(96.6768% 0.005753 264.532); --bg-surface: oklch(93.6316% 0.011619 264.509); --bg-elevated: oklch(98.7891% 0.002859 264.542);
+  --fg-primary: oklch(21.4919% 0.026873 267.910); --fg-muted: oklch(45.0141% 0.043465 266.178); --accent: oklch(44.1516% 0.159176 283.004); --fg-on-accent: oklch(100.0000% 0.000000 89.876);
+  --border-control: oklch(60.6514% 0.040235 266.469); --border-subtle: oklch(87.4927% 0.020736 264.461);
+  --tone-pos: oklch(43.9890% 0.086877 161.532); --tone-warn: oklch(45.6365% 0.099394 69.144); --tone-neg: oklch(47.6323% 0.162882 16.473); --tone-info: oklch(44.4736% 0.106322 250.602);
 }
 [data-voice="arcane"][data-mode="dark"] {
-  --bg-canvas: #0F131E; --bg-surface: #171D2E; --bg-elevated: #20283E;
-  --fg-primary: #EAEFF9; --fg-muted: #A5B1CC; --accent: #9F94FF; --fg-on-accent: #0F131E;
-  --border-control: #7B8AA8; --border-subtle: #2B3550;
-  --tone-pos: #5ED0A0; --tone-warn: #F0B94D; --tone-neg: #F4798B; --tone-info: #74B9FF;
+  --bg-canvas: oklch(18.8269% 0.023397 268.709); --bg-surface: oklch(23.3556% 0.034186 268.796); --bg-elevated: oklch(28.0219% 0.042361 268.330);
+  --fg-primary: oklch(95.1242% 0.014476 264.498); --fg-muted: oklch(75.9918% 0.041049 266.406); --accent: oklch(72.1134% 0.152648 286.615); --fg-on-accent: oklch(18.8269% 0.023397 268.709);
+  --border-control: oklch(63.2199% 0.048574 264.139); --border-subtle: oklch(33.2746% 0.049875 268.100);
+  --tone-pos: oklch(77.8386% 0.126113 163.272); --tone-warn: oklch(81.6515% 0.137928 81.338); --tone-neg: oklch(72.2123% 0.151255 12.465); --tone-info: oklch(76.8232% 0.123034 250.027);
 }
 [data-voice="editorial"][data-mode="light"] {
-  --bg-canvas: #FFFFFF; --bg-surface: #F5F5F4; --bg-elevated: #FFFFFF;
-  --fg-primary: #141413; --fg-muted: #575754; --accent: #1F4E79; --fg-on-accent: #FFFFFF;
-  --border-control: #84847E; --border-subtle: #DDDCD8;
-  --tone-pos: #18603B; --tone-warn: #7C4D00; --tone-neg: #A32020; --tone-info: #1B568A;
+  --bg-canvas: oklch(100.0000% 0.000000 89.876); --bg-surface: oklch(96.9871% 0.001324 106.424); --bg-elevated: oklch(100.0000% 0.000000 89.876);
+  --fg-primary: oklch(19.0839% 0.001983 106.586); --fg-muted: oklch(45.5786% 0.004785 106.588); --accent: oklch(41.3675% 0.088347 249.097); --fg-on-accent: oklch(100.0000% 0.000000 89.876);
+  --border-control: oklch(61.1513% 0.008880 106.659); --border-subtle: oklch(89.4141% 0.005518 95.106);
+  --tone-pos: oklch(43.5258% 0.092988 156.155); --tone-warn: oklch(46.3108% 0.100421 69.839); --tone-neg: oklch(46.6993% 0.166926 26.625); --tone-info: oklch(44.2874% 0.104309 249.238);
 }
 [data-voice="editorial"][data-mode="dark"] {
-  --bg-canvas: #121212; --bg-surface: #1B1B1B; --bg-elevated: #252525;
-  --fg-primary: #F2F2F0; --fg-muted: #ADADA8; --accent: #7BB7EE; --fg-on-accent: #121212;
-  --border-control: #82827C; --border-subtle: #323230;
-  --tone-pos: #66C78E; --tone-warn: #EBB74E; --tone-neg: #F27878; --tone-info: #7BB7EE;
+  --bg-canvas: oklch(18.2204% 0.000000 89.876); --bg-surface: oklch(22.2129% 0.000000 89.876); --bg-elevated: oklch(26.4480% 0.000000 89.876);
+  --fg-primary: oklch(96.0593% 0.002653 106.449); --fg-muted: oklch(74.6158% 0.007052 106.569); --accent: oklch(75.9690% 0.101023 247.176); --fg-on-accent: oklch(18.2204% 0.000000 89.876);
+  --border-control: oklch(60.4779% 0.008904 106.663); --border-subtle: oklch(31.6410% 0.003494 106.598);
+  --tone-pos: oklch(75.5249% 0.124439 155.989); --tone-warn: oklch(80.7594% 0.134452 82.171); --tone-neg: oklch(71.3628% 0.150456 21.574); --tone-info: oklch(75.9690% 0.101023 247.176);
 }
 [data-voice="noir"][data-mode="light"] {
-  --bg-canvas: #F4F1EC; --bg-surface: #E8E2D8; --bg-elevated: #FAF8F4;
-  --fg-primary: #1A1614; --fg-muted: #574E49; --accent: #8C2F39; --fg-on-accent: #FFFFFF;
-  --border-control: #847870; --border-subtle: #D5CCC0;
-  --tone-pos: #215D3E; --tone-warn: #7C4B00; --tone-neg: #9E1F28; --tone-info: #264E70;
+  --bg-canvas: oklch(95.9074% 0.007400 80.721); --bg-surface: oklch(91.4749% 0.014938 80.705); --bg-elevated: oklch(97.9553% 0.005714 84.566);
+  --fg-primary: oklch(20.4184% 0.007569 48.330); --fg-muted: oklch(43.1152% 0.014538 51.056); --accent: oklch(44.4770% 0.126018 17.635); --fg-on-accent: oklch(100.0000% 0.000000 89.876);
+  --border-control: oklch(58.1185% 0.019147 55.980); --border-subtle: oklch(84.9161% 0.019219 75.300);
+  --tone-pos: oklch(43.0106% 0.081058 157.594); --tone-warn: oklch(45.9124% 0.100871 67.835); --tone-neg: oklch(45.7841% 0.161927 23.257); --tone-info: oklch(41.1280% 0.073018 246.440);
 }
 [data-voice="noir"][data-mode="dark"] {
-  --bg-canvas: #121011; --bg-surface: #1B181A; --bg-elevated: #252023;
-  --fg-primary: #F0E9E4; --fg-muted: #B4A8A2; --accent: #E07A85; --fg-on-accent: #121011;
-  --border-control: #877A7F; --border-subtle: #342E31;
-  --tone-pos: #6AC492; --tone-warn: #E8B44F; --tone-neg: #F0737C; --tone-info: #82B6E0;
+  --bg-canvas: oklch(17.5892% 0.003853 345.707); --bg-surface: oklch(21.3342% 0.006057 337.828); --bg-elevated: oklch(25.0377% 0.009343 341.060);
+  --fg-primary: oklch(93.8107% 0.010157 58.212); --fg-muted: oklch(73.9999% 0.016376 48.490); --accent: oklch(69.5782% 0.126592 14.066); --fg-on-accent: oklch(17.5892% 0.003853 345.707);
+  --border-control: oklch(59.2859% 0.017508 352.342); --border-subtle: oklch(30.8715% 0.010067 345.975);
+  --tone-pos: oklch(75.0573% 0.113984 157.750); --tone-warn: oklch(79.8792% 0.131439 81.371); --tone-neg: oklch(70.4578% 0.154054 17.434); --tone-info: oklch(75.5377% 0.081807 243.504);
 }
 :root {
   --font-editorial: "Newsreader", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
@@ -641,8 +641,8 @@ var studio_default = `/* UX-SPEC §§2–4 and 11. Studio voices, responsive pri
 }
 [data-voice] {
   color-scheme: light;
-  --shadow-card: 0 1px 2px rgba(0,0,0,0.06);
-  --shadow-popover: 0 8px 24px rgba(0,0,0,0.14);
+  --shadow-card: 0 1px 2px oklch(0% 0 0 / 0.06);
+  --shadow-popover: 0 8px 24px oklch(0% 0 0 / 0.14);
   --focus-ring: 0 0 0 2px var(--bg-canvas), 0 0 0 4px var(--accent);
   background: var(--bg-canvas);
   color: var(--fg-primary);
@@ -651,8 +651,8 @@ var studio_default = `/* UX-SPEC §§2–4 and 11. Studio voices, responsive pri
 }
 [data-mode="dark"] {
   color-scheme: dark;
-  --shadow-card: 0 1px 3px rgba(0,0,0,0.35);
-  --shadow-popover: 0 10px 28px rgba(0,0,0,0.55);
+  --shadow-card: 0 1px 3px oklch(0% 0 0 / 0.35);
+  --shadow-popover: 0 10px 28px oklch(0% 0 0 / 0.55);
 }
 *, *::before, *::after { box-sizing: border-box; min-width: 0; }
 body, .studio { margin: 0; overflow-x: clip; }
@@ -735,7 +735,7 @@ cite { display: block; margin-top: var(--space-2); font: 600 var(--text-sm)/1.5 
 .track div { border-radius: inherit; background: var(--accent); height: 100%; }
 .track i { position: absolute; top: -3px; height: 14px; border-inline-start: 2px solid; }
 .pill { display: inline-block; width: fit-content; padding: 4px 8px; font: 600 var(--text-xs)/1.3 var(--font-ui);
-  background: color-mix(in srgb, currentColor 5%, var(--bg-canvas)); border: 1px solid currentColor; border-radius: var(--radius-pill); }
+  background: color-mix(in oklch, currentColor 5%, var(--bg-canvas)); border: 1px solid currentColor; border-radius: var(--radius-pill); }
 .hint-text { display: block; padding: 8px; font-size: var(--text-sm); }
 .facts > div { display: grid; grid-template-columns: 1fr 2fr; gap: var(--space-3); padding-block: var(--space-3); border-bottom: 1px solid var(--border-subtle); }
 .facts dt { align-self: center; }
@@ -775,7 +775,7 @@ dialog, .receipt {
   background: var(--bg-elevated); color: var(--fg-primary); box-shadow: var(--shadow-popover);
 }
 dialog { width: min(440px, 95vw); max-height: 95dvh; animation: reveal var(--dur-med) var(--ease-out); }
-dialog::backdrop { background: rgb(0 0 0 / .42); }
+dialog::backdrop { background: oklch(0% 0 0 / .42); }
 .modal > * + * { margin-top: var(--space-4); }
 dialog.drawer {
   position: fixed; inset: 0 0 0 auto; height: 100dvh; max-height: 100dvh; padding: 0; margin: 0;
@@ -928,6 +928,25 @@ form footer p { font-size: var(--text-sm); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
+
+@media (pointer: coarse) {
+  .studio :is(button, input, select, summary, textarea, a, [role=button], [role=option]) {
+    min-inline-size: 44px; min-block-size: 44px;
+  }
+  .studio a:not([hidden]) { display: inline-flex; align-items: center; }
+}
+@media (forced-colors: active) {
+  [data-voice][data-mode] {
+    --bg-canvas: Canvas; --bg-surface: Canvas; --bg-elevated: Canvas;
+    --fg-primary: CanvasText; --fg-muted: CanvasText; --accent: LinkText; --fg-on-accent: Canvas;
+    --tone-pos: CanvasText; --tone-info: CanvasText; --tone-neg: CanvasText; --tone-warn: CanvasText;
+    --border-subtle: CanvasText; --border-control: ButtonText;
+  }
+  .studio :is(:focus-visible,[aria-current=page],[aria-selected=true],[aria-pressed=true]) {
+    outline: 2px solid Highlight; outline-offset: -2px; text-decoration: underline;
+  }
+  .studio :is(button,dialog,[popover]) { border: 1px solid ButtonText; }
+}
 `;
 
 // src/studio/hud/hud.css
@@ -936,19 +955,22 @@ var hud_default = `/* UX §§2, 3.3 and 11. A one-column reading surface inside 
 :host([hidden]) { display: none; }
 :host > div { display: contents; }
 .hud, .hud-widget { width: 100%; font-size: var(--text-sm); }
-.hud { max-width: 440px; min-height: 100%; margin: auto; padding-bottom: var(--safe-bottom); }
+.hud { max-width: 440px; min-height: 100dvh; margin: auto; padding-bottom: var(--safe-bottom); }
 .hud-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
-.hud header { height: 44px; padding: 0 var(--space-3); }
+.hud header { height: 44px; padding: 0 var(--space-2); gap: var(--space-1); }
 .hud header strong, .hud-widget button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hud header strong { margin-right: auto; }
-.hud-road { flex: 0 0 8px; height: 8px; border-radius: 50%; border: 1px solid var(--fg-muted); }
-.hud-road.direct { background: var(--tone-info); border: 0; }
-.hud-road.offline { background: var(--tone-warn); border: 0; }
+.hud-road { flex: none; white-space: nowrap; font-size: var(--text-xs); color: var(--tone-warn); }
+.hud-road.direct { color: var(--tone-info); }
+.hud-road.relay { color: var(--fg-muted); }
+.hud-road.offline { color: var(--tone-neg); }
 .hud-link { display: inline-flex; align-items: center; flex: none; min-height: 44px;
   color: var(--accent); font-weight: 650; text-underline-offset: 3px; }
-.hud nav { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: var(--space-1);
-  margin: var(--space-3); border-radius: var(--radius-md); background: var(--bg-surface); padding: var(--space-1); }
-.hud nav button:not([aria-pressed=true]) { background: transparent; border-color: transparent; }
+.hud > nav { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: var(--space-1);
+  margin: 0 var(--space-2); height: 36px; border-radius: var(--radius-md); background: var(--bg-surface); }
+.hud > nav button { padding-block: 0 8px; position: relative; border: 0; background: transparent; isolation: isolate; }
+.hud > nav button[aria-pressed=true]::before { content: ""; position: absolute; inset: 0 0 8px;
+  z-index: -1; background: var(--accent); border-radius: var(--radius-sm); }
 .hud-body { padding: var(--space-4); gap: var(--space-5); }
 .hud h1 { font-size: var(--text-xl); }
 .hud h2 { font-size: var(--text-lg); }
@@ -976,6 +998,23 @@ var hud_default = `/* UX §§2, 3.3 and 11. A one-column reading surface inside 
 .hud .view { container-type: inline-size; }
 .hud-widget { padding: 2px var(--space-3) 2px 2px; border-radius: var(--radius-md); box-shadow: var(--shadow-card); }
 .hud-widget button { flex: 1; }
+
+.hud { --tap-min: 44px; overflow-wrap: anywhere; }
+.hud :is(button, input, select, summary, a) { min-height: 44px; min-width: 44px; }
+.hud .hud-link { background: var(--accent); color: var(--fg-on-accent); padding-inline: 10px;
+  border-radius: var(--radius-sm); text-decoration: none; }
+.hud header .hud-link { font-size: var(--text-xs); padding-inline: 8px; }
+.hud .ledger-filters, .hud .ledger select[aria-label="Sort entries"] { display: none; }
+.hud progress { width: 100%; height: 10px; accent-color: var(--accent); }
+.hud .hud-body .stack { min-width:0; }
+.hud .hud-scene { gap: var(--space-2); }
+.hud .hud-scene time { font-size: var(--text-sm); }
+.hud .hud-pill { max-width: 100%; }
+.hud .hud-body > section { min-width: 0; }
+.hud .view .ledger-card { padding: var(--space-2); }
+.hud .view .spatial { grid-template-columns: minmax(0, 1fr); }
+.hud .view .facts > div { grid-template-columns: minmax(0, 1fr); }
+.hud .view .clocks { overflow-x: auto; display: flex; scroll-snap-type: x proximity; }
 `;
 
 // src/studio/hud/client.ts
@@ -1030,6 +1069,7 @@ function spindleClient(ctx) {
   }
   return {
     read: (pairing) => send(pairing ? "pair" : "read", { pairing }),
+    castPage: (cursor, turn) => send("cast", { cursor, turn }),
     update: () => send("update"),
     ask: (question, turn, link) => send("ask", { question, turn, link }),
     toggle: (open) => send(open ? "close" : "open"),
@@ -1037,10 +1077,11 @@ function spindleClient(ctx) {
   };
 }
 function hudFeed(client, initial) {
-  let state = initial ? { snapshot: initial, status: "direct" } : { status: "connecting" };
+  let state = initial ? { snapshot: initial, status: initial.transport ?? "direct" } : { status: "connecting" };
   let next;
   let grace;
   let reading;
+  let wakePending = false;
   const listeners = new Set;
   function publish(value) {
     state = value;
@@ -1057,10 +1098,12 @@ function hudFeed(client, initial) {
     clearTimeout(next);
     if (input)
       publish({ status: "connecting" });
+    else if (state.status === "offline")
+      publish({ ...state, status: "connecting" });
     startGrace();
     reading = client.read(input).then((snapshot) => {
       clearTimeout(grace);
-      publish({ status: "direct", snapshot });
+      publish({ status: snapshot.transport ?? "direct", snapshot });
     }, (error) => {
       if (error?.message === "skew") {
         clearTimeout(grace);
@@ -1071,8 +1114,14 @@ function hudFeed(client, initial) {
       }
     }).finally(() => {
       reading = undefined;
+      if (wakePending) {
+        wakePending = false;
+        if (state.status !== "pair" && state.status !== "skew")
+          wake();
+        return;
+      }
       if (listeners.size && !document.hidden && state.status !== "pair")
-        next = setTimeout(wake, state.status === "direct" ? 5000 : 1e4);
+        next = setTimeout(wake, state.status === "direct" || state.status === "relay" ? 5000 : 1e4);
     });
     return reading;
   }
@@ -1081,10 +1130,17 @@ function hudFeed(client, initial) {
     clearTimeout(grace);
     if (document.hidden || !listeners.size)
       return;
-    if (reading)
+    if (reading) {
+      wakePending = true;
       startGrace();
-    else
+    } else
       refresh();
+  }
+  function offline() {
+    if (document.hidden || state.status === "pair" || state.status === "skew")
+      return;
+    clearTimeout(grace);
+    publish({ ...state, status: "offline" });
   }
   function subscribe(fn) {
     listeners.add(fn);
@@ -1092,6 +1148,7 @@ function hudFeed(client, initial) {
     if (listeners.size === 1) {
       document.addEventListener("visibilitychange", wake);
       window.addEventListener("online", wake);
+      window.addEventListener("offline", offline);
       window.addEventListener("pageshow", wake);
       wake();
     }
@@ -1103,6 +1160,7 @@ function hudFeed(client, initial) {
       clearTimeout(grace);
       document.removeEventListener("visibilitychange", wake);
       window.removeEventListener("online", wake);
+      window.removeEventListener("offline", offline);
       window.removeEventListener("pageshow", wake);
     };
   }
@@ -1111,6 +1169,7 @@ function hudFeed(client, initial) {
     refresh,
     subscribe,
     ask: client.ask.bind(client),
+    castPage: client.castPage?.bind(client),
     update: () => client.update?.() ?? Promise.reject(Error("unavailable"))
   };
 }
@@ -3508,6 +3567,7 @@ var VIEW_SPEC_HOST_SLOTS = [
   "gm.desk.panel",
   "timeline.receipt.card"
 ];
+var VIEW_SPEC_V2_HOST_SLOTS = [...VIEW_SPEC_HOST_SLOTS, "world.systems.workspace"];
 var audiences = ["pov_actor", "gm_steward", "author_horizon", "workshop_architect"];
 var BlueprintAudienceSchema = oneOf(audiences);
 var text = str({ pattern: "\\S" });
@@ -3528,6 +3588,14 @@ var bounds = { min: opt(num()), max: opt(num()), step: opt(positive) };
 var FieldSchema = union([
   obj({ ...field, kind: lit("text") }),
   obj({ ...field, kind: lit("entity"), options: arr(obj(identity), { minItems: 1 }) }),
+  obj({
+    ...field,
+    kind: lit("entity_query"),
+    entityKinds: opt(arr(text, { minItems: 1, uniqueItems: true })),
+    blueprintTable: opt(text),
+    placeholder: opt(text),
+    allowMultiple: opt(bool())
+  }),
   obj({ ...field, kind: lit("number"), ...bounds, slider: opt(bool()) }),
   obj({ ...field, kind: lit("amount"), unit: text, ...bounds }),
   obj({ ...field, kind: lit("enum"), options: arr(text, { minItems: 1, uniqueItems: true }) }),
@@ -3580,8 +3648,10 @@ var ProgressBarSchema = obj({
   thresholds: opt(arr(obj({ at: num(), tone }))),
   vagueText: opt(text)
 });
+var pagination = opt(obj({ next: opt(text), previous: opt(text), total: opt(natural) }));
 var LedgerTableSchema = obj({
   type: lit("LedgerTable"),
+  rowAction: opt(obj({ button: ActionButtonSchema, recordArg: text, when: opt(obj({ field: text, equals: text })) })),
   columns: arr(obj({
     key: text,
     label: text,
@@ -3599,7 +3669,7 @@ var LedgerTableSchema = obj({
     actions: opt(arr(action))
   })),
   batchActions: opt(arr(action)),
-  pagination: opt(obj({ next: opt(text), previous: opt(text), total: opt(natural) })),
+  pagination,
   emptyNotice: EmptyNoticeSchema
 });
 var KeyValueListSchema = obj({
@@ -3623,6 +3693,7 @@ var CalloutSchema = obj({
 });
 var TimelineListSchema = obj({
   type: lit("TimelineList"),
+  pagination,
   items: arr(obj({
     id: text,
     storyDate: opt(text),
@@ -3644,25 +3715,37 @@ var EntityLinkSchema = obj({
 });
 var ConstellationSchema = obj({
   type: lit("Constellation"),
-  layout: oneOf(["radial", "tiered", "web"]),
+  layout: oneOf(["radial", "tiered", "web", "sugiyama", "force"]),
+  domainBadges: opt(arr(badge)),
+  poolBar: opt(ProgressBarSchema),
   nodes: arr(obj({
     ...identity,
+    entityId: opt(text),
+    rank: opt(natural),
+    maxRank: opt(natural),
+    domainBadge: opt(badge),
     tier: opt(natural),
-    state: oneOf(["locked", "available", "active"]),
+    state: opt(oneOf(["locked", "available", "active"])),
     summary: text,
     verbForm: opt(VerbFormSchema)
   }), { minItems: 1 }),
-  edges: arr(obj({ from: text, to: text, kind: text }))
+  edges: arr(obj({ from: text, to: text, kind: text, label: opt(text), polarity: opt(oneOf(["positive", "negative", "neutral"])) }))
 });
 var dimensions = { width: positive, height: positive };
+var SpatialGeometryModeSchema = oneOf(["metric_grid", "hex_grid", "node_route_map"]);
 var ParcelMapSchema = obj({
   type: lit("ParcelMap"),
   floors: opt(arr(obj(identity), { minItems: 1 })),
   activeFloorId: opt(text),
+  geometryMode: opt(SpatialGeometryModeSchema),
+  hexMeta: opt(obj({ radius: positive, orientation: oneOf(["pointy", "flat"]) })),
+  routes: opt(arr(obj({ from: text, to: text, label: opt(text), weight: opt(positive), bidirectional: opt(bool()) }))),
   gridMeta: obj({ scaleMeters: positive, ...dimensions }),
   parcels: arr(obj({
     ...identity,
     floorId: opt(text),
+    q: opt(int()),
+    r: opt(int()),
     ...position,
     ...dimensions,
     anchorZone: text,
@@ -3697,6 +3780,7 @@ var FolioCardSchema = obj({
   cards: arr(obj({
     id: text,
     title: text,
+    provenance: opt(text),
     subtitle: opt(text),
     flavorCue: opt(text),
     imageMediaId: opt(text),
@@ -3707,7 +3791,29 @@ var FolioCardSchema = obj({
   })),
   emptyNotice: EmptyNoticeSchema
 });
+var MatrixGridSchema = obj({
+  type: lit("MatrixGrid"),
+  title: opt(text),
+  rows: arr(obj(identity)),
+  columns: arr(obj(identity)),
+  cells: arr(obj({ rowId: text, columnId: text, value, tone: opt(tone), icon: opt(text), verbForm: opt(VerbFormSchema) })),
+  pagination,
+  emptyNotice: opt(EmptyNoticeSchema)
+});
+var BoardViewSchema = obj({
+  type: lit("BoardView"),
+  columns: arr(obj({
+    ...identity,
+    count: natural,
+    actions: opt(arr(action)),
+    cards: arr(obj({ id: text, title: text, subtitle: opt(text), body: opt(text), badges: opt(arr(badge)), actions: opt(arr(action)) })),
+    pagination
+  })),
+  emptyNotice: EmptyNoticeSchema
+});
 var leaves2 = [
+  MatrixGridSchema,
+  BoardViewSchema,
   MetricRowSchema,
   ProgressBarSchema,
   LedgerTableSchema,
@@ -3732,6 +3838,7 @@ function comparison(child) {
     type: lit("ComparisonSplit"),
     leftLabel: text,
     rightLabel: text,
+    rightVeilOpenOnly: opt(bool()),
     left: arr(child),
     right: arr(child),
     deltaSummary: opt(text)
@@ -3740,7 +3847,35 @@ function comparison(child) {
 var ViewNodeSchema = recursive("ViewNode", (self) => union([...leaves2, accordion(self), comparison(self)]));
 var AccordionSchema = accordion(ViewNodeSchema);
 var ComparisonSplitSchema = comparison(ViewNodeSchema);
-var ViewSpecDocumentSchema = obj({ hostSlot: oneOf(VIEW_SPEC_HOST_SLOTS), nodes: arr(ViewNodeSchema, { minItems: 1 }) });
+var WorkspaceArchetypeSchema = oneOf(["ledger", "constellation", "dossier", "spatial_overlay", "timeline", "board"]);
+var NamedQuerySchema = obj({
+  tableId: text,
+  sortBy: opt(oneOf(["sortNum", "sortText", "recordId"])),
+  direction: opt(oneOf(["asc", "desc"])),
+  filters: opt(map(union([text, num(), arr(text)]))),
+  limit: opt(int({ minimum: 1, maximum: 50 })),
+  aggregate: opt(oneOf(["count", "sum", "min", "max"])),
+  field: opt(oneOf(["sortNum", "numA", "numB"])),
+  groupBy: opt(text),
+  byCurrency: opt(bool()),
+  veilOpenOnly: opt(bool())
+});
+var viewMetadata = {
+  workspace: opt(obj({
+    archetype: WorkspaceArchetypeSchema,
+    id: opt(text),
+    query: opt(text),
+    title: opt(text),
+    detailQuery: opt(text),
+    geometryMode: opt(SpatialGeometryModeSchema)
+  })),
+  queries: opt(map(NamedQuerySchema)),
+  $bind: opt(map(text)),
+  $agg: opt(map(text)),
+  readOnlyMode: opt(oneOf(["strip_with_fallback", "omit_panel"])),
+  readOnlyCopy: opt(text)
+};
+var ViewSpecDocumentSchema = obj({ ...viewMetadata, specId: opt(text), title: opt(text), hostSlot: oneOf(VIEW_SPEC_V2_HOST_SLOTS), nodes: arr(ViewNodeSchema, { minItems: 1 }) });
 // src/blueprints/viewspec/validator.ts
 var documentValidator = compile(ViewSpecDocumentSchema);
 // node_modules/preact/jsx-runtime/dist/jsxRuntime.mjs
@@ -3779,7 +3914,7 @@ function settlement(snapshot) {
 function StudioLink({ snapshot }) {
   return u3("a", {
     class: "hud-link",
-    href: playLink(snapshot.studioUrl, snapshot.headSeq),
+    href: playLink(snapshot.studioUrl, snapshot.headSeq).split("?")[0],
     target: "_blank",
     rel: "noopener noreferrer",
     children: "Open Full Studio ↗"

@@ -2,6 +2,34 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.5.00 "Esmeralda" (alpha), 21 Dec 2026
+
+Paired with RPH `2.1.1.14.00` "Greenholm" and `pi-multiplex` `1.0.0`.
+
+Before you press Update: `4.1.1.5.00` upgrades your database to the new format. RPE automatically creates and verifies a pre-upgrade `.rpe-backup` archive before running the offline upgrade step ahead of startup, leaving any earlier SQLite databases (`rpe.db` and `lumiverse.db`) untouched on disk. Returning to an earlier release across a database upgrade requires restoring that matching pre-upgrade backup.
+
+### Added
+
+- **Four-Pillar Studio, Dynamic World Systems & Instant Search (`Cmd+K`):** Reorganized RPE Studio around four clear workspaces (**Play**, **World**, **Stage**, and **Workshop**) plus **System** controls and a dedicated **Assistant** view. **World** brings together **Atlas & Maps**, **Belongings**, **Cast**, **Story**, **Wiki**, and mounted **World Systems** in one calm rail, paired with a four-tab mobile bar and menu on phones, slide-over drill-down panels with top-layer **Undo** receipts, and a unified `Cmd+K` search bar that respects the Spoiler Veil and historical turn views.
+- **Next-Generation World Rules & Twelve Composable Packs:** Rebuilt Blueprints around fast, indexed world tables and richer interactive views—including relationship **Constellation** graphs, voting alignment **Matrices**, **Kanban Boards**, hex and route **Spatial Maps**, and searchable character and item pickers across every form. Shipped twelve modular world packs, separating core **Money & Property** from optional modern banking, cards, and payroll extensions.
+- **Four-Tier Living World Wiki, Continuity Retcons & Native Canon Activation:** Organized Wiki knowledge into **Objective Truth**, **Behind the Curtain**, and **Shared & Faction Belief** (inheriting across regions and groups), with spoiler-safe public titles and automatic warning checks against unmarked secret leaks. Added **Continuity Retcons** with an instant Retcon Sweep so corrected canon never resurfaces from older turns or search results, plus native canon activation and a guided **Graph-Binding Wizard** for imported World Books.
+- **Unified Turn Director, Table Play & Private Inner Thoughts:** Upgraded turn orchestration with cache-friendly prompt layering, private character inner thoughts hidden from bystanders and recaps, multiplayer **Table Turn** modes (**Free Form**, **Turn Order**, and **Simultaneous Collect**), **Book Showrun** focalizer directing, and three-layer **Turn Forensics** showing exactly what each character or role saw, recalled, or missed.
+- **Unified Guidance Library & Imported Reference Archive:** Brought prompts, boundaries, writing craft, role assignments, and rules into one four-layer guidance library (**Shipped**, **Global**, **World**, and **Branch**) with separate public **Table Pact** and private **Showrunner Notes**, a live **Prompt Cache Layers** inspector, Narrator-scoped **Closing Craft Reminders**, and a read-only **Imported Reference** archive for legacy presets and writing tools.
+- **Two-Layer Character Minds, Perceived Belongings & Instant Memory Triage:** Split character memory into lived **Episodes** (tracking whether an event was witnessed, heard, or dreamed) and current **Beliefs**, with an instant four-bucket **Strike / Edit Source Memory** preview before making changes. Added perceived **Belongings** (so unseen theft stays hidden under the Spoiler Veil until discovered), first-class **Collectives** with office-holder authority, and clean Scenario imports without dummy Narrator characters.
+- **Signed Self-Updater, Emergency Recovery & Guided Upgrade Wayfinding:** Added cryptographically signed release updates with rollback protection, an always-available standalone **Emergency Recovery** page if the main server ever fails to start, and an **Upgrade Wayfinding Card** with verified table checksums, clickable archive links, and one-click bulk World Book tier selection.
+
+### Changed
+
+- **Cleaner Separation of Story Turns and World Edits:** Tracked world edits independently from settled story turns, retired superseded legacy tables, and made every directory and list page cleanly across large multi-hundred-turn campaigns.
+- **Calibrated Acoustics & Off-Stage Privacy:** Refined closed-door and listening-at-door hearing thresholds, kept separate room maps isolated across doorways, and ensured characters and players under the Spoiler Veil cannot see into locked or opaque rooms.
+- **Hardened Local Connected Apps & Safe Display Styles:** Strengthened connected local app sign-in, pause-and-resume recovery on disconnects, and safe linear-time **Display Styles** with automatic output limits and cleanup of legacy tag-stripping scripts.
+
+### Mended
+
+- Closed off-stage occupancy, hearing, and character-mind leaks behind locked or opaque doors when browsing with the Spoiler Veil down.
+- Preserved startup compatibility across updates, kept the last working release intact until the new build passes health checks, and hardened Linux database and socket startup checks.
+- Fixed Blueprint Forge live workspace previews, Companion HUD quest lists, Turn Forensics change summaries, Constellation graph framing, and mobile composer wrapping.
+
 ## 4.1.1.4.02 "Drogo" (alpha), 20 Dec 2026
 
 Paired with RPH `2.1.1.13.00` "Tighfield" and `pi-multiplex` `1.0.0`.

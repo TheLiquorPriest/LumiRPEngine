@@ -545,52 +545,52 @@ var channel = "rpe.companion";
 // src/studio/tokens/studio.css
 var studio_default = `/* UX-SPEC §§2–4 and 11. Studio voices, responsive primitives and reading surfaces. */
 [data-voice="parchment"][data-mode="light"] {
-  --bg-canvas: #F7F3EA; --bg-surface: #EFE9DC; --bg-elevated: #FAF7F0;
-  --fg-primary: #1E1A16; --fg-muted: #595046; --accent: #7C3A1D; --fg-on-accent: #FFFFFF;
-  --border-control: #877A6B; --border-subtle: #D8CFC0;
-  --tone-pos: #1F5F3A; --tone-warn: #7A4F01; --tone-neg: #9B2226; --tone-info: #1D4E7A;
+  --bg-canvas: oklch(96.4777% 0.012676 86.829); --bg-surface: oklch(93.5177% 0.018493 86.148); --bg-elevated: oklch(97.6520% 0.009800 87.470);
+  --fg-primary: oklch(22.0958% 0.009870 67.279); --fg-muted: oklch(43.6981% 0.019947 70.207); --accent: oklch(42.9790% 0.100811 42.877); --fg-on-accent: oklch(100.0000% 0.000000 89.876);
+  --border-control: oklch(58.7008% 0.027404 71.230); --border-subtle: oklch(85.7649% 0.022692 80.677);
+  --tone-pos: oklch(43.4218% 0.089388 154.487); --tone-warn: oklch(46.4520% 0.098469 73.086); --tone-neg: oklch(45.4415% 0.156764 24.587); --tone-info: oklch(41.3570% 0.090503 248.920);
 }
 [data-voice="parchment"][data-mode="dark"] {
-  --bg-canvas: #181512; --bg-surface: #221D19; --bg-elevated: #2C2621;
-  --fg-primary: #F0E9DC; --fg-muted: #B8AC9D; --accent: #E08E63; --fg-on-accent: #181512;
-  --border-control: #8C7F70; --border-subtle: #3A322B;
-  --tone-pos: #66C28A; --tone-warn: #E6B34B; --tone-neg: #F07167; --tone-info: #7AB8EB;
+  --bg-canvas: oklch(19.8139% 0.007615 67.365); --bg-surface: oklch(23.5062% 0.010816 60.917); --bg-elevated: oklch(27.3531% 0.012740 62.071);
+  --fg-primary: oklch(93.5972% 0.018907 83.064); --fg-muted: oklch(75.0348% 0.025183 73.530); --accent: oklch(72.2044% 0.115597 47.951); --fg-on-accent: oklch(19.8139% 0.007615 67.365);
+  --border-control: oklch(60.3899% 0.027222 71.250); --border-subtle: oklch(32.3373% 0.016681 63.385);
+  --tone-pos: oklch(74.2114% 0.120803 155.285); --tone-warn: oklch(79.4401% 0.133082 82.334); --tone-neg: oklch(69.7466% 0.158594 26.504); --tone-info: oklch(76.0044% 0.097576 244.395);
 }
 [data-voice="arcane"][data-mode="light"] {
-  --bg-canvas: #F2F4F8; --bg-surface: #E6EAF2; --bg-elevated: #FAFBFD;
-  --fg-primary: #141926; --fg-muted: #4A556E; --accent: #4B3FA6; --fg-on-accent: #FFFFFF;
-  --border-control: #77829B; --border-subtle: #CFD6E4;
-  --tone-pos: #176143; --tone-warn: #7A4B00; --tone-neg: #A4243B; --tone-info: #1D568C;
+  --bg-canvas: oklch(96.6768% 0.005753 264.532); --bg-surface: oklch(93.6316% 0.011619 264.509); --bg-elevated: oklch(98.7891% 0.002859 264.542);
+  --fg-primary: oklch(21.4919% 0.026873 267.910); --fg-muted: oklch(45.0141% 0.043465 266.178); --accent: oklch(44.1516% 0.159176 283.004); --fg-on-accent: oklch(100.0000% 0.000000 89.876);
+  --border-control: oklch(60.6514% 0.040235 266.469); --border-subtle: oklch(87.4927% 0.020736 264.461);
+  --tone-pos: oklch(43.9890% 0.086877 161.532); --tone-warn: oklch(45.6365% 0.099394 69.144); --tone-neg: oklch(47.6323% 0.162882 16.473); --tone-info: oklch(44.4736% 0.106322 250.602);
 }
 [data-voice="arcane"][data-mode="dark"] {
-  --bg-canvas: #0F131E; --bg-surface: #171D2E; --bg-elevated: #20283E;
-  --fg-primary: #EAEFF9; --fg-muted: #A5B1CC; --accent: #9F94FF; --fg-on-accent: #0F131E;
-  --border-control: #7B8AA8; --border-subtle: #2B3550;
-  --tone-pos: #5ED0A0; --tone-warn: #F0B94D; --tone-neg: #F4798B; --tone-info: #74B9FF;
+  --bg-canvas: oklch(18.8269% 0.023397 268.709); --bg-surface: oklch(23.3556% 0.034186 268.796); --bg-elevated: oklch(28.0219% 0.042361 268.330);
+  --fg-primary: oklch(95.1242% 0.014476 264.498); --fg-muted: oklch(75.9918% 0.041049 266.406); --accent: oklch(72.1134% 0.152648 286.615); --fg-on-accent: oklch(18.8269% 0.023397 268.709);
+  --border-control: oklch(63.2199% 0.048574 264.139); --border-subtle: oklch(33.2746% 0.049875 268.100);
+  --tone-pos: oklch(77.8386% 0.126113 163.272); --tone-warn: oklch(81.6515% 0.137928 81.338); --tone-neg: oklch(72.2123% 0.151255 12.465); --tone-info: oklch(76.8232% 0.123034 250.027);
 }
 [data-voice="editorial"][data-mode="light"] {
-  --bg-canvas: #FFFFFF; --bg-surface: #F5F5F4; --bg-elevated: #FFFFFF;
-  --fg-primary: #141413; --fg-muted: #575754; --accent: #1F4E79; --fg-on-accent: #FFFFFF;
-  --border-control: #84847E; --border-subtle: #DDDCD8;
-  --tone-pos: #18603B; --tone-warn: #7C4D00; --tone-neg: #A32020; --tone-info: #1B568A;
+  --bg-canvas: oklch(100.0000% 0.000000 89.876); --bg-surface: oklch(96.9871% 0.001324 106.424); --bg-elevated: oklch(100.0000% 0.000000 89.876);
+  --fg-primary: oklch(19.0839% 0.001983 106.586); --fg-muted: oklch(45.5786% 0.004785 106.588); --accent: oklch(41.3675% 0.088347 249.097); --fg-on-accent: oklch(100.0000% 0.000000 89.876);
+  --border-control: oklch(61.1513% 0.008880 106.659); --border-subtle: oklch(89.4141% 0.005518 95.106);
+  --tone-pos: oklch(43.5258% 0.092988 156.155); --tone-warn: oklch(46.3108% 0.100421 69.839); --tone-neg: oklch(46.6993% 0.166926 26.625); --tone-info: oklch(44.2874% 0.104309 249.238);
 }
 [data-voice="editorial"][data-mode="dark"] {
-  --bg-canvas: #121212; --bg-surface: #1B1B1B; --bg-elevated: #252525;
-  --fg-primary: #F2F2F0; --fg-muted: #ADADA8; --accent: #7BB7EE; --fg-on-accent: #121212;
-  --border-control: #82827C; --border-subtle: #323230;
-  --tone-pos: #66C78E; --tone-warn: #EBB74E; --tone-neg: #F27878; --tone-info: #7BB7EE;
+  --bg-canvas: oklch(18.2204% 0.000000 89.876); --bg-surface: oklch(22.2129% 0.000000 89.876); --bg-elevated: oklch(26.4480% 0.000000 89.876);
+  --fg-primary: oklch(96.0593% 0.002653 106.449); --fg-muted: oklch(74.6158% 0.007052 106.569); --accent: oklch(75.9690% 0.101023 247.176); --fg-on-accent: oklch(18.2204% 0.000000 89.876);
+  --border-control: oklch(60.4779% 0.008904 106.663); --border-subtle: oklch(31.6410% 0.003494 106.598);
+  --tone-pos: oklch(75.5249% 0.124439 155.989); --tone-warn: oklch(80.7594% 0.134452 82.171); --tone-neg: oklch(71.3628% 0.150456 21.574); --tone-info: oklch(75.9690% 0.101023 247.176);
 }
 [data-voice="noir"][data-mode="light"] {
-  --bg-canvas: #F4F1EC; --bg-surface: #E8E2D8; --bg-elevated: #FAF8F4;
-  --fg-primary: #1A1614; --fg-muted: #574E49; --accent: #8C2F39; --fg-on-accent: #FFFFFF;
-  --border-control: #847870; --border-subtle: #D5CCC0;
-  --tone-pos: #215D3E; --tone-warn: #7C4B00; --tone-neg: #9E1F28; --tone-info: #264E70;
+  --bg-canvas: oklch(95.9074% 0.007400 80.721); --bg-surface: oklch(91.4749% 0.014938 80.705); --bg-elevated: oklch(97.9553% 0.005714 84.566);
+  --fg-primary: oklch(20.4184% 0.007569 48.330); --fg-muted: oklch(43.1152% 0.014538 51.056); --accent: oklch(44.4770% 0.126018 17.635); --fg-on-accent: oklch(100.0000% 0.000000 89.876);
+  --border-control: oklch(58.1185% 0.019147 55.980); --border-subtle: oklch(84.9161% 0.019219 75.300);
+  --tone-pos: oklch(43.0106% 0.081058 157.594); --tone-warn: oklch(45.9124% 0.100871 67.835); --tone-neg: oklch(45.7841% 0.161927 23.257); --tone-info: oklch(41.1280% 0.073018 246.440);
 }
 [data-voice="noir"][data-mode="dark"] {
-  --bg-canvas: #121011; --bg-surface: #1B181A; --bg-elevated: #252023;
-  --fg-primary: #F0E9E4; --fg-muted: #B4A8A2; --accent: #E07A85; --fg-on-accent: #121011;
-  --border-control: #877A7F; --border-subtle: #342E31;
-  --tone-pos: #6AC492; --tone-warn: #E8B44F; --tone-neg: #F0737C; --tone-info: #82B6E0;
+  --bg-canvas: oklch(17.5892% 0.003853 345.707); --bg-surface: oklch(21.3342% 0.006057 337.828); --bg-elevated: oklch(25.0377% 0.009343 341.060);
+  --fg-primary: oklch(93.8107% 0.010157 58.212); --fg-muted: oklch(73.9999% 0.016376 48.490); --accent: oklch(69.5782% 0.126592 14.066); --fg-on-accent: oklch(17.5892% 0.003853 345.707);
+  --border-control: oklch(59.2859% 0.017508 352.342); --border-subtle: oklch(30.8715% 0.010067 345.975);
+  --tone-pos: oklch(75.0573% 0.113984 157.750); --tone-warn: oklch(79.8792% 0.131439 81.371); --tone-neg: oklch(70.4578% 0.154054 17.434); --tone-info: oklch(75.5377% 0.081807 243.504);
 }
 :root {
   --font-editorial: "Newsreader", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
@@ -623,8 +623,8 @@ var studio_default = `/* UX-SPEC §§2–4 and 11. Studio voices, responsive pri
 }
 [data-voice] {
   color-scheme: light;
-  --shadow-card: 0 1px 2px rgba(0,0,0,0.06);
-  --shadow-popover: 0 8px 24px rgba(0,0,0,0.14);
+  --shadow-card: 0 1px 2px oklch(0% 0 0 / 0.06);
+  --shadow-popover: 0 8px 24px oklch(0% 0 0 / 0.14);
   --focus-ring: 0 0 0 2px var(--bg-canvas), 0 0 0 4px var(--accent);
   background: var(--bg-canvas);
   color: var(--fg-primary);
@@ -633,8 +633,8 @@ var studio_default = `/* UX-SPEC §§2–4 and 11. Studio voices, responsive pri
 }
 [data-mode="dark"] {
   color-scheme: dark;
-  --shadow-card: 0 1px 3px rgba(0,0,0,0.35);
-  --shadow-popover: 0 10px 28px rgba(0,0,0,0.55);
+  --shadow-card: 0 1px 3px oklch(0% 0 0 / 0.35);
+  --shadow-popover: 0 10px 28px oklch(0% 0 0 / 0.55);
 }
 *, *::before, *::after { box-sizing: border-box; min-width: 0; }
 body, .studio { margin: 0; overflow-x: clip; }
@@ -717,7 +717,7 @@ cite { display: block; margin-top: var(--space-2); font: 600 var(--text-sm)/1.5 
 .track div { border-radius: inherit; background: var(--accent); height: 100%; }
 .track i { position: absolute; top: -3px; height: 14px; border-inline-start: 2px solid; }
 .pill { display: inline-block; width: fit-content; padding: 4px 8px; font: 600 var(--text-xs)/1.3 var(--font-ui);
-  background: color-mix(in srgb, currentColor 5%, var(--bg-canvas)); border: 1px solid currentColor; border-radius: var(--radius-pill); }
+  background: color-mix(in oklch, currentColor 5%, var(--bg-canvas)); border: 1px solid currentColor; border-radius: var(--radius-pill); }
 .hint-text { display: block; padding: 8px; font-size: var(--text-sm); }
 .facts > div { display: grid; grid-template-columns: 1fr 2fr; gap: var(--space-3); padding-block: var(--space-3); border-bottom: 1px solid var(--border-subtle); }
 .facts dt { align-self: center; }
@@ -757,7 +757,7 @@ dialog, .receipt {
   background: var(--bg-elevated); color: var(--fg-primary); box-shadow: var(--shadow-popover);
 }
 dialog { width: min(440px, 95vw); max-height: 95dvh; animation: reveal var(--dur-med) var(--ease-out); }
-dialog::backdrop { background: rgb(0 0 0 / .42); }
+dialog::backdrop { background: oklch(0% 0 0 / .42); }
 .modal > * + * { margin-top: var(--space-4); }
 dialog.drawer {
   position: fixed; inset: 0 0 0 auto; height: 100dvh; max-height: 100dvh; padding: 0; margin: 0;
@@ -910,6 +910,25 @@ form footer p { font-size: var(--text-sm); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
+
+@media (pointer: coarse) {
+  .studio :is(button, input, select, summary, textarea, a, [role=button], [role=option]) {
+    min-inline-size: 44px; min-block-size: 44px;
+  }
+  .studio a:not([hidden]) { display: inline-flex; align-items: center; }
+}
+@media (forced-colors: active) {
+  [data-voice][data-mode] {
+    --bg-canvas: Canvas; --bg-surface: Canvas; --bg-elevated: Canvas;
+    --fg-primary: CanvasText; --fg-muted: CanvasText; --accent: LinkText; --fg-on-accent: Canvas;
+    --tone-pos: CanvasText; --tone-info: CanvasText; --tone-neg: CanvasText; --tone-warn: CanvasText;
+    --border-subtle: CanvasText; --border-control: ButtonText;
+  }
+  .studio :is(:focus-visible,[aria-current=page],[aria-selected=true],[aria-pressed=true]) {
+    outline: 2px solid Highlight; outline-offset: -2px; text-decoration: underline;
+  }
+  .studio :is(button,dialog,[popover]) { border: 1px solid ButtonText; }
+}
 `;
 
 // src/studio/hud/hud.css
@@ -918,19 +937,22 @@ var hud_default = `/* UX §§2, 3.3 and 11. A one-column reading surface inside 
 :host([hidden]) { display: none; }
 :host > div { display: contents; }
 .hud, .hud-widget { width: 100%; font-size: var(--text-sm); }
-.hud { max-width: 440px; min-height: 100%; margin: auto; padding-bottom: var(--safe-bottom); }
+.hud { max-width: 440px; min-height: 100dvh; margin: auto; padding-bottom: var(--safe-bottom); }
 .hud-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
-.hud header { height: 44px; padding: 0 var(--space-3); }
+.hud header { height: 44px; padding: 0 var(--space-2); gap: var(--space-1); }
 .hud header strong, .hud-widget button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hud header strong { margin-right: auto; }
-.hud-road { flex: 0 0 8px; height: 8px; border-radius: 50%; border: 1px solid var(--fg-muted); }
-.hud-road.direct { background: var(--tone-info); border: 0; }
-.hud-road.offline { background: var(--tone-warn); border: 0; }
+.hud-road { flex: none; white-space: nowrap; font-size: var(--text-xs); color: var(--tone-warn); }
+.hud-road.direct { color: var(--tone-info); }
+.hud-road.relay { color: var(--fg-muted); }
+.hud-road.offline { color: var(--tone-neg); }
 .hud-link { display: inline-flex; align-items: center; flex: none; min-height: 44px;
   color: var(--accent); font-weight: 650; text-underline-offset: 3px; }
-.hud nav { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: var(--space-1);
-  margin: var(--space-3); border-radius: var(--radius-md); background: var(--bg-surface); padding: var(--space-1); }
-.hud nav button:not([aria-pressed=true]) { background: transparent; border-color: transparent; }
+.hud > nav { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: var(--space-1);
+  margin: 0 var(--space-2); height: 36px; border-radius: var(--radius-md); background: var(--bg-surface); }
+.hud > nav button { padding-block: 0 8px; position: relative; border: 0; background: transparent; isolation: isolate; }
+.hud > nav button[aria-pressed=true]::before { content: ""; position: absolute; inset: 0 0 8px;
+  z-index: -1; background: var(--accent); border-radius: var(--radius-sm); }
 .hud-body { padding: var(--space-4); gap: var(--space-5); }
 .hud h1 { font-size: var(--text-xl); }
 .hud h2 { font-size: var(--text-lg); }
@@ -958,6 +980,23 @@ var hud_default = `/* UX §§2, 3.3 and 11. A one-column reading surface inside 
 .hud .view { container-type: inline-size; }
 .hud-widget { padding: 2px var(--space-3) 2px 2px; border-radius: var(--radius-md); box-shadow: var(--shadow-card); }
 .hud-widget button { flex: 1; }
+
+.hud { --tap-min: 44px; overflow-wrap: anywhere; }
+.hud :is(button, input, select, summary, a) { min-height: 44px; min-width: 44px; }
+.hud .hud-link { background: var(--accent); color: var(--fg-on-accent); padding-inline: 10px;
+  border-radius: var(--radius-sm); text-decoration: none; }
+.hud header .hud-link { font-size: var(--text-xs); padding-inline: 8px; }
+.hud .ledger-filters, .hud .ledger select[aria-label="Sort entries"] { display: none; }
+.hud progress { width: 100%; height: 10px; accent-color: var(--accent); }
+.hud .hud-body .stack { min-width:0; }
+.hud .hud-scene { gap: var(--space-2); }
+.hud .hud-scene time { font-size: var(--text-sm); }
+.hud .hud-pill { max-width: 100%; }
+.hud .hud-body > section { min-width: 0; }
+.hud .view .ledger-card { padding: var(--space-2); }
+.hud .view .spatial { grid-template-columns: minmax(0, 1fr); }
+.hud .view .facts > div { grid-template-columns: minmax(0, 1fr); }
+.hud .view .clocks { overflow-x: auto; display: flex; scroll-snap-type: x proximity; }
 `;
 
 // src/studio/hud/client.ts
@@ -1012,6 +1051,7 @@ function spindleClient(ctx) {
   }
   return {
     read: (pairing) => send(pairing ? "pair" : "read", { pairing }),
+    castPage: (cursor, turn) => send("cast", { cursor, turn }),
     update: () => send("update"),
     ask: (question, turn, link) => send("ask", { question, turn, link }),
     toggle: (open) => send(open ? "close" : "open"),
@@ -1019,10 +1059,11 @@ function spindleClient(ctx) {
   };
 }
 function hudFeed(client, initial) {
-  let state = initial ? { snapshot: initial, status: "direct" } : { status: "connecting" };
+  let state = initial ? { snapshot: initial, status: initial.transport ?? "direct" } : { status: "connecting" };
   let next;
   let grace;
   let reading;
+  let wakePending = false;
   const listeners = new Set;
   function publish(value) {
     state = value;
@@ -1039,10 +1080,12 @@ function hudFeed(client, initial) {
     clearTimeout(next);
     if (input)
       publish({ status: "connecting" });
+    else if (state.status === "offline")
+      publish({ ...state, status: "connecting" });
     startGrace();
     reading = client.read(input).then((snapshot) => {
       clearTimeout(grace);
-      publish({ status: "direct", snapshot });
+      publish({ status: snapshot.transport ?? "direct", snapshot });
     }, (error) => {
       if (error?.message === "skew") {
         clearTimeout(grace);
@@ -1053,8 +1096,14 @@ function hudFeed(client, initial) {
       }
     }).finally(() => {
       reading = undefined;
+      if (wakePending) {
+        wakePending = false;
+        if (state.status !== "pair" && state.status !== "skew")
+          wake();
+        return;
+      }
       if (listeners.size && !document.hidden && state.status !== "pair")
-        next = setTimeout(wake, state.status === "direct" ? 5000 : 1e4);
+        next = setTimeout(wake, state.status === "direct" || state.status === "relay" ? 5000 : 1e4);
     });
     return reading;
   }
@@ -1063,10 +1112,17 @@ function hudFeed(client, initial) {
     clearTimeout(grace);
     if (document.hidden || !listeners.size)
       return;
-    if (reading)
+    if (reading) {
+      wakePending = true;
       startGrace();
-    else
+    } else
       refresh();
+  }
+  function offline() {
+    if (document.hidden || state.status === "pair" || state.status === "skew")
+      return;
+    clearTimeout(grace);
+    publish({ ...state, status: "offline" });
   }
   function subscribe(fn) {
     listeners.add(fn);
@@ -1074,6 +1130,7 @@ function hudFeed(client, initial) {
     if (listeners.size === 1) {
       document.addEventListener("visibilitychange", wake);
       window.addEventListener("online", wake);
+      window.addEventListener("offline", offline);
       window.addEventListener("pageshow", wake);
       wake();
     }
@@ -1085,6 +1142,7 @@ function hudFeed(client, initial) {
       clearTimeout(grace);
       document.removeEventListener("visibilitychange", wake);
       window.removeEventListener("online", wake);
+      window.removeEventListener("offline", offline);
       window.removeEventListener("pageshow", wake);
     };
   }
@@ -1093,6 +1151,7 @@ function hudFeed(client, initial) {
     refresh,
     subscribe,
     ask: client.ask.bind(client),
+    castPage: client.castPage?.bind(client),
     update: () => client.update?.() ?? Promise.reject(Error("unavailable"))
   };
 }
@@ -3490,6 +3549,7 @@ var VIEW_SPEC_HOST_SLOTS = [
   "gm.desk.panel",
   "timeline.receipt.card"
 ];
+var VIEW_SPEC_V2_HOST_SLOTS = [...VIEW_SPEC_HOST_SLOTS, "world.systems.workspace"];
 var audiences = ["pov_actor", "gm_steward", "author_horizon", "workshop_architect"];
 var BlueprintAudienceSchema = oneOf(audiences);
 var HOST_SLOT_ALLOWED_AUDIENCES = {
@@ -3498,7 +3558,8 @@ var HOST_SLOT_ALLOWED_AUDIENCES = {
   "wiki.entity.infobox": audiences,
   "world.atlas.lens": audiences,
   "gm.desk.panel": ["gm_steward", "author_horizon"],
-  "timeline.receipt.card": audiences
+  "timeline.receipt.card": audiences,
+  "world.systems.workspace": audiences
 };
 var text = str({ pattern: "\\S" });
 var positive = num({ exclusiveMinimum: 0 });
@@ -3518,6 +3579,14 @@ var bounds = { min: opt(num()), max: opt(num()), step: opt(positive) };
 var FieldSchema = union([
   obj({ ...field, kind: lit("text") }),
   obj({ ...field, kind: lit("entity"), options: arr(obj(identity), { minItems: 1 }) }),
+  obj({
+    ...field,
+    kind: lit("entity_query"),
+    entityKinds: opt(arr(text, { minItems: 1, uniqueItems: true })),
+    blueprintTable: opt(text),
+    placeholder: opt(text),
+    allowMultiple: opt(bool())
+  }),
   obj({ ...field, kind: lit("number"), ...bounds, slider: opt(bool()) }),
   obj({ ...field, kind: lit("amount"), unit: text, ...bounds }),
   obj({ ...field, kind: lit("enum"), options: arr(text, { minItems: 1, uniqueItems: true }) }),
@@ -3570,8 +3639,10 @@ var ProgressBarSchema = obj({
   thresholds: opt(arr(obj({ at: num(), tone }))),
   vagueText: opt(text)
 });
+var pagination = opt(obj({ next: opt(text), previous: opt(text), total: opt(natural) }));
 var LedgerTableSchema = obj({
   type: lit("LedgerTable"),
+  rowAction: opt(obj({ button: ActionButtonSchema, recordArg: text, when: opt(obj({ field: text, equals: text })) })),
   columns: arr(obj({
     key: text,
     label: text,
@@ -3589,7 +3660,7 @@ var LedgerTableSchema = obj({
     actions: opt(arr(action))
   })),
   batchActions: opt(arr(action)),
-  pagination: opt(obj({ next: opt(text), previous: opt(text), total: opt(natural) })),
+  pagination,
   emptyNotice: EmptyNoticeSchema
 });
 var KeyValueListSchema = obj({
@@ -3613,6 +3684,7 @@ var CalloutSchema = obj({
 });
 var TimelineListSchema = obj({
   type: lit("TimelineList"),
+  pagination,
   items: arr(obj({
     id: text,
     storyDate: opt(text),
@@ -3634,25 +3706,37 @@ var EntityLinkSchema = obj({
 });
 var ConstellationSchema = obj({
   type: lit("Constellation"),
-  layout: oneOf(["radial", "tiered", "web"]),
+  layout: oneOf(["radial", "tiered", "web", "sugiyama", "force"]),
+  domainBadges: opt(arr(badge)),
+  poolBar: opt(ProgressBarSchema),
   nodes: arr(obj({
     ...identity,
+    entityId: opt(text),
+    rank: opt(natural),
+    maxRank: opt(natural),
+    domainBadge: opt(badge),
     tier: opt(natural),
-    state: oneOf(["locked", "available", "active"]),
+    state: opt(oneOf(["locked", "available", "active"])),
     summary: text,
     verbForm: opt(VerbFormSchema)
   }), { minItems: 1 }),
-  edges: arr(obj({ from: text, to: text, kind: text }))
+  edges: arr(obj({ from: text, to: text, kind: text, label: opt(text), polarity: opt(oneOf(["positive", "negative", "neutral"])) }))
 });
 var dimensions = { width: positive, height: positive };
+var SpatialGeometryModeSchema = oneOf(["metric_grid", "hex_grid", "node_route_map"]);
 var ParcelMapSchema = obj({
   type: lit("ParcelMap"),
   floors: opt(arr(obj(identity), { minItems: 1 })),
   activeFloorId: opt(text),
+  geometryMode: opt(SpatialGeometryModeSchema),
+  hexMeta: opt(obj({ radius: positive, orientation: oneOf(["pointy", "flat"]) })),
+  routes: opt(arr(obj({ from: text, to: text, label: opt(text), weight: opt(positive), bidirectional: opt(bool()) }))),
   gridMeta: obj({ scaleMeters: positive, ...dimensions }),
   parcels: arr(obj({
     ...identity,
     floorId: opt(text),
+    q: opt(int()),
+    r: opt(int()),
     ...position,
     ...dimensions,
     anchorZone: text,
@@ -3687,6 +3771,7 @@ var FolioCardSchema = obj({
   cards: arr(obj({
     id: text,
     title: text,
+    provenance: opt(text),
     subtitle: opt(text),
     flavorCue: opt(text),
     imageMediaId: opt(text),
@@ -3697,7 +3782,29 @@ var FolioCardSchema = obj({
   })),
   emptyNotice: EmptyNoticeSchema
 });
+var MatrixGridSchema = obj({
+  type: lit("MatrixGrid"),
+  title: opt(text),
+  rows: arr(obj(identity)),
+  columns: arr(obj(identity)),
+  cells: arr(obj({ rowId: text, columnId: text, value, tone: opt(tone), icon: opt(text), verbForm: opt(VerbFormSchema) })),
+  pagination,
+  emptyNotice: opt(EmptyNoticeSchema)
+});
+var BoardViewSchema = obj({
+  type: lit("BoardView"),
+  columns: arr(obj({
+    ...identity,
+    count: natural,
+    actions: opt(arr(action)),
+    cards: arr(obj({ id: text, title: text, subtitle: opt(text), body: opt(text), badges: opt(arr(badge)), actions: opt(arr(action)) })),
+    pagination
+  })),
+  emptyNotice: EmptyNoticeSchema
+});
 var leaves2 = [
+  MatrixGridSchema,
+  BoardViewSchema,
   MetricRowSchema,
   ProgressBarSchema,
   LedgerTableSchema,
@@ -3722,6 +3829,7 @@ function comparison(child) {
     type: lit("ComparisonSplit"),
     leftLabel: text,
     rightLabel: text,
+    rightVeilOpenOnly: opt(bool()),
     left: arr(child),
     right: arr(child),
     deltaSummary: opt(text)
@@ -3730,9 +3838,46 @@ function comparison(child) {
 var ViewNodeSchema = recursive("ViewNode", (self) => union([...leaves2, accordion(self), comparison(self)]));
 var AccordionSchema = accordion(ViewNodeSchema);
 var ComparisonSplitSchema = comparison(ViewNodeSchema);
-var ViewSpecDocumentSchema = obj({ hostSlot: oneOf(VIEW_SPEC_HOST_SLOTS), nodes: arr(ViewNodeSchema, { minItems: 1 }) });
+var WorkspaceArchetypeSchema = oneOf(["ledger", "constellation", "dossier", "spatial_overlay", "timeline", "board"]);
+var NamedQuerySchema = obj({
+  tableId: text,
+  sortBy: opt(oneOf(["sortNum", "sortText", "recordId"])),
+  direction: opt(oneOf(["asc", "desc"])),
+  filters: opt(map(union([text, num(), arr(text)]))),
+  limit: opt(int({ minimum: 1, maximum: 50 })),
+  aggregate: opt(oneOf(["count", "sum", "min", "max"])),
+  field: opt(oneOf(["sortNum", "numA", "numB"])),
+  groupBy: opt(text),
+  byCurrency: opt(bool()),
+  veilOpenOnly: opt(bool())
+});
+var viewMetadata = {
+  workspace: opt(obj({
+    archetype: WorkspaceArchetypeSchema,
+    id: opt(text),
+    query: opt(text),
+    title: opt(text),
+    detailQuery: opt(text),
+    geometryMode: opt(SpatialGeometryModeSchema)
+  })),
+  queries: opt(map(NamedQuerySchema)),
+  $bind: opt(map(text)),
+  $agg: opt(map(text)),
+  readOnlyMode: opt(oneOf(["strip_with_fallback", "omit_panel"])),
+  readOnlyCopy: opt(text)
+};
+var ViewSpecDocumentSchema = obj({ ...viewMetadata, specId: opt(text), title: opt(text), hostSlot: oneOf(VIEW_SPEC_V2_HOST_SLOTS), nodes: arr(ViewNodeSchema, { minItems: 1 }) });
 // src/blueprints/viewspec/human-copy.ts
 var banned = [
+  "World Info",
+  "ProtectedUnknownLock",
+  "Carried in Seat Window (KV Hit)",
+  "Dry-Run",
+  "Provisional Entity Triage",
+  "POV Folio",
+  "Due at world time (ms)",
+  "QuickJS",
+  "ViewSpec JSON",
   "Record now",
   "Settle now",
   "Read again",
@@ -3753,6 +3898,8 @@ var banned = [
   "Let go"
 ];
 var plumbing = [
+  /\b(?:Conservation|Loom|Ingestion|z[0-3]|D\d+)\b/i,
+  /\b[A-Z][a-z]+[A-Z][a-z]+[A-Z]\w*\b/,
   /[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i,
   /\btalk-[\da-f]{6,}/i,
   /(?:#\d{4,}|\b(?:mem|m|p|(?:st-)?character-c)-\d+\b)/i,
@@ -3775,7 +3922,7 @@ function auditHumanCopy(text) {
 var documentValidator = compile(ViewSpecDocumentSchema);
 var executable = /<\s*(?:\/?\s*[a-z][\w:-]*(?:\s|\/?>|$)|[!?])|javascript\s*:|\bon\w+\s*=|@import\b|url\s*\(|[{}]\s*[-\w]+\s*:/i;
 var inlineStyle = /(?:^|[;\s])(?:--[\w-]+|(?:background|border|font|margin|padding|text|grid|flex|animation)(?:-[\w-]+)?|display|position|color|opacity|width|height|transform|visibility|z-index)\s*:/i;
-var primary = /^(?:title|subtitle|label|summary|triggerLabel|submitLabel|leftLabel|rightLabel|currentPhaseLabel|nextThresholdLabel|kindBadge|aliasUsed)$/;
+var primary = /^(?:title|subtitle|label|summary|triggerLabel|submitLabel|leftLabel|rightLabel|currentPhaseLabel|nextThresholdLabel|readOnlyCopy|placeholder|kindBadge|aliasUsed)$/;
 var keyName = /\b[a-z][a-z0-9]*[A-Z]\w*\b/;
 function isPlainViewText(text) {
   return !executable.test(text) && !inlineStyle.test(text);
@@ -3808,6 +3955,13 @@ function inspect(node, allowed, scope, errors) {
       ids.add(row.id);
     }
   }
+  if (node.type === "MatrixGrid") {
+    const rows = node.rows.map((r) => r.id), columns = node.columns.map((r) => r.id);
+    if (!unique(rows) || !unique(columns) || !unique(node.cells.map((c) => JSON.stringify([c.rowId, c.columnId]))) || node.cells.some((c) => !rows.includes(c.rowId) || !columns.includes(c.columnId)))
+      errors.add("Give each cell a single matching row and column.");
+  }
+  if (node.type === "BoardView" && (!unique(node.columns.map((c) => c.id)) || !unique(node.columns.flatMap((c) => c.cards.map((card) => card.id))) || node.columns.some((c) => c.count < c.cards.length || c.count > c.cards.length && !c.pagination)))
+    errors.add("Check each stage count and give every card a different reference. Add pages for more cards.");
   if (node.type === "CycleDial" && node.filled > node.segments)
     errors.add("Use at most one mark per clock segment.");
   if (node.type === "Constellation") {
@@ -3820,10 +3974,44 @@ function inspect(node, allowed, scope, errors) {
     const floors = node.floors?.map((f) => f.id) ?? [];
     const rooms = node.parcels.map((p) => p.id);
     const ids = node.tokens.map((t) => t.id);
+    if (node.geometryMode === "hex_grid" && !node.hexMeta || node.geometryMode === "node_route_map" && !node.routes || node.routes?.some((r) => !rooms.includes(r.from) || !rooms.includes(r.to)))
+      errors.add("Check the map scale and connect routes to places on this map.");
     if (!unique(floors) || !unique(rooms) || !unique(ids) || node.activeFloorId && !floors.includes(node.activeFloorId) || node.parcels.some((p) => floors.length ? !floors.includes(p.floorId ?? "") : !!p.floorId) || node.tokens.some((t) => !rooms.includes(t.parcelId)) || node.portals.some((p) => !rooms.includes(p.from) || !rooms.includes(p.to)) || node.focusOverlay && !ids.includes(node.focusOverlay.tokenId)) {
       errors.add("Check the floors, rooms and people on the plan. Each needs a matching location and a unique reference.");
     }
   }
+}
+function readOnlyView(view) {
+  if (view.readOnlyMode === "omit_panel")
+    return null;
+  const copy = structuredClone(view);
+  function strip(value) {
+    if (!value || typeof value !== "object")
+      return;
+    for (const [key, child] of Object.entries(value)) {
+      if (["args", "defaults", "cells", "metrics"].includes(key) && !Array.isArray(child))
+        continue;
+      if (["actions", "batchActions", "rowAction", "primaryAction", "verbForm", "interactiveVerb"].includes(key)) {
+        Reflect.deleteProperty(value, key);
+      } else if (Array.isArray(child)) {
+        const kept = child.filter((v) => v?.type !== "ActionButton" && v?.type !== "VerbForm");
+        Reflect.set(value, key, kept);
+        kept.forEach(strip);
+      } else
+        strip(child);
+    }
+  }
+  strip(copy.nodes);
+  copy.nodes = copy.nodes.filter((n) => n.type !== "ActionButton" && n.type !== "VerbForm");
+  const fallback = copy.readOnlyCopy?.trim();
+  const generic = !fallback || fallback === "Manage in Full Studio ↗" || fallback === "Manage these details in Full Studio.";
+  if (generic) {
+    delete copy.readOnlyCopy;
+    copy.nodes = copy.nodes.filter((n) => n.type !== "Callout" || n.title !== "Read only" || !["Manage in Full Studio ↗", "Manage these details in Full Studio."].includes(n.body));
+  } else if (!copy.nodes.some((n) => n.type === "Callout" && n.title === "Read only" && n.body === fallback)) {
+    copy.nodes.push({ type: "Callout", title: "Read only", tone: "info", body: fallback });
+  }
+  return copy.nodes.length ? copy : null;
 }
 function validateViewSpec(input, scope = {}) {
   const errors = new Set;
@@ -3864,16 +4052,148 @@ function validateViewSpec(input, scope = {}) {
       return { ok: false, errors: [...errors] };
     }
     const { hostSlot } = parsed.value;
+    const view = scope.readOnlyCompanion ? readOnlyView(parsed.value) : parsed.value;
+    if (!view)
+      return scope.hostSlot && scope.hostSlot !== hostSlot ? { ok: false, errors: ["Choose the correct panel."] } : { ok: true, value: { ...parsed.value, nodes: [] }, errors: [] };
+    if ((view.workspace || view.queries) && !view.readOnlyMode)
+      errors.add("Choose how this panel appears on a read-only screen.");
+    for (const binding of [...Object.values(view.$bind ?? {}), ...Object.values(view.$agg ?? {})]) {
+      const [query] = binding.split(".");
+      if (/(^|\.)\d+(\.|$)/.test(binding) || query !== "$selectedId" && !Object.hasOwn(view.queries ?? {}, query))
+        errors.add("Bind the panel to a named query without numbered positions.");
+    }
     if (scope.hostSlot && hostSlot !== scope.hostSlot)
       errors.add("Choose a view made for this panel.");
     const permissions = HOST_SLOT_ALLOWED_AUDIENCES[hostSlot];
     const viewer = scope.audiences ?? (hostSlot === "wiki.entity.infobox" || hostSlot === "world.atlas.lens" || hostSlot === "timeline.receipt.card" ? ["pov_actor"] : permissions);
     const allowed = permissions.filter((a) => viewer.includes(a));
-    visit(parsed.value);
-    return errors.size ? { ok: false, errors: [...errors] } : { ok: true, value: parsed.value, errors: [] };
+    visit(view);
+    return errors.size ? { ok: false, errors: [...errors] } : { ok: true, value: view, errors: [] };
   } catch {
     return { ok: false, errors: ["Check for circular references or excessive nesting in Blueprint Forge."] };
   }
+}
+// src/studio/tokens/palettes.ts
+var TOKENS = [
+  "--bg-canvas",
+  "--bg-surface",
+  "--bg-elevated",
+  "--fg-primary",
+  "--fg-muted",
+  "--accent",
+  "--fg-on-accent",
+  "--border-control",
+  "--border-subtle",
+  "--tone-pos",
+  "--tone-warn",
+  "--tone-neg",
+  "--tone-info"
+];
+function palette(...colors) {
+  if (colors.length !== TOKENS.length)
+    throw Error("Incomplete surface palette");
+  return Object.fromEntries(TOKENS.map((key, i) => [key, colors[i]]));
+}
+var PALETTES = {
+  parchment: {
+    light: palette("#F7F3EA", "#EFE9DC", "#FAF7F0", "#1E1A16", "#595046", "#7C3A1D", "#FFFFFF", "#877A6B", "#D8CFC0", "#1F5F3A", "#7A4F01", "#9B2226", "#1D4E7A"),
+    dark: palette("#181512", "#221D19", "#2C2621", "#F0E9DC", "#B8AC9D", "#E08E63", "#181512", "#8C7F70", "#3A322B", "#66C28A", "#E6B34B", "#F07167", "#7AB8EB")
+  },
+  arcane: {
+    light: palette("#F2F4F8", "#E6EAF2", "#FAFBFD", "#141926", "#4A556E", "#4B3FA6", "#FFFFFF", "#77829B", "#CFD6E4", "#176143", "#7A4B00", "#A4243B", "#1D568C"),
+    dark: palette("#0F131E", "#171D2E", "#20283E", "#EAEFF9", "#A5B1CC", "#9F94FF", "#0F131E", "#7B8AA8", "#2B3550", "#5ED0A0", "#F0B94D", "#F4798B", "#74B9FF")
+  },
+  editorial: {
+    light: palette("#FFFFFF", "#F5F5F4", "#FFFFFF", "#141413", "#575754", "#1F4E79", "#FFFFFF", "#84847E", "#DDDCD8", "#18603B", "#7C4D00", "#A32020", "#1B568A"),
+    dark: palette("#121212", "#1B1B1B", "#252525", "#F2F2F0", "#ADADA8", "#7BB7EE", "#121212", "#82827C", "#323230", "#66C78E", "#EBB74E", "#F27878", "#7BB7EE")
+  },
+  noir: {
+    light: palette("#F4F1EC", "#E8E2D8", "#FAF8F4", "#1A1614", "#574E49", "#8C2F39", "#FFFFFF", "#847870", "#D5CCC0", "#215D3E", "#7C4B00", "#9E1F28", "#264E70"),
+    dark: palette("#121011", "#1B181A", "#252023", "#F0E9E4", "#B4A8A2", "#E07A85", "#121011", "#877A7F", "#342E31", "#6AC492", "#E8B44F", "#F0737C", "#82B6E0")
+  }
+};
+
+// src/studio/tokens/index.ts
+function useMode() {
+  const query = "(prefers-color-scheme: dark)";
+  const [dark, setDark] = d2(() => typeof matchMedia === "function" && matchMedia(query).matches);
+  A(() => {
+    if (typeof matchMedia !== "function")
+      return;
+    const media = matchMedia(query);
+    const change = () => setDark(media.matches);
+    media.addEventListener("change", change);
+    return () => media.removeEventListener("change", change);
+  }, []);
+  return dark ? "dark" : "light";
+}
+function placeTitle(place, scene) {
+  const title = scene?.split(" · ")[0].trim();
+  if (!place)
+    return scene;
+  return title && title !== place && /^(?:[FB]\d+|SB|Roof|Grounds)$/i.test(place) ? title + " · " + place : place;
+}
+
+// src/studio/workshop/http.ts
+var jargon = /\b(?:QuickJS|ViewSpec|JSONB?|SAVEPOINT|WASM|BlueprintBudgetFault)\b/i;
+function words(value, fallback) {
+  if (typeof value !== "string")
+    return fallback;
+  const clean = value.replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/gi, (part) => part.replaceAll("_", " "));
+  return clean.trim() && !jargon.test(clean) && !auditHumanCopy(clean).length && !/\b[a-f0-9]{64}\b/i.test(clean) ? clean : fallback;
+}
+
+// src/studio/components/reads.ts
+function branchBase(host) {
+  const hash = typeof location !== "undefined" && location.hash.match(/^#\/w\/([^/?#]+)\/b\/([^/?#]+)/);
+  if (host.worldId && host.branchId)
+    return "/api/v1/worlds/" + encodeURIComponent(host.worldId) + "/branches/" + encodeURIComponent(host.branchId);
+  return hash ? "/api/v1/worlds/" + hash[1] + "/branches/" + hash[2] : undefined;
+}
+function slotParams(host, blueprintId, queryId, recordCursor) {
+  const params = new URLSearchParams({ blueprintId, queryId });
+  if (host.entityId)
+    params.set("entityId", host.entityId);
+  if (recordCursor)
+    params.set("recordCursor", recordCursor);
+  return params;
+}
+
+class PermissionRequired extends Error {
+}
+async function readPage(host, path, params, signal) {
+  const pin = host.asOfStateSeq;
+  if (pin != null)
+    params.set("asOfStateSeq", String(pin));
+  if (host.realityId)
+    params.set("realityId", host.realityId);
+  const headers = { "x-rpe-veil": host.veil ?? "down" };
+  if (host.seatId)
+    headers["x-rpe-step-into-seat"] = host.seatId;
+  const url = params.size ? path + "?" + params : path;
+  let result;
+  if (host.get)
+    result = await host.get(url, signal, headers);
+  else {
+    const base = branchBase(host);
+    if (!base)
+      throw Error("Open a world first.");
+    const response = await fetch(base + url, {
+      signal,
+      credentials: "same-origin",
+      cache: "no-store",
+      headers
+    });
+    if ([401, 403].includes(response.status))
+      throw new PermissionRequired;
+    if (!response.ok)
+      throw Error("Couldn’t load this view.");
+    result = await response.json();
+  }
+  signal.throwIfAborted();
+  if (pin != null && result.asOfStateSeq != null && result.asOfStateSeq !== pin)
+    throw Error("The scene changed.");
+  return result;
 }
 // node_modules/preact/jsx-runtime/dist/jsxRuntime.mjs
 var o3 = 0;
@@ -3895,7 +4215,7 @@ function useView() {
     throw Error("Mount components inside the view renderer.");
   return context;
 }
-function Dialog({ title, close, children, drawer = false, busy = false }) {
+function Dialog({ title, close, children, drawer = false, busy = false, fullscreen = false }) {
   const ref = T2(null);
   const titleId = P2();
   const start = T2(undefined);
@@ -3903,7 +4223,19 @@ function Dialog({ title, close, children, drawer = false, busy = false }) {
     const dialog = ref.current;
     const previous = document.activeElement;
     dialog.showModal();
+    const viewport = window.visualViewport;
+    const resize = () => {
+      if (!viewport)
+        return;
+      dialog.style.setProperty("--panel-height", viewport.height + "px");
+      dialog.style.setProperty("--panel-inset", Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) + "px");
+    };
+    resize();
+    viewport?.addEventListener("resize", resize);
+    viewport?.addEventListener("scroll", resize);
     return () => {
+      viewport?.removeEventListener("resize", resize);
+      viewport?.removeEventListener("scroll", resize);
       dialog.close();
       if ((previous instanceof HTMLElement || previous instanceof SVGElement) && previous.isConnected)
         previous.focus({ preventScroll: true });
@@ -3912,7 +4244,7 @@ function Dialog({ title, close, children, drawer = false, busy = false }) {
   return u3("dialog", {
     ref,
     "aria-labelledby": titleId,
-    class: drawer ? "drawer" : "modal",
+    class: fullscreen ? "full-stage" : drawer ? "drawer" : "modal",
     onCancel: (e) => {
       e.preventDefault();
       if (!busy)
@@ -3949,9 +4281,9 @@ function Dialog({ title, close, children, drawer = false, busy = false }) {
             class: "ghost",
             disabled: busy,
             onClick: close,
-            "aria-label": "Close",
+            "aria-label": fullscreen ? "Done" : "Close",
             type: "button",
-            children: "×"
+            children: fullscreen ? "Done" : "×"
           })
         ]
       }),
@@ -3960,13 +4292,14 @@ function Dialog({ title, close, children, drawer = false, busy = false }) {
   });
 }
 function useChange() {
-  const { host } = useView();
+  const { host, readOnly } = useView();
+  const reason = typeof readOnly === "string" ? readOnly : readOnly ? "This view is read only. Return to the live scene to make changes." : undefined;
   const [receipt, setReceipt] = d2();
   const [busy, setBusy] = d2(false);
   const [error, setError] = d2("");
   const running = T2(false);
   async function run(action, args = {}) {
-    if (running.current)
+    if (running.current || readOnly)
       return;
     running.current = true;
     setBusy(true);
@@ -4010,7 +4343,8 @@ function useChange() {
           u3("button", {
             type: "button",
             onClick: () => run(),
-            disabled: busy,
+            disabled: !!readOnly || busy,
+            title: reason,
             children: receipt.undoLabel ?? "Undo"
           })
         ]
@@ -4025,11 +4359,15 @@ function useChange() {
     setReceipt(undefined);
     setError("");
   }
-  return { run, busy, result, receipt, begin };
+  return { run, busy, result, receipt, begin, reason };
 }
 function ActionButton({ node }) {
   const [open, setOpen] = d2(false);
-  const { busy, result, run } = useChange();
+  const { busy, result, run, reason } = useChange();
+  A(() => {
+    if (reason)
+      setOpen(false);
+  }, [reason]);
   const confirm = node.confirm ?? (node.variant === "danger" ? { title: node.label + "?", body: "Confirm this change before continuing." } : undefined);
   const invoke = async () => {
     await run(node, node.args);
@@ -4050,11 +4388,12 @@ function ActionButton({ node }) {
         class: node.variant,
         type: "button",
         "aria-busy": busy,
-        disabled: busy,
+        disabled: busy || !!reason,
+        title: reason,
         onClick: () => confirm ? setOpen(true) : invoke(),
         children: caption
       }),
-      open && confirm && u3(Dialog, {
+      open && !reason && confirm && u3(Dialog, {
         busy,
         title: confirm.title,
         close: () => setOpen(false),
@@ -4085,7 +4424,7 @@ function ActionButton({ node }) {
   });
 }
 function AmountInput({ field, value, set }) {
-  const estimate = typeof value === "object" && value.kind === "vague";
+  const estimate = typeof value === "object" && !Array.isArray(value) && value.kind === "vague";
   return u3("fieldset", {
     children: [
       u3("legend", {
@@ -4145,7 +4484,7 @@ function AmountInput({ field, value, set }) {
             type: "number",
             inputMode: "decimal",
             required: field.required,
-            value: typeof value === "object" && value.kind === "exact" ? value.value : "",
+            value: typeof value === "object" && !Array.isArray(value) && value.kind === "exact" ? value.value : "",
             min: field.min,
             max: field.max,
             step: field.step ?? "any",
@@ -4156,9 +4495,230 @@ function AmountInput({ field, value, set }) {
     ]
   });
 }
+async function pickerPage(host, field, q, cursor, signal) {
+  const params = new URLSearchParams({ q, limit: "25" });
+  if (cursor)
+    params.set("cursor", cursor);
+  if (field.entityKinds)
+    params.set("kinds", field.entityKinds.join(","));
+  if (field.blueprintTable)
+    params.set("blueprintTable", field.blueprintTable);
+  const page = host.pickEntities ? await host.pickEntities(field, q, cursor, signal, host.asOfStateSeq) : await readPage(host, "/entities/picker", params, signal);
+  if (host.asOfStateSeq != null && page.asOfStateSeq != null && host.asOfStateSeq !== page.asOfStateSeq)
+    throw Error("The scene changed.");
+  if (!Array.isArray(page.items) || page.items.some((r) => !r.displayName || !r.entityId))
+    throw Error("Invalid search results");
+  return page;
+}
+function EntityQueryPicker({ field, value, set, host: provided }) {
+  const context = w2(View);
+  const host = provided ?? context?.host;
+  if (!host)
+    throw Error("Provide a world to search.");
+  const list = P2();
+  const [cursorTrail, move] = d2([]);
+  const [query, edit] = d2(""), [retry, reload] = d2(0), [active, highlight] = d2(-1);
+  const [page, show] = d2(), [failed, fail] = d2();
+  const [labels, name] = d2({});
+  const [open, expand] = d2(() => Array.isArray(value) ? value.length > 0 : !!value);
+  const selected = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
+  const multiple = field.kind === "entity_query" && field.allowMultiple;
+  const pin = T2(host.asOfStateSeq);
+  const cursor = cursorTrail.at(-1);
+  const signature = JSON.stringify(field);
+  const focused = T2(-1);
+  F2(() => {
+    pin.current = host.asOfStateSeq;
+    move([]);
+    show(undefined);
+    name({});
+  }, [host.asOfStateSeq, host.seatId, host.realityId, host.veil, host.worldId, host.branchId, signature]);
+  A(() => {
+    const controller = new AbortController, { signal } = controller;
+    show(undefined);
+    fail(undefined);
+    focused.current = -1;
+    highlight(-1);
+    if (!open)
+      return;
+    if (field.kind === "entity") {
+      const matches = field.options.filter((o) => o.label.toLowerCase().includes(query.toLowerCase()) || o.id === value && !query);
+      const at = cursor ? matches.findIndex((o) => o.id === cursor) + 1 : 0;
+      const items = matches.slice(at, at + 25).map((o) => ({ entityId: o.id, displayName: o.label, kind: "" }));
+      show({ items, nextCursor: at + 25 < matches.length ? items.at(-1)?.entityId : null });
+      return;
+    }
+    const timer = setTimeout(() => {
+      pickerPage({ ...host, asOfStateSeq: pin.current }, field, query.trim(), cursor, signal).then((data) => {
+        if (signal.aborted)
+          return;
+        pin.current ??= data.asOfStateSeq;
+        const chosen = data.items.filter((row) => selected.includes(row.entityId));
+        if (chosen.length)
+          name((current) => ({ ...current, ...Object.fromEntries(chosen.map((row) => [row.entityId, row.displayName])) }));
+        show(data);
+      }, (error) => {
+        if (!signal.aborted)
+          fail(error);
+      });
+    }, 180);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [host.asOfStateSeq, host.seatId, host.realityId, host.veil, host.worldId, host.branchId, signature, query, cursor, retry, open]);
+  function toggle(id, label) {
+    const ids = selected.includes(id) ? selected.filter((s) => s !== id) : multiple ? [...selected, id] : [id];
+    name({ ...labels, [id]: label });
+    set(ids.length ? multiple ? ids : ids[0] : undefined);
+    if (!multiple && ids.length)
+      expand(false);
+  }
+  const rows = page?.items ?? [];
+  return u3("fieldset", {
+    class: "stack entity-picker",
+    children: [
+      u3("legend", {
+        children: field.label
+      }),
+      !!selected.length && u3("div", {
+        class: "row",
+        children: selected.map((id, i) => {
+          const label = labels[id] ?? rows.find((r) => r.entityId === id)?.displayName ?? (field.kind === "entity" ? field.options.find((o) => o.id === id)?.label : undefined) ?? "Selection " + (i + 1);
+          return u3("button", {
+            type: "button",
+            onClick: () => {
+              toggle(id, label);
+              expand(true);
+            },
+            children: [
+              "Remove ",
+              words(label, "selection"),
+              " ×"
+            ]
+          });
+        })
+      }),
+      u3("input", {
+        type: "search",
+        list: undefined,
+        role: "combobox",
+        "aria-label": "Find " + field.label,
+        "aria-expanded": open,
+        "aria-controls": list,
+        "aria-autocomplete": "list",
+        "aria-activedescendant": open && rows[active] ? list + "-" + active : undefined,
+        placeholder: field.kind === "entity_query" && field.placeholder || "Search by name",
+        value: query,
+        onInput: (e) => {
+          edit(e.currentTarget.value);
+          move([]);
+          expand(true);
+        },
+        onFocus: () => expand(true),
+        onClick: () => expand(true),
+        onKeyDown: (e) => {
+          if (e.key === "Escape" && open) {
+            e.preventDefault();
+            e.stopPropagation();
+            expand(false);
+          }
+          if (e.key === "Enter") {
+            e.preventDefault();
+            const row = rows[focused.current];
+            if (row && open)
+              toggle(row.entityId, row.displayName);
+            else
+              expand(true);
+          }
+          if (!["ArrowDown", "ArrowUp"].includes(e.key))
+            return;
+          e.preventDefault();
+          expand(true);
+          if (!rows.length)
+            return;
+          const next = focused.current < 0 ? e.key === "ArrowDown" ? 0 : rows.length - 1 : (focused.current + (e.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length;
+          focused.current = next;
+          highlight(next);
+          document.getElementById(list + "-" + next)?.scrollIntoView({ block: "nearest" });
+        }
+      }),
+      open && u3(M, {
+        children: [
+          failed ? u3("div", {
+            role: "alert",
+            children: [
+              failed instanceof PermissionRequired ? "Sign in to search." : "Search couldn’t load.",
+              u3("button", {
+                type: "button",
+                onClick: () => reload(retry + 1),
+                children: "Retry"
+              })
+            ]
+          }) : u3("small", {
+            role: "status",
+            children: !page ? "Searching…" : !rows.length ? "No matches. Try another name." : rows.length + " results"
+          }),
+          u3("div", {
+            role: "listbox",
+            id: list,
+            "aria-label": field.label,
+            "aria-multiselectable": !!multiple,
+            children: rows.map((row, i) => u3("button", {
+              type: "button",
+              id: list + "-" + i,
+              role: "option",
+              "aria-selected": selected.includes(row.entityId),
+              tabIndex: -1,
+              "data-active": active === i,
+              onClick: () => toggle(row.entityId, row.displayName),
+              children: [
+                row.portraitThumbSha256 && u3("span", {
+                  class: "thumb",
+                  children: host.illustration(row.portraitThumbSha256)
+                }),
+                u3("span", {
+                  children: [
+                    words(row.displayName, "Unnamed"),
+                    " ",
+                    row.kind && "· " + words(row.kind, "Record"),
+                    row.subtitle && u3("small", {
+                      children: words(row.subtitle, "")
+                    })
+                  ]
+                })
+              ]
+            }, row.entityId))
+          }),
+          u3("div", {
+            class: "row",
+            children: [
+              cursor && u3("button", {
+                type: "button",
+                onClick: () => move(cursorTrail.slice(0, -1)),
+                children: "Previous"
+              }),
+              page?.nextCursor && u3("button", {
+                type: "button",
+                onClick: () => move([...cursorTrail, page.nextCursor]),
+                children: "Next"
+              })
+            ]
+          })
+        ]
+      })
+    ]
+  });
+}
 function InputField({ field, value, set }) {
-  const [query, setQuery] = d2("");
   switch (field.kind) {
+    case "entity":
+    case "entity_query":
+      return u3(EntityQueryPicker, {
+        field,
+        value,
+        set
+      });
     case "amount":
       return u3(AmountInput, {
         field,
@@ -4179,37 +4739,6 @@ function InputField({ field, value, set }) {
               onClick: () => set(choice),
               children: choice
             }))
-          })
-        ]
-      });
-    case "entity":
-      return u3("fieldset", {
-        children: [
-          u3("legend", {
-            children: field.label
-          }),
-          u3("input", {
-            type: "search",
-            "aria-label": `Find ${field.label}`,
-            placeholder: "Search by name",
-            value: query,
-            onInput: (e) => setQuery(e.currentTarget.value)
-          }),
-          u3("select", {
-            "aria-label": field.label,
-            value: String(value ?? ""),
-            required: field.required,
-            onChange: (e) => set(e.currentTarget.value || undefined),
-            children: [
-              u3("option", {
-                value: "",
-                children: "Choose…"
-              }),
-              field.options.filter((o) => o.id === value || o.label.toLowerCase().includes(query.toLowerCase())).map((o) => u3("option", {
-                value: o.id,
-                children: o.label
-              }))
-            ]
           })
         ]
       });
@@ -4258,7 +4787,13 @@ function InputField({ field, value, set }) {
         ]
       });
     }
-    case "text":
+    case "text": {
+      if (/(?:^id$|I(?:d|D)s?$|_ids?$|uuid$|UUID$)/.test(field.key) || /\b(?:UUIDs?|(?:entity|record|actor|character) IDs?)\b/i.test(field.label))
+        return u3(EntityQueryPicker, {
+          field: { ...field, kind: "entity_query", allowMultiple: /Ids$|_ids$/.test(field.key) },
+          value,
+          set
+        });
       return u3("label", {
         children: [
           field.label,
@@ -4269,6 +4804,7 @@ function InputField({ field, value, set }) {
           })
         ]
       });
+    }
   }
 }
 function ready(fields, args) {
@@ -4279,19 +4815,21 @@ function ready(fields, args) {
     switch (f.kind) {
       case "amount":
       case "number": {
-        if (f.kind === "amount" && typeof v === "object" && v.kind === "vague")
+        if (f.kind === "amount" && typeof v === "object" && !Array.isArray(v) && v.kind === "vague")
           return !!v.prose.trim() && isPlainViewText(v.prose);
-        const n = f.kind === "amount" && typeof v === "object" && v.kind === "exact" && v.unit === f.unit ? v.value : v;
+        const n = f.kind === "amount" && typeof v === "object" && !Array.isArray(v) && v.kind === "exact" && v.unit === f.unit ? v.value : v;
         return typeof n === "number" && Number.isFinite(n) && n >= (f.min ?? -Infinity) && n <= (f.max ?? Infinity);
       }
       case "enum":
         return typeof v === "string" && f.options.includes(v);
+      case "entity_query":
+        return f.allowMultiple ? Array.isArray(v) && !!v.length : typeof v === "string" && !!v;
       case "entity":
         return f.options.some((o) => o.id === v);
       case "toggle":
         return typeof v === "boolean";
       case "text":
-        return typeof v === "string" && (!f.required || !!v.trim());
+        return Array.isArray(v) ? !!v.length && /Ids$|_ids$/.test(f.key) : typeof v === "string" && (!f.required || !!v.trim());
     }
   });
 }
@@ -4305,6 +4843,11 @@ function VerbForm({ node }) {
   const valid = ready(node.fields, args);
   const current = trial?.inputs === args ? trial : undefined;
   A(() => {
+    if (change.reason) {
+      setOpen(false);
+      setTrial(undefined);
+      return;
+    }
     if (!open || !dry || !valid || change.receipt)
       return;
     const controller = new AbortController;
@@ -4317,13 +4860,15 @@ function VerbForm({ node }) {
         setTrial({ inputs: args });
     });
     return () => controller.abort();
-  }, [open, host, args, node, dry, valid, change.receipt]);
-  const disabled = change.busy || !valid || dry && !current?.summary;
+  }, [open, host, args, node, dry, valid, change.receipt, change.reason]);
+  const disabled = !!change.reason || change.busy || !valid || dry && !current?.summary;
   return u3("div", {
     class: "action",
     children: [
       u3("button", {
         class: "primary",
+        disabled: !!change.reason || change.busy,
+        title: change.reason,
         onClick: () => {
           change.begin();
           setArgs(node.defaults ?? {});
@@ -4332,7 +4877,7 @@ function VerbForm({ node }) {
         },
         children: node.triggerLabel
       }),
-      open && u3(Dialog, {
+      open && !change.reason && u3(Dialog, {
         drawer: true,
         title: node.title,
         busy: change.busy,
@@ -4378,7 +4923,7 @@ function VerbForm({ node }) {
                   role: "status",
                   children: [
                     u3("strong", {
-                      children: "Dry-Run Impact Preview"
+                      children: "Test Preview"
                     }),
                     u3("p", {
                       children: !valid ? "Check the required details to preview." : !current ? "Calculating…" : current.summary ?? "The preview failed. Check the values and try again."
@@ -4465,8 +5010,9 @@ function ComparisonSplit({ node }) {
 }
 var wallTime = new Intl.DateTimeFormat("en-US", { month: "2-digit", day: "2-digit", year: "numeric", hour: "numeric", minute: "2-digit" });
 function TimelineList({ node }) {
-  const { render, host } = useView();
+  const { render, host, composition } = useView();
   const [filter, setFilter] = d2("");
+  const { pagination } = node;
   const items = node.items.filter((i) => !filter || i.badges?.some((b) => b.label === filter));
   return u3("section", {
     class: "stack",
@@ -4506,7 +5052,30 @@ function TimelineList({ node }) {
             })
           ]
         }, i.id))
-      }) : render([node.emptyNotice])
+      }) : render([node.emptyNotice]),
+      pagination && u3("nav", {
+        class: "row",
+        "aria-label": "Timeline pages",
+        children: [
+          composition?.previous ? u3("button", {
+            onClick: composition.previous,
+            children: "Previous"
+          }) : pagination.previous && u3("button", {
+            onClick: () => host.page(pagination.previous, host.asOfStateSeq),
+            children: "Previous"
+          }),
+          u3("span", {
+            children: [
+              pagination.total ?? node.items.length,
+              " entries"
+            ]
+          }),
+          pagination.next && u3("button", {
+            onClick: () => host.page(pagination.next, host.asOfStateSeq),
+            children: "Next"
+          })
+        ]
+      })
     ]
   });
 }
@@ -4592,7 +5161,7 @@ function MetricRow({ node }) {
   const { mobile } = useView();
   const [all, setAll] = d2(false);
   const limited = mobile && node.items.length > 3;
-  const items = limited && !all ? [...node.items].sort((a, b) => Number(!!b.mobilePriority) - Number(!!a.mobilePriority)).slice(0, 3) : node.items;
+  const items = limited ? [...node.items].sort((a, b) => Number(!!b.mobilePriority) - Number(!!a.mobilePriority)).slice(all ? 3 : 0, all ? 4 : 3) : node.items;
   return u3("div", {
     children: [
       u3("dl", {
@@ -4629,7 +5198,7 @@ function MetricRow({ node }) {
         class: "ghost",
         "aria-expanded": all,
         onClick: () => setAll(!all),
-        children: all ? "Show less" : "Show all"
+        children: all ? "Main figures" : "More figures"
       })
     ]
   });
@@ -4847,7 +5416,7 @@ function useWindow(rows, mobile) {
   const offsets = b2(() => {
     const prefix = [0];
     for (const { row } of rows)
-      prefix.push(prefix.at(-1) + (sizes.get(row.id) ?? (mobile ? 400 : 100)));
+      prefix.push(prefix.at(-1) + (sizes.get(row.id) ?? (mobile ? 112 : 88)));
     return prefix;
   }, [rows, sizes, mobile, revision]);
   function index(y) {
@@ -4890,15 +5459,136 @@ function useWindow(rows, mobile) {
   }, [rows, start, end, sizes]);
   return { ref, start, end, before: offsets[start], after: offsets.at(-1) - offsets[end], setTop };
 }
+function SelectedDetails({ id }) {
+  const { composition, render, readOnly } = useView();
+  const [nodes, show] = d2(), [failed, fail] = d2(false), [attempt, retry] = d2(0);
+  A(() => {
+    if (!composition?.detail)
+      return;
+    const controller = new AbortController;
+    fail(false);
+    composition.detail(id, controller.signal).then((spec) => {
+      const result = validateViewSpec(spec, { readOnly });
+      if (result.ok)
+        show(result.value.nodes);
+      else
+        fail(true);
+    }).catch(() => {
+      if (!controller.signal.aborted)
+        fail(true);
+    });
+    return () => controller.abort();
+  }, [id, attempt]);
+  if (!composition?.detail)
+    return null;
+  if (failed)
+    return u3("div", {
+      role: "alert",
+      children: [
+        "Details couldn’t load. ",
+        u3("button", {
+          onClick: () => retry(attempt + 1),
+          children: "Retry"
+        })
+      ]
+    });
+  return nodes ? u3(M, {
+    children: render(nodes)
+  }) : u3("p", {
+    role: "status",
+    children: "Loading details…"
+  });
+}
 function LedgerTable({ node }) {
-  const { render, mobile, host } = useView();
+  const { render, mobile, host, composition } = useView();
+  const [detail, inspect] = d2("");
+  const [term, search] = d2(""), [column, choose] = d2(""), [value, filter] = d2("");
+  const { columns, primaryColumn, secondaryColumn, pagination } = node;
+  const remote = composition?.search;
+  const key = column === "status" ? "statusKey" : column;
+  const indexed = !!remote && ["statusKey", "sortText", "tags", "uniqueKey"].includes(key);
+  const selection = indexed && value ? key + "=" + value : "";
+  const last = T2("");
+  A(() => {
+    if (!remote)
+      return;
+    const signature = term + "|" + selection;
+    if (signature === (last.current || "|"))
+      return;
+    const timer = setTimeout(() => {
+      last.current = signature;
+      remote({ q: term.trim(), filters: indexed && value ? { [key]: value } : {} });
+    }, 240);
+    return () => clearTimeout(timer);
+  }, [term, selection]);
+  const filtered = b2(() => {
+    const matches = (s, q) => displayText(s ?? "").toLowerCase().includes(q.trim().toLowerCase());
+    if ((remote || !term) && (!column || !value || indexed))
+      return node.rows;
+    return node.rows.filter((r) => (remote || !term || Object.values(r.cells).some((v) => matches(v, term))) && (!column || !value || indexed || matches(r.cells[column], value))).map((r) => ({ ...r, parentId: undefined }));
+  }, [term, node.rows, value, column, indexed, !!remote]);
   const [sort, setSort] = d2("");
   const [direction, setDirection] = d2(1);
   const [collapsed, setCollapsed] = d2(new Set);
-  const rows = b2(() => outline(node.rows, sort, direction, collapsed), [node.rows, sort, direction, collapsed]);
+  const rows = b2(() => outline(filtered, sort, direction, collapsed), [filtered, sort, direction, collapsed]);
   const w = useWindow(rows, mobile);
-  const { columns, primaryColumn, secondaryColumn, pagination } = node;
-  const extra = columns.filter((c) => c.key !== primaryColumn && c.key !== secondaryColumn);
+  F2(() => {
+    w.ref.current?.scrollTo(0, 0);
+    w.setTop(0);
+  }, [filtered]);
+  const joined = composition?.columns ?? [];
+  const extensions = composition?.actions ?? [];
+  const selected = node.rows.find((r) => r.id === detail);
+  const status = columns.find((c) => /^(status|statusLabel|statusKey)$/.test(c.key));
+  const amount = columns.find((c) => c.format === "amount" || /^(balance|amount|price|value)(Label|Minor)?$/.test(c.key));
+  const paged = !!(remote || pagination?.previous || pagination?.next || composition?.previous);
+  const diff = node.rows.some((r) => r.diff);
+  const count = pagination?.total ?? node.rows.length;
+  const actionable = !!extensions.length || node.rows.some((r) => r.actions?.length);
+  function badges(row, full = false) {
+    const base = row.badge ?? ((mobile || full) && status && row.cells[status.key] ? { label: displayText(row.cells[status.key]) } : undefined);
+    const candidates = (composition?.badges ?? []).flatMap((p) => {
+      const label = p.value(row.id);
+      return label ? [{ label, tooltip: p.label, tone: p.tone(row.id) }] : [];
+    });
+    const severity = { neg: 3, warn: 2, info: 1, pos: 0 };
+    candidates.sort((a, b) => severity[b.tone ?? "pos"] - severity[a.tone ?? "pos"]);
+    const seen = new Set(base ? [base.label.trim().toLowerCase()] : []);
+    const extra = candidates.filter((b) => {
+      const key = b.label.trim().toLowerCase();
+      if (seen.has(key))
+        return false;
+      seen.add(key);
+      return true;
+    });
+    const visible = full ? extra : extra.slice(0, mobile ? 1 : 2);
+    if (!base && !visible.length)
+      return null;
+    return u3("div", {
+      class: "row badges",
+      children: [
+        base && u3(Badge, {
+          badge: base
+        }),
+        visible.map((b) => u3(Badge, {
+          badge: b
+        })),
+        !full && !mobile && extra.length > 2 && u3("details", {
+          children: [
+            u3("summary", {
+              children: [
+                "+",
+                extra.length - 2
+              ]
+            }),
+            extra.slice(2).map((b) => u3(Badge, {
+              badge: b
+            }))
+          ]
+        })
+      ]
+    });
+  }
   const visible = rows.slice(w.start, w.end);
   function sortBy(key) {
     setSort(key);
@@ -4924,22 +5614,41 @@ function LedgerTable({ node }) {
           },
           children: folded ? "▸" : "▾"
         }),
-        u3("strong", {
-          children: u3(Value, {
-            value: row.cells[primaryColumn]
+        u3("button", {
+          class: "ghost entry-title",
+          onClick: () => inspect(row.id),
+          children: u3("strong", {
+            children: u3(Value, {
+              value: row.cells[primaryColumn]
+            })
           })
         }),
-        " ",
-        row.badge && u3(Badge, {
-          badge: row.badge
-        })
+        !mobile && badges(row)
       ]
     });
   }
-  const actions = (row) => row.actions?.length ? u3("div", {
-    class: "row",
-    children: render(row.actions)
-  }) : null;
+  function actions(row, all = false) {
+    const base = row.actions ?? [];
+    const choices = [...base.map((a) => render([a])), ...extensions.map((p) => u3("button", {
+      onClick: () => composition?.select(p, row.id),
+      children: p.label
+    }))];
+    if (!choices.length)
+      return null;
+    return u3("div", {
+      class: "row",
+      children: all ? choices : u3(M, {
+        children: [
+          choices[0],
+          choices.length > 1 && u3("button", {
+            "aria-label": "More actions",
+            onClick: () => inspect(row.id),
+            children: "⋯"
+          })
+        ]
+      })
+    });
+  }
   function fields(row, list) {
     return u3("dl", {
       class: "facts dense",
@@ -4958,7 +5667,7 @@ function LedgerTable({ node }) {
       }))
     });
   }
-  const span = columns.length + 2;
+  const span = columns.length + Math.min(2, joined.length) + Number(diff) + Number(actionable);
   const gap = (height) => u3("tr", {
     "aria-hidden": "true",
     children: u3("td", {
@@ -4970,24 +5679,65 @@ function LedgerTable({ node }) {
     class: "ledger stack",
     children: [
       u3("div", {
+        class: "row ledger-filters",
+        children: [
+          u3("input", {
+            type: "search",
+            "aria-label": "Search entries",
+            placeholder: !remote && paged ? "Search this page" : "Search entries",
+            value: term,
+            onInput: (e) => search(e.currentTarget.value)
+          }),
+          u3("select", {
+            "aria-label": "Filter by column",
+            value: column,
+            onChange: (e) => {
+              choose(e.currentTarget.value);
+              filter("");
+            },
+            children: [
+              u3("option", {
+                value: "",
+                children: "All columns"
+              }),
+              columns.map((c) => u3("option", {
+                value: c.key,
+                children: c.label
+              }))
+            ]
+          }),
+          column && u3("input", {
+            type: "search",
+            "aria-label": "Column filter",
+            value,
+            placeholder: paged && !indexed ? "Filter this page" : "Filter by value",
+            onInput: (e) => filter(e.currentTarget.value)
+          })
+        ]
+      }),
+      u3("div", {
         class: "row",
         children: [
           u3("strong", {
             children: [
-              pagination?.total ?? node.rows.length,
-              " entries"
+              count,
+              " ",
+              count === 1 ? "entry" : "entries"
             ]
           }),
           node.batchActions && render(node.batchActions),
-          pagination?.previous && u3("button", {
-            onClick: () => host.page(pagination.previous),
+          composition?.previous ? u3("button", {
+            onClick: composition.previous,
+            children: "Previous"
+          }) : pagination?.previous && u3("button", {
+            onClick: () => host.page(pagination.previous, host.asOfStateSeq),
             children: "Previous"
           }),
           pagination?.next && u3("button", {
-            onClick: () => host.page(pagination.next),
+            onClick: () => host.page(pagination.next, host.asOfStateSeq),
             children: "Next"
           }),
-          mobile && u3("select", {
+          mobile && !paged && u3("select", {
             "aria-label": "Sort entries",
             value: sort,
             onChange: (e) => sortBy(e.currentTarget.value),
@@ -5004,7 +5754,44 @@ function LedgerTable({ node }) {
           })
         ]
       }),
-      !rows.length ? render([node.emptyNotice]) : u3("div", {
+      selected && u3(Dialog, {
+        drawer: true,
+        title: displayText(selected.cells[primaryColumn]),
+        close: () => inspect(""),
+        children: u3("div", {
+          class: "stack fields",
+          children: [
+            badges(selected, true),
+            fields(selected, columns),
+            selected.diff && u3(Diff, {
+              diff: selected.diff
+            }),
+            [...joined, ...composition?.sections ?? []].map((p) => u3("div", {
+              class: "row",
+              children: [
+                u3("strong", {
+                  children: p.label
+                }),
+                p.value(selected.id) || "—",
+                p.specId && u3("button", {
+                  onClick: () => composition?.select(p, selected.id),
+                  children: [
+                    "Open ",
+                    p.label
+                  ]
+                })
+              ]
+            })),
+            u3(SelectedDetails, {
+              id: selected.id
+            }, selected.id),
+            actions(selected, true)
+          ]
+        })
+      }),
+      !rows.length ? term || value ? u3("p", {
+        children: "No matches. Try a different search."
+      }) : render([node.emptyNotice]) : u3("div", {
         class: "ledger-window",
         tabIndex: 0,
         role: "region",
@@ -5018,30 +5805,45 @@ function LedgerTable({ node }) {
             }),
             visible.map((item) => {
               const { row } = item;
-              const count = row.diff ? 2 : 4;
+              const balance = amount ? row.cells[amount.key] : row.diff?.after;
+              const subtitle = row.cells[secondaryColumn];
+              const caption = joined.find((p) => p.value(row.id))?.value(row.id) ?? row.cells.custodian ?? row.cells.owner;
               return u3("article", {
                 "data-entry": row.id,
-                class: "ledger-card stack",
+                class: "ledger-card",
+                onClick: (e) => {
+                  if (!e.target.closest("button,summary"))
+                    inspect(row.id);
+                },
                 children: [
-                  heading(item),
                   u3("div", {
-                    children: u3(Value, {
-                      value: row.cells[secondaryColumn]
-                    })
-                  }),
-                  row.diff && u3(Diff, {
-                    diff: row.diff
-                  }),
-                  fields(row, extra.slice(0, count)),
-                  extra.length > count && u3("details", {
+                    class: "card-line",
                     children: [
-                      u3("summary", {
-                        children: "More fields"
-                      }),
-                      fields(row, extra.slice(count))
+                      heading(item),
+                      balance != null && u3("strong", {
+                        children: u3(Value, {
+                          value: balance
+                        })
+                      })
                     ]
                   }),
-                  actions(row)
+                  u3("div", {
+                    class: "card-line",
+                    children: [
+                      u3("span", {
+                        children: amount?.key !== secondaryColumn && u3(Value, {
+                          value: subtitle
+                        })
+                      }),
+                      caption && u3("small", {
+                        children: u3(Value, {
+                          value: caption
+                        })
+                      })
+                    ]
+                  }),
+                  badges(row),
+                  !!row.actions?.length && actions(row)
                 ]
               }, row.id);
             }),
@@ -5057,7 +5859,7 @@ function LedgerTable({ node }) {
                 children: [
                   columns.map((c) => u3("th", {
                     "aria-sort": sort === c.key ? direction === 1 ? "ascending" : "descending" : "none",
-                    children: u3("button", {
+                    children: paged ? c.label : u3("button", {
                       onClick: () => sortBy(c.key),
                       children: [
                         c.label,
@@ -5066,10 +5868,13 @@ function LedgerTable({ node }) {
                       ]
                     })
                   })),
-                  u3("th", {
+                  joined.slice(0, 2).map((c) => u3("th", {
+                    children: c.label
+                  })),
+                  diff && u3("th", {
                     children: "Reconciliation"
                   }),
-                  u3("th", {
+                  actionable && u3("th", {
                     children: "Review"
                   })
                 ]
@@ -5089,18 +5894,370 @@ function LedgerTable({ node }) {
                         format: c.format
                       })
                     })),
-                    u3("td", {
+                    joined.slice(0, 2).map((c) => u3("td", {
+                      children: c.value(item.row.id) || "—"
+                    })),
+                    diff && u3("td", {
                       children: item.row.diff && u3(Diff, {
                         diff: item.row.diff
                       })
                     }),
-                    u3("td", {
+                    actionable && u3("td", {
                       children: actions(item.row)
                     })
                   ]
                 }, item.row.id)),
                 gap(w.after)
               ]
+            })
+          ]
+        })
+      })
+    ]
+  });
+}
+function Pager({ pagination }) {
+  const { host, composition } = useView();
+  if (!pagination)
+    return null;
+  return u3("nav", {
+    class: "row",
+    "aria-label": "Pages",
+    children: [
+      composition?.previous ? u3("button", {
+        onClick: composition.previous,
+        children: "Previous"
+      }) : pagination.previous && u3("button", {
+        onClick: () => host.page(pagination.previous, host.asOfStateSeq),
+        children: "Previous"
+      }),
+      pagination.total != null && u3("span", {
+        children: [
+          pagination.total,
+          " entries"
+        ]
+      }),
+      pagination.next && u3("button", {
+        onClick: () => host.page(pagination.next, host.asOfStateSeq),
+        children: "Next"
+      })
+    ]
+  });
+}
+function MatrixGrid({ node }) {
+  const { render, mobile } = useView();
+  const [term, search] = d2(""), [selected, select] = d2("");
+  const cells = b2(() => new Map(node.cells.map((cell) => [JSON.stringify([cell.rowId, cell.columnId]), cell])), [node]);
+  const rows = node.rows.filter((r) => r.label.toLowerCase().includes(term.trim().toLowerCase()));
+  const active = rows.find((r) => r.id === selected) ?? rows[0];
+  const cell = (row, column) => {
+    const item = cells.get(JSON.stringify([row, column]));
+    return item ? u3("div", {
+      "data-tone": item.tone,
+      children: [
+        item.icon && u3("span", {
+          "aria-hidden": "true",
+          children: [
+            item.icon,
+            " "
+          ]
+        }),
+        u3(Value, {
+          value: item.value
+        }),
+        item.verbForm && render([item.verbForm])
+      ]
+    }) : "—";
+  };
+  if (!node.rows.length || !node.columns.length)
+    return u3(M, {
+      children: [
+        node.emptyNotice ? render([node.emptyNotice]) : u3("p", {
+          children: "No entries to compare."
+        }),
+        u3(Pager, {
+          pagination: node.pagination
+        })
+      ]
+    });
+  return u3("section", {
+    class: "stack ledger",
+    children: [
+      node.title && u3("h3", {
+        children: node.title
+      }),
+      mobile ? u3(M, {
+        children: [
+          u3("label", {
+            class: "stack",
+            children: [
+              "Find a row",
+              u3("input", {
+                type: "search",
+                value: term,
+                onInput: (e) => search(e.currentTarget.value)
+              })
+            ]
+          }),
+          !active ? u3("p", {
+            children: "No matching rows."
+          }) : u3(M, {
+            children: [
+              u3("label", {
+                class: "stack",
+                children: [
+                  "Compare",
+                  u3("select", {
+                    value: active.id,
+                    onChange: (e) => select(e.currentTarget.value),
+                    children: rows.map((r) => u3("option", {
+                      value: r.id,
+                      children: r.label
+                    }, r.id))
+                  })
+                ]
+              }),
+              u3("dl", {
+                class: "stack",
+                children: node.columns.map((c) => u3("div", {
+                  class: "zone",
+                  children: [
+                    u3("dt", {
+                      children: c.label
+                    }),
+                    u3("dd", {
+                      children: cell(active.id, c.id)
+                    })
+                  ]
+                }, c.id))
+              })
+            ]
+          })
+        ]
+      }) : u3("div", {
+        class: "ledger-window",
+        children: u3("table", {
+          style: { minWidth: (node.columns.length + 1) * 132 },
+          children: [
+            u3("thead", {
+              children: u3("tr", {
+                children: [
+                  u3("th", {
+                    scope: "col",
+                    children: "Comparison"
+                  }),
+                  node.columns.map((c) => u3("th", {
+                    scope: "col",
+                    children: c.label
+                  }))
+                ]
+              })
+            }),
+            u3("tbody", {
+              children: node.rows.map((r) => u3("tr", {
+                children: [
+                  u3("th", {
+                    scope: "row",
+                    children: r.label
+                  }),
+                  node.columns.map((c) => u3("td", {
+                    children: cell(r.id, c.id)
+                  }))
+                ]
+              }, r.id))
+            })
+          ]
+        })
+      }),
+      u3(Pager, {
+        pagination: node.pagination
+      })
+    ]
+  });
+}
+function BoardView({ node }) {
+  const { render, mobile, readOnly, host } = useView();
+  const [selected, select] = d2(""), [term, search] = d2(""), [id, inspect] = d2("");
+  const [receipt, show] = d2(), [error, fail] = d2(""), [busy, wait] = d2(false);
+  const origin = node.columns.find((c) => c.cards.some((card) => card.id === id));
+  const detail = origin?.cards.find((c) => c.id === id);
+  const movable = !readOnly && !!host.moveCard;
+  const drag = T2("");
+  async function move(cardId, to) {
+    if (busy || !movable || !cardId || node.columns.find((c) => c.id === to)?.cards.some((c) => c.id === cardId))
+      return;
+    wait(true);
+    fail("");
+    try {
+      const change = await host.moveCard(cardId, to);
+      if (host.showReceipt)
+        host.showReceipt(change);
+      else
+        show(change);
+      inspect("");
+      select(to);
+    } catch {
+      fail("Couldn’t move this card. Check the destination and try again.");
+    } finally {
+      wait(false);
+    }
+  }
+  const active = node.columns.find((c) => c.id === selected) ?? node.columns[0];
+  if (!active)
+    return u3(M, {
+      children: render([node.emptyNotice])
+    });
+  return u3("section", {
+    class: "stack",
+    children: [
+      u3("input", {
+        type: "search",
+        "aria-label": "Filter cards",
+        placeholder: "Find a card, cost or tag",
+        value: term,
+        onInput: (e) => search(e.currentTarget.value)
+      }),
+      error && !detail && u3("p", {
+        role: "alert",
+        children: error
+      }),
+      receipt && u3("div", {
+        class: "receipt row",
+        role: "status",
+        children: [
+          receipt.summary,
+          u3("button", {
+            disabled: busy,
+            onClick: async () => {
+              wait(true);
+              fail("");
+              try {
+                await receipt.undo();
+                show(undefined);
+              } catch {
+                fail("Couldn’t undo this move. Check for newer changes.");
+              } finally {
+                wait(false);
+              }
+            },
+            children: "Undo"
+          })
+        ]
+      }),
+      !node.columns.some((c) => c.count) && render([node.emptyNotice]),
+      mobile && u3("nav", {
+        class: "segments row",
+        "aria-label": "Stages",
+        children: node.columns.map((c) => u3("button", {
+          "aria-pressed": active === c,
+          onClick: () => select(c.id),
+          children: [
+            c.label,
+            " · ",
+            c.count
+          ]
+        }))
+      }),
+      u3("div", {
+        class: mobile ? "stack" : "plates board-lanes",
+        children: (mobile ? [active] : node.columns).map((c) => {
+          const cards = c.cards.filter((card) => [card.title, card.subtitle, card.body, ...(card.badges ?? []).map((b) => b.label)].join(" ").toLowerCase().includes(term.trim().toLowerCase()));
+          return u3("section", {
+            class: "stack",
+            onDragOver: (e) => {
+              if (drag.current)
+                e.preventDefault();
+            },
+            onDrop: (e) => {
+              if (drag.current) {
+                e.preventDefault();
+                move(drag.current, c.id);
+                drag.current = "";
+              }
+            },
+            children: [
+              !mobile && u3("h4", {
+                children: [
+                  c.label,
+                  " · ",
+                  c.count
+                ]
+              }),
+              c.actions && render(c.actions),
+              cards.map((card) => u3("article", {
+                class: "plate",
+                draggable: movable && !mobile && !busy,
+                onDragStart: (e) => {
+                  drag.current = card.id;
+                  e.dataTransfer?.setData("text/plain", card.title);
+                },
+                onDragEnd: () => drag.current = "",
+                children: u3("div", {
+                  class: "stack",
+                  children: [
+                    u3("h4", {
+                      children: u3("button", {
+                        class: "ghost",
+                        onClick: () => inspect(card.id),
+                        children: card.title
+                      })
+                    }),
+                    card.subtitle && u3("small", {
+                      children: card.subtitle
+                    }),
+                    card.badges?.length ? u3(BadgeStrip, {
+                      node: { type: "BadgeStrip", badges: card.badges }
+                    }) : null,
+                    card.body && u3("p", {
+                      children: card.body
+                    }),
+                    card.actions && render(card.actions)
+                  ]
+                })
+              }, card.id)),
+              !cards.length && u3("p", {
+                children: term ? "No matching cards." : "No cards in this stage."
+              }),
+              u3(Pager, {
+                pagination: c.pagination
+              })
+            ]
+          }, c.id);
+        })
+      }),
+      detail && u3(Dialog, {
+        drawer: true,
+        title: detail.title,
+        busy,
+        close: () => inspect(""),
+        children: u3("div", {
+          class: "stack fields",
+          children: [
+            u3("small", {
+              children: [
+                origin?.label,
+                " · ",
+                detail.subtitle
+              ]
+            }),
+            detail.badges?.length ? u3(BadgeStrip, {
+              node: { type: "BadgeStrip", badges: detail.badges }
+            }) : null,
+            detail.body && u3("p", {
+              children: detail.body
+            }),
+            detail.actions && render(detail.actions),
+            movable && node.columns.filter((c) => c !== origin).map((c) => u3("button", {
+              disabled: busy,
+              onClick: () => move(id, c.id),
+              children: [
+                "Move to ",
+                c.label
+              ]
+            })),
+            error && u3("p", {
+              role: "alert",
+              children: error
             })
           ]
         })
@@ -5115,75 +6272,163 @@ function polar(radius, degrees) {
   const radians = degrees * Math.PI / 180;
   return { x: radius * Math.cos(radians), y: radius * Math.sin(radians) };
 }
-function Canvas({ width, height, label, children, drop, clear }) {
-  const initial = { x: 0, y: 0, zoom: 1 };
+function Canvas({ width, height, label, children, hold, clear, fullscreen = false, anchor }) {
+  const { desktop } = useView();
+  const interactive = desktop || fullscreen || !!anchor;
+  const svg = T2(null);
+  const [bounds, measure] = d2({ width: 0, height: 0 });
+  F2(() => {
+    if (!anchor)
+      return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      if (width && height)
+        measure({ width, height });
+    });
+    observer.observe(svg.current);
+    return () => observer.disconnect();
+  }, [!!anchor]);
+  const pad = anchor ? 24 : 0;
+  const w = anchor ? Math.max(width, bounds.width || width) + 2 * pad : width;
+  const h = anchor && bounds.width ? Math.min(height, w * bounds.height / bounds.width) : height;
+  const initial = {
+    x: (width - w) / 2,
+    y: anchor ? between(anchor.y - h / 2, 0, height - h) : 0,
+    zoom: 1
+  };
   const [camera, set] = d2(initial);
+  F2(() => set(initial), [width, height, w, h, anchor]);
   const pointers = T2(new Map);
-  const drag = T2({ moved: false });
+  const moved = T2(false);
+  const timer = T2(undefined);
+  const maxZoom = Math.max(6, width / 260, height / 360);
+  const cancel = () => clearTimeout(timer.current);
+  A(() => {
+    const interrupt = (e) => {
+      if (!e.isPrimary)
+        cancel();
+    };
+    window.addEventListener("pointerdown", interrupt, true);
+    window.addEventListener("blur", cancel);
+    return () => {
+      cancel();
+      window.removeEventListener("pointerdown", interrupt, true);
+      window.removeEventListener("blur", cancel);
+    };
+  }, [hold, interactive]);
   const frame = (zoom, x = camera.x, y = camera.y) => {
-    const k = between(zoom, 1, 6);
-    return { x: between(x, 0, width - width / k), y: between(y, 0, height - height / k), zoom: k };
+    const k = between(zoom, 1, maxZoom);
+    const remaining = width - w / k;
+    return {
+      x: remaining < -2 * pad ? remaining / 2 : between(x, -pad, remaining + pad),
+      y: between(y, 0, height - h / k),
+      zoom: k
+    };
   };
   function zoom(factor) {
-    const next = between(camera.zoom * factor, 1, 6);
+    const next = between(camera.zoom * factor, 1, maxZoom);
     const d = (1 / camera.zoom - 1 / next) / 2;
-    set(frame(next, camera.x + width * d, camera.y + height * d));
+    set(frame(next, camera.x + w * d, camera.y + h * d));
   }
   function point(e) {
     return new DOMPoint(e.clientX, e.clientY).matrixTransform(e.currentTarget.getScreenCTM().inverse());
   }
   function down(e) {
     const target = e.target;
-    const id = target.closest("[data-token]")?.getAttribute("data-token") ?? undefined;
+    cancel();
+    moved.current = false;
+    if (!interactive)
+      return;
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    drag.current = { id: pointers.current.size === 1 ? id : undefined, moved: false };
-    if (target instanceof Element)
-      target.setPointerCapture(e.pointerId);
+    if (pointers.current.size > 1)
+      moved.current = true;
+    else if (hold && !target.closest('[role="button"]')) {
+      const destination = point(e);
+      timer.current = setTimeout(() => {
+        moved.current = true;
+        hold(destination);
+      }, 350);
+    }
+    target.setPointerCapture(e.pointerId);
   }
   function move(e) {
     const prev = pointers.current.get(e.pointerId);
     if (!prev)
       return;
     const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
-    if (!drag.current.moved && Math.hypot(dx, dy) < 4)
+    if (!moved.current && Math.hypot(dx, dy) < 4)
       return;
-    drag.current.moved = true;
+    cancel();
+    moved.current = true;
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const other = [...pointers.current].find(([id]) => id !== e.pointerId)?.[1];
     if (other)
       zoom(Math.hypot(e.clientX - other.x, e.clientY - other.y) / Math.max(1, Math.hypot(prev.x - other.x, prev.y - other.y)));
-    else if (!drag.current.id) {
+    else {
       const scale = e.currentTarget.getScreenCTM().a;
       set(frame(camera.zoom, camera.x - dx / scale, camera.y - dy / scale));
     }
   }
   function up(e) {
     pointers.current.delete(e.pointerId);
-    if (drag.current.moved && drag.current.id)
-      drop?.(drag.current.id, point(e));
-    else if (!drag.current.moved && !e.target.closest('[role="button"]'))
+    cancel();
+    if (!moved.current && !e.target.closest('[role="button"]'))
       clear?.();
   }
   return u3("div", {
     class: "canvas",
     children: [
       u3("svg", {
+        ref: svg,
+        class: anchor && "connections",
         role: "group",
+        style: { touchAction: desktop || fullscreen ? "none" : "pan-y" },
+        onKeyDown: (e) => {
+          if (e.key === "+" || e.key === "-" || e.key === "=") {
+            e.preventDefault();
+            zoom(e.key === "-" ? 0.75 : 1.5);
+            return;
+          }
+          if (!e.key.startsWith("Arrow"))
+            return;
+          const items = [...e.currentTarget.querySelectorAll('[role="button"]')];
+          const index = items.indexOf(e.target);
+          if (index < 0)
+            return;
+          e.preventDefault();
+          const offset = ["ArrowDown", "ArrowRight"].includes(e.key) ? 1 : -1;
+          const next = items[(index + offset + items.length) % items.length];
+          items[index].tabIndex = -1;
+          next.tabIndex = 0;
+          next.focus({ preventScroll: true });
+          const { e: x, f: y } = next.transform.baseVal.consolidate().matrix;
+          set(frame(camera.zoom, x - w / (2 * camera.zoom), y - h / (2 * camera.zoom)));
+        },
         "aria-label": label,
-        viewBox: [camera.x, camera.y, width / camera.zoom, height / camera.zoom].join(" "),
+        viewBox: [camera.x, camera.y, w / camera.zoom, h / camera.zoom].join(" "),
         onPointerDown: down,
         onPointerMove: move,
         onPointerUp: up,
         onClickCapture: (e) => {
-          if (e.detail && drag.current.moved)
+          if (e.detail && moved.current)
             e.stopPropagation();
         },
-        onPointerCancel: (e) => pointers.current.delete(e.pointerId),
+        onPointerCancel: (e) => {
+          cancel();
+          moved.current = true;
+          pointers.current.delete(e.pointerId);
+        },
         children
       }),
       u3("div", {
         class: "row zoom",
         children: [
+          anchor && h / camera.zoom < height && u3("button", {
+            "aria-label": "Pan up",
+            disabled: camera.y <= 0,
+            onClick: () => set(frame(camera.zoom, camera.x, camera.y - 0.72 * h / camera.zoom)),
+            children: "↑"
+          }),
           u3("button", {
             "aria-label": "Zoom out",
             disabled: camera.zoom === 1,
@@ -5192,24 +6437,35 @@ function Canvas({ width, height, label, children, drop, clear }) {
           }),
           u3("button", {
             onClick: () => set(initial),
-            children: "Fit"
+            children: anchor ? "Reset" : "Fit"
           }),
           u3("button", {
             "aria-label": "Zoom in",
-            disabled: camera.zoom === 6,
+            disabled: camera.zoom === maxZoom,
             onClick: () => zoom(1.5),
             children: "+"
+          }),
+          anchor && h / camera.zoom < height && u3("button", {
+            "aria-label": "Pan down",
+            disabled: camera.y >= height - h / camera.zoom,
+            onClick: () => set(frame(camera.zoom, camera.x, camera.y + 0.72 * h / camera.zoom)),
+            children: "↓"
           })
         ]
       })
     ]
   });
 }
-function activate(fn) {
+function activate(fn, first = true) {
   return {
     role: "button",
-    tabIndex: 0,
+    tabIndex: first ? 0 : -1,
     onClick: fn,
+    onFocus: (e) => {
+      const target = e.currentTarget;
+      for (const item of target.ownerSVGElement.querySelectorAll('[role="button"]'))
+        item.tabIndex = item === target ? 0 : -1;
+    },
     onKeyDown: (e) => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
@@ -5242,79 +6498,248 @@ function Inspector({ title, close, children }) {
     ]
   });
 }
+function rankGraph(node, levels) {
+  const incoming = Map.groupBy(node.edges, (e) => e.to), outgoing = Map.groupBy(node.edges, (e) => e.from);
+  const open = new Set(levels.keys()), left = [], right = [];
+  const degree = new Map([...open].map((id) => [id, { in: incoming.get(id)?.length ?? 0, out: outgoing.get(id)?.length ?? 0 }]));
+  while (open.size) {
+    let pick = "", best = -Infinity, sink = false;
+    for (const id of open) {
+      const d = degree.get(id);
+      if (!d.in || !d.out) {
+        pick = id;
+        sink = !!d.in;
+        break;
+      }
+      if (d.out - d.in > best) {
+        pick = id;
+        best = d.out - d.in;
+      }
+    }
+    open.delete(pick);
+    (sink ? right : left).push(pick);
+    for (const { to } of outgoing.get(pick) ?? [])
+      degree.get(to).in--;
+    for (const { from } of incoming.get(pick) ?? [])
+      degree.get(from).out--;
+  }
+  const order = left.concat(right.reverse()), seen = new Set;
+  const parents = new Map;
+  for (const id of order) {
+    const prior = [...(incoming.get(id) ?? []).map((e) => e.from), ...(outgoing.get(id) ?? []).map((e) => e.to)].filter((p) => seen.has(p));
+    for (const p of prior)
+      levels.set(id, Math.max(levels.get(id), levels.get(p) + 1));
+    parents.set(id, prior);
+    seen.add(id);
+  }
+  return parents;
+}
 function coordinates(node) {
-  const tiers = [...new Set(node.nodes.map((n) => n.tier ?? 0))].sort((a, b) => a - b);
+  const force = node.layout === "force";
+  const layered = !force && (node.layout === "sugiyama" || node.layout === "tiered" || node.nodes.length > 10);
+  const index = new Map(node.nodes.map((n, i) => [n.id, i]));
+  const levels = new Map(node.nodes.map((n) => [n.id, n.tier ?? 0]));
+  const parents = layered ? rankGraph(node, levels) : new Map;
+  const byLevel = Map.groupBy(node.nodes, (n) => levels.get(n.id));
+  const tiers = [...byLevel.keys()].sort((a, b) => a - b);
+  const across = Math.max(4, Math.ceil(Math.sqrt(node.nodes.length * 1.2)));
+  const linked = new Set(node.edges.flatMap((e) => [e.from, e.to]));
+  const loose = layered ? node.nodes.filter((n) => !linked.has(n.id)) : [];
+  const ranks = layered ? tiers.map((t) => byLevel.get(t).filter((n) => linked.has(n.id))).filter((group) => group.length) : tiers.map((t) => byLevel.get(t));
+  const widest = Math.max(Math.min(across, loose.length), ...ranks.map((n) => n.length));
+  const width = layered ? Math.max(400, widest * 180 + 160) : force ? across * 165 : 560;
+  const height = layered ? Math.max(260, (ranks.length + Math.ceil(loose.length / across)) * 140) : force ? Math.max(3, Math.ceil(node.nodes.length / across) + 1) * 120 : 320;
   const points = new Map;
-  tiers.forEach((tier, j) => {
-    const group = node.nodes.filter((n) => (n.tier ?? 0) === tier);
+  ranks.forEach((group, j) => {
+    if (layered) {
+      const center = (id) => {
+        const edges = parents.get(id) ?? [];
+        return edges.reduce((n, e) => n + (points.get(e)?.x ?? 0), 0) / Math.max(1, edges.length);
+      };
+      group.sort((a, b) => center(a.id) - center(b.id));
+    }
     group.forEach((n, i) => {
       const offset = polar(115 * j / Math.max(1, tiers.length - 1), i * 360 / group.length - 90);
-      const web = polar(115, node.nodes.indexOf(n) * 360 / node.nodes.length - 90);
-      const pos = node.layout === "tiered" ? {
-        x: 560 * (i + 1) / (group.length + 1),
-        y: 42 + 220 * j / Math.max(1, tiers.length - 1)
-      } : node.layout === "web" || j === 0 && group.length > 1 ? { x: 280 + 1.7 * web.x, y: 155 + web.y } : { x: 280 + 1.7 * offset.x, y: 155 + offset.y };
+      const web = polar(115, index.get(n.id) * 360 / node.nodes.length - 90);
+      const spiral = polar(Math.sqrt((points.size + 0.5) / node.nodes.length) * 0.41, 137.508 * points.size);
+      const pos = force ? { x: width * (0.5 + spiral.x), y: height * (0.5 + spiral.y) } : layered ? { x: width / 2 + (i - (group.length - 1) / 2) * 180, y: (j + 0.5) * 140 } : node.layout === "web" || j === 0 && group.length > 1 ? { x: 280 + 1.7 * web.x, y: 155 + web.y } : { x: 280 + 1.7 * offset.x, y: 155 + offset.y };
       points.set(n.id, pos);
     });
   });
-  return { tiers, points };
+  loose.forEach((n, i) => {
+    const row = Math.floor(i / across), count = Math.min(across, loose.length - row * across);
+    points.set(n.id, { x: width / 2 + (i % across - (count - 1) / 2) * 180, y: 70 + (ranks.length + row) * 140 });
+  });
+  if (force)
+    for (let step = 0;step < 7; step++) {
+      for (const e of node.edges) {
+        const a = points.get(e.from), b = points.get(e.to);
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const k = 0.03 * (1 - 145 / Math.max(1, Math.hypot(dx, dy)));
+        a.x += dx * k;
+        a.y += dy * k;
+        b.x -= dx * k;
+        b.y -= dy * k;
+      }
+    }
+  if (force) {
+    const rows = height / 120;
+    const occupied = new Uint8Array(across * rows);
+    for (const p of points.values()) {
+      const x = between(Math.floor(p.x / 165), 0, across - 1), y = between(Math.floor(p.y / 120), 0, rows - 1);
+      let best = Infinity, cell = -1;
+      for (let r = 0;cell === -1 && r < Math.max(across, rows); r++) {
+        for (let j = Math.max(0, y - r);j <= Math.min(rows - 1, y + r); j++) {
+          for (let i = Math.max(0, x - r);i <= Math.min(across - 1, x + r); i++) {
+            if (occupied[j * across + i] || Math.max(Math.abs(i - x), Math.abs(j - y)) !== r)
+              continue;
+            const distance = ((i + 0.5) * 165 - p.x) ** 2 + ((j + 0.5) * 120 - p.y) ** 2;
+            if (distance < best) {
+              best = distance;
+              cell = j * across + i;
+            }
+          }
+        }
+      }
+      occupied[cell] = 1;
+      p.x = (cell % across + 0.5) * 165;
+      p.y = (Math.floor(cell / across) + 0.5) * 120;
+    }
+  }
+  return { tiers, points, width, height, byLevel, levels, layered };
+}
+function routeEdge(a, b, span, width, lane) {
+  if (a === b)
+    return { d: `M${a.x - 20} ${a.y - 14} c-68 -65 108 -65 40 0`, x: a.x, y: a.y - 52 };
+  const dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
+  const offset = 26 / length;
+  if (span <= 1)
+    return {
+      d: `M${a.x + dx * offset} ${a.y + dy * offset} L${b.x - dx * offset} ${b.y - dy * offset}`,
+      x: a.x + dx * 0.5,
+      y: a.y + dy * 0.5 + 12
+    };
+  const side = a.x + b.x === width ? dy < 0 ? -1 : 1 : a.x + b.x < width ? -1 : 1;
+  const gutter = side < 0 ? 54 + lane % 6 * 7 : width - 54 - lane % 6 * 7;
+  const start = a.y + (dy > 0 ? 72 : -52), end = b.y + (dy > 0 ? -52 : 72);
+  return {
+    d: `M${a.x + side * 26} ${a.y} H${a.x + side * 78} V${start} H${gutter} V${end} H${b.x + side * 78} V${b.y} H${b.x + side * 26}`,
+    x: (gutter + b.x + side * 78) / 2,
+    y: end - 6
+  };
+}
+function caption(e) {
+  return (e.polarity === "positive" ? "+ " : e.polarity === "negative" ? "− " : "") + (e.label ?? e.kind);
+}
+function category(label) {
+  return label.replace(/\b[a-z]/g, (c) => c.toUpperCase());
 }
 function Constellation({ node }) {
-  const { mobile, desktop, render } = useView();
-  const [id, set] = d2(desktop ? node.nodes[0].id : "");
+  const { mobile, desktop, render, host } = useView();
+  const marker = P2();
+  const first = node.edges[0]?.from ?? node.nodes[0].id;
+  const [id, set] = d2(desktop ? first : "");
   const [inspect, show] = d2(false);
   A(() => {
     if (desktop || mobile)
       show(false);
   }, [desktop, mobile]);
-  const selected = node.nodes.find((n) => n.id === id);
-  const { tiers, points } = coordinates(node);
-  const path = [];
-  for (let step = selected;step && !path.includes(step); ) {
-    path.unshift(step);
-    const parent = node.edges.find((e) => e.to === step.id)?.from;
-    step = node.nodes.find((n) => n.id === parent);
-  }
-  const details = selected && u3(M, {
+  const nodes = b2(() => new Map(node.nodes.map((n) => [n.id, n])), [node]);
+  const selected = nodes.get(id);
+  const { tiers, points, width, height, byLevel, levels, layered } = b2(() => coordinates(node), [node]);
+  const [canvas, toggle] = d2(false);
+  A(() => {
+    if (desktop)
+      toggle(false);
+  }, [desktop]);
+  const paths = b2(() => {
+    const routes = node.edges.map((edge, i) => {
+      const span = layered ? Math.abs(levels.get(edge.to) - levels.get(edge.from)) : 1;
+      return { ...routeEdge(points.get(edge.from), points.get(edge.to), span, width, i), edge };
+    });
+    for (const row of Map.groupBy(routes, (path) => path.y).values()) {
+      if (row.length < 2)
+        continue;
+      const ends = [];
+      for (const path of row.sort((a, b) => a.x - b.x)) {
+        const half = caption(path.edge).length * 4 + 8;
+        let line = 0;
+        while (ends[line] > path.x - half)
+          line++;
+        ends[line] = path.x + half;
+        path.y += line * 20 - 6;
+      }
+    }
+    return routes;
+  }, [node, points, levels, layered, width]);
+  const header = u3(M, {
     children: [
-      u3("span", {
-        class: "pill",
-        children: selected.state
-      }),
-      u3("p", {
-        children: selected.summary
-      }),
-      selected.state === "available" && selected.verbForm && render([selected.verbForm])
+      node.poolBar && render([node.poolBar]),
+      node.domainBadges?.length ? render([{ type: "BadgeStrip", badges: node.domainBadges }]) : null,
+      !desktop && !canvas && u3("button", {
+        onClick: () => toggle(true),
+        children: mobile ? "Inspect Graph" : "Fullscreen Graph"
+      })
     ]
   });
-  if (mobile)
+  const details = selected && u3(M, {
+    children: [
+      selected.domainBadge ? render([{ type: "BadgeStrip", badges: [{ ...selected.domainBadge, label: category(selected.domainBadge.label) }] }]) : selected.state && u3("span", {
+        class: "pill",
+        children: category(selected.state)
+      }),
+      selected.rank != null && u3("strong", {
+        children: [
+          "Rank ",
+          selected.rank,
+          selected.maxRank != null && " / " + selected.maxRank
+        ]
+      }),
+      u3("p", {
+        children: selected.summary.replace(/^./, (c) => c.toUpperCase())
+      }),
+      selected.entityId && u3("button", {
+        onClick: () => {
+          show(false);
+          toggle(false);
+          host.openEntity(selected.entityId);
+        },
+        children: "Inspect Entity ↗"
+      }),
+      node.edges.filter((e) => e.from === id || e.to === id).map((e) => {
+        const other = nodes.get(e.from === id ? e.to : e.from);
+        return u3("button", {
+          class: "ghost",
+          onClick: () => set(other.id),
+          children: [
+            e.from === id ? "→ " : "← ",
+            caption(e),
+            " · ",
+            other.label
+          ]
+        });
+      }),
+      selected.state !== "locked" && selected.verbForm && render([selected.verbForm])
+    ]
+  });
+  if (mobile && !canvas)
     return u3("section", {
       class: "stack",
       children: [
-        selected && u3("nav", {
-          class: "row",
-          "aria-label": "Branch trail",
-          children: path.map((n, i) => u3(M, {
-            children: [
-              i > 0 && "→",
-              u3("button", {
-                class: "ghost",
-                onClick: () => set(n.id),
-                children: n.label
-              })
-            ]
-          }))
+        header,
+        u3("h4", {
+          children: "Tree List"
         }),
         tiers.map((tier) => u3("section", {
           class: "stack",
           children: [
-            u3("h4", {
+            tiers.length > 1 && u3("h4", {
               children: [
                 "Tier ",
                 tier + 1
               ]
             }),
-            node.nodes.filter((n) => (n.tier ?? 0) === tier).map((n) => u3("div", {
+            byLevel.get(tier).map((n) => u3("div", {
               children: [
                 u3("button", {
                   class: "branch",
@@ -5323,9 +6748,17 @@ function Constellation({ node }) {
                   children: [
                     n.label,
                     " ",
+                    n.rank != null && u3("small", {
+                      children: [
+                        "Rank ",
+                        n.rank,
+                        n.maxRank && "/" + n.maxRank
+                      ]
+                    }),
+                    " ",
                     u3("span", {
                       children: [
-                        n.state,
+                        n.domainBadge?.label ?? n.state,
                         " ",
                         id === n.id ? "−" : "+"
                       ]
@@ -5342,74 +6775,128 @@ function Constellation({ node }) {
         }))
       ]
     });
-  return u3("div", {
-    class: "spatial",
+  const graph = u3("section", {
+    class: "stack",
     children: [
-      u3(Canvas, {
-        width: 560,
-        height: 320,
-        label: "Skills and prerequisites",
-        clear: () => set(""),
+      header,
+      u3("div", {
+        class: "spatial",
         children: [
-          node.edges.map((e) => {
-            const a = points.get(e.from), b = points.get(e.to);
-            const lit = node.nodes.find((n) => n.id === e.from)?.state === "active";
-            return u3("line", {
-              x1: a.x,
-              y1: a.y,
-              x2: b.x,
-              y2: b.y,
-              stroke: lit ? "var(--accent)" : "var(--border-control)",
-              "stroke-width": lit ? 2 : 1,
-              "stroke-dasharray": lit ? undefined : "4 4",
-              children: u3("title", {
-                children: e.kind
-              })
-            });
-          }),
-          node.nodes.map((n) => {
-            const { x, y } = points.get(n.id);
-            return u3("g", {
-              ...activate(() => {
-                set(n.id);
-                show(!desktop);
+          u3(Canvas, {
+            fullscreen: canvas,
+            width,
+            height,
+            label: "Connections",
+            clear: () => set(""),
+            anchor: points.get(first),
+            children: [
+              u3("defs", {
+                children: ["pos", "neg", "info", "muted"].map((tone) => u3("marker", {
+                  id: marker + tone,
+                  markerWidth: "8",
+                  markerHeight: "8",
+                  refX: "7",
+                  refY: "4",
+                  orient: "auto",
+                  children: u3("path", {
+                    d: "M0 0 L8 4 L0 8 Z",
+                    fill: tone === "muted" ? "var(--fg-muted)" : "var(--tone-" + tone + ")"
+                  })
+                }))
               }),
-              "aria-label": n.label + ", " + n.state,
-              "aria-pressed": id === n.id,
-              class: "skill",
-              "data-state": n.state,
-              transform: `translate(${x} ${y})`,
-              children: [
-                u3("circle", {
-                  r: "19"
-                }),
-                u3("circle", {
-                  r: "14"
-                }),
-                u3("text", {
-                  y: "5",
-                  children: n.state === "active" ? "✦" : n.state === "locked" ? "−" : "+"
-                }),
-                u3("text", {
-                  y: "37",
-                  class: "caption",
-                  children: n.label
-                })
-              ]
-            });
+              paths.map((path) => {
+                const e = path.edge;
+                const tone = e.polarity === "positive" ? "pos" : e.polarity === "negative" ? "neg" : e.kind === "office" || e.kind === "deliberation" ? "info" : "muted";
+                const color = tone === "muted" ? "var(--fg-muted)" : "var(--tone-" + tone + ")";
+                return u3("g", {
+                  children: [
+                    u3("path", {
+                      d: path.d,
+                      stroke: color,
+                      "stroke-width": "1.8",
+                      fill: "none",
+                      "marker-end": `url(#${marker + tone})`,
+                      "stroke-dasharray": tone === "neg" ? "6 3" : tone === "muted" ? "3 4" : undefined,
+                      children: u3("title", {
+                        children: caption(e)
+                      })
+                    }),
+                    u3("text", {
+                      x: path.x,
+                      y: path.y,
+                      "font-size": "12",
+                      fill: color,
+                      "paint-order": "stroke",
+                      stroke: "var(--bg-elevated)",
+                      "stroke-width": "4",
+                      children: caption(e)
+                    })
+                  ]
+                });
+              }),
+              node.nodes.map((n) => {
+                const { x, y } = points.get(n.id);
+                return u3("g", {
+                  ...activate(() => {
+                    set(n.id);
+                    show(!desktop);
+                  }, n.id === first),
+                  "aria-label": [n.label, n.domainBadge?.label ?? n.state].filter(Boolean).join(", "),
+                  "aria-pressed": id === n.id,
+                  class: "skill",
+                  "data-state": n.state,
+                  transform: `translate(${x} ${y})`,
+                  children: [
+                    u3("circle", {
+                      r: "24"
+                    }),
+                    u3("circle", {
+                      r: "18"
+                    }),
+                    u3("title", {
+                      children: n.label
+                    }),
+                    u3("text", {
+                      y: "5",
+                      children: n.rank ?? (n.state === "active" ? "✦" : n.state === "locked" ? "−" : "+")
+                    }),
+                    u3("text", {
+                      y: "41",
+                      class: "caption",
+                      children: n.label.length > 22 ? n.label.slice(0, 21) + "…" : n.label
+                    }),
+                    (n.domainBadge || n.rank != null) && u3("text", {
+                      y: "56",
+                      class: "caption",
+                      "data-tone": n.domainBadge?.tone,
+                      children: [n.domainBadge?.label, n.rank != null && "Rank " + n.rank + (n.maxRank ? "/" + n.maxRank : "")].filter(Boolean).join(" · ")
+                    })
+                  ]
+                });
+              })
+            ]
+          }),
+          selected && (desktop || inspect) && u3(Inspector, {
+            title: selected.label,
+            close: () => {
+              set("");
+              show(false);
+            },
+            children: details
           })
         ]
-      }),
-      selected && (desktop || inspect) && u3(Inspector, {
-        title: selected.label,
-        close: () => {
-          set("");
-          show(false);
-        },
-        children: details
       })
     ]
   });
+  return canvas ? u3(Dialog, {
+    title: "Connections",
+    fullscreen: true,
+    close: () => {
+      toggle(false);
+      show(false);
+    },
+    children: graph
+  }) : graph;
 }
 function Overlay({ node, focus }) {
   const { scaleMeters: scale } = node.gridMeta;
@@ -5447,15 +6934,29 @@ function Overlay({ node, focus }) {
   });
 }
 function ParcelMap({ node }) {
-  const { mobile, desktop, host } = useView();
+  const { mobile, desktop, host, readOnly } = useView();
   const [drawing, draw] = d2(false);
+  const [plan, setPlan] = d2(false);
+  const list = mobile && !plan && !drawing;
+  const [armed, arm] = d2(false);
+  const [destination, pickDestination] = d2("");
+  const [receipt, record] = d2(), [busy, wait] = d2(false), [error, fail] = d2("");
+  const compact = !desktop;
   const [floorId, floor] = d2(node.activeFloorId ?? node.floors?.[0].id);
   const [lens, pick] = d2(node.lenses[0]?.id);
   const [focusId, focus] = d2(node.focusOverlay?.tokenId ?? "");
   const [inspect, show] = d2(false);
   const grid = P2();
   const { width, height, scaleMeters } = node.gridMeta;
-  const rooms = node.parcels.filter((p) => p.floorId === floorId);
+  const route = node.geometryMode === "node_route_map", hex = node.geometryMode === "hex_grid" && node.hexMeta;
+  const rooms = node.parcels.filter((p) => p.floorId === floorId).map((p) => {
+    if (!hex || p.q == null || p.r == null)
+      return p;
+    const { radius: s, orientation } = hex;
+    const x = orientation === "flat" ? 1.5 * p.q : Math.sqrt(3) * (p.q + p.r / 2);
+    const y = orientation === "flat" ? Math.sqrt(3) * (p.r + p.q / 2) : 1.5 * p.r;
+    return { ...p, x: width / 2 + (x - 1) * s, y: height / 2 + (y - 1) * s, width: 2 * s, height: 2 * s };
+  });
   const tokens = node.tokens.filter((t) => rooms.some((r) => r.id === t.parcelId));
   const portals = node.portals.filter((p) => rooms.some((r) => r.id === p.from));
   const selected = tokens.find((t) => t.id === focusId);
@@ -5464,10 +6965,50 @@ function ParcelMap({ node }) {
   function clear() {
     focus("");
     show(false);
+    pickDestination("");
+    arm(false);
   }
   function choose(id) {
     focus(id);
     show(!desktop);
+    pickDestination("");
+    arm(true);
+  }
+  async function move(room, point) {
+    if (!selected || readOnly || busy)
+      return;
+    wait(true);
+    fail("");
+    try {
+      const change = await host.moveToken(selected.id, room.id, point?.x ?? room.x + room.width / 2, point?.y ?? room.y + room.height / 2);
+      if (change && host.showReceipt)
+        host.showReceipt(change);
+      else if (change)
+        record(change);
+      else
+        draw(false);
+      show(false);
+      pickDestination("");
+      arm(false);
+    } catch {
+      fail("Couldn’t move this person. Check the destination and try again.");
+    } finally {
+      wait(false);
+    }
+  }
+  function held(p) {
+    const room = rooms.find((r) => {
+      const dx = Math.abs(p.x - r.x - r.width / 2), dy = Math.abs(p.y - r.y - r.height / 2);
+      if (hex) {
+        const [a, b] = hex.orientation === "flat" ? [dx, dy] : [dy, dx];
+        return b <= Math.sqrt(3) * hex.radius / 2 && a + b / Math.sqrt(3) <= hex.radius;
+      }
+      if (route)
+        return (2 * dx / r.width) ** 2 + (2 * dy / r.height) ** 2 <= 1;
+      return dx <= r.width / 2 && dy <= r.height / 2;
+    });
+    if (room)
+      move(room, route || hex ? undefined : p);
   }
   A(() => {
     if (desktop)
@@ -5530,34 +7071,78 @@ function ParcelMap({ node }) {
           })
         ]
       }),
-      u3("label", {
+      !readOnly && u3(M, {
         children: [
-          "Move to",
-          u3("select", {
-            value: selected.parcelId,
-            onChange: (e) => {
-              const r = rooms.find((room) => room.id === e.currentTarget.value);
-              host.moveToken(selected.id, r.id, r.x + r.width / 2, r.y + r.height / 2);
+          u3("label", {
+            children: [
+              "Move to",
+              u3("select", {
+                value: destination,
+                onChange: (e) => pickDestination(e.currentTarget.value),
+                children: [
+                  u3("option", {
+                    value: "",
+                    children: "Choose a destination"
+                  }),
+                  rooms.filter((r) => r.id !== selected.parcelId).map((r) => u3("option", {
+                    value: r.id,
+                    children: r.label
+                  }))
+                ]
+              })
+            ]
+          }),
+          u3("button", {
+            class: "primary",
+            disabled: !destination || busy,
+            onClick: () => {
+              const room = rooms.find((r) => r.id === destination);
+              if (room)
+                move(room);
             },
-            children: rooms.map((r) => u3("option", {
-              value: r.id,
-              children: r.label
-            }))
+            children: "Move here"
+          }),
+          error && u3("p", {
+            role: "alert",
+            children: error
           })
         ]
       })
     ]
   });
-  return u3("section", {
+  const content = u3("section", {
     class: "stack",
     children: [
-      mobile && u3("div", {
+      mobile && !drawing && u3("div", {
         class: "row segments",
-        children: ["Zone Clusters", "Floor Plan"].map((name, i) => u3("button", {
-          "aria-pressed": drawing === !!i,
-          onClick: () => draw(!!i),
-          children: name
-        }))
+        role: "group",
+        "aria-label": "Map display",
+        children: [
+          u3("button", {
+            "aria-pressed": list,
+            onClick: () => {
+              setPlan(false);
+              clear();
+            },
+            children: "Room List"
+          }),
+          u3("button", {
+            "aria-pressed": !list,
+            onClick: () => {
+              setPlan(true);
+              clear();
+            },
+            children: "Floor Plan"
+          })
+        ]
+      }),
+      compact && !drawing && !list && u3("div", {
+        class: "row",
+        children: u3("button", {
+          class: "primary",
+          onClick: () => draw(true),
+          children: "Interact / Fullscreen Map"
+        })
       }),
       strip,
       u3("div", {
@@ -5569,15 +7154,11 @@ function ParcelMap({ node }) {
             children: l.label
           })),
           u3("small", {
-            children: [
-              "One square · ",
-              scaleMeters,
-              " m"
-            ]
+            children: route ? "Travel routes" : (hex ? "One hex" : "One square") + " · " + scaleMeters + " m"
           })
         ]
       }),
-      mobile && !drawing ? u3("div", {
+      list && u3("div", {
         class: "stack",
         children: rooms.map((r) => {
           const group = tokens.filter((t) => t.parcelId === r.id);
@@ -5594,12 +7175,15 @@ function ParcelMap({ node }) {
                 ]
               }),
               u3("small", {
-                children: [
-                  r.anchorZone,
-                  " · ",
-                  read(r)
-                ]
+                children: [r.anchorZone, read(r)].filter(Boolean).join(" · ")
               }),
+              route && node.routes?.filter((e) => e.from === r.id || e.bidirectional && e.to === r.id).map((e) => u3("p", {
+                children: [
+                  e.label ?? "Route",
+                  " → ",
+                  node.parcels.find((t) => t.id === (e.from === r.id ? e.to : e.from))?.label
+                ]
+              })),
               u3("div", {
                 class: "row",
                 children: group.map((t) => u3("button", {
@@ -5611,21 +7195,17 @@ function ParcelMap({ node }) {
             ]
           });
         })
-      }) : u3("div", {
+      }),
+      !list && u3("div", {
         class: "spatial",
         children: [
           u3(Canvas, {
             width,
             height,
-            label: "Floor plan",
+            fullscreen: drawing,
+            label: route ? "Travel routes" : hex ? "Regions" : "Floor plan",
             clear,
-            drop: (id, pt) => {
-              const room = rooms.find((r) => pt.x >= r.x && pt.x <= r.x + r.width && pt.y >= r.y && pt.y <= r.y + r.height);
-              if (room) {
-                host.moveToken(id, room.id, pt.x, pt.y);
-                focus(id);
-              }
-            },
+            hold: !readOnly && selected && armed && !busy ? held : undefined,
             children: [
               u3("defs", {
                 children: u3("pattern", {
@@ -5641,7 +7221,55 @@ function ParcelMap({ node }) {
                   })
                 })
               }),
-              rooms.map((r) => u3("rect", {
+              route && node.routes?.map((edge) => {
+                const a = rooms.find((r) => r.id === edge.from), b = rooms.find((r) => r.id === edge.to);
+                if (!a || !b)
+                  return null;
+                const x = a.x + a.width / 2, y = a.y + a.height / 2, u = b.x + b.width / 2, v = b.y + b.height / 2;
+                return u3("g", {
+                  children: [
+                    u3("line", {
+                      x1: x,
+                      y1: y,
+                      x2: u,
+                      y2: v,
+                      stroke: "var(--accent)",
+                      "stroke-width": ".14"
+                    }),
+                    u3("text", {
+                      x: (x + u) / 2,
+                      y: (y + v) / 2 - 0.3,
+                      "font-size": ".8",
+                      "paint-order": "stroke",
+                      stroke: "var(--bg-elevated)",
+                      "stroke-width": ".32",
+                      children: [
+                        edge.bidirectional ? "↔ " : "→ ",
+                        edge.weight,
+                        " ",
+                        edge.label
+                      ]
+                    })
+                  ]
+                });
+              }),
+              rooms.map((r) => route ? u3("ellipse", {
+                cx: r.x + r.width / 2,
+                cy: r.y + r.height / 2,
+                rx: r.width / 2,
+                ry: r.height / 2,
+                fill: "var(--bg-surface)",
+                stroke: "currentColor",
+                "stroke-width": ".14"
+              }) : hex ? u3("polygon", {
+                points: Array.from({ length: 6 }, (_, i) => {
+                  const p = polar(hex.radius, i * 60 + (hex.orientation === "flat" ? 0 : 30));
+                  return [r.x + r.width / 2 + p.x, r.y + r.height / 2 + p.y].join(",");
+                }).join(" "),
+                fill: "var(--bg-surface)",
+                stroke: "currentColor",
+                "stroke-width": ".12"
+              }) : u3("rect", {
                 x: r.x,
                 y: r.y,
                 width: r.width,
@@ -5664,10 +7292,45 @@ function ParcelMap({ node }) {
                     stroke: "var(--accent)",
                     "stroke-width": ".08"
                   }),
-                  p.traversal !== "open" && u3("path", {
-                    d: "M0 -1V1",
-                    stroke: "var(--tone-neg)",
-                    "stroke-width": ".22"
+                  p.traversal !== "open" && u3("g", {
+                    children: [
+                      u3("title", {
+                        children: [
+                          p.label,
+                          " · ",
+                          p.traversal,
+                          " · ",
+                          p.attenuationDb,
+                          " dB loss"
+                        ]
+                      }),
+                      u3("path", {
+                        d: "M0 -1V1",
+                        stroke: "var(--tone-neg)",
+                        "stroke-width": ".22"
+                      }),
+                      u3("rect", {
+                        x: "-2.8",
+                        y: "1.2",
+                        width: "5.6",
+                        height: "1.55",
+                        rx: ".35",
+                        fill: "var(--bg-elevated)",
+                        stroke: "var(--tone-neg)",
+                        "stroke-width": ".08"
+                      }),
+                      u3("text", {
+                        y: "2.3",
+                        "font-size": ".92",
+                        fill: "var(--tone-neg)",
+                        children: [
+                          p.traversal === "closed" ? "▣" : "\uD83D\uDD12",
+                          " ",
+                          p.attenuationDb,
+                          " dB"
+                        ]
+                      })
+                    ]
                   })
                 ]
               })),
@@ -5683,26 +7346,26 @@ function ParcelMap({ node }) {
                 children: [
                   u3("text", {
                     x: r.x + r.width / 2,
-                    y: r.y + 1.4,
+                    y: r.y + (hex || route ? r.height / 2 : 1.4),
                     "font-size": mobile ? 1 : 0.82,
                     children: r.label
                   }),
                   u3("text", {
                     x: r.x + r.width / 2,
-                    y: r.y + 2.6,
+                    y: r.y + (hex || route ? r.height / 2 + 1.2 : 2.6),
                     "font-size": mobile ? 0.95 : 0.72,
                     fill: "var(--accent)",
                     children: read(r)
                   })
                 ]
               })),
-              tokens.map((t) => u3("g", {
+              tokens.map((t, i) => u3("g", {
                 transform: `translate(${t.x} ${t.y})`,
-                "data-token": t.id,
+                "data-token": readOnly ? undefined : t.id,
                 class: "person",
                 "aria-label": t.label,
                 "aria-pressed": selected === t,
-                ...activate(() => choose(t.id)),
+                ...activate(() => choose(t.id), i === 0),
                 children: [
                   u3("circle", {
                     r: width * (mobile ? 0.08 : 0.04),
@@ -5724,11 +7387,45 @@ function ParcelMap({ node }) {
               }))
             ]
           }, floorId),
-          !mobile && (inspect || desktop) && panel
+          desktop && panel
         ]
       }),
-      mobile && inspect && panel,
-      (!mobile || drawing) && u3("div", {
+      compact && inspect && panel,
+      !inspect && error && u3("p", {
+        role: "alert",
+        children: error
+      }),
+      receipt && u3("div", {
+        role: "status",
+        class: "row",
+        children: [
+          receipt.summary,
+          u3("button", {
+            disabled: busy,
+            onClick: async () => {
+              wait(true);
+              fail("");
+              try {
+                await receipt.undo();
+                record(undefined);
+              } catch {
+                fail("Couldn’t undo this move. Check for newer changes.");
+              } finally {
+                wait(false);
+              }
+            },
+            children: "Undo"
+          })
+        ]
+      }),
+      (desktop || drawing) && !readOnly && selected && armed && u3("small", {
+        children: [
+          "Hold a destination to move ",
+          selected.label,
+          " there."
+        ]
+      }),
+      (desktop || drawing) && u3("div", {
         class: "row",
         children: tokens.map((t) => u3("button", {
           "aria-pressed": t === selected,
@@ -5759,6 +7456,16 @@ function ParcelMap({ node }) {
       })
     ]
   });
+  return drawing ? u3(Dialog, {
+    title: route ? "Travel routes" : hex ? "Regions" : "Floor plan",
+    fullscreen: true,
+    busy,
+    close: () => {
+      draw(false);
+      show(false);
+    },
+    children: content
+  }) : content;
 }
 function CycleDial({ node }) {
   const { render } = useView();
@@ -5836,7 +7543,8 @@ function FolioCard({ node }) {
   const [layout, set] = d2();
   const [index, select] = d2(0);
   const track = T2(null);
-  const deck = (layout ?? (mobile ? "deck" : node.layout)) === "deck";
+  const multiple = node.cards.length > 1;
+  const deck = multiple && (layout ?? (mobile ? "deck" : node.layout)) === "deck";
   if (!node.cards.length)
     return u3(M, {
       children: render([node.emptyNotice])
@@ -5844,7 +7552,7 @@ function FolioCard({ node }) {
   return u3("section", {
     class: "stack",
     children: [
-      u3("div", {
+      multiple && u3("div", {
         class: "row segments layout",
         children: [
           u3("button", {
@@ -5873,6 +7581,7 @@ function FolioCard({ node }) {
         },
         children: node.cards.map((card) => u3("article", {
           class: "plate",
+          title: card.provenance,
           children: [
             card.imageMediaId && host.illustration(card.imageMediaId),
             u3("div", {
@@ -5912,9 +7621,620 @@ function FolioCard({ node }) {
   });
 }
 
+// src/studio/components/EntityQuickInspector.tsx
+function label(value) {
+  return words(value.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase()), "Details");
+}
+function fullRecord(host, entityId, kind) {
+  const match = location.hash.match(/^(#\/w\/[^/?#]+\/b\/[^/?#]+)/);
+  const root = host.worldId && host.branchId ? "#/w/" + encodeURIComponent(host.worldId) + "/b/" + encodeURIComponent(host.branchId) : match?.[1];
+  if (!root)
+    return;
+  const area = kind === "person" ? "cast" : kind === "place" ? "map" : "belongings";
+  const destination = kind === "collective" ? "systems/collectives-governance/governance" : area + "/" + encodeURIComponent(entityId);
+  const params = new URLSearchParams(location.hash.split("?")[1]);
+  const query = new URLSearchParams;
+  for (const key of ["asOfTurnSeq", "realityId", "seatId"])
+    if (params.has(key))
+      query.set(key, params.get(key));
+  if (host.realityId)
+    query.set("realityId", host.realityId);
+  return root + "/world/" + destination + (query.size ? "?" + query : "");
+}
+function EntityQuickInspector({ host, entityId, close, asOfStateSeq = host.asOfStateSeq }) {
+  const [attempt, retry] = d2(0), [data, show] = d2(), [error, fail] = d2();
+  A(() => {
+    const controller = new AbortController;
+    show(undefined);
+    fail(undefined);
+    readPage({ ...host, asOfStateSeq }, "/entities/" + encodeURIComponent(entityId) + "/quick-inspector", new URLSearchParams, controller.signal).then(show, (e) => {
+      if (!controller.signal.aborted)
+        fail(e);
+    });
+    return () => controller.abort();
+  }, [entityId, attempt, asOfStateSeq, host.worldId, host.branchId, host.veil, host.seatId, host.realityId]);
+  const href = data && fullRecord(host, entityId, data.kind);
+  return u3(Dialog, {
+    drawer: true,
+    title: words(data?.displayName ?? "", "") || "Details",
+    close,
+    children: u3("div", {
+      class: "stack fields",
+      children: error ? u3("div", {
+        role: "alert",
+        children: [
+          error instanceof PermissionRequired ? "You don’t have access to these details." : "Couldn’t load these details.",
+          u3("button", {
+            onClick: () => retry(attempt + 1),
+            children: "Retry"
+          })
+        ]
+      }) : !data ? u3("p", {
+        role: "status",
+        children: "Loading…"
+      }) : u3(M, {
+        children: [
+          u3("dl", {
+            class: "facts",
+            children: [
+              u3("div", {
+                children: [
+                  u3("dt", {
+                    children: "Kind"
+                  }),
+                  u3("dd", {
+                    children: label(data.kind)
+                  })
+                ]
+              }),
+              u3("div", {
+                children: [
+                  u3("dt", {
+                    children: "Location"
+                  }),
+                  u3("dd", {
+                    children: words(data.location?.displayName ?? "", "Unknown")
+                  })
+                ]
+              }),
+              u3("div", {
+                children: [
+                  u3("dt", {
+                    children: "Ownership"
+                  }),
+                  u3("dd", {
+                    children: data.ownership.length ? data.ownership.map((r) => u3("p", {
+                      children: [
+                        label(r.type),
+                        " · ",
+                        words(r.displayName, "Unknown")
+                      ]
+                    })) : "Unknown"
+                  })
+                ]
+              }),
+              !!data.roles.length && u3("div", {
+                children: [
+                  u3("dt", {
+                    children: "Roles"
+                  }),
+                  u3("dd", {
+                    children: data.roles.map((r) => u3("p", {
+                      children: [
+                        words(r.officeTitle ?? "", "Officer"),
+                        " · ",
+                        words(r.displayName, "Unknown")
+                      ]
+                    }))
+                  })
+                ]
+              }),
+              !!data.perceivedStance?.length && u3("div", {
+                children: [
+                  u3("dt", {
+                    children: "Apparent stance"
+                  }),
+                  u3("dd", {
+                    children: data.perceivedStance.map((r) => u3("p", {
+                      children: [
+                        u3("strong", {
+                          children: label(r.claimFacet)
+                        }),
+                        " · ",
+                        words(r.claimMd, r.stance ? label(r.stance) : "Unknown")
+                      ]
+                    }))
+                  })
+                ]
+              })
+            ]
+          }),
+          href ? u3("a", {
+            class: "full-record",
+            href,
+            onClick: close,
+            children: "Open Full Record ↗"
+          }) : u3("button", {
+            onClick: () => {
+              close();
+              host.openEntity(entityId);
+            },
+            children: "Open Full Record ↗"
+          }),
+          Object.values(data.facets).flat().map((f) => u3("section", {
+            class: "stack",
+            children: [
+              u3("h4", {
+                children: words(f.title, "Details")
+              }),
+              u3(ViewSpecRenderer, {
+                host: { ...host, asOfStateSeq: data.asOfStateSeq, realityId: data.realityId },
+                scope: { readOnly: true },
+                blueprintId: f.blueprintId,
+                specId: f.specId,
+                entityId,
+                extensions: f.extensions,
+                extensionFaults: f.extensionFaults,
+                document: { nodes: f.nodes, hostSlot: f.hostSlot }
+              })
+            ]
+          }))
+        ]
+      })
+    })
+  });
+}
+
+// src/studio/components/workspace.tsx
+function field2(data, key) {
+  return key.split(".").reduce((v, k) => v && typeof v === "object" && Object.hasOwn(v, k) ? v[k] : undefined, data);
+}
+function combine(page) {
+  const faults = new Set((page.extensionFaults ?? []).map((f) => f.blueprintId));
+  const columns = [], badges = [], sections = [], actions = [], tabs = [];
+  for (const [blueprintId, ext] of Object.entries(page.extensions ?? {})) {
+    let collect = function(parts, out) {
+      if (ext.status !== "ok")
+        return;
+      for (const part of parts ?? []) {
+        const key = part.query ?? slots.query ?? "";
+        const data = key === slots.query || !key ? ext.data : ext.queries?.[key];
+        if (!indexes.has(key))
+          indexes.set(key, new Map((data ?? []).flatMap((r) => r.parentRecordId ? [[r.parentRecordId, r]] : [])));
+        const index = indexes.get(key);
+        out.push({ ...part, blueprintId, specId: part.specId ?? slots.subTabs?.[0]?.specId, tone(id) {
+          const row = index.get(id), v = part.field ? field2(row?.data, part.field) : undefined;
+          const tone = field2(v, "tone") ?? field2(row?.data, "tone");
+          if (tone === "neg" || tone === "warn" || tone === "pos" || tone === "info")
+            return tone;
+        }, value(id) {
+          const row = index.get(id);
+          if (!row)
+            return "";
+          const v = part.field ? field2(row.data, part.field) : row.aggregate;
+          const label = field2(v, "label") ?? field2(v, "prose");
+          const unit = field2(v, "unit"), amount = field2(v, "value");
+          if (typeof label === "string")
+            return words(label, "");
+          if (typeof unit === "string" && typeof amount === "number")
+            return words(amount + " " + unit, "");
+          return typeof v === "number" ? String(v) : typeof v === "string" ? words(v, "") : "";
+        } });
+      }
+    };
+    if (ext.status === "faulted")
+      faults.add(blueprintId);
+    if (faults.has(blueprintId) || ext.status !== "ok" || !ext.slots)
+      continue;
+    const slots = ext.slots;
+    const indexes = new Map;
+    collect(slots.joinedColumns, columns);
+    collect(slots.badges, badges);
+    collect(slots.detailSections, sections);
+    collect(slots.rowActions, actions);
+    collect(slots.subTabs, tabs);
+  }
+  for (const list of [columns, badges, sections, actions, tabs])
+    list.sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
+  return { columns, badges, sections, actions, tabs, faults };
+}
+function request(host, specId, blueprintId, signal, { q, filters }, cursor, selectedId) {
+  const params = new URLSearchParams;
+  if (blueprintId)
+    params.set("blueprintId", blueprintId);
+  if (q)
+    params.set("q", q);
+  if (Object.keys(filters).length)
+    params.set("filters", JSON.stringify(filters));
+  if (cursor)
+    params.set("cursor", cursor);
+  if (selectedId)
+    params.set("selectedId", selectedId);
+  return readPage(host, "/viewspecs/" + encodeURIComponent(specId), params, signal);
+}
+var empty = { q: "", filters: {} };
+function ExtensionView({ selection, host, scope }) {
+  const { part, id } = selection;
+  const [page, load] = d2();
+  const [failed, fail] = d2(false), [attempt, retry] = d2(0);
+  A(() => {
+    const controller = new AbortController;
+    const { signal } = controller;
+    fail(false);
+    async function fetchPanel() {
+      if (!part.specId)
+        throw Error("Choose a view.");
+      const next = await request(host, part.specId, part.blueprintId, signal, empty, undefined, id);
+      if (!next.spec)
+        throw Error("View unavailable.");
+      if (part.verb) {
+        const form = next.spec.nodes.find((n) => (n.type === "VerbForm" || n.type === "ActionButton") && (n.verb === part.verb || n.verb.endsWith("." + part.verb)));
+        if (!form)
+          throw Error("Action unavailable.");
+        if (form.type === "VerbForm" && selection.parentTable && id) {
+          const references = form.fields.filter((f) => f.kind === "entity_query" && f.blueprintTable === selection.parentTable && !f.allowMultiple);
+          if (references.length === 1)
+            form.defaults = { ...form.defaults, [references[0].key]: id };
+        }
+        next.spec = { ...next.spec, nodes: [form] };
+      }
+      load(next);
+    }
+    fetchPanel().catch(() => {
+      if (!signal.aborted)
+        fail(true);
+    });
+    return () => controller.abort();
+  }, [attempt, part.key, id, host.asOfStateSeq]);
+  if (failed)
+    return u3("div", {
+      role: "alert",
+      children: [
+        part.label,
+        " couldn’t load. ",
+        u3("button", {
+          onClick: () => retry(attempt + 1),
+          children: "Retry"
+        })
+      ]
+    });
+  if (!page)
+    return u3("p", {
+      role: "status",
+      children: [
+        "Loading ",
+        part.label,
+        "…"
+      ]
+    });
+  const owner = host.forBlueprint?.(part.blueprintId);
+  return u3(ViewSpecRenderer, {
+    document: page,
+    host: owner ?? host,
+    scope: { ...scope, readOnly: scope?.readOnly || !owner }
+  });
+}
+function project(page) {
+  const spec = page.spec;
+  if (!spec || !Array.isArray(spec.nodes))
+    return spec;
+  if (spec.nodes.some((n) => !n || typeof n !== "object"))
+    return spec;
+  const records = new Map(page.items?.map((r) => [r.recordId, r.data]));
+  const nodes = spec.nodes.map((node) => {
+    if (node.type !== "TimelineList" && node.type !== "LedgerTable" && node.type !== "MatrixGrid")
+      return node;
+    const pagination = { ...node.pagination, ...page.nextCursor && { next: page.nextCursor } };
+    if (node.type === "TimelineList" && Array.isArray(node.items) && node.items.every((i) => i && typeof i === "object"))
+      return { ...node, pagination, items: node.items.map((i) => {
+        const data = records.get(i.id), turn = field2(data, "turnSeq"), date = field2(data, "storyDate");
+        const receipt = field2(data, "sourceReceiptRef") ?? field2(data, "receiptId");
+        return {
+          ...i,
+          ...typeof date === "string" ? { storyDate: date } : typeof turn === "number" && { storyDate: "Turn " + turn },
+          ...typeof receipt === "string" && { sourceReceiptRef: receipt }
+        };
+      }) };
+    if (node.type === "LedgerTable" && "statusBadgeColumn" in node && Array.isArray(node.rows) && node.rows.every((r) => r && typeof r === "object")) {
+      const { statusBadgeColumn: key, ...table } = node;
+      if (typeof key === "string")
+        return { ...table, pagination, rows: node.rows.map((row) => {
+          const v = row.cells?.[key];
+          return !row.badge && typeof v === "string" ? { ...row, badge: { label: v } } : row;
+        }) };
+    }
+    return { ...node, pagination };
+  });
+  if (spec.readOnlyCopy && nodes.some((n) => n.type === "Callout" && n.title === "Read only" && n.body === spec.readOnlyCopy)) {
+    const { readOnlyCopy, ...projected } = spec;
+    return { ...projected, nodes };
+  }
+  return { ...spec, nodes };
+}
+function useWorkspace(input, source, scope) {
+  const [active, show] = d2();
+  const current = b2(() => active?.input === input ? active : { page: input, trail: [], filter: empty }, [active, input]);
+  const { page, trail, filter } = current;
+  const [pending, wait] = d2(false), [error, fail] = d2("");
+  const [selection, select] = d2();
+  const [entity, inspect] = d2("");
+  const controller = T2(undefined);
+  const specId = page.specId ?? page.spec?.specId;
+  const slot = page.spec?.hostSlot;
+  const embedded = slot && slot !== "world.systems.workspace";
+  const connected = !!source.get || !!branchBase(source);
+  const remote = !!specId && connected && !scope?.readOnlyCompanion;
+  const host = b2(() => ({
+    ...source,
+    entityId: page.entityId ?? source.entityId,
+    asOfStateSeq: page.asOfStateSeq ?? source.asOfStateSeq,
+    realityId: page.realityId ?? source.realityId,
+    ...connected && !scope?.readOnlyCompanion && { openEntity: inspect }
+  }), [source, page.entityId, page.asOfStateSeq, page.realityId, connected, scope?.readOnlyCompanion]);
+  const parts = b2(() => combine(page), [page]);
+  const document2 = b2(() => project(page), [page]);
+  async function load(next, search, extension, wake = false) {
+    if (!specId)
+      return;
+    controller.current?.abort();
+    const { signal } = controller.current = new AbortController;
+    wait(true);
+    fail("");
+    try {
+      const reader = wake ? { ...host, asOfStateSeq: undefined } : host;
+      let result;
+      if (embedded && page.blueprintId) {
+        const params = slotParams(reader, page.blueprintId, specId, next.at(-1));
+        const response = await readPage(reader, "/viewspecs/" + encodeURIComponent(slot), params, signal);
+        const card = response.items.find((c) => c.specId === specId && c.blueprintId === page.blueprintId);
+        if (!card)
+          throw Error("Unavailable");
+        result = {
+          ...card,
+          spec: card.viewSpec,
+          asOfStateSeq: response.asOfStateSeq,
+          realityId: response.realityId,
+          entityId: card.entityId ?? host.entityId
+        };
+      } else
+        result = await request(reader, specId, page.blueprintId, signal, search, next.at(-1));
+      if (!result.spec)
+        throw Error("Unavailable");
+      if (extension) {
+        const fixed = result.extensions?.[extension];
+        if (!fixed || fixed.status !== "ok")
+          throw Error("Unavailable");
+        result = {
+          ...page,
+          extensions: { ...page.extensions, [extension]: fixed },
+          extensionFaults: page.extensionFaults?.filter((f) => f.blueprintId !== extension)
+        };
+      }
+      show({ input, page: result, trail: next, filter: search });
+    } catch {
+      if (!signal.aborted)
+        fail(extension ? "This addition is still unavailable." : "Couldn’t update this view. Refresh to try again.");
+    } finally {
+      if (!signal.aborted)
+        wait(false);
+    }
+  }
+  A(() => {
+    wait(false);
+    fail("");
+    return () => controller.current?.abort();
+  }, [input]);
+  A(() => {
+    if (scope?.readOnlyCompanion || !source.refresh && !remote)
+      return;
+    let timer;
+    const wake = () => {
+      clearTimeout(timer);
+      if (globalThis.document.visibilityState === "hidden")
+        return;
+      timer = setTimeout(() => {
+        if (source.refresh)
+          Promise.resolve().then(() => source.refresh()).catch(() => fail("Couldn’t refresh this view."));
+        else
+          load([], filter, undefined, true);
+      }, 40);
+    };
+    globalThis.document.addEventListener("visibilitychange", wake);
+    window.addEventListener("pageshow", wake);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("pageshow", wake);
+      globalThis.document.removeEventListener("visibilitychange", wake);
+    };
+  }, [source, page, remote]);
+  const reader = b2(() => ({ ...host, page: (cursor) => {
+    if (!remote)
+      return source.page(cursor, host.asOfStateSeq);
+    const prev = trail.at(-2) ?? "";
+    load(trail.length && cursor === prev ? trail.slice(0, -1) : [...trail, cursor], filter);
+  } }), [host, current.page, remote, trail]);
+  const composition = {
+    ...parts,
+    select: (part, id) => {
+      const table = page.items?.find((item) => item.recordId === id)?.tableId;
+      select({ part, id, parentTable: table && page.blueprintId ? page.blueprintId + ":" + table : undefined });
+    },
+    actions: scope?.readOnly || scope?.readOnlyCompanion || !source.forBlueprint ? [] : parts.actions,
+    previous: remote && trail.length ? () => void load(trail.slice(0, -1), filter) : undefined,
+    detail: remote && !embedded && page.spec?.workspace?.detailQuery ? async (id, signal) => {
+      const result = await request(host, specId, page.blueprintId, signal, filter, trail.at(-1), id);
+      if (!result.spec)
+        throw Error("Unavailable");
+      return { ...result.spec, nodes: result.spec.nodes.filter((n) => n.type !== "LedgerTable") };
+    } : undefined,
+    search: remote && !embedded && page.spec?.workspace?.query ? (search) => void load([], search) : undefined
+  };
+  async function retry(id) {
+    try {
+      if (source.retryExtension)
+        await source.retryExtension(id, host.asOfStateSeq);
+      else if (remote)
+        await load(trail, filter, id);
+      else if (source.refresh)
+        await source.refresh();
+      else
+        fail("Reconnect to the world to retry this addition.");
+    } catch {
+      fail("This addition is still unavailable.");
+    }
+  }
+  const tab = selection && !selection.id ? selection.part : undefined;
+  const header = u3(M, {
+    children: [
+      [...parts.faults].map((id) => u3("div", {
+        class: "row extension-warning",
+        role: "status",
+        children: [
+          words(id.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[.-]/g, " ").replace(/^./, (c) => c.toUpperCase()), "This addition"),
+          " couldn’t load ·",
+          u3("button", {
+            disabled: pending,
+            onClick: () => retry(id),
+            children: "Retry"
+          })
+        ]
+      }, id)),
+      error && u3("p", {
+        role: "alert",
+        children: error
+      }),
+      pending && u3("small", {
+        role: "status",
+        children: "Updating…"
+      }),
+      !!parts.tabs.length && u3("nav", {
+        class: "row segments",
+        "aria-label": "Views",
+        children: [
+          u3("button", {
+            "aria-pressed": !tab,
+            onClick: () => select(undefined),
+            children: page.spec?.title ?? "Overview"
+          }),
+          parts.tabs.slice(0, 4).map((p) => u3("button", {
+            "aria-pressed": p.key === tab?.key,
+            onClick: () => select({ part: p }),
+            children: p.label
+          })),
+          parts.tabs.length > 4 && u3("select", {
+            "aria-label": "More views",
+            value: tab?.key ?? "",
+            onChange: (e) => {
+              const part = parts.tabs.find((t) => t.key === e.currentTarget.value);
+              select(part ? { part } : undefined);
+            },
+            children: [
+              u3("option", {
+                value: "",
+                children: "More views ▾"
+              }),
+              parts.tabs.slice(4).map((p) => u3("option", {
+                value: p.key,
+                children: p.label
+              }))
+            ]
+          })
+        ]
+      })
+    ]
+  });
+  const panel = selection && u3(ExtensionView, {
+    selection,
+    host,
+    scope
+  }, selection.part.key + selection.id);
+  return {
+    host: reader,
+    composition,
+    document: document2,
+    header,
+    entity,
+    inspect,
+    tab: tab && panel,
+    dialog: selection?.id && u3(Dialog, {
+      drawer: true,
+      title: selection.part.label,
+      close: () => select(undefined),
+      children: panel
+    })
+  };
+}
+
+// src/studio/components/workspace-studio.css
+var workspace_studio_default = `/* UX §4. Fit each reading order inside its host, including a narrow drawer. */
+:is(.studio,[data-voice]) .full-record { display:inline-flex;align-items:center;justify-content:center;
+  min-width:44px;min-height:44px;color:var(--accent);font-weight:650; }
+:is(.studio,[data-voice]) .canvas .connections { height:clamp(340px,56dvh,680px); }
+:is(.studio,[data-voice]) .full-stage .canvas .connections { height:clamp(260px,74dvh,860px); }
+:is(.studio,[data-voice]) .view[data-workspace] { grid-template-columns:minmax(0,1fr); }
+:is(.studio,[data-voice]) .view[hidden] { display:none; }
+:is(.studio,[data-voice]) .chapter .view[data-workspace] { grid-template-columns:minmax(0,1fr);align-items:start; }
+:is(.studio,[data-voice]) .chapter .view[data-workspace="dossier"]:not([data-compact="true"]) { grid-template-columns:minmax(0,1fr) auto; }
+:is(.studio,[data-voice]) .view[data-workspace="dossier"] > :is(.progress,.clocks,details,section,:first-child) { grid-column:1/-1; }
+:is(.studio,[data-voice]) .ledger-card { cursor:pointer;display:grid;gap:4px;padding:10px 14px; }
+:is(.studio,[data-voice]) .ledger-card .card-line { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,max-content);align-items:baseline;gap:10px; }
+:is(.studio,[data-voice]) .card-line > :last-child { text-align:end;max-width:40vw;overflow-wrap:anywhere;font-variant-numeric:tabular-nums; }
+:is(.studio,[data-voice]) .ledger-card .entry-title { text-align:start;font-size:var(--text-sm);padding:2px; }
+:is(.studio,[data-voice]) .card-line:first-child > div { display:flex;align-items:center;padding-inline-start:0!important; }
+:is(.studio,[data-voice]) .card-line:nth-child(2) { font-size:var(--text-sm);color:var(--fg-muted); }
+:is(.studio,[data-voice]) .ledger-filters > * { flex:1 1 130px;max-width:100%; }
+:is(.studio,[data-voice]) .ledger-window th { position:sticky;top:0;z-index:1;background:var(--bg-surface); }
+:is(.studio,[data-voice]) .ledger-window th[scope="row"] { position:sticky;left:0;top:auto;z-index:auto; }
+:is(.studio,[data-voice]) .ledger-window button[aria-label="More actions"] { min-width:44px;min-height:44px; }
+:is(.studio,[data-voice]) .board-lanes > section { align-content:start; }
+:is(.studio,[data-voice]) .board-lanes [draggable="true"] { cursor:grab; }
+:is(.studio,[data-voice]) .board-lanes h4 button { text-align:start; }
+:is(.studio,[data-voice]) .entity-picker [role="listbox"] { max-height:calc(var(--vvh,var(--panel-height,100dvh)) * .32);overflow:auto; }
+:is(.studio,[data-voice]) .entity-picker [role="option"] { width:100%;display:flex;text-align:start;align-items:center;gap:12px;border:1px solid transparent; }
+:is(.studio,[data-voice]) .entity-picker [data-active="true"] { border-color:var(--accent); }
+:is(.studio,[data-voice]) .entity-picker [aria-selected="true"] { background:var(--bg-surface); }
+:is(.studio,[data-voice]) .entity-picker small { display:block; }
+:is(.studio,[data-voice]) .thumb { width:46px;flex:none; }
+:is(.studio,[data-voice]) .thumb :is(img,svg) { width:100%;height:44px;object-fit:cover; }
+:is(.studio,[data-voice]) .extension-warning { padding:8px 12px;border-inline-start:3px solid var(--tone-warn);background:var(--bg-surface); }
+:is(.studio,[data-voice]) .full-stage { position:fixed;inset:0;margin:0;width:100vw;max-width:none;height:100dvh;max-height:none;
+  border-radius:0;border:0;background:var(--bg-canvas);color:var(--fg-primary);
+  padding: max(28px,env(safe-area-inset-top)) max(28px,env(safe-area-inset-right)) max(28px,env(safe-area-inset-bottom)) max(28px,env(safe-area-inset-left)); }
+:is(.studio,[data-voice]) .full-stage > .dialog-head { position:sticky;top:0;padding:0 0 12px;z-index:4;background:var(--bg-canvas);margin-bottom:12px; }
+:is(.studio,[data-voice]) .full-stage .floors { position:static; }
+:is(.studio,[data-voice]) .full-stage .canvas > svg { height:clamp(220px,48dvh,760px); }
+:is(.studio,[data-voice]) .canvas svg:focus-within [role="button"]:focus-visible { outline:3px solid var(--accent);outline-offset:4px; }
+:is(.studio,[data-voice]) .studio-nav { display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-block:6px; }
+:is(.studio,[data-voice]) .studio-nav a { display:inline-flex;align-items:center;color:var(--accent);min-height:44px;padding:4px 12px;border-radius:var(--radius-sm);font-size:var(--text-sm); }
+:is(.studio,[data-voice]) .studio-nav a[aria-current] { color:var(--fg-on-accent);background:var(--accent);text-decoration:none; }
+@media(max-width:767px) {
+  :is(.studio,[data-voice]) dialog.drawer {
+    bottom:var(--kb-inset,var(--panel-inset,0px));
+    max-height:calc(var(--vvh,var(--panel-height,100dvh)) * .9);
+  }
+  :is(.studio,[data-voice]) .drawer form footer { max-height:calc(var(--vvh,var(--panel-height,100dvh)) * .4);overflow:auto; }
+  :is(.studio,[data-voice]) .chapter .view[data-workspace="dossier"]:not([data-compact="true"]) { grid-template-columns:minmax(0,1fr); }
+  :is(.studio,[data-voice]) .ledger-window { overflow-x:hidden; }
+  :is(.studio,[data-voice]) .card-line button.tree { min-width:44px; }
+  :is(.studio,[data-voice]) .ledger-card .pill { max-width:100%;white-space:normal; }
+  :is(.studio,[data-voice]) .floors { position:static; }
+}
+@media(pointer:coarse) {
+  :is(.studio,[data-voice]) .view :is(button,input,select),:is(.studio,[data-voice]) .drawer :is(button,input,select),:is(.studio,[data-voice]) .full-stage button { min-height:44px; }
+}
+`;
+
 // src/studio/components/ViewSpecRenderer.tsx
 function primitive(node) {
   switch (node.type) {
+    case "MatrixGrid":
+      return u3(MatrixGrid, {
+        node
+      });
+    case "BoardView":
+      return u3(BoardView, {
+        node
+      });
     case "MetricRow":
       return u3(MetricRow, {
         node
@@ -5983,6 +8303,8 @@ function primitive(node) {
       return u3(FolioCard, {
         node
       });
+    default:
+      return node;
   }
 }
 function render(nodes) {
@@ -6014,81 +8336,58 @@ function useMedia(query) {
   }, [query]);
   return matches;
 }
-function ViewSpecRenderer({ document: document2, host, scope }) {
-  const mobile = useMedia("(max-width: 767px)");
-  const desktop = useMedia("(min-width: 1024px)");
-  const result = b2(() => validateViewSpec(document2, scope), [document2, scope]);
+function ViewSpecRenderer(props) {
+  const { document: document2, host, scope, compact } = props;
+  const small = useMedia("(max-width: 767px)");
+  const large = useMedia("(min-width: 1024px) and (pointer: fine)");
+  const input = b2(() => {
+    if (document2 && typeof document2 === "object" && "spec" in document2)
+      return document2;
+    const { document: spec, host, scope, compact, ...page } = props;
+    return { ...page, spec };
+  }, [document2, props.extensions, props.extensionFaults, props.asOfStateSeq, props.nextCursor, props.blueprintId, props.specId, props.entityId, props.items, props.realityId]);
+  const view = useWorkspace(input, host, scope);
+  const result = b2(() => validateViewSpec(view.document, scope), [view.document, scope]);
+  if (result.ok && !result.value.nodes.length || input.spec === null)
+    return null;
+  const workspace = result.ok && (result.value.workspace?.archetype ?? (result.value.nodes.some((n) => n.type === "MatrixGrid" || n.type === "BoardView" || n.type === "Constellation" && n.poolBar) ? "wide" : undefined));
   return u3(View.Provider, {
-    value: { host, render, mobile, desktop },
-    children: result.ok ? u3("div", {
-      class: "view stack",
-      children: render(result.value.nodes)
-    }) : u3(Callout, {
-      node: { type: "Callout", tone: "warn", title: "This view needs attention in Blueprint Forge", body: result.errors.join(" ") }
-    })
+    value: {
+      host: view.host,
+      render,
+      mobile: compact || small,
+      desktop: !compact && large,
+      composition: view.composition,
+      readOnly: scope?.readOnly || scope?.readOnlyCompanion
+    },
+    children: [
+      u3("style", {
+        children: workspace_studio_default
+      }),
+      result.ok ? u3(M, {
+        children: [
+          view.header,
+          u3("div", {
+            class: "view stack",
+            "data-workspace": workspace,
+            "data-compact": compact,
+            hidden: !!view.tab,
+            children: render(result.value.nodes)
+          }),
+          view.tab,
+          view.dialog,
+          view.entity && u3(EntityQuickInspector, {
+            host: view.host,
+            entityId: view.entity,
+            close: () => view.inspect("")
+          }, JSON.stringify([view.entity, host.worldId, host.branchId, host.seatId, host.veil, view.host.asOfStateSeq, view.host.realityId]))
+        ]
+      }) : u3(Callout, {
+        node: { type: "Callout", tone: "warn", title: "This view needs attention in Blueprint Forge", body: result.errors.join(" ") }
+      })
+    ]
   });
 }
-// src/studio/tokens/palettes.ts
-var TOKENS = [
-  "--bg-canvas",
-  "--bg-surface",
-  "--bg-elevated",
-  "--fg-primary",
-  "--fg-muted",
-  "--accent",
-  "--fg-on-accent",
-  "--border-control",
-  "--border-subtle",
-  "--tone-pos",
-  "--tone-warn",
-  "--tone-neg",
-  "--tone-info"
-];
-function palette(...colors) {
-  if (colors.length !== TOKENS.length)
-    throw Error("Incomplete surface palette");
-  return Object.fromEntries(TOKENS.map((key, i) => [key, colors[i]]));
-}
-var PALETTES = {
-  parchment: {
-    light: palette("#F7F3EA", "#EFE9DC", "#FAF7F0", "#1E1A16", "#595046", "#7C3A1D", "#FFFFFF", "#877A6B", "#D8CFC0", "#1F5F3A", "#7A4F01", "#9B2226", "#1D4E7A"),
-    dark: palette("#181512", "#221D19", "#2C2621", "#F0E9DC", "#B8AC9D", "#E08E63", "#181512", "#8C7F70", "#3A322B", "#66C28A", "#E6B34B", "#F07167", "#7AB8EB")
-  },
-  arcane: {
-    light: palette("#F2F4F8", "#E6EAF2", "#FAFBFD", "#141926", "#4A556E", "#4B3FA6", "#FFFFFF", "#77829B", "#CFD6E4", "#176143", "#7A4B00", "#A4243B", "#1D568C"),
-    dark: palette("#0F131E", "#171D2E", "#20283E", "#EAEFF9", "#A5B1CC", "#9F94FF", "#0F131E", "#7B8AA8", "#2B3550", "#5ED0A0", "#F0B94D", "#F4798B", "#74B9FF")
-  },
-  editorial: {
-    light: palette("#FFFFFF", "#F5F5F4", "#FFFFFF", "#141413", "#575754", "#1F4E79", "#FFFFFF", "#84847E", "#DDDCD8", "#18603B", "#7C4D00", "#A32020", "#1B568A"),
-    dark: palette("#121212", "#1B1B1B", "#252525", "#F2F2F0", "#ADADA8", "#7BB7EE", "#121212", "#82827C", "#323230", "#66C78E", "#EBB74E", "#F27878", "#7BB7EE")
-  },
-  noir: {
-    light: palette("#F4F1EC", "#E8E2D8", "#FAF8F4", "#1A1614", "#574E49", "#8C2F39", "#FFFFFF", "#847870", "#D5CCC0", "#215D3E", "#7C4B00", "#9E1F28", "#264E70"),
-    dark: palette("#121011", "#1B181A", "#252023", "#F0E9E4", "#B4A8A2", "#E07A85", "#121011", "#877A7F", "#342E31", "#6AC492", "#E8B44F", "#F0737C", "#82B6E0")
-  }
-};
-
-// src/studio/tokens/index.ts
-function useMode() {
-  const query = "(prefers-color-scheme: dark)";
-  const [dark, setDark] = d2(() => typeof matchMedia === "function" && matchMedia(query).matches);
-  A(() => {
-    if (typeof matchMedia !== "function")
-      return;
-    const media = matchMedia(query);
-    const change = () => setDark(media.matches);
-    media.addEventListener("change", change);
-    return () => media.removeEventListener("change", change);
-  }, []);
-  return dark ? "dark" : "light";
-}
-function placeTitle(place, scene) {
-  const title = scene?.split(" · ")[0].trim();
-  if (!place)
-    return scene;
-  return title && title !== place && /^(?:[FB]\d+|SB|Roof|Grounds)$/i.test(place) ? title + " · " + place : place;
-}
-
 // src/studio/hud/HudApp.tsx
 function human(value, fallback = "") {
   return value && !value.includes("{{") && !auditHumanCopy(value).length ? value : fallback;
@@ -6114,28 +8413,15 @@ function settlement(snapshot) {
 function StudioLink({ snapshot }) {
   return u3("a", {
     class: "hud-link",
-    href: playLink(snapshot.studioUrl, snapshot.headSeq),
+    href: playLink(snapshot.studioUrl, snapshot.headSeq).split("?")[0],
     target: "_blank",
     rel: "noopener noreferrer",
     children: "Open Full Studio ↗"
   });
 }
-var scope = { hostSlot: "play.pov.folio", audiences: ["pov_actor"] };
-function readOnly(value, key = "") {
-  if (Array.isArray(value))
-    return value.map((item) => readOnly(item, key)).filter((item) => item !== undefined);
-  if (value && typeof value === "object") {
-    if ("type" in value && (value.type === "ActionButton" || value.type === "VerbForm"))
-      return;
-    return Object.fromEntries(Object.entries(value).flatMap(([k, v]) => {
-      const item = readOnly(v, key === "cells" ? "value" : k);
-      return item === undefined ? [] : [[k, item]];
-    }));
-  }
-  return typeof value === "string" && /^(body|text|value|delta|before|after|flavorCue|note|tooltip|prose|unit|vagueText|deltaSummary|storyDate|filters)$/.test(key) ? human(value, "See Studio") : value;
-}
+var scope = { hostSlot: "play.pov.folio", audiences: ["pov_actor"], readOnlyCompanion: true };
 function Folio({ snapshot }) {
-  const link = playLink(snapshot.studioUrl, snapshot.headSeq);
+  const link = playLink(snapshot.studioUrl, snapshot.headSeq).split("?")[0];
   function open() {
     window.open(link, "_blank", "noopener,noreferrer");
   }
@@ -6143,43 +8429,113 @@ function Folio({ snapshot }) {
     throw Error("Open Studio to make changes.");
   }
   const host = {
+    asOfStateSeq: snapshot.headSeq,
     openEntity: open,
     openReceipt: open,
     page: open,
-    moveToken: open,
-    illustration: () => u3(StudioLink, {
-      snapshot
+    moveToken: restricted,
+    illustration: () => u3("button", {
+      onClick: open,
+      children: "View illustration ↗"
     }),
     preview: restricted,
     commit: restricted
   };
-  const panels = snapshot.folio.flatMap(({ viewSpec }) => {
-    const result = validateViewSpec(viewSpec, scope);
-    if (!result.ok)
-      return [];
-    const document2 = readOnly(result.value);
-    return validateViewSpec(document2, scope).ok ? [document2] : [];
-  });
   return u3("section", {
     class: "stack",
     children: [
       u3("h2", {
-        children: "My Folio"
+        children: "Story Folio"
       }),
-      panels.length ? panels.map((document2, index) => u3(ViewSpecRenderer, {
-        document: document2,
+      snapshot.folio.length ? snapshot.folio.map(({ viewSpec }, i) => u3(ViewSpecRenderer, {
+        document: viewSpec,
         host,
-        scope
-      }, index)) : u3("p", {
+        scope,
+        compact: true
+      }, i)) : u3("p", {
         class: "hud-hint",
-        children: "Your character’s cards will appear here as you play."
+        children: snapshot.pov === null ? "No character bound. Choose a character in Studio." : "Your character’s cards will appear here as you play."
       })
     ]
   });
 }
-function Now({ snapshot }) {
-  const { now, cast, quests } = snapshot;
-  const names = cast?.items.map((i) => human(i.name)).filter(Boolean) ?? [];
+function Cast({ snapshot, feed }) {
+  const [page, setPage] = d2(), [trail, move] = d2([]);
+  const [error, fail] = d2(false), [busy, wait] = d2(false);
+  const current = page ?? snapshot.cast;
+  const names = current?.items.map((i) => human(i.name)).filter(Boolean) ?? [];
+  async function go(next) {
+    if (!next.length) {
+      setPage(undefined);
+      move([]);
+      fail(false);
+      return;
+    }
+    if (!feed.castPage || busy)
+      return;
+    wait(true);
+    fail(false);
+    try {
+      setPage(await feed.castPage(next.at(-1), snapshot.headSeq));
+      move(next);
+    } catch {
+      fail(true);
+    } finally {
+      wait(false);
+    }
+  }
+  return u3("div", {
+    class: "row",
+    "aria-label": "On stage",
+    children: [
+      names.slice(0, 5).map((name) => u3("span", {
+        class: "hud-pill",
+        children: name
+      })),
+      names.length > 5 && u3("details", {
+        children: [
+          u3("summary", {
+            children: [
+              "More people (",
+              names.length - 5,
+              ")"
+            ]
+          }),
+          u3("div", {
+            class: "row",
+            children: names.slice(5).map((name) => u3("span", {
+              class: "hud-pill",
+              children: name
+            }))
+          })
+        ]
+      }),
+      !!trail.length && u3("button", {
+        disabled: busy,
+        onClick: () => go(trail.slice(0, -1)),
+        children: "Previous"
+      }),
+      current?.nextCursor && feed.castPage && u3("button", {
+        disabled: busy,
+        onClick: () => go([...trail, current.nextCursor]),
+        children: "Next people"
+      }),
+      error && u3("div", {
+        role: "alert",
+        children: [
+          "Couldn’t load the cast. ",
+          u3("button", {
+            onClick: () => feed.refresh(),
+            children: "Refresh"
+          })
+        ]
+      })
+    ]
+  });
+}
+function Now({ snapshot, feed }) {
+  const { now, cast, quests: q } = snapshot;
+  const quests = Array.isArray(q) ? q : q?.items ?? [];
   const clock = new Date(now.clockEpochMs);
   const scene = heading(now.label);
   const title = placeTitle(heading(cast?.place), scene === "Main timeline" ? "" : scene) || heading(cast?.branchLabel) || heading(cast?.worldTitle) || "Current scene";
@@ -6196,7 +8552,7 @@ function Now({ snapshot }) {
                 class: "eyebrow",
                 children: "Current scene"
               }),
-              u3("time", {
+              !now.calendar && u3("time", {
                 title: "Story time",
                 children: clock.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" })
               })
@@ -6205,34 +8561,56 @@ function Now({ snapshot }) {
           u3("h1", {
             children: title
           }),
-          !!names.length && u3("div", {
-            class: "row",
-            "aria-label": "On stage",
+          now.calendar && u3("time", {
+            children: human(now.calendar)
+          }),
+          now.sky && u3("p", {
             children: [
-              names.slice(0, 5).map((name) => u3("span", {
-                class: "hud-pill",
-                children: name
-              })),
-              names.length > 5 && u3("details", {
+              "☁ ",
+              human(now.sky)
+            ]
+          }),
+          snapshot.pov && u3("strong", {
+            children: [
+              "Through ",
+              human(snapshot.pov.name),
+              "’s eyes"
+            ]
+          }),
+          u3(Cast, {
+            snapshot,
+            feed
+          }, snapshot.studioUrl + snapshot.headSeq)
+        ]
+      }),
+      !!snapshot.tracks?.length && u3("section", {
+        class: "stack",
+        children: [
+          u3("h2", {
+            children: "Tracks"
+          }),
+          snapshot.tracks.map((t) => u3("label", {
+            class: "stack",
+            children: [
+              u3("span", {
+                class: "hud-line",
                 children: [
-                  u3("summary", {
+                  human(t.label),
+                  u3("span", {
                     children: [
-                      "More people (",
-                      names.length - 5,
-                      ")"
+                      t.current,
+                      " / ",
+                      t.max
                     ]
-                  }),
-                  u3("div", {
-                    class: "row",
-                    children: names.slice(5).map((name) => u3("span", {
-                      class: "hud-pill",
-                      children: name
-                    }))
                   })
                 ]
+              }),
+              u3("progress", {
+                max: t.max,
+                value: t.current
               })
             ]
-          })
+          }))
         ]
       }),
       u3(Folio, {
@@ -6428,7 +8806,7 @@ function Pair({ feed, rejected }) {
       const data = new FormData(form);
       const get = (name) => String(data.get(name) ?? "").trim();
       try {
-        const input = parsePairing(get("address"), get("character"), get("key"));
+        const input = parsePairing(get("address"), "", get("key"));
         form.reset();
         feed.refresh(input);
       } catch {
@@ -6449,14 +8827,6 @@ function Pair({ feed, rejected }) {
             type: "url",
             name: "address",
             required: true
-          })
-        ]
-      }),
-      u3("label", {
-        children: [
-          "Character reference (optional)",
-          u3("input", {
-            name: "character"
           })
         ]
       }),
@@ -6527,6 +8897,7 @@ function HudApp({ feed, visible }) {
   const cast = snapshot?.cast;
   const title = heading(cast?.worldTitle) || heading(snapshot?.now.label) || "Story Companion";
   const branch = heading(cast?.branchLabel) || "Story";
+  const road = status === "direct" ? "● Direct" : status === "relay" ? "◐ Relay" : status === "connecting" ? "▲ Reconnecting" : "✕ Offline";
   return u3("main", {
     class: "hud",
     "data-voice": cast?.voice ?? "parchment",
@@ -6543,23 +8914,14 @@ function HudApp({ feed, visible }) {
             ]
           }),
           u3("span", {
-            role: "img",
-            "aria-label": status === "direct" ? "Connected" : status === "offline" ? "Offline" : "Connecting",
-            class: "hud-road " + status
+            role: "status",
+            "aria-label": road.slice(2),
+            title: road.slice(2),
+            class: "hud-road " + status,
+            children: road
           }),
           snapshot && u3(StudioLink, {
             snapshot
-          })
-        ]
-      }),
-      status === "offline" && u3("div", {
-        class: "hud-line hud-hint",
-        role: "status",
-        children: [
-          "Reconnecting…",
-          u3("button", {
-            onClick: () => void feed.refresh(),
-            children: "Refresh"
           })
         ]
       }),
@@ -6573,10 +8935,22 @@ function HudApp({ feed, visible }) {
               children: name
             }))
           }),
+          status === "offline" && u3("div", {
+            class: "hud-line hud-hint",
+            role: "status",
+            children: [
+              "Showing the last known scene.",
+              u3("button", {
+                onClick: () => void feed.refresh(),
+                children: "Retry"
+              })
+            ]
+          }),
           u3("div", {
             hidden: tab !== "Now",
             children: u3(Now, {
-              snapshot
+              snapshot,
+              feed
             })
           }),
           u3("div", {
@@ -6606,6 +8980,9 @@ function HudApp({ feed, visible }) {
             ]
           })
         ]
+      }) : status === "offline" ? u3("p", {
+        class: "hud-body",
+        children: "Couldn’t load your story. Check your connection and try again."
       }) : status === "skew" ? u3(Update, {
         feed
       }) : status === "pair" ? u3(Pair, {

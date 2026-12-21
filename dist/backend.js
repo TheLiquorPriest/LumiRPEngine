@@ -23,7 +23,6 @@ function createHudClient(base, send, initial) {
   let scope = initial;
   let token;
   let expiresAt = 0;
-  let castAvailable = true;
   let pending;
   async function exchange(input) {
     const { worldId, branchId, seatId, registrationSecret } = input;
@@ -36,12 +35,11 @@ function createHudClient(base, send, initial) {
       throw Error("pair");
     const reply = await res.json();
     const automatic = !worldId && !branchId;
-    if (reply.principalKind !== "hud_companion" || typeof reply.worldId !== "string" || !identifier.test(reply.worldId) || typeof reply.branchId !== "string" || !identifier.test(reply.branchId) || !automatic && (reply.worldId !== worldId || reply.branchId !== branchId) || reply.seatId !== seatId || !reply.token || !(reply.expiresAt > Date.now()))
+    if (reply.principalKind !== "hud_companion" || typeof reply.worldId !== "string" || !identifier.test(reply.worldId) || typeof reply.branchId !== "string" || !identifier.test(reply.branchId) || !automatic && (reply.worldId !== worldId || reply.branchId !== branchId) || (reply.seatId ?? undefined) !== seatId || !reply.token || !(reply.expiresAt > Date.now()))
       throw Error("pair");
     scope = { ...input, worldId: reply.worldId, branchId: reply.branchId };
     token = reply.token;
     expiresAt = reply.expiresAt;
-    castAvailable = true;
   }
   function request(path, body) {
     const headers = { authorization: "Bearer " + token, "x-rpe-veil": "down", "content-type": "application/json" };
@@ -50,15 +48,6 @@ function createHudClient(base, send, initial) {
   function link(turn) {
     return playLink((scope.studioBase ?? new URL("/ui/", base).href) + "#/w/" + scope.worldId + "/b/" + scope.branchId + "/play", turn);
   }
-  async function readCast(query) {
-    if (!castAvailable)
-      return;
-    const response = await request("cast" + query);
-    if (response.status === 403 || response.status === 404)
-      castAvailable = false;
-    if (response.ok)
-      return await response.json();
-  }
   async function snapshot(input) {
     if (!input && !scope)
       throw Error("pair");
@@ -66,9 +55,7 @@ function createHudClient(base, send, initial) {
       await exchange(input ?? scope);
     const { worldId, branchId } = scope;
     const query = "?" + new URLSearchParams({ worldId, branchId });
-    const [state, cast] = await Promise.all([request("state" + query), readCast(query).catch(() => {
-      return;
-    })]);
+    const state = await request("state" + query);
     if (state.status === 401 || state.status === 403) {
       token = undefined;
       scope = undefined;
@@ -79,7 +66,9 @@ function createHudClient(base, send, initial) {
     const data = await state.json();
     if (data.studioUrl.split("?")[0] !== "#/w/" + worldId + "/b/" + branchId + "/play")
       throw Error("pair");
-    return { ...data, studioUrl: link(data.headSeq), cast: cast?.headSeq === data.headSeq ? cast : undefined };
+    if (data.cast && data.cast.headSeq !== data.headSeq)
+      throw Error("changed");
+    return { ...data, studioUrl: link(data.headSeq) };
   }
   return {
     read(input) {
@@ -90,6 +79,23 @@ function createHudClient(base, send, initial) {
       return pending ??= snapshot(input).finally(() => {
         pending = undefined;
       });
+    },
+    async castPage(cursor, headSeq) {
+      if (!scope || !token || expiresAt <= Date.now())
+        throw Error("pair");
+      const response = await request("cast?" + new URLSearchParams({
+        worldId: scope.worldId,
+        branchId: scope.branchId,
+        asOfStateSeq: String(headSeq),
+        limit: "25",
+        cursor
+      }));
+      if (!response.ok)
+        throw Error(response.status === 409 ? "changed" : "unavailable");
+      const data = await response.json();
+      if (data.headSeq !== headSeq)
+        throw Error("changed");
+      return data;
     },
     async ask(question, expectedHeadSeq, studioUrl) {
       if (!scope || studioUrl !== link(expectedHeadSeq))
@@ -268,8 +274,14 @@ function spindleBackendHelper(host, base = localRpe, registration, { build, hash
       user.client = undefined;
       throw error;
     });
+    if (msg.action === "cast" && typeof msg.cursor === "string" && msg.cursor.length <= 512 && typeof msg.turn === "number") {
+      const companion = await client;
+      if (!companion.castPage)
+        throw Error("unavailable");
+      return companion.castPage(msg.cursor, msg.turn);
+    }
     if (msg.action === "read")
-      return (await client).read();
+      return { ...await (await client).read(), transport: "relay" };
     if (msg.action === "update") {
       const companion = await client;
       if (companion.update)
@@ -281,7 +293,7 @@ function spindleBackendHelper(host, base = localRpe, registration, { build, hash
       if (typeof studioBase !== "string" || studioBase.length > 2048 || typeof registrationSecret !== "string" || registrationSecret.length > 4096 || typeof worldId !== "string" || typeof branchId !== "string" || seatId != null && typeof seatId !== "string")
         throw Error("pair");
       const binding = parsePairing(studioBase + "#/w/" + worldId + "/b/" + branchId + "/play", seatId ?? "", registrationSecret);
-      return (await client).read(binding);
+      return { ...await (await client).read(binding), transport: "relay" };
     }
     if (msg.action === "ask" && typeof msg.question === "string" && typeof msg.turn === "number" && typeof msg.link === "string")
       return (await client).ask(msg.question, msg.turn, msg.link);
@@ -315,7 +327,7 @@ var teardown = spindleBackendHelper(spindle, localRpe, async (userId) => {
   const registration = await spindle.enclave.get("rpe.hud", userId);
   if (registration)
     return JSON.parse(registration);
-}, { build: "fb30e25e", hash: "39fa63e1cbf7d7747e7128a68836e9f4b910919f54a66383de9e22c3dcf6e6c5" });
+}, { build: "edda599b", hash: "1c8caa13bae66adca9e7afdee3e6b1cda4248a6f39a52a4c37e2da9298b8f6fa" });
 export {
   teardown
 };

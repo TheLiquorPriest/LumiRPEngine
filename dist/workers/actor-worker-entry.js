@@ -38225,15 +38225,17 @@ class Xoshiro128StarStar {
 
 // src/supervisor/pools/sandbox.ts
 class BlueprintFault extends Error {
-  limitKind;
+  reason;
   name = "BlueprintBudgetFault";
   rollbackConfirmed = true;
   plainRemediation;
   blueprintId;
   hookOrVerb;
-  constructor(call, limitKind) {
-    super(`Blueprint guard exceeded ${limitKind}`);
-    this.limitKind = limitKind;
+  limitKind;
+  constructor(call, reason) {
+    super(`Blueprint guard exceeded ${reason}`);
+    this.reason = reason;
+    this.limitKind = reason === "host_query_budget" ? "host_query_cap" : reason === "host_write_budget" ? "host_write_cap" : reason === "verb_depth_budget" ? "cascade_budget" : reason === "reentrancy_cycle" ? "cyclic_reentrancy" : reason;
     this.blueprintId = call.blueprintId;
     this.hookOrVerb = call.hookOrVerb;
     this.plainRemediation = "Reduce the work in this hook and try it again.";
@@ -38360,10 +38362,14 @@ class InlineCodemodeSandbox {
     using date = vm.global.getProp("Date");
     using random = vm.newFunction("kernelDraw", () => vm.newNumber(arena.prng.nextFloat()));
     using now = vm.newFunction("kernelNow", () => vm.newNumber(arena.clock));
+    using cursor = vm.newFunction("kernelRpc", () => {
+      throw new Error("No active lease");
+    });
+    vm.global.setProp("kernelRpc", cursor);
     math.setProp("random", random);
     date.setProp("now", now);
     using initialized = vm.evalCode(prelude);
-    const arena = new InlineCodemodeSandbox(wasm, heap, inline ? 1e5 : 5000000, inline ? 1 : 2500, vm.snapshot());
+    const arena = new InlineCodemodeSandbox(wasm, heap, inline ? 1e5 : 5000000, inline ? 50 : 2500, vm.snapshot());
     await arena.prepare();
     return arena;
   }
@@ -38384,12 +38390,12 @@ class InlineCodemodeSandbox {
     try {
       await previous;
       signal?.throwIfAborted();
-      return await this.invoke(call);
+      return await this.invoke(call, signal);
     } finally {
       done.resolve();
     }
   }
-  async invoke(call) {
+  async invoke(call, signal) {
     if (this.closed || !this.warm)
       throw new Error("Guard arena unavailable");
     const fuel = Math.min(this.maxFuel, call.fuel ?? this.maxFuel);
@@ -38412,9 +38418,51 @@ class InlineCodemodeSandbox {
         throw new BlueprintFault(call, "wasm_memory");
       }
       this.end = performance.now() + ms;
+      using deadline = new Deadline2({ signal, timeoutMs: ms });
+      const requests = [];
+      let fault;
+      vm.registerHostCallback("kernelRpc", (arg) => {
+        if (!call.rpc || !arg?.isString)
+          throw fault = new TypeError("Host cursor unavailable");
+        const input = JSON.parse(arg.toString());
+        if (requests.length >= 192)
+          throw fault = new BlueprintFault(call, "cascade_budget");
+        const deferred = vm.newPromise();
+        requests.push({ input, deferred });
+        return deferred.handle;
+      });
+      const nested = async (input, rpc) => {
+        deadline.signal.throwIfAborted();
+        using child = new InlineCodemodeSandbox(this.options.wasm, this.heapMiB, Math.min(this.maxFuel, counter.value - 1), Math.max(0, this.end - performance.now()), this.snapshot);
+        await child.prepare();
+        return await child.invoke({ ...input, rpc }, deadline.signal);
+      };
       try {
-        using result = vm.evalCode(call.source, "blueprint", EvalFlags.STRICT);
-        if (result.isPromise || result.isFunction)
+        using initial = vm.evalCode(call.source, "blueprint", EvalFlags.STRICT);
+        for (;; ) {
+          vm.executePendingJobs();
+          deadline.signal.throwIfAborted();
+          if (fault)
+            throw fault;
+          const request = requests.shift();
+          if (!request)
+            break;
+          const value = await deadline.wait(call.rpc(request.input, deadline.signal, nested));
+          const reply = JSON.stringify(value ?? null);
+          if (Buffer.byteLength(reply) > 262144)
+            throw new RangeError("Host cursor response is too large");
+          using data = vm.newString(reply);
+          request.deferred.resolve(data);
+        }
+        if (initial.isPromise && initial.promiseState === 0)
+          throw new BlueprintFault(call, "timeout");
+        const settled = await vm.resolvePromise(initial);
+        if ("error" in settled) {
+          using error = settled.error;
+          throw new Error(error.toString());
+        }
+        using result = settled.value;
+        if (result.isFunction)
           throw new TypeError("A guard must return data");
         let value;
         if (result.isObject && !result.isArrayBuffer) {
@@ -38429,8 +38477,14 @@ class InlineCodemodeSandbox {
         }
         if (performance.now() >= this.end)
           throw new BlueprintFault(call, "timeout");
-        return value;
+        return call.metered ? { result: value, usedFuel: fuel + 1 - counter.value } : value;
       } catch (error) {
+        if (fault)
+          throw fault;
+        if (signal?.aborted)
+          throw signal.reason;
+        if (error instanceof Error && error.name === "TimeoutError")
+          throw new BlueprintFault(call, "timeout");
         if (counter.value === 0)
           throw new BlueprintFault(call, "cpu_fuel");
         using guest = error instanceof JSException ? error : undefined;
@@ -38750,6 +38804,79 @@ class ActorWorkerPool {
 }
 
 // src/supervisor/pools/terminal-pool.ts
+class Channel2 {
+  leaseId;
+  deadline;
+  send;
+  root;
+  serial = 0;
+  closed = false;
+  pending = new Map;
+  handling = new Set;
+  constructor(leaseId, deadline, send, root) {
+    this.leaseId = leaseId;
+    this.deadline = deadline;
+    this.send = send;
+    this.root = root;
+  }
+  reverse(parent) {
+    return async (input, handler) => {
+      this.deadline.signal.throwIfAborted();
+      if (this.closed)
+        throw new Error("Expired worker lease");
+      const id = ++this.serial, reply = Promise.withResolvers();
+      this.pending.set(id, { handler, reply });
+      try {
+        this.send({ leaseId: this.leaseId, id, kind: "rpcRequest", parent, input: encodeIpcPayload(input) });
+        return await this.deadline.wait(reply.promise);
+      } finally {
+        this.pending.delete(id);
+      }
+    };
+  }
+  async receive(frame) {
+    if (this.closed || frame.leaseId !== this.leaseId)
+      throw new Error("Wrong worker lease");
+    const { id, leaseId } = frame;
+    if (frame.kind === "rpcReply") {
+      const entry = this.pending.get(id);
+      if (!entry)
+        throw new Error("Unexpected host cursor reply");
+      if (frame.error)
+        entry.reply.reject(deserializeStructuredError(frame.error));
+      else if (frame.output)
+        entry.reply.resolve(decodeIpcPayload(frame.output));
+      else
+        throw new Error("Missing host cursor result");
+      return;
+    }
+    const handler = frame.parent === 0 ? this.root : this.pending.get(frame.parent)?.handler;
+    if (!handler || this.handling.has(id))
+      throw new Error("Invalid host cursor request");
+    this.handling.add(id);
+    try {
+      this.deadline.signal.throwIfAborted();
+      const output = await this.deadline.wait(handler(decodeIpcPayload(frame.input), this.deadline.signal, this.reverse(id)));
+      if (!this.closed)
+        this.send({ leaseId, id, kind: "rpcReply", output: encodeIpcPayload(output) });
+    } catch (error) {
+      if (!this.closed)
+        this.send({ leaseId, id, kind: "rpcReply", error: serializeStructuredError(error) });
+    } finally {
+      this.handling.delete(id);
+    }
+  }
+  close() {
+    this.closed = true;
+    for (const p of this.pending.values())
+      p.reply.reject(new Error("Worker lease ended"));
+    this.pending.clear();
+  }
+}
+function payload(frame) {
+  return frame.kind === "rpcRequest" ? frame.input : frame.output;
+}
+
 class IsolatePool {
   plane;
   slots = new Set;
@@ -38798,6 +38925,13 @@ class IsolatePool {
     worker.onmessage = ({ data }) => {
       if (!this.slots.has(slot))
         return;
+      if ("kind" in data) {
+        if (!slot.channel)
+          return this.retire(slot, new Error("Inactive host cursor"));
+        slot.processedBytes += payload(data)?.byteLength ?? 0;
+        slot.channel.receive(data).catch((e) => this.retire(slot, e));
+        return;
+      }
       slot.heapMiB = data.heapMiB;
       if (data.error)
         this.retire(slot, deserializeStructuredError(data.error));
@@ -38834,6 +38968,7 @@ class IsolatePool {
       return;
     if (slot.idle)
       this.timers.cancel(slot.idle);
+    slot.channel?.close();
     slot.worker.terminate();
     this.terminated++;
     slot.ready.reject(reason);
@@ -38890,15 +39025,28 @@ class IsolatePool {
           throw new Error("Inactive worker lease");
         current.used = true;
         try {
+          let leaseId;
+          if (this.plane === "worker-blueprint" && (op.name === "blueprint.invoke" || op.name === "blueprint.guest") && input && typeof input === "object" && "rpc" in input && typeof input.rpc === "function") {
+            leaseId = crypto.randomUUID();
+            current.channel = new Channel2(leaseId, deadline, (frame) => {
+              current.processedBytes += payload(frame)?.byteLength ?? 0;
+              current.worker.postMessage(frame, payload(frame)?.transfer ?? []);
+            }, input.rpc);
+            const { rpc, ...plain } = input;
+            input = plain;
+          }
           const body = encodeIpcPayload(input);
           const pending = Promise.withResolvers();
           current.worker.postMessage({
+            leaseId,
             op: { name: op.name, moduleUrl: op.moduleUrl },
             input: body,
             deadlineAtMs: deadline.deadlineAtMs
           }, body.transfer);
           current.pending = pending;
           const reply = await deadline.wait(pending.promise);
+          current.channel?.close();
+          current.channel = undefined;
           current.pending = undefined;
           current.jobsRun++;
           current.processedBytes += body.byteLength + reply.byteLength;
@@ -38988,7 +39136,8 @@ class BlueprintWorkerPool extends IsolatePool {
   }
   async execute(call, options = {}) {
     try {
-      return await this.run({ name: "blueprint.invoke" }, call, { timeoutMs: 2500, ...options });
+      const timeoutMs = Math.min(options.timeoutMs ?? 2500, call.timeoutMs ?? 2500, 2500);
+      return await this.run({ name: "blueprint.invoke" }, call, { ...options, timeoutMs });
     } catch (error) {
       if (error instanceof Error && error.name === "TimeoutError")
         throw new BlueprintFault(call, "timeout");
