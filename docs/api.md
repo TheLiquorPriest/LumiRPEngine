@@ -66,21 +66,21 @@ For MCP, send the bearer token to `/mcp` over Streamable HTTP. POST sends reques
 
 | Method | Path | Access | Execution plane |
 | --- | --- | --- | --- |
-| `GET` | `/api/v1/connections` | owner | `control-main` |
+| `GET` | `/api/v1/connections` | owner_any_veil | `control-main` |
 | `POST` | `/api/v1/connections` | owner | `control-main` |
 | `DELETE` | `/api/v1/connections/:id` | owner | `control-main` |
-| `GET` | `/api/v1/connections/:id` | owner | `control-main` |
+| `GET` | `/api/v1/connections/:id` | owner_any_veil | `control-main` |
 | `PATCH` | `/api/v1/connections/:id` | owner | `control-main` |
 | `POST` | `/api/v1/connections/:id/acp-probe` | owner | `control-main` |
 | `POST` | `/api/v1/connections/:id/d61-fallback` | owner | `control-main` |
-| `GET` | `/api/v1/connections/:id/models` | owner | `control-main` |
+| `GET` | `/api/v1/connections/:id/models` | owner_any_veil | `control-main` |
 | `GET` | `/api/v1/connections/:id/signin` | owner | `control-main` |
 | `POST` | `/api/v1/connections/:id/signin/finish` | owner | `control-main` |
 | `POST` | `/api/v1/connections/:id/signin/start` | owner | `control-main` |
 | `POST` | `/api/v1/connections/:id/test` | owner | `control-main` |
 | `POST` | `/api/v1/connections/:id/test-format` | owner | `control-main` |
 | `POST` | `/api/v1/connections/models` | owner | `control-main` |
-| `GET` | `/api/v1/connections/refused-requests/:reqId` | owner | `control-main` |
+| `GET` | `/api/v1/connections/refused-requests/:reqId` | owner_any_veil | `control-main` |
 | `POST` | `/api/v1/connections/tts/synthesize` | owner | `control-main` |
 | `POST` | `/api/v1/connections/web/search` | owner | `control-main` |
 
@@ -530,7 +530,7 @@ For MCP, send the bearer token to `/mcp` over Streamable HTTP. POST sends reques
 
 | Method | Path | Access | Execution plane |
 | --- | --- | --- | --- |
-| `GET` | `/api/v1/worlds/:worldId/branches/:branchId/requests/:reqId` | owner | `control-main` |
+| `GET` | `/api/v1/worlds/:worldId/branches/:branchId/requests/:reqId` | owner_any_veil | `control-main` |
 
 ### worlds / branches / search
 
@@ -613,7 +613,7 @@ For MCP, send the bearer token to `/mcp` over Streamable HTTP. POST sends reques
 | Method | Path | Access | Execution plane |
 | --- | --- | --- | --- |
 | `DELETE` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq` | owner | `worker-actor` |
-| `POST` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/abort` | owner | `control-main` |
+| `POST` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/abort` | owner_any_veil | `control-main` |
 | `PUT` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/bookmark` | owner | `control-main` |
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/continue` | owner | `control-main` |
 | `PATCH` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/edit` | owner | `control-main` |
@@ -621,7 +621,7 @@ For MCP, send the bearer token to `/mcp` over Streamable HTTP. POST sends reques
 | `GET` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/forensics/calls/:callId/zone/:zone` | owner | `control-main` |
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/impersonate` | owner | `control-main` |
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/pause` | owner | `control-main` |
-| `POST` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/recover` | owner | `control-main` |
+| `POST` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/recover` | owner_any_veil | `control-main` |
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/resume` | owner | `control-main` |
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/revise` | owner | `control-main` |
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/run-pending-updates` | owner | `control-main` |

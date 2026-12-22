@@ -2,6 +2,30 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.6.00 "Ferumbras" (alpha), 21 Dec 2026
+
+Paired with RPH `2.1.1.14.00` "Greenholm" and `pi-multiplex` `1.0.0`.
+
+Before you press Update: `4.1.1.6.00` includes an automatic pre-startup upgrade step if your server is still on an earlier database format, creating and verifying a pre-upgrade `.rpe-backup` archive before migrating your active model profiles and connections. If you are already on `4.1.1.5.00`, startup proceeds straight to Studio with your saved worlds intact.
+
+### Added
+
+- **Live Turn Progress Bar & Inline Stop Control:** Play now shows a live progress bar docked directly above the composer as soon as a turn starts—displaying the current step, an elapsed clock, live character status badges, and a **Stop Turn** button that works both with the Spoiler Veil down and in Showrunner mode. Stopping a turn cancels every active model call and restores your draft cleanly into the composer without saving partial work.
+- **Showrunner Live Details & Inline Recovery Card:** In Showrunner mode, expand **Details** on a running turn to watch each active character and role, its location, connection and model, plain-language tool activity, and recent milestones without leaving Play. If a turn pauses from a sign-in error, provider refusal, gateway timeout, stall, or local app disconnect, an inline **Recovery** card appears above the composer with **Retry Turn**, **Switch Model & Retry**, **Restore Draft**, and **Dismiss** controls.
+- **Structured Runtime Flight Recorder & Live Log Tail:** RPE now writes secret-redacted structured logs to `runtime.jsonl` in your data folder (rotating automatically at 16 MiB) alongside readable console output for startup, migrations, turns, roles, and updates. **System -> Runtime, Logs & Updates** adds a **Live Tail** follower (`Following (2s)`) with one-tap **All**, **Turns**, **Errors**, and **Migration** filter chips.
+
+### Changed
+
+- **Proxy-Proof Asynchronous Turns & Automatic Reattachment:** Submitting, swiping, revising, or continuing a turn now runs on the server independently of the browser request, so reverse-proxy timeouts (`502`/`504`/`524`) or page reloads never cancel a turn mid-flight. Studio automatically checks the branch and reattaches to any turn still running.
+- **Direct Scene Responses & Immediate Model Switching:** Characters and the Narrator now return their scene reactions and prose directly without pausing on backstage messaging tools, and switching a role's model or connection takes effect on the very next turn.
+- **Spoiler-Safe Live Status:** With the Spoiler Veil down, the live turn bar shows only characters currently on stage using their known names plus the Narrator, hiding off-stage characters, hidden counts, model details, and off-stage faults behind neutral status copy.
+
+### Mended
+
+- Fixed **Stop Turn** and **Recover** returning locked-veil errors when used by the owner in default Play mode with the Spoiler Veil down, and ensured stopping a turn cancels every active model call in the session.
+- Fixed upgrade migrations picking inactive model profiles, skipping partial role bindings, or retaining deleted legacy connection IDs, and ensured direct service restarts detect earlier local database formats before Studio starts.
+- Fixed Play resetting composer state when the default perspective finished loading, handled reverse-proxy timeout pages cleanly without browser errors, kept newly settled turns scrolled cleanly into view, and kept the mobile live turn bar unclipped above the composer.
+
 ## 4.1.1.5.00 "Esmeralda" (alpha), 21 Dec 2026
 
 Paired with RPH `2.1.1.14.00` "Greenholm" and `pi-multiplex` `1.0.0`.

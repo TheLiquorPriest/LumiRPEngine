@@ -38893,6 +38893,173 @@ var init_supervisor = __esm(() => {
   init_lru();
 });
 
+// src/kernel/log/redact.ts
+function cleanMessage(value) {
+  if (typeof value !== "string")
+    return;
+  return value.replace(/(\b(?:set-cookie|cookie)\s*:\s*)[^\r\n]+/gi, "$1[REDACTED]").replace(/[\x00-\x1f\x7f]/g, " ").replace(/([a-z][a-z0-9+.-]*:\/\/[^\s/:@]*:)[^\s/]*@/gi, "$1[REDACTED]@").replace(/(\b(?:authorization|proxy-authorization)\s*["']?\s*[:=]\s*["']?(?:bearer\s+|basic\s+)?)[^\s,;"']+/gi, "$1[REDACTED]").replace(token, "$1[REDACTED]").replace(field, "$1[REDACTED]").replace(opaque, "[REDACTED]").slice(0, 2048);
+}
+function scrub(text) {
+  if (text.length > 8192 || /\[\[\s*thought\b/i.test(text))
+    return hidden;
+  const clean = cleanMessage(text.replace(/\b(Bearer|Basic)\s+\S+/gi, "$1 [REDACTED]").replace(/\bsk-[A-Za-z0-9_-]{8,}/gi, hidden).replace(/rpe_sid=[^;\s]+/gi, "rpe_sid=[REDACTED]"));
+  return clean.length <= 1024 ? clean : clean.slice(0, 1023).replace(/[\uD800-\uDBFF]$/, "") + "\u2026";
+}
+function redactSecrets(value) {
+  if (typeof value === "string")
+    return scrub(value);
+  if (value == null || typeof value === "number" || typeof value === "boolean")
+    return value;
+  const seen = new WeakSet;
+  let remaining = 256, chars = 16384;
+  function visit(v, depth) {
+    if (--remaining < 0 || depth > 10 || chars <= 0)
+      return hidden;
+    if (typeof v === "string") {
+      const text = scrub(v);
+      chars -= text.length;
+      return text;
+    }
+    if (typeof v === "bigint")
+      return visit(v.toString(), depth);
+    if (typeof v === "function" || typeof v === "symbol")
+      return hidden;
+    if (!v || typeof v !== "object")
+      return v;
+    if (seen.has(v) || ArrayBuffer.isView(v) || v instanceof ArrayBuffer)
+      return hidden;
+    seen.add(v);
+    if (Array.isArray(v)) {
+      const out = [];
+      for (let i = 0;i < v.length && remaining > 0 && chars > 0; i++) {
+        out.push(visit(Object.getOwnPropertyDescriptor(v, i)?.value, depth + 1));
+      }
+      seen.delete(v);
+      return out;
+    }
+    const out = Object.create(null);
+    for (const key in v) {
+      if (!Object.hasOwn(v, key))
+        continue;
+      if (remaining <= 0 || chars <= 0)
+        break;
+      const prop = Object.getOwnPropertyDescriptor(v, key);
+      const name = key.length > 128 ? hidden : scrub(key);
+      chars -= name.length;
+      if (!prop || !("value" in prop) || secret.test(key) || privateText.test(key) && typeof prop.value !== "number" && typeof prop.value !== "boolean") {
+        out[name] = hidden;
+        --remaining;
+      } else
+        out[name] = visit(prop.value, depth + 1);
+    }
+    seen.delete(v);
+    return out;
+  }
+  return visit(value, 0);
+}
+var field, token, opaque, secret, privateText, hidden = "[REDACTED]";
+var init_redact = __esm(() => {
+  field = /((?<!unexpected |duplicate |foreign )\b(?:[a-z0-9]+_)*(?:password|passwd|passphrase|(?:client[-_ ]?)?secret|(?:api|owner|private|connection)[-_ ]?key|(?:access|owner|auth|refresh|session|csrf|bearer)[-_ ]?token|token|sessionid|credential|rpe_sid|rpe_recovery|x-rpe-csrf|sign[-_ ]?in code|key)\b["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&"']+)/gi;
+  token = /(\b(?:bearer|owner[-_ ]?(?:key|token)|api[-_ ]?key)\s+)(?!missing\b|required\b|invalid\b|at\b)[a-z0-9._~+\/=-]+/gi;
+  opaque = /(?<![\w./\\-])(?:sk-[a-z0-9_-]+|[a-z0-9_-]{43})(?![\w/\\-]|\.[a-z0-9])/gi;
+  secret = /authorization|bearer|api[-_]?key|access[-_]?token|refresh[-_]?token|cookie|owner[-_]?key|secret|password|credential|token|rpe_sid/i;
+  privateText = /thought|channel[-_ ]?(?:one|1)|prose|raw[-_]?input|prompt|transcript|story(?:text|body)?$|(?:draft|beat|reply|private|raw)text|^(?:channels?|draft|beats?|reply|text|messages?|content|body|input|output|payload|arguments|reasoning)$/i;
+});
+
+// src/kernel/log/index.ts
+import { appendFile, mkdir, rename, stat } from "fs/promises";
+import { join } from "path";
+async function append(dir, line) {
+  const file = join(dir, "runtime.jsonl");
+  try {
+    const { size } = await stat(file);
+    if (size + Buffer.byteLength(line) > maxBytes)
+      await rename(file, file + ".1");
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      throw error;
+    await mkdir(dir, { recursive: true, mode: 448 });
+  }
+  await appendFile(file, line, { mode: 384 });
+}
+function output(level, line) {
+  const stream = level === "warn" || level === "error" ? process.stderr : process.stdout;
+  try {
+    stream.write(line.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, " ") + `
+`);
+  } catch {}
+}
+function reportFailure(action, error) {
+  const code = error?.code;
+  const status = typeof code === "string" && /^E[A-Z]{2,20}$/.test(code) ? " status=" + code : "";
+  output("error", new Date().toISOString() + " ERROR [runtime] runtime.log_fault" + status + " \u2014 Could not " + action + " the runtime log.");
+}
+function logger(log, flush) {
+  return { log, flush, debug: (f) => log("debug", f), info: (f) => log("info", f), warn: (f) => log("warn", f), error: (f) => log("error", f) };
+}
+function createFlightLogger(dataDir) {
+  let tail = Promise.resolve();
+  return logger((level, fields) => {
+    try {
+      const ts = Date.now(), iso = new Date(ts).toISOString();
+      const { area } = fields, event = redactSecrets(fields.event), message = redactSecrets(fields.message);
+      const ids = {};
+      for (const key of correlations) {
+        const value = fields[key];
+        if (value !== undefined)
+          ids[key] = redactSecrets(value);
+      }
+      const data = redactSecrets(fields.data);
+      if (dataDir) {
+        const line = JSON.stringify({ ts, timestamp: ts, iso, level, area, event, message, ...ids, data }) + `
+`;
+        tail = queue = queue.then(() => append(dataDir, line)).catch((error) => reportFailure("write", error));
+      }
+      if (level === "debug" && process.env.RPE_LOG_DEBUG !== "1")
+        return;
+      const summary = [iso, level.toUpperCase(), "[" + area + "]", event];
+      for (const [key, value] of [...Object.entries(ids), ...Object.entries(data ?? {})]) {
+        if (typeof value === "string" || typeof value === "number" || typeof value === "boolean")
+          summary.push(key + "=" + (typeof value === "string" && /\s/.test(value) ? JSON.stringify(value) : value));
+      }
+      output(level, summary.join(" ") + " \u2014 " + message);
+    } catch (error) {
+      reportFailure("format", error);
+    }
+  }, () => tail);
+}
+function configureFlightLog(dataDir) {
+  return active2 = createFlightLogger(dataDir);
+}
+function flushFlightLog() {
+  return queue;
+}
+var maxBytes, correlations, queue, active2, flightLog;
+var init_log = __esm(() => {
+  init_redact();
+  maxBytes = 16 * 1024 * 1024;
+  correlations = [
+    "worldId",
+    "branchId",
+    "turnSeq",
+    "takeId",
+    "jobId",
+    "seatId",
+    "role",
+    "connectionId",
+    "connectionName",
+    "modelId",
+    "effort",
+    "tool",
+    "toolLabel",
+    "durationMs",
+    "status"
+  ];
+  queue = Promise.resolve();
+  active2 = createFlightLogger();
+  flightLog = logger((level, fields) => active2.log(level, fields), flushFlightLog);
+});
+
 // src/api/cli/io.ts
 import { open, unlink } from "fs/promises";
 import { homedir } from "os";
@@ -54882,7 +55049,7 @@ var init_read_plane2 = __esm(() => {
 });
 
 // node_modules/rp-harness/dist/daemon/postgres/cache-lock.js
-import { open as open2, stat, unlink as unlink2 } from "fs/promises";
+import { open as open2, stat as stat2, unlink as unlink2 } from "fs/promises";
 async function withFileLock(lockPath, fn, waitMs = 180000) {
   const deadline = Date.now() + waitMs;
   let handle;
@@ -54892,7 +55059,7 @@ async function withFileLock(lockPath, fn, waitMs = 180000) {
     } catch (error) {
       if (error.code !== "EEXIST")
         throw error;
-      const info = await stat(lockPath).catch(() => {
+      const info = await stat2(lockPath).catch(() => {
         return;
       });
       if (info && Date.now() - info.mtimeMs > 300000) {
@@ -54980,8 +55147,8 @@ var PORTABLE_PGVECTOR_VERSION = "0.8.0", extension2 = (sql) => sql`
 import { execFile } from "child_process";
 import { createHash as createHash2 } from "crypto";
 import { createReadStream, createWriteStream, existsSync } from "fs";
-import { copyFile, link as link2, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "fs/promises";
-import { basename, dirname, join } from "path";
+import { copyFile, link as link2, lstat, mkdir as mkdir2, mkdtemp, readFile, readdir, realpath, rename as rename2, rm, writeFile } from "fs/promises";
+import { basename, dirname, join as join2 } from "path";
 import { pipeline } from "stream/promises";
 import { promisify } from "util";
 function pgVectorCompanionSpec(options = {}) {
@@ -55034,7 +55201,7 @@ async function unpack(spec, stage, expected) {
   if ("directory" in spec)
     return realpath(spec.directory);
   const source = "archive" in spec ? createReadStream(spec.archive) : await download(spec.url);
-  const archive = join(stage, "bundle");
+  const archive = join2(stage, "bundle");
   const hash = createHash2("sha256");
   await pipeline(source, async function* (chunks) {
     for await (const bytes of chunks) {
@@ -55043,8 +55210,8 @@ async function unpack(spec, stage, expected) {
     }
   }, createWriteStream(archive, { mode: 384 }));
   verify(hash.digest("hex"), expected);
-  const root = join(stage, "unpacked");
-  await mkdir(root);
+  const root = join2(stage, "unpacked");
+  await mkdir2(root);
   if ("url" in spec && spec.url.startsWith(pgdg)) {
     await exec("/usr/bin/dpkg-deb", ["--extract", archive, root], { timeout: 1e4 });
   } else {
@@ -55053,41 +55220,41 @@ async function unpack(spec, stage, expected) {
   return root;
 }
 async function targetLayout(root) {
-  const pgConfig = join(root, "bin", "pg_config");
-  let lib = join(root, "lib");
-  let share = join(root, "share");
+  const pgConfig = join2(root, "bin", "pg_config");
+  let lib = join2(root, "lib");
+  let share = join2(root, "share");
   if (existsSync(pgConfig)) {
     const { stdout } = await exec(pgConfig, ["--pkglibdir", "--sharedir"], { timeout: 3000 });
     const [pkglibdir, sharedir] = stdout.trim().split(/\r?\n/);
-    if (![lib, join(lib, "postgresql")].includes(pkglibdir) || ![share, join(share, "postgresql")].includes(sharedir)) {
+    if (![lib, join2(lib, "postgresql")].includes(pkglibdir) || ![share, join2(share, "postgresql")].includes(sharedir)) {
       throw new Error("pg_config reported directories outside the portable PostgreSQL layout");
     }
     lib = pkglibdir;
     share = sharedir;
   } else {
-    if (existsSync(join(lib, "postgresql")))
-      lib = join(lib, "postgresql");
-    if (existsSync(join(share, "postgresql")))
-      share = join(share, "postgresql");
+    if (existsSync(join2(lib, "postgresql")))
+      lib = join2(lib, "postgresql");
+    if (existsSync(join2(share, "postgresql")))
+      share = join2(share, "postgresql");
   }
-  return { lib, extension: join(share, "extension") };
+  return { lib, extension: join2(share, "extension") };
 }
 async function sourceLayout(root, library) {
-  const bottle = join(root, "pgvector/0.8.7");
-  if (existsSync(join(bottle, "lib/postgresql@17", library))) {
-    return { lib: join(bottle, "lib/postgresql@17"), extension: join(bottle, "share/postgresql@17/extension") };
+  const bottle = join2(root, "pgvector/0.8.7");
+  if (existsSync(join2(bottle, "lib/postgresql@17", library))) {
+    return { lib: join2(bottle, "lib/postgresql@17"), extension: join2(bottle, "share/postgresql@17/extension") };
   }
-  if (existsSync(join(root, "usr/lib/postgresql/17/lib", library))) {
-    return { lib: join(root, "usr/lib/postgresql/17/lib"), extension: join(root, "usr/share/postgresql/17/extension") };
+  if (existsSync(join2(root, "usr/lib/postgresql/17/lib", library))) {
+    return { lib: join2(root, "usr/lib/postgresql/17/lib"), extension: join2(root, "usr/share/postgresql/17/extension") };
   }
   const candidates = [root];
   for (const entry of await readdir(root, { withFileTypes: true })) {
     if (entry.isDirectory())
-      candidates.push(join(root, entry.name));
+      candidates.push(join2(root, entry.name));
   }
   for (const dir of candidates) {
-    const lib = [join(dir, "lib"), join(dir, "lib/postgresql"), dir].find((d) => existsSync(join(d, library)));
-    const extension = ["share/extension", "share/postgresql/extension", "extension", ""].map((d) => join(dir, d)).find((d) => existsSync(join(d, "vector.control")));
+    const lib = [join2(dir, "lib"), join2(dir, "lib/postgresql"), dir].find((d) => existsSync(join2(d, library)));
+    const extension = ["share/extension", "share/postgresql/extension", "extension", ""].map((d) => join2(dir, d)).find((d) => existsSync(join2(d, "vector.control")));
     if (lib && extension)
       return { lib, extension };
   }
@@ -55096,7 +55263,7 @@ async function sourceLayout(root, library) {
 async function filesFor(layout, library, scripts) {
   const { lib, extension } = layout;
   const sql = scripts ?? (await readdir(extension)).filter((name) => script.test(name)).sort();
-  const paths = [join(lib, library), ...sql.map((name) => join(extension, name)), join(extension, control)];
+  const paths = [join2(lib, library), ...sql.map((name) => join2(extension, name)), join2(extension, control)];
   for (const file of paths) {
     const info = await lstat(file);
     if (!info.isFile() || !info.size || await realpath(file) !== file)
@@ -55127,7 +55294,7 @@ async function cachedVersion(receipt, expected, target, library) {
 `);
   if (pin !== expected || !digest || !scripts.every((name) => script.test(name)))
     return;
-  const version = await versionOf(join(target.extension, control));
+  const version = await versionOf(join2(target.extension, control));
   if (!scripts.includes("vector--" + version + ".sql"))
     return;
   if (await manifest(await filesFor(target, library, scripts)) === digest)
@@ -55143,16 +55310,16 @@ async function publish(stage, files) {
       });
       if (info && !info.isFile())
         throw new Error("Invalid pgvector destination: " + basename(target));
-      const backup = info ? join(stage, "previous-" + basename(target)) : undefined;
+      const backup = info ? join2(stage, "previous-" + basename(target)) : undefined;
       if (backup)
         await link2(target, backup);
-      await rename(source, target);
+      await rename2(source, target);
       previous.set(target, backup);
     }
   } catch (error) {
     for (const [target, backup] of [...previous].reverse()) {
       if (backup)
-        await rename(backup, target);
+        await rename2(backup, target);
       else
         await rm(target, { force: true });
     }
@@ -55170,9 +55337,9 @@ async function installPgVectorCompanion(pgRoot, options = {}) {
       throw new Error("pgvector requires an expected SHA-256 digest");
     const root = await realpath(pgRoot);
     const { library } = platform;
-    return await withFileLock(join(root, ".pgvector.lock"), async () => {
+    return await withFileLock(join2(root, ".pgvector.lock"), async () => {
       const target = await targetLayout(root);
-      const receipt = join(root, ".pgvector.sha256");
+      const receipt = join2(root, ".pgvector.sha256");
       if ("url" in spec) {
         const version = await cachedVersion(receipt, expected, target, library).catch(() => {
           return;
@@ -55180,30 +55347,30 @@ async function installPgVectorCompanion(pgRoot, options = {}) {
         if (version)
           return { installed: true, version };
       }
-      const stage = await mkdtemp(join(root, ".pgvector-"));
+      const stage = await mkdtemp(join2(root, ".pgvector-"));
       try {
         const source = await sourceLayout(await unpack(spec, stage, expected), library);
         const files = new Map;
         for (const path of await filesFor(source, library)) {
           const name = basename(path);
-          const staged = join(stage, name);
+          const staged = join2(stage, name);
           await copyFile(path, staged);
-          files.set(join(name === library ? target.lib : target.extension, name), staged);
+          files.set(join2(name === library ? target.lib : target.extension, name), staged);
         }
         const digest = await manifest([...files.values()]);
         if ("directory" in spec)
           verify(digest, expected);
-        const version = await versionOf(join(stage, control));
-        if (!files.has(join(target.extension, "vector--" + version + ".sql")))
+        const version = await versionOf(join2(stage, control));
+        if (!files.has(join2(target.extension, "vector--" + version + ".sql")))
           throw new Error("Missing pgvector install script");
-        const dirs = new Set([join(root, "lib"), join(root, "share"), target.lib, dirname(target.extension), target.extension]);
+        const dirs = new Set([join2(root, "lib"), join2(root, "share"), target.lib, dirname(target.extension), target.extension]);
         for (const dir of dirs) {
           if (!existsSync(dir))
-            await mkdir(dir);
+            await mkdir2(dir);
           if (await realpath(dir) !== dir)
             throw new Error("Invalid pgvector destination directory");
         }
-        const stamp = join(stage, "receipt");
+        const stamp = join2(stage, "receipt");
         const scripts = [...files.keys()].map((file) => basename(file)).filter((name) => script.test(name));
         await writeFile(stamp, [expected, digest, ...scripts].join(`
 `) + `
@@ -55245,17 +55412,17 @@ var init_pgvector_bundle = __esm(() => {
 import { execFile as execFile2 } from "child_process";
 import { createHash as createHash3, randomBytes } from "crypto";
 import { createWriteStream as createWriteStream2, existsSync as existsSync2 } from "fs";
-import { chmod, mkdir as mkdir2, readdir as readdir2, rename as rename2, rm as rm2 } from "fs/promises";
+import { chmod, mkdir as mkdir3, readdir as readdir2, rename as rename3, rm as rm2 } from "fs/promises";
 import { homedir as homedir2 } from "os";
-import { delimiter, join as join2, resolve as resolve3 } from "path";
+import { delimiter, join as join3, resolve as resolve3 } from "path";
 import { Readable } from "stream";
 import { pipeline as pipeline2 } from "stream/promises";
 import { promisify as promisify2 } from "util";
 async function probeBinDir(binDir, source) {
   const dir = resolve3(binDir);
-  const initdb = join2(dir, exe("initdb"));
-  const postgres = join2(dir, exe("postgres"));
-  const pgCtl = join2(dir, exe("pg_ctl"));
+  const initdb = join3(dir, exe("initdb"));
+  const postgres = join3(dir, exe("postgres"));
+  const pgCtl = join3(dir, exe("pg_ctl"));
   if (!existsSync2(initdb) || !existsSync2(postgres))
     return;
   try {
@@ -55295,16 +55462,16 @@ function systemCandidates() {
   return [...dirs];
 }
 function defaultPgCacheDir() {
-  return resolve3(process.env.RPE_PG_CACHE_DIR || process.env.RPH_PG_CACHE_DIR || join2(homedir2(), ".local", "share", "rpe", "pg-bin"));
+  return resolve3(process.env.RPE_PG_CACHE_DIR || process.env.RPH_PG_CACHE_DIR || join3(homedir2(), ".local", "share", "rpe", "pg-bin"));
 }
 async function findExtractedBinDir(root) {
-  if (existsSync2(join2(root, "bin", exe("postgres"))))
-    return join2(root, "bin");
+  if (existsSync2(join3(root, "bin", exe("postgres"))))
+    return join3(root, "bin");
   for (const entry of await readdir2(root, { withFileTypes: true })) {
     if (!entry.isDirectory())
       continue;
-    const candidate = join2(root, entry.name, "bin");
-    if (existsSync2(join2(candidate, exe("postgres"))))
+    const candidate = join3(root, entry.name, "bin");
+    if (existsSync2(join3(candidate, exe("postgres"))))
       return candidate;
   }
   return;
@@ -55315,19 +55482,19 @@ async function resolvePortablePostgres(cacheDir, onProgress) {
   if (!spec) {
     throw new Error(`No portable PostgreSQL binary configured for ${platformKey}; set RPE_PG_BIN or DATABASE_URL`);
   }
-  await mkdir2(cacheDir, { recursive: true, mode: 448 });
-  const installDir = join2(cacheDir, `${PORTABLE_PG_VERSION}-${spec.target}`);
-  const existing = await probeBinDir(join2(installDir, "bin"), "portable");
+  await mkdir3(cacheDir, { recursive: true, mode: 448 });
+  const installDir = join3(cacheDir, `${PORTABLE_PG_VERSION}-${spec.target}`);
+  const existing = await probeBinDir(join3(installDir, "bin"), "portable");
   if (existing)
     return existing;
-  const lockPath = join2(cacheDir, `.lock-${PORTABLE_PG_VERSION}-${spec.target}`);
+  const lockPath = join3(cacheDir, `.lock-${PORTABLE_PG_VERSION}-${spec.target}`);
   return withFileLock(lockPath, async () => {
-    const raced = await probeBinDir(join2(installDir, "bin"), "portable");
+    const raced = await probeBinDir(join3(installDir, "bin"), "portable");
     if (raced)
       return raced;
     const nonce = `${process.pid}-${randomBytes(4).toString("hex")}`;
-    const archivePath = join2(cacheDir, `.download-${nonce}.tar.gz`);
-    const stageDir = join2(cacheDir, `.extract-${nonce}`);
+    const archivePath = join3(cacheDir, `.download-${nonce}.tar.gz`);
+    const stageDir = join3(cacheDir, `.extract-${nonce}`);
     try {
       onProgress?.({ phase: "downloading", message: `Downloading local PostgreSQL ${PORTABLE_PG_VERSION}\u2026`, percent: 0 });
       const response = await fetch(spec.url, { redirect: "follow" });
@@ -55374,7 +55541,7 @@ async function resolvePortablePostgres(cacheDir, onProgress) {
         throw new Error(`PostgreSQL binary SHA-256 mismatch: expected ${spec.sha256}, got ${digest}`);
       }
       onProgress?.({ phase: "extracting", message: "Preparing local PostgreSQL binaries\u2026" });
-      await mkdir2(stageDir, { recursive: true, mode: 448 });
+      await mkdir3(stageDir, { recursive: true, mode: 448 });
       await execFileAsync("tar", ["-xzf", archivePath, "-C", stageDir], { timeout: 120000 });
       const extractedBin = await findExtractedBinDir(stageDir);
       if (!extractedBin)
@@ -55382,14 +55549,14 @@ async function resolvePortablePostgres(cacheDir, onProgress) {
       const extractedRoot = resolve3(extractedBin, "..");
       if (process.platform !== "win32") {
         for (const name of ["initdb", "postgres", "pg_ctl"]) {
-          const p = join2(extractedBin, name);
+          const p = join3(extractedBin, name);
           if (existsSync2(p))
             await chmod(p, 493).catch(() => {});
         }
       }
       await rm2(installDir, { recursive: true, force: true });
-      await rename2(extractedRoot, installDir);
-      const verified = await probeBinDir(join2(installDir, "bin"), "portable");
+      await rename3(extractedRoot, installDir);
+      const verified = await probeBinDir(join3(installDir, "bin"), "portable");
       if (!verified)
         throw new Error(`Extracted PostgreSQL binaries at ${installDir} failed version check`);
       return verified;
@@ -55860,16 +56027,16 @@ function parseTimestamp(x) {
   return date;
 }
 function renamed3(serialize, fn) {
-  return (x) => serialize(rename3(x, fn));
+  return (x) => serialize(rename4(x, fn));
 }
-function rename3(x, fn) {
+function rename4(x, fn) {
   if (Array.isArray(x))
-    return x.map((x) => rename3(x, fn));
+    return x.map((x) => rename4(x, fn));
   if (x === null || typeof x !== "object" || Object.getPrototypeOf(x) !== Object.prototype && Object.getPrototypeOf(x) !== null)
     return x;
   const out = {};
   for (const k in x)
-    Object.hasOwn(x, k) && Object.defineProperty(out, fn(k), { value: rename3(x[k], fn), enumerable: true, writable: true, configurable: true });
+    Object.hasOwn(x, k) && Object.defineProperty(out, fn(k), { value: rename4(x[k], fn), enumerable: true, writable: true, configurable: true });
   return out;
 }
 function createJsonTransform(fn) {
@@ -56393,7 +56560,7 @@ var init_build = __esm(() => {
 
 // node_modules/postgres/src/diagnostics.js
 import dc from "diagnostics_channel";
-function active2(t) {
+function active3(t) {
   return !!t && (t.hasSubscribers !== undefined ? t.hasSubscribers : t.start.hasSubscribers || t.end.hasSubscribers || t.asyncStart.hasSubscribers || t.asyncEnd.hasSubscribers || t.error.hasSubscribers);
 }
 function listened(channel) {
@@ -56763,7 +56930,7 @@ var init_query2 = __esm(() => {
       queueMicrotask(() => this.run());
     }
     run() {
-      active2(channels.query) ? start(channels.query, this.trace = context2(this), () => this.handler(this)) : this.handler(this);
+      active3(channels.query) ? start(channels.query, this.trace = context2(this), () => this.handler(this)) : this.handler(this);
     }
     execute() {
       this.handle();
@@ -57060,7 +57227,7 @@ function error(x, start, end) {
   fields.severity || (fields.severity = fields.severity_local);
   return fields;
 }
-function rowDescription(x, start, end, make = field) {
+function rowDescription(x, start, end, make = field2) {
   const columns = new Array(x[start + 5] << 8 | x[start + 6]);
   for (let i = start + 7, j = 0;j < columns.length; j++) {
     let zero = i;
@@ -57121,7 +57288,7 @@ function parameterStatus(x, start) {
 function backendKeyData(x, start) {
   return { pid: x.readInt32BE(start + 5), secret: x.readInt32BE(start + 9) };
 }
-var own, S = 83, H = 72, X = 88, c = 99, Q = 81, p = 112, d = 100, f = 102, D = 68, C = 67, E = 69, P = 80, B = 66, sync = (w) => w.type(S).end(), flush = (w) => w.type(H).end(), terminate = (w) => w.type(X).end(), copyDone = (w) => w.type(c).end(), sslRequest = (w) => w.untyped().i32(80877103).endUntyped(), query2 = (w, text) => w.type(Q).str(text).end(), password = (w, x) => w.type(p).str(x).end(), saslResponse = (w, x) => w.type(p).bytes(x).end(), copyData = (w, x) => w.type(d).bytes(x).end(), copyFail = (w, x) => w.type(f).str(x).end(), describe3 = (w, kind, name) => w.type(D).u8(kind.charCodeAt(0)).str(name).end(), close = (w, kind, name) => w.type(C).u8(kind.charCodeAt(0)).str(name).end(), execute = (w, portal, rows = 0) => w.type(E).str(portal).i32(rows).end(), cancel2 = (w, pid, secret) => w.untyped().i32(80877102).i32(pid).i32(secret).endUntyped(), Sync, Flush, Terminate, CopyDone, SSLRequest, Query3, Password, SASLResponse, CopyData, CopyFail, Describe, Close, Execute, Cancel, Startup, SASL, Parse, Bind, Run, largest = 1073741824, long, errorFields, text2, u32 = (x, i) => (x[i] << 24 | x[i + 1] << 16 | x[i + 2] << 8 | x[i + 3]) >>> 0, u16 = (x, i) => x[i] << 8 | x[i + 1], field = (name, table, number, type) => ({ name, table, number, type });
+var own, S = 83, H = 72, X = 88, c = 99, Q = 81, p = 112, d = 100, f = 102, D = 68, C = 67, E = 69, P = 80, B = 66, sync = (w) => w.type(S).end(), flush = (w) => w.type(H).end(), terminate = (w) => w.type(X).end(), copyDone = (w) => w.type(c).end(), sslRequest = (w) => w.untyped().i32(80877103).endUntyped(), query2 = (w, text) => w.type(Q).str(text).end(), password = (w, x) => w.type(p).str(x).end(), saslResponse = (w, x) => w.type(p).bytes(x).end(), copyData = (w, x) => w.type(d).bytes(x).end(), copyFail = (w, x) => w.type(f).str(x).end(), describe3 = (w, kind, name) => w.type(D).u8(kind.charCodeAt(0)).str(name).end(), close = (w, kind, name) => w.type(C).u8(kind.charCodeAt(0)).str(name).end(), execute = (w, portal, rows = 0) => w.type(E).str(portal).i32(rows).end(), cancel2 = (w, pid, secret) => w.untyped().i32(80877102).i32(pid).i32(secret).endUntyped(), Sync, Flush, Terminate, CopyDone, SSLRequest, Query3, Password, SASLResponse, CopyData, CopyFail, Describe, Close, Execute, Cancel, Startup, SASL, Parse, Bind, Run, largest = 1073741824, long, errorFields, text2, u32 = (x, i) => (x[i] << 24 | x[i + 1] << 16 | x[i + 2] << 8 | x[i + 3]) >>> 0, u16 = (x, i) => x[i] << 8 | x[i + 1], field2 = (name, table, number, type) => ({ name, table, number, type });
 var init_protocol = __esm(() => {
   own = Writer3(1024);
   Sync = one(sync);
@@ -57340,7 +57507,7 @@ async function open3(options, signal = { aborted: false, sockets: new Set }, fir
   throw last;
 }
 function traced2(options, host, port, signal) {
-  if (!active2(channels.connect))
+  if (!active3(channels.connect))
     return attempt(options, host, port, signal);
   const context = {
     host: options.path ? null : host,
@@ -60285,7 +60452,7 @@ function Postgres(a, b) {
   function begin(mode, fn) {
     !fn && (fn = mode, mode = "");
     const handle = {};
-    if (!active2(channels.transaction))
+    if (!active3(channels.transaction))
       return cancellable(transaction(mode, fn, null, handle), handle);
     const context = {
       mode,
@@ -60773,9 +60940,9 @@ var init_src = __esm(() => {
 // node_modules/rp-harness/dist/daemon/postgres/cluster.js
 import { execFile as execFile3, spawn } from "child_process";
 import { existsSync as existsSync3 } from "fs";
-import { chmod as chmod2, mkdir as mkdir3, readFile as readFile2, rm as rm3, writeFile as writeFile2 } from "fs/promises";
+import { chmod as chmod2, mkdir as mkdir4, readFile as readFile2, rm as rm3, writeFile as writeFile2 } from "fs/promises";
 import { createServer } from "net";
-import { join as join3, resolve as resolve4 } from "path";
+import { join as join4, resolve as resolve4 } from "path";
 import { promisify as promisify3 } from "util";
 function createPostgresPool(connectionUrl, options = {}) {
   const url = new URL(connectionUrl);
@@ -60902,7 +61069,7 @@ async function isMatchingPostgresProcess(pid, pgData) {
   }
 }
 async function cleanStalePostmasterPid(pgData) {
-  const pidFile = join3(pgData, "postmaster.pid");
+  const pidFile = join4(pgData, "postmaster.pid");
   if (!existsSync3(pidFile))
     return;
   const text = await readFile2(pidFile, "utf8").catch(() => "");
@@ -60987,18 +61154,18 @@ async function ensurePostgresConnection(options = {}) {
     onProgress: report
   });
   const pgRoot = resolve4(options.dataDir, "pg");
-  const pgData = join3(pgRoot, "data");
-  const pgRun = join3(pgRoot, "run");
-  await mkdir3(pgRoot, { recursive: true, mode: 448 });
-  await mkdir3(pgRun, { recursive: true, mode: 448 });
+  const pgData = join4(pgRoot, "data");
+  const pgRun = join4(pgRoot, "run");
+  await mkdir4(pgRoot, { recursive: true, mode: 448 });
+  await mkdir4(pgRun, { recursive: true, mode: 448 });
   if (process.platform !== "win32") {
     await chmod2(pgRoot, 448).catch(() => {});
     await chmod2(pgRun, 448).catch(() => {});
   }
-  if (!existsSync3(join3(pgData, "PG_VERSION"))) {
+  if (!existsSync3(join4(pgData, "PG_VERSION"))) {
     report({ phase: "initializing", message: "Initializing local PostgreSQL database\u2026" });
     await rm3(pgData, { recursive: true, force: true });
-    await mkdir3(pgData, { recursive: true, mode: 448 });
+    await mkdir4(pgData, { recursive: true, mode: 448 });
     if (process.platform !== "win32")
       await chmod2(pgData, 448).catch(() => {});
     await execFileAsync2(bins.initdb, ["-D", pgData, "--encoding=UTF8", "--locale=C", "--auth=trust", "--username=rph", "--no-instructions"], {
@@ -61008,7 +61175,7 @@ async function ensurePostgresConnection(options = {}) {
   } else {
     await cleanStalePostmasterPid(pgData);
   }
-  const socketProbePath = join3(pgRun, ".s.PGSQL.5432");
+  const socketProbePath = join4(pgRun, ".s.PGSQL.5432");
   const useUnixSocket = process.platform !== "win32" && Buffer.byteLength(socketProbePath, "utf8") <= 96;
   const port = useUnixSocket ? 5432 : await pickFreePort();
   report({ phase: "starting", message: "Starting local PostgreSQL\u2026" });
@@ -61063,7 +61230,7 @@ async function ensurePostgresConnection(options = {}) {
     const [row] = await sql`SHOW server_version`;
     const pgVersion = row?.server_version ?? bins.version;
     const pgvector = await probePgVector(sql);
-    await writeFile2(join3(pgRoot, "connection.json"), JSON.stringify({ mode: "local", connectionUrl, transport: useUnixSocket ? "unix-socket" : "tcp", port, pgVersion }), { mode: 384 });
+    await writeFile2(join4(pgRoot, "connection.json"), JSON.stringify({ mode: "local", connectionUrl, transport: useUnixSocket ? "unix-socket" : "tcp", port, pgVersion }), { mode: 384 });
     report({ phase: "ready", message: "Local PostgreSQL is healthy." });
     const close = async () => {
       if (closed)
@@ -61073,7 +61240,7 @@ async function ensurePostgresConnection(options = {}) {
         await sql?.end({ timeout: 5 });
       } finally {
         await stopChildGracefully(child);
-        await rm3(join3(pgRoot, "connection.json"), { force: true }).catch(() => {});
+        await rm3(join4(pgRoot, "connection.json"), { force: true }).catch(() => {});
       }
     };
     return {
@@ -66087,7 +66254,7 @@ function isDiscoveryMiss(status) {
 function pathSuffix(pathname) {
   return pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
 }
-function field2(header, name) {
+function field3(header, name) {
   const match = header.match(new RegExp(String.raw`(?:^|[,\s])${name}=(?:"([^"]*)"|([^\s,]+))`, "i"));
   return match?.[1] || match?.[2] || undefined;
 }
@@ -66097,7 +66264,7 @@ function parseWwwAuthenticate(header) {
   const scheme = header.trimStart().split(/\s+/, 1)[0]?.toLowerCase();
   if (scheme !== "bearer" && scheme !== "dpop")
     return {};
-  const resourceMetadata = field2(header, "resource_metadata");
+  const resourceMetadata = field3(header, "resource_metadata");
   let resourceMetadataUrl;
   if (resourceMetadata) {
     try {
@@ -66106,9 +66273,9 @@ function parseWwwAuthenticate(header) {
   }
   return {
     resourceMetadataUrl,
-    scope: field2(header, "scope"),
-    error: field2(header, "error"),
-    errorDescription: field2(header, "error_description")
+    scope: field3(header, "scope"),
+    error: field3(header, "error"),
+    errorDescription: field3(header, "error_description")
   };
 }
 async function fetchMetadata(url, fetch2, protocolVersion, signal) {
@@ -67687,7 +67854,7 @@ import { once } from "events";
 import { chmod as chmod3, mkdtemp as mkdtemp2, rm as rm4 } from "fs/promises";
 import { createServer as createServer3 } from "http";
 import { tmpdir } from "os";
-import { join as join4, resolve as resolve6 } from "path";
+import { join as join5, resolve as resolve6 } from "path";
 
 class SeatMcp {
   jail;
@@ -67699,7 +67866,7 @@ class SeatMcp {
   #closing;
   constructor(runDir, jail, seatId, dispatcher) {
     this.jail = jail;
-    this.#preferredSocket = join4(runDir, "acp-mcp-" + randomBytes2(10).toString("hex") + ".sock");
+    this.#preferredSocket = join5(runDir, "acp-mcp-" + randomBytes2(10).toString("hex") + ".sock");
     const expected = Buffer.from("Bearer " + this.#token);
     let claimed = false;
     this.#handler = createMcpHttpHandler(dispatcher, (request) => {
@@ -67717,15 +67884,15 @@ class SeatMcp {
     Object.freeze(this);
   }
   get socket() {
-    return this.#socketDir ? join4(this.#socketDir, "s.sock") : this.#preferredSocket;
+    return this.#socketDir ? join5(this.#socketDir, "s.sock") : this.#preferredSocket;
   }
   static async open(runDir, jail, seatId, dispatcher) {
     const bridge = new SeatMcp(runDir, jail, seatId, dispatcher);
     try {
       const limit = process.platform === "darwin" ? 103 : 107;
       if (Buffer.byteLength(bridge.socket) > limit) {
-        const prefix = join4(resolve6(tmpdir()), "rph-acp-");
-        const fits = Buffer.byteLength(join4(prefix + "XXXXXX", "s.sock")) <= limit;
+        const prefix = join5(resolve6(tmpdir()), "rph-acp-");
+        const fits = Buffer.byteLength(join5(prefix + "XXXXXX", "s.sock")) <= limit;
         bridge.#socketDir = await mkdtemp2(fits ? prefix : "/tmp/rph-acp-");
         await chmod3(bridge.#socketDir, 448);
       }
@@ -67922,7 +68089,7 @@ var init_process = __esm(() => {
 
 // node_modules/rp-harness/dist/protocols/acp-driver/driver.js
 import { chmod as chmod4, mkdtemp as mkdtemp3, rm as rm5 } from "fs/promises";
-import { join as join5, resolve as resolve7 } from "path";
+import { join as join6, resolve as resolve7 } from "path";
 function faultCode(error) {
   if (!(error instanceof Error))
     return "execution_error";
@@ -67998,7 +68165,7 @@ class AcpSeatDriver {
     if (!seatId || /[\/\\\0]/.test(seatId))
       throw new Error("invalid_seat_id");
     const runDir = resolve7(options.runDir);
-    const jail = await mkdtemp3(join5(runDir, "acp-jail-" + seatId + "-"));
+    const jail = await mkdtemp3(join6(runDir, "acp-jail-" + seatId + "-"));
     let seat, driver;
     try {
       await chmod4(jail, 448);
@@ -69754,7 +69921,7 @@ var levelNumbers, parseLogLevel = (maybeLevel, sourceName, client) => {
   }
   return details;
 };
-var init_log = __esm(() => {
+var init_log2 = __esm(() => {
   init_values2();
   levelNumbers = {
     off: 0,
@@ -70125,7 +70292,7 @@ var init_streaming = __esm(() => {
   init_tslib();
   init_error();
   init_line2();
-  init_log();
+  init_log2();
   Stream3 = class Stream3 {
     constructor(iterator, controller, client) {
       _Stream_instances.add(this);
@@ -70431,7 +70598,7 @@ function addRequestID(value, response) {
 }
 var init_parse = __esm(() => {
   init_streaming();
-  init_log();
+  init_log2();
 });
 
 // node_modules/openai/version.mjs
@@ -71433,7 +71600,7 @@ function assertX509APIOrigin(value) {
 var X509_API_BASE_URL = "https://mtls.api.openai.com/v1";
 var init_x509_api_origin = __esm(() => {
   init_error();
-  init_log();
+  init_log2();
 });
 
 // node_modules/openai/internal/headers.mjs
@@ -72127,7 +72294,7 @@ var init_x509_workload_identity_auth = __esm(() => {
   init_tslib();
   init_error();
   init_headers2();
-  init_log();
+  init_log2();
   init_values2();
   init_x509_api_origin();
   init_x509_transport_registry();
@@ -83155,7 +83322,7 @@ var readEnv = (env) => {
 var init_utils2 = __esm(() => {
   init_values2();
   init_base64();
-  init_log();
+  init_log2();
   init_query3();
 });
 
@@ -90396,7 +90563,7 @@ var init_client4 = __esm(() => {
   init_ws();
   init_provider4();
   init_uploads();
-  init_log();
+  init_log2();
   init_values2();
   inheritedDataResidencySelection = Symbol("inheritedDataResidencySelection");
   _a7 = OpenAI, _OpenAI_encoder = new WeakMap, _OpenAI_x509Authentication = new WeakMap, _OpenAI_x509Credential = new WeakMap, _OpenAI_x509Fetch = new WeakMap, _OpenAI_explicitDataResidency = new WeakMap, _OpenAI_responseAttempts = new WeakMap, _OpenAI_instances = new WeakSet, _OpenAI_baseURLOverridden = function _OpenAI_baseURLOverridden() {
@@ -116731,7 +116898,7 @@ var require_signin = __commonJS(function(exports) {
 import { createHash as createHash7, createPrivateKey, createPublicKey, sign } from "crypto";
 import { promises as fs4 } from "fs";
 import { homedir as homedir3 } from "os";
-import { dirname as dirname2, join as join6 } from "path";
+import { dirname as dirname2, join as join7 } from "path";
 var import_config21, import_protocols8, LoginCredentialsFetcher;
 var init_LoginCredentialsFetcher = __esm(() => {
   import_config21 = __toESM(require_config());
@@ -116900,10 +117067,10 @@ var init_LoginCredentialsFetcher = __esm(() => {
       await fs4.writeFile(tokenFilePath, JSON.stringify(token, null, 2), "utf8");
     }
     getTokenFilePath() {
-      const directory = process.env.AWS_LOGIN_CACHE_DIRECTORY ?? join6(homedir3(), ".aws", "login", "cache");
+      const directory = process.env.AWS_LOGIN_CACHE_DIRECTORY ?? join7(homedir3(), ".aws", "login", "cache");
       const loginSessionBytes = Buffer.from(this.loginSession, "utf8");
       const loginSessionSha256 = createHash7("sha256").update(loginSessionBytes).digest("hex");
-      return join6(directory, `${loginSessionSha256}.json`);
+      return join7(directory, `${loginSessionSha256}.json`);
     }
     derToRawSignature(derSignature) {
       let offset = 2;
@@ -128190,7 +128357,7 @@ var defaultLogLevel = "warn", levelNumbers2, parseLogLevel2 = (maybeLevel, sourc
   }
   return details;
 };
-var init_log2 = __esm(() => {
+var init_log3 = __esm(() => {
   init_values3();
   levelNumbers2 = {
     off: 0,
@@ -128224,7 +128391,7 @@ var uuid42 = function() {
 var init_utils4 = __esm(() => {
   init_values3();
   init_base642();
-  init_log2();
+  init_log3();
   init_query4();
 });
 
@@ -128851,7 +129018,7 @@ var init_streaming3 = __esm(() => {
   init_error3();
   init_line3();
   init_values3();
-  init_log2();
+  init_log3();
   init_error3();
   init_request_signal();
   Stream4 = (() => {
@@ -129062,7 +129229,7 @@ function addResponseIDs(value, response) {
 }
 var init_parse2 = __esm(() => {
   init_streaming3();
-  init_log2();
+  init_log3();
   init_request_signal();
 });
 
@@ -129161,7 +129328,7 @@ function applyMiddleware(fetchFn, middleware, options, client) {
 var fetchOriginErrors;
 var init_middleware = __esm(() => {
   init_parse2();
-  init_log2();
+  init_log3();
   init_error3();
   init_streaming3();
   fetchOriginErrors = new WeakSet;
@@ -131143,7 +131310,7 @@ var _WorkPoller_runnerClient, _WorkPoller_consumed, _WorkPoller_controller, _Wor
 var init_poller = __esm(() => {
   init_tslib2();
   init_error3();
-  init_log2();
+  init_log3();
   init_headers3();
   init_backoff();
   init_helper_client();
@@ -131429,7 +131596,7 @@ var _IdleClock_maxIdleMs, _IdleClock_onExpire, _IdleClock_blockers, _IdleClock_a
 var init_SessionToolRunner = __esm(() => {
   init_tslib2();
   init_error3();
-  init_log2();
+  init_log3();
   init_backoff();
   init_async_queue();
   init_headers3();
@@ -132239,7 +132406,7 @@ var fs7, execFileAsync3, INCONSISTENT_LISTING = "skill archive listing is incons
 var init_skills2 = __esm(() => {
   init_node2();
   init_error3();
-  init_log2();
+  init_log3();
   init_fs_util();
   fs7 = fs5.promises;
   execFileAsync3 = util2.promisify(child_process.execFile);
@@ -132702,7 +132869,7 @@ var init_memories = __esm(() => {
   init_tslib2();
   init_node2();
   init_error3();
-  init_log2();
+  init_log3();
   init_backoff();
   init_file_store();
   init_sync_interval();
@@ -134064,7 +134231,7 @@ var _EnvironmentWorker_instances, _EnvironmentWorker_signal, _EnvironmentWorker_
 var init_worker = __esm(() => {
   init_tslib2();
   init_error3();
-  init_log2();
+  init_log3();
   init_base642();
   init_backoff();
   init_values3();
@@ -136097,7 +136264,7 @@ var init_BetaToolRunner = __esm(() => {
   init_BetaToolRunnerStream();
   init_headers3();
   init_values3();
-  init_log2();
+  init_log3();
   init_stainless_helper_header();
   BetaToolRunner = (() => {
 
@@ -139195,7 +139362,7 @@ var init_client5 = __esm(() => {
   init_skills4();
   init_detect_platform2();
   init_headers3();
-  init_log2();
+  init_log3();
   init_values3();
   BaseAnthropic = (() => {
 
@@ -184592,7 +184759,7 @@ var init_core = __esm(() => {
 });
 
 // node_modules/@earendil-works/chord/dist/sqlite/node.js
-import { mkdir as mkdir5 } from "fs/promises";
+import { mkdir as mkdir6 } from "fs/promises";
 import { dirname as dirname4 } from "path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -184687,7 +184854,7 @@ async function openNodeSqliteDatabase(path, options = {}) {
   if (options.mode === "read-only")
     return new NodeSqliteDatabase(new DatabaseSync(path, { timeout, readOnly: true }), "read-only");
   if (path !== ":memory:")
-    await mkdir5(dirname4(path), { recursive: true });
+    await mkdir6(dirname4(path), { recursive: true });
   const database = new DatabaseSync(path, { timeout });
   const adapter = new NodeSqliteDatabase(database);
   try {
@@ -188792,7 +188959,7 @@ var init_pg_pages = __esm(() => {
 });
 
 // node_modules/rp-harness/dist/daemon/migrate/sqlite-migrator.js
-import { stat as stat4 } from "fs/promises";
+import { stat as stat5 } from "fs/promises";
 import { pathToFileURL } from "url";
 async function openLegacyReader(path) {
   const db = await openNodeSqliteDatabase(path, readOnly);
@@ -188804,7 +188971,7 @@ async function openLegacyReader(path) {
     if (error.errcode !== 14)
       throw error;
     for (const suffix of ["-wal", "-journal"]) {
-      if (await stat4(path + suffix).catch((e) => {
+      if (await stat5(path + suffix).catch((e) => {
         if (!missing(e))
           throw e;
       }))
@@ -189481,11 +189648,11 @@ var init_pg_partition = __esm(() => {
 // node_modules/rp-harness/dist/daemon/migrate/pg-migrator.js
 import { createHash as createHash9 } from "crypto";
 import { existsSync as existsSync5 } from "fs";
-import { opendir, readFile as readFile5, stat as stat5 } from "fs/promises";
-import { basename as basename4, dirname as dirname5, join as join8, relative, resolve as resolve9, sep } from "path";
+import { opendir, readFile as readFile5, stat as stat6 } from "fs/promises";
+import { basename as basename4, dirname as dirname5, join as join9, relative, resolve as resolve9, sep } from "path";
 async function seatExists(path) {
   try {
-    await stat5(path);
+    await stat6(path);
     return true;
   } catch (error) {
     if (error.code !== "ENOENT")
@@ -189518,7 +189685,7 @@ async function* walkFiles(dir, depth = 0) {
   for await (const entry of contents) {
     if (entry.name === "pg" || entry.name.startsWith("."))
       continue;
-    const file = join8(dir, entry.name);
+    const file = join9(dir, entry.name);
     if (entry.isFile())
       yield file;
     else if (entry.isDirectory() && depth < 6 && (depth === 0 || /^(host|files|chats|sessions|jobs|user|talks|store|st-.+)$/.test(entry.name) || /^(sessions|jobs|chats|user|talks)$/.test(basename4(dir)))) {
@@ -189530,7 +189697,7 @@ async function migrateSqliteTreeToPostgres(dataDir, catalog, signal) {
   const root = resolve9(dataDir);
   const report = { discovered: 0, indexed: 0, imported: 0, skipped: 0, errors: [] };
   await ensurePostgresDurableSchema(catalog.sql);
-  const indexPath = join8(root, "index.sqlite");
+  const indexPath = join9(root, "index.sqlite");
   const indexSeatKey = (path) => `index-seat:${indexPath}#${path}`;
   const hasIndex = existsSync5(indexPath);
   const receipts = new Set((await catalog.sql`
@@ -189680,7 +189847,7 @@ async function migrateSqliteTreeToPostgres(dataDir, catalog, signal) {
         const { keys } = seat;
         const dir = dirname5(absPath);
         const name = segment3(basename4(dir));
-        const info = await stat5(absPath);
+        const info = await stat6(absPath);
         const isNative = basename4(absPath) === "session.sqlite" && basename4(dirname5(dir)) === "sessions";
         if (isNative) {
           const sessionId = basename4(dir);
@@ -191653,10 +191820,175 @@ var init_ddl = __esm(() => {
   init_registry5();
 });
 
-// src/kernel/update/restart.ts
+// src/kernel/backups/archive.ts
 import { createHash as createHash10 } from "crypto";
+import { createReadStream as createReadStream3, createWriteStream as createWriteStream4 } from "fs";
+import { mkdir as mkdir7, mkdtemp as mkdtemp4, open as open5, link as link3, rm as rm6, stat as stat7 } from "fs/promises";
+import { dirname as dirname6, join as join10 } from "path";
+import { pipeline as pipeline4 } from "stream/promises";
+import { createGunzip, createGzip } from "zlib";
+function size2(n) {
+  const bytes = Buffer.alloc(4);
+  bytes.writeUInt32BE(n);
+  return bytes;
+}
+function check3(ok) {
+  if (!ok)
+    throw new Error("Invalid archive or checksum");
+}
+function valid(name, kind) {
+  check3(name.length && Buffer.byteLength(name) <= 4096 && !/[\\\0-\x1f]/.test(name));
+  check3(name.split("/").every((p) => p && p !== "." && p !== ".."));
+  if (kind === "world")
+    check3(/^(?:world\/[a-z_]+|media\/[0-9a-f]{64})$/.test(name));
+  else
+    check3(/^(?:files\/.+|media\/[0-9a-f]{64}|db\/(?:rpe_v5\/[a-z0-9_-]+|public\/rph_[a-z0-9_-]+))$/.test(name));
+}
+var hash = () => createHash10("sha256"), magic = (kind) => Buffer.from("rpe-" + kind + `/1
+`), block, Archive;
+var init_archive2 = __esm(() => {
+  block = 64 * 1024;
+  Archive = class Archive {
+    root;
+    entries;
+    sha256;
+    constructor(root, entries, sha256) {
+      this.root = root;
+      this.entries = entries;
+      this.sha256 = sha256;
+    }
+    async[Symbol.asyncDispose]() {
+      await rm6(this.root, { recursive: true, force: true });
+    }
+    static async write(path, kind, entries, signal) {
+      await mkdir7(dirname6(path), { recursive: true, mode: 448 });
+      const tmp = path + "." + crypto.randomUUID();
+      const manifest = hash();
+      let count = 0, sha256 = "";
+      async function* encode() {
+        yield magic(kind);
+        for await (const { name, data } of entries) {
+          signal.throwIfAborted();
+          valid(name, kind);
+          const header = Buffer.from(name), digest = hash();
+          yield size2(header.length);
+          yield header;
+          let length = 0;
+          const buffer = Buffer.allocUnsafe(block);
+          let used = 0;
+          for await (const bytes of data) {
+            signal.throwIfAborted();
+            digest.update(bytes);
+            length += bytes.length;
+            for (let i = 0;i < bytes.length; ) {
+              const n = Math.min(block - used, bytes.length - i);
+              buffer.set(bytes.subarray(i, i + n), used);
+              used += n;
+              i += n;
+              if (used === block) {
+                yield size2(used);
+                yield Buffer.from(buffer);
+                used = 0;
+              }
+            }
+          }
+          if (used) {
+            yield size2(used);
+            yield buffer.subarray(0, used);
+          }
+          const sum = digest.digest();
+          if (name.startsWith("media/"))
+            check3(name.slice(6) === sum.toString("hex"));
+          yield size2(0);
+          yield sum;
+          manifest.update(JSON.stringify([name, length, sum.toString("hex")]));
+          count++;
+        }
+        yield size2(0);
+        sha256 = manifest.digest("hex");
+        yield Buffer.from(sha256, "hex");
+      }
+      try {
+        await pipeline4(encode(), createGzip(), createWriteStream4(tmp, { flags: "wx", mode: 384 }), { signal });
+        signal.throwIfAborted();
+        await link3(tmp, path);
+        return { path, entries: count, sha256, byteSize: (await stat7(path)).size };
+      } finally {
+        await rm6(tmp, { force: true });
+      }
+    }
+    static async read(path, kind, dir, signal, extract = true) {
+      const root = await mkdtemp4(join10(dir, ".verify-"));
+      const manifest = hash();
+      let count = 0, sha256 = "";
+      try {
+        await pipeline4(createReadStream3(path), createGunzip(), async (source) => {
+          const iterator = source[Symbol.asyncIterator]();
+          let buf = new Uint8Array;
+          async function take(n) {
+            const part = Buffer.allocUnsafe(n);
+            for (let offset = 0;offset < n; ) {
+              if (!buf.length) {
+                const next = await iterator.next();
+                check3(!next.done);
+                buf = next.value;
+              }
+              const length = Math.min(n - offset, buf.length);
+              part.set(buf.subarray(0, length), offset);
+              offset += length;
+              buf = buf.subarray(length);
+            }
+            return part;
+          }
+          const length = async () => (await take(4)).readUInt32BE();
+          check3((await take(magic(kind).length)).equals(magic(kind)));
+          for (let namesize = await length();namesize; namesize = await length()) {
+            check3(namesize <= 4096);
+            const name = new TextDecoder("utf-8", { fatal: true }).decode(await take(namesize));
+            valid(name, kind);
+            const target = join10(root, name), digest = hash();
+            let total = 0, file;
+            if (extract) {
+              await mkdir7(dirname6(target), { recursive: true, mode: 448 });
+              file = await open5(target, "wx", 384);
+            }
+            try {
+              for (let n = await length();n; n = await length()) {
+                check3(n <= block);
+                const bytes = await take(n);
+                digest.update(bytes);
+                if (file)
+                  await file.writeFile(bytes);
+                total += n;
+              }
+            } finally {
+              await file?.close();
+            }
+            const sum = digest.digest();
+            check3(sum.equals(await take(32)));
+            if (name.startsWith("media/"))
+              check3(name.slice(6) === sum.toString("hex"));
+            manifest.update(JSON.stringify([name, total, sum.toString("hex")]));
+            count++;
+          }
+          sha256 = manifest.digest("hex");
+          check3(count && (await take(32)).toString("hex") === sha256);
+          check3(!buf.length && (await iterator.next()).done);
+        }, { signal });
+        return new Archive(root, count, sha256);
+      } catch (error) {
+        await rm6(root, { recursive: true, force: true });
+        signal.throwIfAborted();
+        throw new Error("Invalid archive or checksum", { cause: error });
+      }
+    }
+  };
+});
+
+// src/kernel/update/restart.ts
+import { createHash as createHash11 } from "crypto";
 import { readFile as readFile6 } from "fs/promises";
-import { basename as basename5, join as join9 } from "path";
+import { basename as basename5, join as join11 } from "path";
 async function localJson(path) {
   let data;
   try {
@@ -191675,19 +192007,19 @@ function fault(code, message) {
   return Object.assign(Error(message), { name: "ApiFault", code });
 }
 async function restartCommand(dataDir) {
-  const argv = (await localJson(join9(dataDir, "config.json")))?.update?.restartCommand;
+  const argv = (await localJson(join11(dataDir, "config.json")))?.update?.restartCommand;
   if (argv === undefined)
     return;
   const parsed = vector.validate(argv);
   if (!parsed.ok || !parsed.value[0].trim() || parsed.value.some((arg) => arg.includes("\x00")) || /^(?:(?:ba|da|z|k|c|tc|fi|a)?sh|cmd(?:\.exe)?|powershell|pwsh)$/i.test(basename5(parsed.value[0])))
     throw fault("schema_invalid", "Set the restart command to a program and its separate arguments in config.json.");
-  return { argv: parsed.value, configFingerprint: createHash10("sha256").update(JSON.stringify(parsed.value)).digest("hex") };
+  return { argv: parsed.value, configFingerprint: createHash11("sha256").update(JSON.stringify(parsed.value)).digest("hex") };
 }
 async function approvedRestart(dataDir) {
   const command = await restartCommand(dataDir);
   if (!command)
     return;
-  const consent = await localJson(join9(dataDir, "consents.json"));
+  const consent = await localJson(join11(dataDir, "consents.json"));
   if (consent?.version !== 1 || !Array.isArray(consent.grants) || !consent.grants.some((g) => g?.capability === "restart-command" && g.configFingerprint === command.configFingerprint && g.fingerprint === command.configFingerprint))
     throw fault("owner_consent_required", "Review the restart command on the server and run rpe allow restart-command.");
   return command.argv;
@@ -191711,6 +192043,504 @@ var init_restart = __esm(() => {
   vector = compile(arr(str(), { minItems: 1 }));
 });
 
+// src/kernel/update/releases.ts
+import { lstat as lstat2, readlink, rename as rename5, rm as rm7, symlink, writeFile as writeFile6 } from "fs/promises";
+import { join as join12, resolve as resolve10 } from "path";
+async function save(path, state) {
+  const temp = path + "-" + crypto.randomUUID();
+  try {
+    await writeFile6(temp, JSON.stringify(state), { flag: "wx", mode: 384 });
+    await rename5(temp, path);
+  } finally {
+    await rm7(temp, { force: true });
+  }
+}
+async function journal(app, state) {
+  await save(stateFile(app), { ...state, updatedAt: Date.now() });
+}
+async function activeChannel(dataDir) {
+  for (const name of ["config.json", "app/update.json", "app/current/release-meta.json", "app/current/dist/rpe.files.json"]) {
+    const file = Bun.file(join12(dataDir, name));
+    if (!await file.exists())
+      continue;
+    const state = await file.json(), channel = state?.update?.channel ?? state?.updateChannel ?? state?.channel;
+    if (channel != null && compile(channelSchema).check(channel))
+      return channel;
+  }
+  return "alpha";
+}
+async function release2(app, name) {
+  let link;
+  try {
+    link = await readlink(join12(app, name));
+  } catch (e) {
+    const code = e.code;
+    if (code === "ENOENT" || code === "EINVAL" && (await lstat2(join12(app, name))).isDirectory())
+      return null;
+    throw e;
+  }
+  const path = resolve10(app, link), id = path.split("/").at(-1);
+  await checkTree(app, id);
+  if (tree(app, id) !== path)
+    throw Error("Invalid release pointer");
+  return id;
+}
+async function checkTree(app, id) {
+  if (!compile(version3).check(id) || !(await lstat2(tree(app, id))).isDirectory())
+    throw Error("Invalid release folder");
+}
+async function flip(app, name, id) {
+  const tmp = join12(app, ".link-" + crypto.randomUUID());
+  try {
+    await symlink(join12("releases", id), tmp);
+    await rename5(tmp, join12(app, name));
+  } finally {
+    await rm7(tmp, { force: true });
+  }
+}
+function pair2(value) {
+  if (!value?.preUpgradeBackupId)
+    return {};
+  const { preUpgradeBackupId, backupSha256, backupSchemaVersion, backupVersion } = value;
+  if (!validId.check(preUpgradeBackupId) || backupSchemaVersion !== undefined && !valid2.check(backupSchemaVersion) || backupVersion !== undefined && !compile(version3).check(backupVersion))
+    throw Error("Check the recorded backup.");
+  return { preUpgradeBackupId, backupSha256, backupSchemaVersion, backupVersion };
+}
+function record2(app, id, meta) {
+  return save(join12(tree(app, id), "release-meta.json"), { version: id, ...meta });
+}
+async function installed(app, id, state) {
+  await checkTree(app, id);
+  const dir = tree(app, id);
+  const meta = await localJson(join12(dir, "release-meta.json"));
+  const selected = state?.current === id || !state?.current && (state?.version === id || !state?.version && await release2(app, "current") === id);
+  const saved = selected && state?.schemaVersion !== undefined ? state : undefined;
+  let value = meta ?? saved;
+  if (!value) {
+    const manifest = await localJson(join12(dir, "manifest.json"));
+    const files = await localJson(join12(dir, "dist/rpe.files.json"));
+    value = manifest?.payload ? JSON.parse(manifest.payload) : manifest ?? files;
+    if (files?.schemaVersion >= 51 && !value?.schemaVersion)
+      throw Error("Missing installed schema version.");
+  }
+  const schemaVersion = value?.schemaVersion ?? 50;
+  const releaseSeq = value?.releaseSeq ?? (schemaVersion < 51 ? 1 : undefined);
+  if (!valid2.check(schemaVersion) || !valid2.check(releaseSeq) || meta?.version && meta.version !== id || value?.schemaVersion === undefined && value?.releaseSeq !== undefined)
+    throw Error("Check the installed release information for " + id + ".");
+  return { schemaVersion, releaseSeq, ...compile(channelSchema).check(value?.channel) && { channel: value.channel }, ...pair2(value) };
+}
+async function selection(app, uninitialized) {
+  const selected = await release2(app, "current");
+  const build = selected ? undefined : await uninitialized?.();
+  const current = selected ?? build?.version;
+  if (!current)
+    throw Error("Missing current release");
+  const state = await localJson(stateFile(app));
+  const meta = build ?? await installed(app, current, state);
+  for (const n of [state?.highestReleaseSeq, state?.releaseSeq]) {
+    if (n !== undefined && !valid2.check(n))
+      throw Error("Invalid installed release sequence");
+  }
+  const high = Math.max(meta.releaseSeq, state?.highestReleaseSeq ?? 1, state?.releaseSeq ?? 1);
+  return { current, meta, high, state, fromBuild: !!build };
+}
+async function verifyArchive(dataDir, id, signal) {
+  if (!validId.check(id))
+    throw Error("Choose a local backup.");
+  const path = backupPath(dataDir, id);
+  if (!(await lstat2(path)).isFile())
+    throw Error("Choose a regular backup file.");
+  await using archive = await Archive.read(path, "backup", dataDir, signal, false);
+  return archive.sha256;
+}
+async function rollbackPlan(q) {
+  const app = home(q), { current, meta, high, state } = await selection(app);
+  const pending = state?.schemaPending === true || state?.stage === "restoring";
+  const known = q.targetVersion ?? (pending ? state.backupVersion : await release2(app, "known-good"));
+  const target = known && (known !== current || pending || q.targetVersion) ? known : await release2(app, "previous");
+  if (!target || target === current && !pending)
+    throw fault("schema_invalid", "Choose an earlier installed release.");
+  const next = await installed(app, target, state);
+  const backup = pair2(state?.preUpgradeBackupId ? state : meta);
+  const cross = pending || meta.schemaVersion !== next.schemaVersion;
+  const available = backup.backupSchemaVersion === undefined || backup.backupSchemaVersion === next.schemaVersion ? backup.preUpgradeBackupId : undefined;
+  const required = () => fault("schema_rollback_requires_backup", "This release uses a different data format. Restore the matching pre-upgrade backup before switching versions. " + (available ? "Choose backup " + available + "." : "No matching backup is recorded for this version."));
+  if (cross && (!q.restoreBackupId || q.restoreBackupId !== available))
+    throw required();
+  if (q.restoreBackupId && q.restoreBackupId === backup.preUpgradeBackupId && !available)
+    throw fault("schema_rollback_requires_backup", "Choose the release that goes with this pre-upgrade backup.");
+  return { current, meta, high, target, next, cross, backup, required };
+}
+async function verifyRestore(q, plan, signal) {
+  if (!q.restoreBackupId)
+    return;
+  try {
+    const sha = await verifyArchive(q.dataDir, q.restoreBackupId, signal);
+    if (plan.cross && plan.backup.backupSha256 && sha !== plan.backup.backupSha256)
+      throw Error("The selected backup has changed.");
+  } catch (e) {
+    signal.throwIfAborted();
+    if (plan.cross)
+      throw plan.required();
+    throw e;
+  }
+}
+var channelSchema, version3, backupId, sequence3, valid2, validId, home = (q) => resolve10(q.dataDir, "app"), tree = (app, id) => join12(app, "releases", id), backupPath = (dir, id) => join12(dir, "backups", id + ".rpe-backup"), stateFile = (app) => join12(app, "update.json");
+var init_releases = __esm(() => {
+  init_dist();
+  init_archive2();
+  init_restart();
+  channelSchema = oneOf(["alpha", "beta", "rc", "stable"]);
+  version3 = str({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$" });
+  backupId = str({ pattern: "^[a-zA-Z0-9_-]{1,128}$" });
+  sequence3 = int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
+  valid2 = compile(sequence3);
+  validId = compile(backupId);
+});
+
+// src/kernel/migrate/staging.ts
+import { createHash as createHash12 } from "crypto";
+import { open as open6 } from "fs/promises";
+async function hashFile2(path, sample) {
+  await using file = await open6(path, "r");
+  const hash = createHash12("sha256"), chunk = Buffer.alloc(1024 * 1024);
+  for (;; ) {
+    const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
+    if (!bytesRead)
+      return hash.digest("hex");
+    hash.update(chunk.subarray(0, bytesRead));
+    sample();
+  }
+}
+function uuid5(...parts) {
+  const hex = sha(JSON.stringify(parts));
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+function ident(name) {
+  if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(name))
+    throw new Error("Invalid source identifier");
+  return `"${name}"`;
+}
+function parse4(value) {
+  return typeof value === "string" ? JSON.parse(value) : value;
+}
+function jsonOrText(value) {
+  if (typeof value !== "string" || !/^\s*[\[{]/.test(value))
+    return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+function recognized(t) {
+  return /^(world|world_part|world_file|fold_mark|snapshot|snapshot_part|branch|chat|reality|turn|turn_change|change|swipe|take|beat|character|character_doc|note_version|migration_put|store_proj_\w+|cast_\w+|entity|floor_plan|pack_record|economy_\w+|lore_index|lore_entry_number|lore_old_id|lore_binding|lore_proposal|world_books|world_book_entries|memory_font_colors|regex_scripts|presets|loom_items|lumia_items|personas|characters|portal)$/.test(t);
+}
+async function setupInput(tx) {
+  await tx`CREATE TEMP TABLE v4_input (
+    n bigserial PRIMARY KEY, t text NOT NULL, d jsonb NOT NULL,
+    owner_id text GENERATED ALWAYS AS (coalesce(d->>'user','')) STORED,
+    b text GENERATED ALWAYS AS (coalesce(d->>'chat',d->>'branch_id',d->>'branch')) STORED,
+    rid text GENERATED ALWAYS AS (coalesce(d->>'reality',d->>'reality_id','r1')) STORED
+  ) ON COMMIT DROP`;
+  await tx`CREATE TEMP TABLE v4_assets(media_sha256 text primary key,mime_type text,width int,height int,
+    byte_size bigint,storage_rel_path text,created_at bigint,thumb_sha256 text) ON COMMIT DROP`;
+}
+async function setup(tx) {
+  for (const t of tables) {
+    const name = ident("rpe_" + t);
+    await tx.unsafe(`CREATE TEMP TABLE ${name} (LIKE rpe_v5.${name} INCLUDING DEFAULTS INCLUDING GENERATED INCLUDING INDEXES) ON COMMIT DROP`);
+  }
+}
+async function indexInput(tx) {
+  await tx`CREATE INDEX ON v4_input(t,b,rid,n)`;
+  await tx`CREATE INDEX ON v4_input(t,n)`;
+  await tx`CREATE INDEX ON v4_input(t,(coalesce(d->>'turn',d->>'turn_id')),n)`;
+  await tx`CREATE INDEX ON v4_input(t,b,(d->>'character_id'),n)`;
+  await tx`CREATE INDEX ON v4_input(t,b,(d->>'turn'))`;
+  await tx`CREATE INDEX ON v4_input(t,(d->>'id'))`;
+  await tx`CREATE INDEX ON v4_input(t,(d->>'world'),(d->>'file'))`;
+  await tx`CREATE INDEX ON v4_input(t,(d->>'character'),n)`;
+  await tx`CREATE INDEX ON v4_input((d->>'hash')) WHERE t='snapshot_part'`;
+  await tx`CREATE INDEX ON v4_input((d->>'node')) WHERE t='snapshot'`;
+  await tx`ANALYZE v4_input`;
+  const users = await tx`SELECT DISTINCT owner_id FROM v4_input WHERE owner_id<>'' LIMIT 2`;
+  if (users.length > 1)
+    throw new Error("Multiple owners require separate migration destinations");
+}
+async function* rows(tx, filter, sample) {
+  let cursor = "0";
+  for (;; ) {
+    const page = await tx`WITH sizes AS MATERIALIZED (
+        SELECT n,octet_length(d::text) AS bytes FROM v4_input
+        WHERE n>${cursor} AND (${filter}) ORDER BY n LIMIT 250
+      ), bounded AS (SELECT n,bytes,sum(bytes) OVER(ORDER BY n) AS total FROM sizes)
+      SELECT i.n,i.t,CASE WHEN bytes<=${budget} THEN i.d END AS d,bytes
+      FROM bounded JOIN v4_input i USING(n) WHERE total<=${budget} OR total=bytes ORDER BY n LIMIT 250`;
+    if (!page.length)
+      break;
+    for (const r of page) {
+      cursor = r.n;
+      if (r.d === null) {
+        const buf = Buffer.alloc(Number(r.bytes));
+        for (let pos = 0;pos < buf.length; pos += budget) {
+          const [part] = await tx`SELECT substring(convert_to(d::text,'UTF8') FROM ${pos + 1} FOR ${budget}) AS fragment
+            FROM v4_input WHERE n=${cursor} LIMIT 1`;
+          buf.set(part.fragment, pos);
+          sample();
+        }
+        r.d = JSON.parse(buf.toString());
+      }
+      yield { t: String(r.t), d: r.d, n: String(r.n) };
+      sample();
+    }
+  }
+}
+async function put3(tx, table, record, deduplicateBy) {
+  const name = ident("rpe_" + table);
+  const cols = Object.keys(record).filter((k) => record[k] !== undefined).map(ident).join(",");
+  const conflict = deduplicateBy ? `ON CONFLICT (${deduplicateBy.map(ident).join(",")}) DO NOTHING` : "";
+  await tx.unsafe(`INSERT INTO pg_temp.${name} (${cols})
+    SELECT ${cols} FROM jsonb_populate_record(NULL::pg_temp.${name},$1::text::jsonb) LIMIT 1 ${conflict}`, [JSON.stringify(record)]);
+}
+
+class InputLedger {
+  table;
+  offset;
+  hash = createHash12("sha256");
+  count = 0;
+  constructor(table, offset) {
+    this.table = table;
+    this.offset = offset;
+  }
+  add(fingerprints) {
+    for (const row of fingerprints)
+      this.hash.update(row.input_sha);
+    this.count += fingerprints.length;
+  }
+  async verify(tx, digests, sample) {
+    const hash = createHash12("sha256");
+    let count = 0, cursor = this.offset;
+    for (;; ) {
+      const page = await tx`SELECT n,sha256(convert_to(d::text,'UTF8')) AS fingerprint FROM v4_input
+        WHERE n>${cursor} ORDER BY n LIMIT 250`;
+      for (const r of page)
+        hash.update(r.fingerprint);
+      count += page.length;
+      sample();
+      if (page.length < 250)
+        break;
+      cursor = page[page.length - 1].n;
+    }
+    const sourceSha256 = this.hash.digest("hex"), targetSha256 = hash.digest("hex");
+    digests.push({ table: this.table, sourceCount: this.count, targetCount: count, sourceSha256, targetSha256 });
+    if (count !== this.count || sourceSha256 !== targetSha256)
+      throw new Error("Input checksum mismatch for " + this.table);
+  }
+}
+async function startInput(tx, table) {
+  const [r] = await tx`SELECT coalesce(max(n),0) AS last FROM v4_input`;
+  return new InputLedger(table, r.last);
+}
+async function digest(tx, table, keys, sample) {
+  const hash = createHash12("sha256"), cols = keys.map(ident).join(",");
+  let count = 0, cursor = [];
+  for (;; ) {
+    const where = cursor.length ? `WHERE (${cols}) > (${keys.map((_, i) => "$" + (i + 1)).join(",")})` : "";
+    const page = await tx.unsafe(`SELECT ${cols},sha256(convert_to(to_jsonb(r)::text,'UTF8')) AS fingerprint
+      FROM ${table} AS r ${where} ORDER BY ${cols} LIMIT 250`, cursor);
+    for (const r of page)
+      hash.update(r.fingerprint);
+    count += page.length;
+    sample();
+    if (page.length < 250)
+      return { count, sha256: hash.digest("hex") };
+    cursor = keys.map((k) => String(page[page.length - 1][k]));
+  }
+}
+async function publish2(tx, fail, digests, sample) {
+  const catalog = [];
+  for (const t of tables) {
+    const name = "rpe_" + t, table = ident(name);
+    const columns = await tx`SELECT attname,attgenerated,attnum=ANY(indkey) AS pk
+      FROM pg_attribute a JOIN pg_index i ON a.attrelid=i.indrelid AND i.indisprimary
+      WHERE a.attrelid=${"rpe_v5." + name}::regclass AND a.attnum>0 AND NOT a.attisdropped
+      ORDER BY a.attnum LIMIT 200`;
+    const keys = columns.filter((c) => c.pk).map((c) => String(c.attname));
+    const cols = columns.filter((c) => !c.attgenerated).map((c) => ident(c.attname)).join(",");
+    if (!keys.length)
+      throw new Error("Missing v5 primary key for " + name);
+    const [size] = await tx.unsafe(`SELECT count(*) AS n FROM pg_temp.${table}`);
+    await tx.unsafe(`INSERT INTO rpe_v5.${table} (${cols}) SELECT ${cols} FROM pg_temp.${table} LIMIT $1`, [size.n]);
+    catalog.push({ name, table, keys });
+  }
+  if (fail)
+    await tx`UPDATE rpe_v5.rpe_world SET title=title || '!'`;
+  for (const { name, table, keys } of catalog) {
+    const source = await digest(tx, "pg_temp." + table, keys, sample);
+    const target = await digest(tx, "rpe_v5." + table, keys, sample);
+    digests.push({
+      table: name,
+      sourceCount: source.count,
+      targetCount: target.count,
+      sourceSha256: source.sha256,
+      targetSha256: target.sha256
+    });
+    if (source.count !== target.count || source.sha256 !== target.sha256)
+      throw new Error("Checksum mismatch for " + name);
+  }
+}
+function scope3(c) {
+  return { world_id: c.world, branch_id: c.branch, reality_id: c.reality, state_seq: c.seq, literary_turn_seq: c.turn ?? c.seq };
+}
+async function receipt2(c, op, key, after, targets = [], take = "v4", index = 0, originalId) {
+  const id = originalId ?? uuid5(c.world, c.branch, c.reality, c.seq, take, op, key);
+  await put3(c.tx, "kernel_receipt", {
+    ...scope3(c),
+    receipt_id: id,
+    take_id: take,
+    beat_index: index,
+    world_clock_ms: c.clock,
+    actor_seat: "Keeper",
+    op_kind: op,
+    target_entity_ids: targets,
+    before_slice: {},
+    after_slice: after,
+    worded_summary: op,
+    sovereignty_snapshot: { master: 0.5 },
+    created_at: c.created
+  }, ["receipt_id"]);
+  return id;
+}
+var budget, sha = (value) => createHash12("sha256").update(value).digest("hex"), unref = (id) => id.replace(/^(entity|place|quest):/, ""), tables;
+var init_staging2 = __esm(() => {
+  budget = 4 * 1024 * 1024;
+  tables = [
+    "world",
+    "world_opening",
+    "branch",
+    "reality",
+    "branch_snapshot",
+    "kernel_receipt",
+    "entity_rev",
+    "kernel_head_ptr",
+    "relation_rev",
+    "place_floor_plan",
+    "portal",
+    "chronicle_turn",
+    "chronicle_take",
+    "chronicle_beat",
+    "cast_seat_config",
+    "cast_episode",
+    "cast_belief",
+    "cast_private_desk",
+    "cast_sensory_inbox",
+    "blueprint_mount",
+    "blueprint_record_rev",
+    "blueprint_head_ptr",
+    "blueprint_ref_edge",
+    "wiki_collection",
+    "wiki_article",
+    "wiki_activation_state",
+    "wiki_backlink",
+    "secret_twin_hash",
+    "search_chunk",
+    "story_horizon",
+    "canon_proposal",
+    "guidance_artifact",
+    "imported_reference",
+    "display_style_rule",
+    "media_asset",
+    "media_binding"
+  ];
+});
+
+// src/kernel/migrate/legacy-compiler/backup.ts
+import { createReadStream as createReadStream4 } from "fs";
+import { opendir as opendir2 } from "fs/promises";
+import { join as join13 } from "path";
+async function isV50(sql) {
+  const [row] = await sql`select exists (
+    select from pg_class c join pg_namespace n on c.relnamespace=n.oid
+    where n.nspname='rpe_v5' and c.relkind in ('r','p') and (c.relname=any(${[...SUPERSEDED_V50_TABLES]}::text[])
+      or c.relname in ('rpe_world','rpe_entity_rev') and not exists (
+        select from pg_attribute a where a.attrelid=c.oid and not a.attisdropped
+        and a.attname=case c.relname when 'rpe_world' then 'surface_voice' else 'state_seq' end))) as legacy`;
+  return !!row.legacy;
+}
+async function* files(dir, prefix) {
+  const folder = await opendir2(dir).catch((e) => {
+    if (e.code !== "ENOENT")
+      throw e;
+  });
+  if (!folder)
+    return;
+  for await (const item of folder) {
+    const name = prefix + "/" + item.name, path = join13(dir, item.name);
+    if (item.isDirectory() && prefix !== "media")
+      yield* files(path, name);
+    else if (item.isFile() && (prefix !== "media" || /^[a-f0-9]{64}$/.test(item.name)))
+      yield { name, data: createReadStream4(path) };
+    else if (item.isSymbolicLink())
+      throw Error("Unexpected link in backup source");
+  }
+}
+async function* dump(tx, q) {
+  const schema = q.sourceSchema ?? "public";
+  let cursor = 0;
+  for (;; ) {
+    const page = await tx`select c.oid, n.nspname ns,c.relname name,
+      string_agg(quote_ident(a.attname),',' order by a.attnum) cols
+      from pg_class c join pg_namespace n on c.relnamespace=n.oid
+      join pg_attribute a on a.attrelid=c.oid and a.attnum>0 and not a.attisdropped and a.attgenerated=''
+      where c.oid>${cursor} and c.relkind in ('r','p') and not c.relispartition
+        and (n.nspname in ('rpe_v5',${schema}) or n.nspname='public' and c.relname ~ '^rph_')
+      group by c.oid,n.nspname,c.relname order by c.oid limit 100`;
+    if (!page.length)
+      break;
+    for (const row of page) {
+      cursor = row.oid;
+      const native = row.ns === "rpe_v5" || row.ns === "public" && row.name.startsWith("rph_");
+      if (!native && q.upgradeFromV50)
+        continue;
+      if (!native && !recognized(row.name) && !row.name.startsWith("rpe_"))
+        continue;
+      const name = native ? "db/" + row.ns + "/" + row.name : "db/rpe_v5/v4_public_" + row.name;
+      yield { name, data: await tx`copy (select ${tx.unsafe(row.cols)} from ${tx.identifier(row.ns, row.name)}) to stdout`.readable() };
+    }
+  }
+  if (!q.upgradeFromV50 && q.sqlitePath)
+    for (const suffix of ["", "-wal"]) {
+      const path = q.sqlitePath + suffix;
+      if (!suffix || await Bun.file(path).exists())
+        yield { name: "db/rpe_v5/v4_sqlite" + suffix, data: createReadStream4(path) };
+    }
+  yield* files(join13(q.dataDir, "files"), "files");
+  yield* files(join13(q.dataDir, "media"), "media");
+}
+async function preUpgradeBackup(sql, q, signal, newId) {
+  const id = q.backupId ?? newId;
+  let expected = q.backupSha256;
+  if (!q.backupId) {
+    const path = backupPath(q.dataDir, id);
+    const result = await sql.begin("isolation level repeatable read read only", async (tx) => {
+      await tx`select pg_advisory_xact_lock_shared(7245013)`;
+      return Archive.write(path, "backup", dump(tx, q), signal);
+    });
+    expected = result.sha256;
+  }
+  const sha = await verifyArchive(q.dataDir, id, signal);
+  if (expected && sha !== expected)
+    throw Error("Pre-upgrade backup digest mismatch");
+  return { backupId: id, backupVerified: true, backupSha256: sha };
+}
+var init_backup = __esm(() => {
+  init_archive2();
+  init_releases();
+  init_ddl();
+  init_staging2();
+});
+
 // src/kernel/types.ts
 function normalizeAuthorityGrant(grant) {
   return typeof grant === "string" ? { kind: grant } : grant;
@@ -191727,7 +192557,7 @@ function keysetPageReplySchema(item) {
 function makeApiError(code, message, details) {
   return { error: { code, message, ...details && { details } } };
 }
-var seq, fraction, nonnegative, positions, outlet, ontologicalLayerSchema, epistemicConfidenceSchema, realityIdSchema, crossRealityPortalKindSchema, entityKindSchema, entityStandingSchema, sensoryClaritySchema, clockRegimeSchema, blueprintGranularitySchema, ruleBindingPolicySchema, memoryRetentionSchema, memoryFidelitySchema, memoryConfidenceSchema, turnWorkflowKindSchema, beatExecutionModeSchema, pacingPolicySchema, storySourceModeSchema, newestInputModeSchema, swipeModeSchema, secondaryKeyLogicSchema, blueprintAudienceSchema, viewSpecHostSlotSchema, worldSurfaceVoiceSchema, surfaceModeSchema, seatTierSchema, understudyModeSchema, turnSituationSchema, seatRoleSchema, macroSurfaceSchema, apiErrorCodeSchema, principalKindSchema, name3, ids4, uuid5, postureModeSchema, vttTurnModeSchema, beatMembraneAclSchema, spatialGeometryModeSchema, viewSpecWorkspaceArchetypeSchema, collectiveKindSchema, collectiveMetaSchema, canonicalRelationTypeSchema, authorityGrantKindSchema, authorityGrantSchema, episodeModeSchema, episodeRetentionSchema, mindScope, datedMind, castEpisodeSchema, beliefSubjectKindSchema, beliefStanceSchema, beliefEpistemicModeSchema, castBeliefRevisionSchema, playerPersonaSchema, wikiEpistemicTierSchema, retconFenceSchema, tier3SharedBeliefScopeSchema, nativePresencePolicySchema, nativeCanonActivationSchema, legacyTriggerFacetReadOnlySchema, tier3GrowthProposalSchema, portalPermeabilitySchema, lockTierSchema, protectedUnknownLockSchema, realityHeaderSchema, crossRealityPortalSchema, eraAliasSchema, kernelEntitySchema, kernelRelationSchema, poseSchema, physicalParentEdgeSchema, physicalScalarsSchema, competenceEnvelopeSchema, sovereigntyProfileSchema, macroEvalContextSchema, cognitiveProvenanceSchema, tier1WorkingSlotSchema, tier2KeystoneMemorySchema, tier3GeologicalSelfSchema, castSeatConfigSchema, replyDraftPartSchema, canonActivationRuleSchema, scalarAmountSchema, blueprintBudgetFaultSchema, sensoryReceiptSchema, castObjectionSchema, fiveChannelInputSchema, macroDiagnosticSchema, apiErrorEnvelopeSchema, keysetPageAskSchema, authPrincipalSchema, kernelValidators;
+var seq, fraction, nonnegative, positions, outlet, ontologicalLayerSchema, epistemicConfidenceSchema, realityIdSchema, crossRealityPortalKindSchema, entityKindSchema, entityStandingSchema, sensoryClaritySchema, clockRegimeSchema, blueprintGranularitySchema, ruleBindingPolicySchema, memoryRetentionSchema, memoryFidelitySchema, memoryConfidenceSchema, turnWorkflowKindSchema, beatExecutionModeSchema, pacingPolicySchema, storySourceModeSchema, newestInputModeSchema, swipeModeSchema, secondaryKeyLogicSchema, blueprintAudienceSchema, viewSpecHostSlotSchema, worldSurfaceVoiceSchema, surfaceModeSchema, seatTierSchema, understudyModeSchema, turnSituationSchema, seatRoleSchema, macroSurfaceSchema, apiErrorCodeSchema, principalKindSchema, name3, ids4, uuid6, postureModeSchema, vttTurnModeSchema, beatMembraneAclSchema, spatialGeometryModeSchema, viewSpecWorkspaceArchetypeSchema, collectiveKindSchema, collectiveMetaSchema, canonicalRelationTypeSchema, authorityGrantKindSchema, authorityGrantSchema, episodeModeSchema, episodeRetentionSchema, mindScope, datedMind, castEpisodeSchema, beliefSubjectKindSchema, beliefStanceSchema, beliefEpistemicModeSchema, castBeliefRevisionSchema, playerPersonaSchema, wikiEpistemicTierSchema, retconFenceSchema, tier3SharedBeliefScopeSchema, nativePresencePolicySchema, nativeCanonActivationSchema, legacyTriggerFacetReadOnlySchema, tier3GrowthProposalSchema, portalPermeabilitySchema, lockTierSchema, protectedUnknownLockSchema, realityHeaderSchema, crossRealityPortalSchema, eraAliasSchema, kernelEntitySchema, kernelRelationSchema, poseSchema, physicalParentEdgeSchema, physicalScalarsSchema, competenceEnvelopeSchema, sovereigntyProfileSchema, macroEvalContextSchema, cognitiveProvenanceSchema, tier1WorkingSlotSchema, tier2KeystoneMemorySchema, tier3GeologicalSelfSchema, castSeatConfigSchema, replyDraftPartSchema, canonActivationRuleSchema, scalarAmountSchema, blueprintBudgetFaultSchema, sensoryReceiptSchema, castObjectionSchema, fiveChannelInputSchema, macroDiagnosticSchema, apiErrorEnvelopeSchema, keysetPageAskSchema, authPrincipalSchema, kernelValidators;
 var init_types8 = __esm(() => {
   init_dist();
   seq = int({ minimum: 0 });
@@ -191836,7 +192666,7 @@ var init_types8 = __esm(() => {
   principalKindSchema = oneOf(["owner", "seat_player", "hud_companion"]);
   name3 = str({ minLength: 1 });
   ids4 = arr(name3);
-  uuid5 = str({ pattern: "^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$" });
+  uuid6 = str({ pattern: "^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$" });
   postureModeSchema = oneOf(["solo_play", "vtt_table", "book_showrun", "world_forge"]);
   vttTurnModeSchema = oneOf(["free_form", "turn_order", "simultaneous_collect"]);
   beatMembraneAclSchema = obj({ visibility: oneOf(["public", "restricted"]), knownSeatIds: ids4 });
@@ -191869,14 +192699,14 @@ var init_types8 = __esm(() => {
   datedMind = { ...mindScope, realityId: name3, literaryTurnSeq: nullable(seq), retconFenceId: opt(name3) };
   castEpisodeSchema = obj({
     ...datedMind,
-    episodeId: uuid5,
+    episodeId: uuid6,
     undated: bool(),
     worldClockMs: num(),
     mode: episodeModeSchema,
     rumorHops: seq,
     sourceActorId: opt(name3),
-    sourceEpisodeId: opt(uuid5),
-    sourceReceiptIds: arr(uuid5),
+    sourceEpisodeId: opt(uuid6),
+    sourceReceiptIds: arr(uuid6),
     summaryMd: str(),
     agendaLens: str(),
     emotionalCharge: fraction,
@@ -191891,7 +192721,7 @@ var init_types8 = __esm(() => {
   beliefEpistemicModeSchema = oneOf(["firsthand", "hearsay", "testimony", "authored_stance", "inferred", "dreamed", "rationalized"]);
   castBeliefRevisionSchema = obj({
     ...datedMind,
-    beliefRevId: uuid5,
+    beliefRevId: uuid6,
     subjectKind: beliefSubjectKindSchema,
     subjectId: name3,
     claimFacet: name3,
@@ -191899,9 +192729,9 @@ var init_types8 = __esm(() => {
     claimMd: str(),
     confidenceBps: int({ minimum: 0, maximum: 1e4 }),
     epistemicMode: beliefEpistemicModeSchema,
-    supportingEpisodeIds: arr(uuid5),
-    derivedFromBeliefRevIds: arr(uuid5),
-    warpedFromBeliefRevId: opt(uuid5),
+    supportingEpisodeIds: arr(uuid6),
+    derivedFromBeliefRevIds: arr(uuid6),
+    warpedFromBeliefRevId: opt(uuid6),
     contradictsRefs: ids4,
     divergenceNote: opt(str()),
     deleted: bool()
@@ -195001,19 +195831,19 @@ var init_wire = __esm(() => {
 });
 
 // src/api/auth/index.ts
-import { createHash as createHash11, createHmac, randomBytes as randomBytes4, timingSafeEqual as timingSafeEqual2 } from "crypto";
-import { chmod as chmod5, link as link3, mkdir as mkdir6, readFile as readFile7, unlink as unlink3, writeFile as writeFile6 } from "fs/promises";
-import { join as join10 } from "path";
+import { createHash as createHash13, createHmac, randomBytes as randomBytes4, timingSafeEqual as timingSafeEqual2 } from "crypto";
+import { chmod as chmod5, link as link4, mkdir as mkdir8, readFile as readFile7, unlink as unlink3, writeFile as writeFile7 } from "fs/promises";
+import { join as join14 } from "path";
 async function ownerKey(dataDir, initial) {
-  await mkdir6(dataDir, { recursive: true, mode: 448 });
-  const file = join10(dataDir, "owner-key.txt");
+  await mkdir8(dataDir, { recursive: true, mode: 448 });
+  const file = join14(dataDir, "owner-key.txt");
   if (initial !== undefined && (!initial.trim() || initial.trim() !== initial || /\s/.test(initial)))
     invalid6();
   if (!await Bun.file(file).exists()) {
     const temp = file + "." + key5();
-    await writeFile6(temp, initial ?? random(), { flag: "wx", mode: 384 });
+    await writeFile7(temp, initial ?? random(), { flag: "wx", mode: 384 });
     try {
-      await link3(temp, file);
+      await link4(temp, file);
     } catch (error) {
       if (error.code !== "EEXIST")
         throw error;
@@ -195023,7 +195853,7 @@ async function ownerKey(dataDir, initial) {
   }
   await chmod5(file, 384);
   const value = (await readFile7(file, "utf8")).trim();
-  if (!value || initial && !equals(hash(value), hash(initial)))
+  if (!value || initial && !equals(hash2(value), hash2(initial)))
     throw new Error("Check the owner key for this data folder.");
   return value;
 }
@@ -195036,6 +195866,11 @@ function authorizeRequest(viewer, access, params, input) {
   for (const field of ["worldId", "branchId"]) {
     if (viewer[field] && [params[field], input[field]].some((v) => v !== undefined && v !== viewer[field]))
       denied();
+  }
+  if (access === "owner_any_veil") {
+    if (!viewer.authenticated || viewer.principalKind !== "owner")
+      denied();
+    return;
   }
   if (viewer.veilPolicy === "open")
     return;
@@ -195064,11 +195899,11 @@ function assistantScope(viewer, input) {
 }
 function authentication(sql, secret, disconnect, dataDir) {
   async function accepts(key) {
-    const candidate = hash(key);
-    const primary = (await readFile7(join10(dataDir, "owner-key.txt"), "utf8")).trim();
-    if (primary && equals(candidate, hash(primary)))
+    const candidate = hash2(key);
+    const primary = (await readFile7(join14(dataDir, "owner-key.txt"), "utf8")).trim();
+    if (primary && equals(candidate, hash2(primary)))
       return true;
-    const extra = await readFile7(join10(dataDir, "owner-keys.json"), "utf8").catch((e) => {
+    const extra = await readFile7(join14(dataDir, "owner-keys.json"), "utf8").catch((e) => {
       if (e.code !== "ENOENT")
         throw e;
     });
@@ -195084,7 +195919,7 @@ function authentication(sql, secret, disconnect, dataDir) {
     const expiresAt = Math.min(now + (kind === "hud_companion" ? hour / 4 : 30 * 24 * hour), Number(scope?.expires_at ?? Infinity));
     await sql`insert into rpe_v5.rpe_auth_session
       (session_id,token_sha256,csrf_sha256,principal_kind,grant_id,world_id,branch_id,seat_id,device_label,created_at,last_seen_at,expires_at)
-      values (${sessionId},${hash(token)},${hash(csrfToken)},${kind},${scope?.grant_id ?? null},${scope?.world_id ?? null},
+      values (${sessionId},${hash2(token)},${hash2(csrfToken)},${kind},${scope?.grant_id ?? null},${scope?.world_id ?? null},
         ${scope?.branch_id ?? null},${scope?.seat_id ?? null},${name},${now},${now},${expiresAt})`;
     const fields = {
       authenticated: true,
@@ -195125,14 +195960,14 @@ function authentication(sql, secret, disconnect, dataDir) {
     const [r] = await sql`select s.session_id,s.csrf_sha256,s.principal_kind,s.expires_at,s.grant_id,s.world_id,s.branch_id,s.seat_id,
       s.last_seen_at,g.expires_at as grant_expiry from rpe_v5.rpe_auth_session s
       left join rpe_v5.rpe_seat_grant g using(grant_id)
-      where s.token_sha256=${hash(token)} and s.revoked_at is null and s.expires_at>${now}
+      where s.token_sha256=${hash2(token)} and s.revoked_at is null and s.expires_at>${now}
       and (s.principal_kind<>'seat_player' or (g.revoked_at is null and (g.expires_at is null or g.expires_at>${now})
       and g.allowed_posture='table_player' and (g.world_id,g.branch_id,g.seat_id)=(s.world_id,s.branch_id,s.seat_id))) limit 1`;
     if (!r)
       required2();
     if (r.principal_kind !== "owner" && (veil === "open" || step && step !== r.seat_id))
       denied();
-    if (!bearer && req.method !== "GET" && !equals(hash(h.get("x-rpe-csrf") ?? h.get("x-csrf-token") ?? ""), r.csrf_sha256))
+    if (!bearer && req.method !== "GET" && !equals(hash2(h.get("x-rpe-csrf") ?? h.get("x-csrf-token") ?? ""), r.csrf_sha256))
       denied();
     if (now - Number(r.last_seen_at) > 60000)
       await sql`update rpe_v5.rpe_auth_session set last_seen_at=${now} where session_id=${r.session_id} and last_seen_at<${now - 60000}`;
@@ -195172,7 +196007,7 @@ function authentication(sql, secret, disconnect, dataDir) {
         join rpe_v5.rpe_branch b using(world_id,branch_id)
         left join rpe_v5.rpe_kernel_head_ptr p on p.branch_id=g.branch_id and p.reality_id=b.active_reality_id
           and p.entity_id=g.seat_id and not p.deleted
-        where g.token_sha256=${hash(join.token)} and g.revoked_at is null and g.allowed_posture='table_player'
+        where g.token_sha256=${hash2(join.token)} and g.revoked_at is null and g.allowed_posture='table_player'
           and (g.expires_at is null or g.expires_at>${Date.now()}) and b.disposition='live' and not w.archived limit 1`;
       if (!row)
         missing2();
@@ -195182,14 +196017,14 @@ function authentication(sql, secret, disconnect, dataDir) {
       if (!device.check(input))
         invalid6();
       const [grant] = await sql`select world_id,branch_id,seat_id,grant_id,expires_at,label from rpe_v5.rpe_seat_grant
-        where token_sha256=${hash(join.token)} and revoked_at is null and allowed_posture='table_player'
+        where token_sha256=${hash2(join.token)} and revoked_at is null and allowed_posture='table_player'
         and (expires_at is null or expires_at>${Date.now()}) limit 1`;
       if (!grant)
         required2();
       return issue(url, "seat_player", input.deviceLabel ?? grant.label, { world_id: grant.world_id, branch_id: grant.branch_id, seat_id: grant.seat_id, grant_id: grant.grant_id, expires_at: grant.expires_at });
     }
     if (path === "/hud/pair" && method === "POST") {
-      if (!pair2.check(input))
+      if (!pair3.check(input))
         invalid6();
       if (input.registrationSecret !== undefined) {
         if (!await accepts(input.registrationSecret))
@@ -195238,7 +196073,7 @@ function authentication(sql, secret, disconnect, dataDir) {
         invalid6();
       const token = random(), grantId = key5(), now = Date.now();
       one2(await sql`insert into rpe_v5.rpe_seat_grant (grant_id,token_sha256,world_id,branch_id,seat_id,label,expires_at,created_at)
-        select ${grantId},${hash(token)},world_id,branch_id,${input.seatId},${input.label},
+        select ${grantId},${hash2(token)},world_id,branch_id,${input.seatId},${input.label},
           ${input.expiresInHours ? now + Math.ceil(input.expiresInHours * hour) : null},${now}
         from rpe_v5.rpe_branch where world_id=${mint.worldId} and branch_id=${branchKey(mint.worldId, mint.branchId)}
           and disposition='live' returning grant_id`);
@@ -195258,7 +196093,7 @@ function authentication(sql, secret, disconnect, dataDir) {
   }
   return { authenticate, handle };
 }
-var random = () => randomBytes4(32).toString("base64url"), hash = (s) => createHash11("sha256").update(s).digest("hex"), equals = (a, b) => a.length === b.length && timingSafeEqual2(Buffer.from(a), Buffer.from(b)), sid = "rpe_sid", hour = 3600000, bootstrap, signin, invite, pair2, none, device;
+var random = () => randomBytes4(32).toString("base64url"), hash2 = (s) => createHash13("sha256").update(s).digest("hex"), equals = (a, b) => a.length === b.length && timingSafeEqual2(Buffer.from(a), Buffer.from(b)), sid = "rpe_sid", hour = 3600000, bootstrap, signin, invite, pair3, none, device;
 var init_auth = __esm(() => {
   init_dist();
   init_wire();
@@ -195270,7 +196105,7 @@ var init_auth = __esm(() => {
   };
   signin = compile(obj({ ownerKey: opt(str()), key: opt(str()), deviceLabel: opt(label2) }));
   invite = compile(obj({ seatId: id2, label: label2, expiresInHours: opt(num({ exclusiveMinimum: 0, maximum: 24 * 3650 })) }));
-  pair2 = compile(obj({ worldId: opt(str()), branchId: opt(str()), seatId: opt(id2), registrationSecret: opt(str()) }));
+  pair3 = compile(obj({ worldId: opt(str()), branchId: opt(str()), seatId: opt(id2), registrationSecret: opt(str()) }));
   none = compile(empty3);
   device = compile(obj({ deviceLabel: opt(label2) }));
 });
@@ -195404,7 +196239,7 @@ function comparison(child) {
     deltaSummary: opt(text4)
   });
 }
-var VIEW_SPEC_HOST_SLOTS, VIEW_SPEC_V2_HOST_SLOTS, audiences, BlueprintAudienceSchema, HOST_SLOT_ALLOWED_AUDIENCES, text4, positive3, natural3, tone, badge, identity5, position, ScalarAmountSchema, value3, arg, field3, bounds, FieldSchema, verb, ActionButtonSchema, VerbFormSchema, action, EmptyNoticeSchema, MetricRowSchema, ProgressBarSchema, pagination2, LedgerTableSchema, KeyValueListSchema, BadgeStripSchema, CalloutSchema, TimelineListSchema, EntityLinkSchema, ConstellationSchema, dimensions, SpatialGeometryModeSchema, ParcelMapSchema, CycleDialSchema, FolioCardSchema, MatrixGridSchema, BoardViewSchema, leaves2, ViewNodeSchema, AccordionSchema, ComparisonSplitSchema, WorkspaceArchetypeSchema, NamedQuerySchema, viewMetadata, ViewSpecDocumentSchema;
+var VIEW_SPEC_HOST_SLOTS, VIEW_SPEC_V2_HOST_SLOTS, audiences, BlueprintAudienceSchema, HOST_SLOT_ALLOWED_AUDIENCES, text4, positive3, natural3, tone, badge, identity5, position, ScalarAmountSchema, value3, arg, field4, bounds, FieldSchema, verb, ActionButtonSchema, VerbFormSchema, action, EmptyNoticeSchema, MetricRowSchema, ProgressBarSchema, pagination2, LedgerTableSchema, KeyValueListSchema, BadgeStripSchema, CalloutSchema, TimelineListSchema, EntityLinkSchema, ConstellationSchema, dimensions, SpatialGeometryModeSchema, ParcelMapSchema, CycleDialSchema, FolioCardSchema, MatrixGridSchema, BoardViewSchema, leaves2, ViewNodeSchema, AccordionSchema, ComparisonSplitSchema, WorkspaceArchetypeSchema, NamedQuerySchema, viewMetadata, ViewSpecDocumentSchema;
 var init_schema5 = __esm(() => {
   init_dist();
   VIEW_SPEC_HOST_SLOTS = [
@@ -195440,23 +196275,23 @@ var init_schema5 = __esm(() => {
   ]);
   value3 = union([ScalarAmountSchema, text4, num()]);
   arg = union([str(), num(), bool(), ScalarAmountSchema]);
-  field3 = { key: text4, label: text4, required: opt(bool()) };
+  field4 = { key: text4, label: text4, required: opt(bool()) };
   bounds = { min: opt(num()), max: opt(num()), step: opt(positive3) };
   FieldSchema = union([
-    obj({ ...field3, kind: lit("text") }),
-    obj({ ...field3, kind: lit("entity"), options: arr(obj(identity5), { minItems: 1 }) }),
+    obj({ ...field4, kind: lit("text") }),
+    obj({ ...field4, kind: lit("entity"), options: arr(obj(identity5), { minItems: 1 }) }),
     obj({
-      ...field3,
+      ...field4,
       kind: lit("entity_query"),
       entityKinds: opt(arr(text4, { minItems: 1, uniqueItems: true })),
       blueprintTable: opt(text4),
       placeholder: opt(text4),
       allowMultiple: opt(bool())
     }),
-    obj({ ...field3, kind: lit("number"), ...bounds, slider: opt(bool()) }),
-    obj({ ...field3, kind: lit("amount"), unit: text4, ...bounds }),
-    obj({ ...field3, kind: lit("enum"), options: arr(text4, { minItems: 1, uniqueItems: true }) }),
-    obj({ ...field3, kind: lit("toggle") })
+    obj({ ...field4, kind: lit("number"), ...bounds, slider: opt(bool()) }),
+    obj({ ...field4, kind: lit("amount"), unit: text4, ...bounds }),
+    obj({ ...field4, kind: lit("enum"), options: arr(text4, { minItems: 1, uniqueItems: true }) }),
+    obj({ ...field4, kind: lit("toggle") })
   ]);
   verb = { verb: text4, audience: BlueprintAudienceSchema };
   ActionButtonSchema = obj({
@@ -196226,7 +197061,7 @@ var init_schema6 = __esm(() => {
 function entity(field, onDelete = "restrict") {
   return { field, targetKind: "entity", onDelete };
 }
-function record2(field, targetTableId, onDelete = "restrict", targetBlueprintId) {
+function record3(field, targetTableId, onDelete = "restrict", targetBlueprintId) {
   return {
     field,
     targetKind: "blueprint_record",
@@ -196310,7 +197145,7 @@ function panel(specId, title, tableId, nodes, options = {}) {
     ...options
   };
 }
-var natural4, positive4, integer2, bps, names2, link4, guestTools = `
+var natural4, positive4, integer2, bps, names2, link5, guestTools = `
 function key(prefix) {
   return prefix + ":" + (input.asOfStateSeq + 1) + ":" + Math.random().toString(36).slice(2);
 }
@@ -196356,7 +197191,7 @@ var init_authoring = __esm(() => {
   integer2 = int({ minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER });
   bps = int({ minimum: 0, maximum: 1e4 });
   names2 = arr(text5, { uniqueItems: true });
-  link4 = opt(nullable(text5));
+  link5 = opt(nullable(text5));
 });
 
 // src/blueprints/packs/economy-core/ledger.ts
@@ -196945,7 +197780,7 @@ function person(key = "entityId", label = "Character") {
 function place3(key = "placeId", label = "Place") {
   return { kind: "entity_query", key, label, entityKinds: ["place"], required: true };
 }
-function record3(key, label, blueprintTable) {
+function record4(key, label, blueprintTable) {
   return { kind: "entity_query", key, label, blueprintTable, required: true };
 }
 function fieldsFor(action, fields) {
@@ -197278,7 +198113,7 @@ var init_economy_core = __esm(() => {
     dailyCapMinorUnits: opt(natural4),
     shareBps: opt(bps)
   });
-  interest = { heldInTrustForEntityId: link4, trustRevealed: opt(bool()), successionRequired: opt(bool()) };
+  interest = { heldInTrustForEntityId: link5, trustRevealed: opt(bool()), successionRequired: opt(bool()) };
   estimate2 = {
     amountMode: opt(oneOf(["exact", "vague"])),
     vagueProse: opt(text5),
@@ -197288,14 +198123,14 @@ var init_economy_core = __esm(() => {
     kind,
     currency: currency2,
     minorUnits: scale,
-    collectiveEntityId: link4,
+    collectiveEntityId: link5,
     label: text5,
     ...interest,
     ...estimate2,
     holdsMinor: opt(natural4),
     signatoryThreshold: opt(positive4),
-    presumedHolderEntityId: link4,
-    bearerItemEntityId: link4,
+    presumedHolderEntityId: link5,
+    bearerItemEntityId: link5,
     rollingDailyCapMinorUnits: opt(natural4),
     accessGrants: opt(arr(grant))
   };
@@ -197382,7 +198217,7 @@ var init_economy_core = __esm(() => {
   });
   holdingFields = {
     holderEntityId: text5,
-    assetEntityId: link4,
+    assetEntityId: link5,
     assetLabel: text5,
     ...interest,
     accessGrants: opt(arr(grant)),
@@ -197398,7 +198233,7 @@ var init_economy_core = __esm(() => {
       "real_property",
       "equity_stake"
     ]),
-    whoseOf: opt(obj({ legalEntityId: text5, presumedEntityId: link4 })),
+    whoseOf: opt(obj({ legalEntityId: text5, presumedEntityId: link5 })),
     costBasisMinorUnits: opt(natural4),
     shareClass: opt(text5),
     totalShares: opt(positive4),
@@ -197493,7 +198328,7 @@ var init_economy_core = __esm(() => {
           sortText: "memo",
           tags: "tags"
         },
-        refs: [record2("debitAccountId", "accounts"), record2("creditAccountId", "accounts"), record2("amendsPostingId", "journal_postings")]
+        refs: [record3("debitAccountId", "accounts"), record3("creditAccountId", "accounts"), record3("amendsPostingId", "journal_postings")]
       }),
       defineBlueprintTable({
         tableId: "recurring_flows",
@@ -197509,7 +198344,7 @@ var init_economy_core = __esm(() => {
           numB: "arrearsMinor",
           sortText: "label"
         },
-        refs: [entity("payerEntityId"), entity("payeeEntityId"), record2("sourceAccountId", "accounts"), record2("destAccountId", "accounts")],
+        refs: [entity("payerEntityId"), entity("payeeEntityId"), record3("sourceAccountId", "accounts"), record3("destAccountId", "accounts")],
         omnibarIndex: { label: "label", subtitle: "currency" }
       }),
       defineBlueprintTable({
@@ -197518,7 +198353,7 @@ var init_economy_core = __esm(() => {
         uniqueBy: ["flowId", "scheduleId", "periodKey"],
         schema: obj({ flowId: text5, scheduleId: text5, periodKey: text5, amountMinor: natural4, arrearsMinor: natural4 }),
         indexMap: { parentRecordId: "flowId", sortText: "periodKey", numB: "amountMinor" },
-        refs: [record2("flowId", "recurring_flows")]
+        refs: [record3("flowId", "recurring_flows")]
       }),
       defineBlueprintTable({
         tableId: "holdings",
@@ -197595,7 +198430,7 @@ function pay(channel, title) {
     ...channel === "card_present" ? [{ kind: "toggle", key: "atmWithdrawal", label: "Cash withdrawal" }] : []
   ], { channel });
 }
-var card, account3, holder, actor, item, digits3, amount3, limits3, debt, creditLines, open5, access3, signers, facility, payroll, bankingViews;
+var card, account3, holder, actor, item, digits3, amount3, limits3, debt, creditLines, open7, access3, signers, facility, payroll, bankingViews;
 var init_views3 = __esm(() => {
   init_authoring2();
   init_authoring();
@@ -197613,7 +198448,7 @@ var init_views3 = __esm(() => {
   ];
   debt = pick2("lineId", "Credit line", "economy-modern-banking:credit_lines");
   creditLines = { tableId: "credit_lines", sortBy: "sortText", limit: 25 };
-  open5 = form("openCreditLine", "Open a credit line", [
+  open7 = form("openCreditLine", "Open a credit line", [
     account3,
     pick2("borrowerEntityId", "Borrower", "person collective"),
     pick2("lenderEntityId", "Lender", "person collective", false),
@@ -197673,7 +198508,7 @@ var init_views3 = __esm(() => {
       pay("card_not_present", "Pay remotely"),
       pay("account_transfer", "Pay from account"),
       access3,
-      open5
+      open7
     ], {
       audiences: castAudiences,
       workspace: { id: "banking", archetype: "ledger", query: "cards" },
@@ -197687,7 +198522,7 @@ var init_views3 = __esm(() => {
     }),
     panel("credit", "Credit lines", "credit_lines", [
       ledger({ label: "Loan", drawnMinor: "Outstanding", currency: "Currency", limitMinor: "Limit", statusLabel: "Status" }, "No credit lines", "Open a line to track borrowing and repayments."),
-      open5,
+      open7,
       form("drawCreditLine", "Draw on credit", [debt, amount3, ...signers]),
       form("repayCreditLine", "Repay credit", [debt, amount3, ...signers])
     ], { workspace: { id: "credit", archetype: "ledger", query: "creditLines" }, queries: { creditLines } }),
@@ -197922,7 +198757,7 @@ async function reviewCards(id) {
 `;
 
 // src/blueprints/packs/economy-modern-banking/index.ts
-var last4, limits4, cardFields, card2, day, facilityFields, bankingFacility, payrollFields, payrollProfile, loanFields, line, userFields, user, payment2, paid, credit, account4 = (field) => record2(field, "accounts", "restrict", "economy-core"), economyModernBankingBlueprint;
+var last4, limits4, cardFields, card2, day, facilityFields, bankingFacility, payrollFields, payrollProfile, loanFields, line, userFields, user, payment2, paid, credit, account4 = (field) => record3(field, "accounts", "restrict", "economy-core"), economyModernBankingBlueprint;
 var init_economy_modern_banking = __esm(() => {
   init_dist();
   init_schema6();
@@ -197934,7 +198769,7 @@ var init_economy_modern_banking = __esm(() => {
   cardFields = {
     accountId: text5,
     holderEntityId: text5,
-    itemEntityId: link4,
+    itemEntityId: link5,
     network: text5,
     last4,
     ...limits4,
@@ -197943,7 +198778,7 @@ var init_economy_modern_banking = __esm(() => {
   card2 = obj({
     ...cardFields,
     cardId: text5,
-    replacesCardId: link4,
+    replacesCardId: link5,
     status: oneOf(["active", "frozen", "lost", "replaced", "cancelled"]),
     statusLabel: opt(text5),
     seriesId: opt(text5),
@@ -197959,7 +198794,7 @@ var init_economy_modern_banking = __esm(() => {
     accountClass: text5,
     overdraftLimitMinorUnits: opt(natural4),
     overdraftPolicy: oneOf(["decline", "allow_fee", "sweep"]),
-    overdraftLinkStoreId: link4,
+    overdraftLinkStoreId: link5,
     aprBps: opt(natural4),
     apyBps: opt(natural4),
     penaltyAprBps: opt(natural4),
@@ -197967,8 +198802,8 @@ var init_economy_modern_banking = __esm(() => {
     statementDay: opt(day),
     dueDay: opt(day),
     minPaymentBps: opt(bps),
-    securedByEntityId: link4,
-    pairedNoteStoreId: link4,
+    securedByEntityId: link5,
+    pairedNoteStoreId: link5,
     autopayMode: text5,
     creditScore: opt(natural4)
   };
@@ -197976,7 +198811,7 @@ var init_economy_modern_banking = __esm(() => {
   payrollFields = {
     employerEntityId: text5,
     employeeEntityId: text5,
-    flowId: link4,
+    flowId: link5,
     payBasis: text5,
     withholdingBps: opt(bps),
     employerMatchBps: opt(bps),
@@ -197985,7 +198820,7 @@ var init_economy_modern_banking = __esm(() => {
   payrollProfile = obj({ ...payrollFields, profileId: text5, label: text5, basisLabel: text5, withholdingLabel: text5, matchLabel: text5 });
   loanFields = {
     borrowerEntityId: text5,
-    lenderEntityId: link4,
+    lenderEntityId: link5,
     currency: text5,
     limitMinor: positive4,
     aprBps: natural4,
@@ -198052,7 +198887,7 @@ var init_economy_modern_banking = __esm(() => {
           account4("accountId"),
           entity("holderEntityId"),
           entity("itemEntityId", "set_null"),
-          record2("replacesCardId", "payment_cards", "set_null")
+          record3("replacesCardId", "payment_cards", "set_null")
         ],
         omnibarIndex: { label: "label", subtitle: "network" }
       }),
@@ -198077,7 +198912,7 @@ var init_economy_modern_banking = __esm(() => {
         schema: user,
         uniqueBy: ["cardId", "actorEntityId"],
         indexMap: { ownerEntityId: "actorEntityId", parentRecordId: "cardId", sortNum: "monthlyCapMinor", statusKey: "status", sortText: "label" },
-        refs: [record2("cardId", "payment_cards", "cascade"), entity("actorEntityId")]
+        refs: [record3("cardId", "payment_cards", "cascade"), entity("actorEntityId")]
       }),
       defineBlueprintTable({
         tableId: "banking_facilities",
@@ -198085,7 +198920,7 @@ var init_economy_modern_banking = __esm(() => {
         uniqueBy: "accountId",
         indexMap: { parentRecordId: "accountId", targetEntityId: "securedByEntityId", statusKey: "overdraftPolicy", sortText: "label" },
         refs: [
-          record2("accountId", "accounts", "cascade", "economy-core"),
+          record3("accountId", "accounts", "cascade", "economy-core"),
           account4("overdraftLinkStoreId"),
           account4("pairedNoteStoreId"),
           entity("securedByEntityId", "set_null")
@@ -198097,13 +198932,13 @@ var init_economy_modern_banking = __esm(() => {
         schema: payrollProfile,
         uniqueBy: "profileId",
         indexMap: { ownerEntityId: "employeeEntityId", targetEntityId: "employerEntityId", parentRecordId: "flowId", sortText: "label" },
-        refs: [entity("employerEntityId"), entity("employeeEntityId"), record2("flowId", "recurring_flows", "set_null", "economy-core")],
+        refs: [entity("employerEntityId"), entity("employeeEntityId"), record3("flowId", "recurring_flows", "set_null", "economy-core")],
         omnibarIndex: { label: "label", subtitle: "basisLabel" }
       })
     ],
     verbs: [
       verb2("issuePaymentCard", "Issue a card", "Link a new payment card to an active account.", obj({ ...cardFields, cardId: opt(text5) }), card2),
-      verb2("replacePaymentCard", "Replace a card", "Retire the old card and link its replacement.", obj({ cardId: text5, newCardId: opt(text5), itemEntityId: link4, last4, label: opt(text5), network: opt(text5), ...limits4 }), card2),
+      verb2("replacePaymentCard", "Replace a card", "Retire the old card and link its replacement.", obj({ cardId: text5, newCardId: opt(text5), itemEntityId: link5, last4, label: opt(text5), network: opt(text5), ...limits4 }), card2),
       verb2("setCardStatus", "Change card status", "Report a loss, freeze, reactivate or cancel a card.", obj({ cardId: text5, status: oneOf(["active", "frozen", "lost", "cancelled"]) }), card2),
       verb2("setAuthorizedUser", "Manage card access", "Grant or withdraw permission to use a card.", obj(userFields), user),
       verb2("authorizeCardPayment", "Pay by card", "Check the user, payment limit and physical card when presented.", payment2, paid),
@@ -198468,14 +199303,14 @@ var init_collectives_governance = __esm(() => {
     label: text5,
     bylawsSummary: opt(text5),
     voteBasis: opt(oneOf(["members", "trustees", "shares"])),
-    primaryStoreId: link4,
-    headquartersPlaceId: link4,
+    primaryStoreId: link5,
+    headquartersPlaceId: link5,
     status: opt(oneOf(["active", "suspended", "dissolved"]))
   };
   charter2 = obj({ ...charterFields, charterId: text5 });
   officeFields = {
     collectiveEntityId: text5,
-    holderEntityId: link4,
+    holderEntityId: link5,
     title: text5,
     department: opt(text5),
     validUntilClockMs: opt(num()),
@@ -198562,7 +199397,7 @@ var init_collectives_governance = __esm(() => {
         uniqueBy: ["motionId", "actorEntityId"],
         schema: obj({ motionId: text5, actorEntityId: text5, title: text5, summary: text5, groupLabel: text5, status: oneOf(["open"]) }),
         indexMap: { ownerEntityId: "actorEntityId", parentRecordId: "motionId", sortText: "title", statusKey: "status" },
-        refs: [entity("actorEntityId", "cascade"), record2("motionId", "motions", "cascade")]
+        refs: [entity("actorEntityId", "cascade"), record3("motionId", "motions", "cascade")]
       })
     ],
     verbs: [
@@ -199211,8 +200046,8 @@ var init_vehicles = __esm(() => {
   capacity = num({ minimum: 0 });
   vehicleFields = {
     vehicleEntityId: text5,
-    ownerEntityId: link4,
-    placeId: link4,
+    ownerEntityId: link5,
+    placeId: link5,
     vehicleClass: text5,
     propulsion: oneOf(["fuel", "electric", "hybrid", "sail", "animal", "magical"]),
     fuelPct: pct,
@@ -199221,7 +200056,7 @@ var init_vehicles = __esm(() => {
     cargoCapacityKg: capacity,
     status: opt(oneOf(["parked", "in_transit", "maintenance", "disabled"])),
     label: text5,
-    interiorPlaceId: link4,
+    interiorPlaceId: link5,
     odometerKm: opt(capacity),
     registrationNote: opt(text5),
     useGrants: opt(names2),
@@ -199244,7 +200079,7 @@ var init_vehicles = __esm(() => {
     placeLabel: text5
   });
   vehicle2 = { vehicleRecordId: text5 };
-  fleetRef = record2("vehicleRecordId", "fleet_records", "cascade");
+  fleetRef = record3("vehicleRecordId", "fleet_records", "cascade");
   vehiclesBlueprint = defineBlueprint({
     id: "vehicles",
     semver: "2.0.0",
@@ -199385,7 +200220,7 @@ function panel2(hostSlot, specId) {
     ]
   };
 }
-var gridScaleMeters, terrainKind, lightingLevel, pace, positive6, distance, point4, grid, way, stops2, leg, location2, ref2, journey, stop2, stance, hex2, position2, plan, advance3, set, resolve10, modes, geometry, actor3, route2, controls, mapFields, indexMap2, travelTacticsBlueprint;
+var gridScaleMeters, terrainKind, lightingLevel, pace, positive6, distance, point4, grid, way, stops2, leg, location2, ref2, journey, stop2, stance, hex2, position2, plan, advance3, set, resolve11, modes, geometry, actor3, route2, controls, mapFields, indexMap2, travelTacticsBlueprint;
 var init_travel_tactics = __esm(() => {
   init_dist();
   init_types8();
@@ -199495,7 +200330,7 @@ var init_travel_tactics = __esm(() => {
     reachMeters: opt(distance),
     lightingLevel: opt(lightingLevel)
   }), position2, "setTacticalStance");
-  resolve10 = verb3("resolveEncounterDistance", "Measure separation", "Compare visibility and reach between two positions.", "gm_steward", obj({ actorEntityId: text5, targetEntityId: text5, routeId: opt(text5) }), obj({ distanceMeters: distance, inReach: bool(), visible: bool(), geometryMode: SpatialGeometryModeSchema }), "resolveEncounterDistance");
+  resolve11 = verb3("resolveEncounterDistance", "Measure separation", "Compare visibility and reach between two positions.", "gm_steward", obj({ actorEntityId: text5, targetEntityId: text5, routeId: opt(text5) }), obj({ distanceMeters: distance, inReach: bool(), visible: bool(), geometryMode: SpatialGeometryModeSchema }), "resolveEncounterDistance");
   modes = ["metric_grid", "hex_grid", "node_route_map"];
   geometry = {
     kind: "entity",
@@ -199505,7 +200340,7 @@ var init_travel_tactics = __esm(() => {
     options: modes.map((id, i) => ({ id, label: ["Floor plan", "Hexes", "Route map"][i] }))
   };
   actor3 = person("actorEntityId", "Traveler");
-  route2 = record3("routeId", "Route", "travel-tactics:routes");
+  route2 = record4("routeId", "Route", "travel-tactics:routes");
   controls = [
     fieldsFor(plan, [
       actor3,
@@ -199540,7 +200375,7 @@ var init_travel_tactics = __esm(() => {
       { key: "r", label: "Hex row", kind: "number", step: 1 },
       { key: "lightingLevel", label: "Light", kind: "enum", options: ["bright", "dim", "dark"] }
     ]),
-    fieldsFor(resolve10, [actor3, person("targetEntityId", "Other character"), { ...route2, required: false }])
+    fieldsFor(resolve11, [actor3, person("targetEntityId", "Other character"), { ...route2, required: false }])
   ];
   mapFields = ["geometryMode", "parcels", "routes", "gridMeta", "hexMeta", "tokens", "lenses", "portals", "focusOverlay"];
   indexMap2 = { ownerEntityId: "actorEntityId", placeId: "placeId", statusKey: "status", sortText: "label" };
@@ -199573,7 +200408,7 @@ var init_travel_tactics = __esm(() => {
         omnibarIndex: { label: "label", subtitle: "stance" }
       })
     ],
-    verbs: [plan, advance3, set, resolve10],
+    verbs: [plan, advance3, set, resolve11],
     viewSpecs: [panel2("world.systems.workspace", "journeys"), panel2("world.atlas.lens", "route"), panel2("play.pov.folio", "estimate")],
     guestSource: kernelReads + pageSource + `
 const sight = light => ({bright:120,dim:30,dark:0})[light];
@@ -200910,7 +201745,7 @@ var init_sheets = __esm(() => {
   add2 = condition4(true);
   remove = condition4(false);
   clockForm = form2(tick, [
-    record3("clockId", "Clock", "sheets:sheet_clocks"),
+    record4("clockId", "Clock", "sheets:sheet_clocks"),
     { key: "delta", label: "Segments to add or remove", kind: "number", step: 1, required: true }
   ], "Change progress");
   sheetForms = [
@@ -201126,7 +201961,7 @@ function dossier2(hostSlot, specId) {
         form2(spend, [{ kind: "number", key: "level", label: "Spell level", min: 1, step: 1, required: true }], "Spend slot"),
         form2(rest, [], "Restore slots")
       ] : workspace ? [
-        form2(setup, [
+        form2(setup2, [
           ...abilities.map((key) => ({ kind: "number", key, label: key[0].toUpperCase() + key.slice(1), step: 1 })),
           { kind: "number", key: "proficiencyBonus", label: "Proficiency bonus", min: 0, step: 1 },
           { kind: "text", key: "skillName", label: "Skill" },
@@ -201145,7 +201980,7 @@ function dossier2(hostSlot, specId) {
     ]
   };
 }
-var abilities, saves, ability, save, fields3, sheet2, trial, modifierBreakdown, odds, card3, identity7, profile, level, capacity2, slot2, receipt2, setup, challenge, check3, resist, spend, rest, effect, trials, d20Blueprint;
+var abilities, saves, ability, save2, fields3, sheet2, trial, modifierBreakdown, odds, card3, identity7, profile, level, capacity2, slot2, receipt3, setup2, challenge, check4, resist, spend, rest, effect, trials, d20Blueprint;
 var init_d20 = __esm(() => {
   init_dist();
   init_schema6();
@@ -201153,7 +201988,7 @@ var init_d20 = __esm(() => {
   abilities = ["might", "agility", "stamina", "reason", "intuition", "presence"];
   saves = ["fortitude", "reflex", "will"];
   ability = oneOf(abilities);
-  save = oneOf(saves);
+  save2 = oneOf(saves);
   fields3 = {
     abilities: obj({ might: int(), agility: int(), stamina: int(), reason: int(), intuition: int(), presence: int() }),
     skills: map(obj({ rank: int({ minimum: 0 }), ability, misc: int() })),
@@ -201167,7 +202002,7 @@ var init_d20 = __esm(() => {
     entityId: text5,
     ability: opt(ability),
     skill: opt(text5),
-    save: opt(save),
+    save: opt(save2),
     dc: int(),
     advantage: opt(bool()),
     disadvantage: opt(bool())
@@ -201191,8 +202026,8 @@ var init_d20 = __esm(() => {
   level = int({ minimum: 1 });
   capacity2 = int({ minimum: 0 });
   slot2 = obj({ ...identity7, profileId: text5, level, remaining: capacity2, capacity: capacity2 });
-  receipt2 = obj({ ...identity7, profileId: text5, sequence: int(), trial: card3, body: text5, breakdown: text5 });
-  setup = verb3("setAbilityScores", "Set training", "Set ability scores and update training and spell slots.", "gm_steward", obj({
+  receipt3 = obj({ ...identity7, profileId: text5, sequence: int(), trial: card3, body: text5, breakdown: text5 });
+  setup2 = verb3("setAbilityScores", "Set training", "Set ability scores and update training and spell slots.", "gm_steward", obj({
     entityId: text5,
     abilities: opt(fields3.abilities),
     ...Object.fromEntries(abilities.map((k) => [k, opt(int())])),
@@ -201210,12 +202045,12 @@ var init_d20 = __esm(() => {
     slotCapacity: opt(capacity2)
   }), profile, "setAbilityScores");
   challenge = { entityId: text5, dc: int(), advantage: opt(bool()), disadvantage: opt(bool()) };
-  check3 = verb3("rollCheck", "Roll a check", "Try a skill or ability against a difficulty.", "pov_actor", obj({ ...challenge, ability: opt(ability), skill: opt(text5) }), card3, "rollCheck");
-  resist = verb3("rollSavingThrow", "Roll a saving throw", "Resist an effect against a difficulty.", "pov_actor", obj({ ...challenge, save }), card3, "rollSavingThrow");
+  check4 = verb3("rollCheck", "Roll a check", "Try a skill or ability against a difficulty.", "pov_actor", obj({ ...challenge, ability: opt(ability), skill: opt(text5) }), card3, "rollCheck");
+  resist = verb3("rollSavingThrow", "Roll a saving throw", "Resist an effect against a difficulty.", "pov_actor", obj({ ...challenge, save: save2 }), card3, "rollSavingThrow");
   spend = verb3("spendSpellSlot", "Spend a spell slot", "Use one spell slot at this level.", "pov_actor", obj({ entityId: text5, level }), slot2, "spendSpellSlot");
   rest = verb3("completeRest", "Complete rest", "Restore expended spell slots.", "pov_actor", obj({ entityId: text5 }), obj({ restored: capacity2, slotSummary: text5 }), "completeRest");
   effect = verb3("apply_condition", "Change a condition", "Add or remove a named modifier.", "gm_steward", obj({ entityId: text5, condition: text5, remove: opt(bool()), value: opt(int()), target: opt(text5) }), profile, "condition");
-  trials = [check3, resist].map((v) => form2(v, [
+  trials = [check4, resist].map((v) => form2(v, [
     ...v === resist ? [{ key: "save", label: "Saving throw", kind: "enum", options: [...saves], required: true }] : [{ key: "skill", label: "Skill", kind: "text" }, { key: "ability", label: "Ability", kind: "enum", options: [...abilities] }],
     { key: "dc", label: "Difficulty", kind: "number", required: true, step: 1 },
     { key: "advantage", label: "Advantage", kind: "toggle" },
@@ -201237,7 +202072,7 @@ var init_d20 = __esm(() => {
       }),
       ...["skill_checks", "spell_slots"].map((tableId) => defineBlueprintTable({
         tableId,
-        schema: tableId === "skill_checks" ? receipt2 : slot2,
+        schema: tableId === "skill_checks" ? receipt3 : slot2,
         refs: [ownerRef, parentRef("profileId", "ability_profiles")],
         indexMap: {
           ownerEntityId: "ownerEntityId",
@@ -201251,8 +202086,8 @@ var init_d20 = __esm(() => {
       }))
     ],
     verbs: [
-      setup,
-      check3,
+      setup2,
+      check4,
       resist,
       spend,
       rest,
@@ -201453,7 +202288,7 @@ function stencil(archetypeId, label, maxHealth, armorClass, competenceTags, stan
     coverLabel: cover === "none" ? "No cover" : "Half cover"
   } } };
 }
-var natural5, wound, health, combatant, encounter, archetypes, match3, participant, battle, fighter, report3, start2, join11, stamp2, roll, harm, next, finish2, point5, crossing, act, pick3, controls2, refs2, indexMap6, combatBlueprint;
+var natural5, wound, health, combatant, encounter, archetypes, match3, participant, battle, fighter, report3, start2, join15, stamp2, roll, harm, next, finish2, point5, crossing, act, pick3, controls2, refs2, indexMap6, combatBlueprint;
 var init_combat = __esm(() => {
   init_dist();
   init_types8();
@@ -201536,7 +202371,7 @@ var init_combat = __esm(() => {
     turnTags: opt(arr(text5))
   });
   start2 = verb3("startEncounter", "Start encounter", "Open a new encounter in Heartbeat time.", "gm_steward", obj({ placeId: text5, name: text5 }), battle, "startEncounter");
-  join11 = verb3("joinEncounter", "Join encounter", "Add a participant with a health track and initiative bonus.", "gm_steward", obj({
+  join15 = verb3("joinEncounter", "Join encounter", "Add a participant with a health track and initiative bonus.", "gm_steward", obj({
     ...participant,
     maxHealth: opt(int({ minimum: 1 })),
     armorClass: opt(int()),
@@ -201576,10 +202411,10 @@ var init_combat = __esm(() => {
     stress: natural5,
     clarity: opt(text5)
   }), "takeAction");
-  pick3 = record3("encounterId", "Encounter", "combat:encounters");
+  pick3 = record4("encounterId", "Encounter", "combat:encounters");
   controls2 = [
     fieldsFor(start2, [place3(), { key: "name", kind: "text", label: "Encounter name", required: true }]),
-    fieldsFor(join11, [
+    fieldsFor(join15, [
       pick3,
       person(),
       { key: "maxHealth", kind: "number", label: "Maximum health", step: 1, min: 1, required: true },
@@ -201650,7 +202485,7 @@ var init_combat = __esm(() => {
         omnibarIndex: { label: "title", subtitle: "body" }
       })
     ],
-    verbs: [start2, join11, roll, harm, next, finish2, stamp2, act],
+    verbs: [start2, join15, roll, harm, next, finish2, stamp2, act],
     hooks: [
       { hookId: "leaveInitiative", event: "onEntityDeath", priority: 0, minGranularity: "narrative", handlerSource: "death" },
       { hookId: "combat_round_advance", event: "onTurnClose", priority: 0, minGranularity: "detailed", handlerSource: "closeTurn" }
@@ -201963,7 +202798,7 @@ function schedule3(hostSlot, specId) {
     ]
   };
 }
-var position3, landing, routine, commitment, occasion, lists, agenda, score, condition5, needs2, hours, rates, physical, common2, destination, time, daily2, duty, beat, where, upsert2, add3, complete4, simulate, check4, stopFields, controls3, refs3, indexMap7, omnibarIndex, castlifeBlueprint;
+var position3, landing, routine, commitment, occasion, lists, agenda, score, condition5, needs2, hours, rates, physical, common2, destination, time, daily2, duty, beat, where, upsert2, add3, complete4, simulate, check5, stopFields, controls3, refs3, indexMap7, omnibarIndex, castlifeBlueprint;
 var init_castlife = __esm(() => {
   init_dist();
   init_schema6();
@@ -202076,7 +202911,7 @@ var init_castlife = __esm(() => {
     stress: opt(score),
     social: opt(score)
   }), beat, "simulateOffscreenBeat");
-  check4 = verb3("check_schedule", "My day", "Read the current routine and the next commitment.", "pov_actor", obj({ entityId: text5 }), obj({ currentRoutine: text5, nextCommitment: text5, physicalNeeds: physical }), "checkSchedule");
+  check5 = verb3("check_schedule", "My day", "Read the current routine and the next commitment.", "pov_actor", obj({ entityId: text5 }), obj({ currentRoutine: text5, nextCommitment: text5, physicalNeeds: physical }), "checkSchedule");
   stopFields = [
     person(),
     place3(),
@@ -202086,7 +202921,7 @@ var init_castlife = __esm(() => {
   controls3 = [
     fieldsFor(upsert2, [
       ...stopFields,
-      { ...record3("routineId", "Existing routine", "castlife:routines"), required: false },
+      { ...record4("routineId", "Existing routine", "castlife:routines"), required: false },
       { kind: "number", key: "startHour", label: "Start hour", min: 0, max: 23, step: 1, required: true },
       { kind: "number", key: "endHour", label: "End hour", min: 0, max: 24, step: 1, required: true },
       { kind: "number", key: "priority", label: "Priority", required: true },
@@ -202097,7 +202932,7 @@ var init_castlife = __esm(() => {
       { kind: "number", key: "hoursFromNow", label: "Hours from now", min: 0, required: true },
       { kind: "number", key: "alertHours", label: "Hours of notice", min: 0 }
     ]),
-    fieldsFor(complete4, [person(), record3("obligationId", "Commitment", "castlife:obligations")]),
+    fieldsFor(complete4, [person(), record4("obligationId", "Commitment", "castlife:obligations")]),
     fieldsFor(simulate, [
       person(),
       { kind: "toggle", key: "storyHold", label: "Keep current position" },
@@ -202144,7 +202979,7 @@ var init_castlife = __esm(() => {
       { emitterId: "missed_commitment", maxSlotsPerActor: 2 },
       { emitterId: "upcoming_commitment", maxSlotsPerActor: 2 }
     ],
-    verbs: [upsert2, add3, complete4, simulate, check4],
+    verbs: [upsert2, add3, complete4, simulate, check5],
     hooks: [
       {
         hookId: "castlife_waypoint_tick",
@@ -202415,669 +203250,6 @@ var init_packs = __esm(() => {
     castlifeBlueprint
   ];
   FIRST_PARTY_BLUEPRINT_MAP = new Map(ALL_FIRST_PARTY_BLUEPRINTS.map((b) => [b.id, b]));
-});
-
-// src/kernel/backups/archive.ts
-import { createHash as createHash12 } from "crypto";
-import { createReadStream as createReadStream3, createWriteStream as createWriteStream4 } from "fs";
-import { mkdir as mkdir7, mkdtemp as mkdtemp4, open as open6, link as link5, rm as rm6, stat as stat6 } from "fs/promises";
-import { dirname as dirname6, join as join12 } from "path";
-import { pipeline as pipeline4 } from "stream/promises";
-import { createGunzip, createGzip } from "zlib";
-function size2(n) {
-  const bytes = Buffer.alloc(4);
-  bytes.writeUInt32BE(n);
-  return bytes;
-}
-function check5(ok) {
-  if (!ok)
-    throw new Error("Invalid archive or checksum");
-}
-function valid(name, kind) {
-  check5(name.length && Buffer.byteLength(name) <= 4096 && !/[\\\0-\x1f]/.test(name));
-  check5(name.split("/").every((p) => p && p !== "." && p !== ".."));
-  if (kind === "world")
-    check5(/^(?:world\/[a-z_]+|media\/[0-9a-f]{64})$/.test(name));
-  else
-    check5(/^(?:files\/.+|media\/[0-9a-f]{64}|db\/(?:rpe_v5\/[a-z0-9_-]+|public\/rph_[a-z0-9_-]+))$/.test(name));
-}
-var hash2 = () => createHash12("sha256"), magic = (kind) => Buffer.from("rpe-" + kind + `/1
-`), block, Archive;
-var init_archive2 = __esm(() => {
-  block = 64 * 1024;
-  Archive = class Archive {
-    root;
-    entries;
-    sha256;
-    constructor(root, entries, sha256) {
-      this.root = root;
-      this.entries = entries;
-      this.sha256 = sha256;
-    }
-    async[Symbol.asyncDispose]() {
-      await rm6(this.root, { recursive: true, force: true });
-    }
-    static async write(path, kind, entries, signal) {
-      await mkdir7(dirname6(path), { recursive: true, mode: 448 });
-      const tmp = path + "." + crypto.randomUUID();
-      const manifest = hash2();
-      let count = 0, sha256 = "";
-      async function* encode() {
-        yield magic(kind);
-        for await (const { name, data } of entries) {
-          signal.throwIfAborted();
-          valid(name, kind);
-          const header = Buffer.from(name), digest = hash2();
-          yield size2(header.length);
-          yield header;
-          let length = 0;
-          const buffer = Buffer.allocUnsafe(block);
-          let used = 0;
-          for await (const bytes of data) {
-            signal.throwIfAborted();
-            digest.update(bytes);
-            length += bytes.length;
-            for (let i = 0;i < bytes.length; ) {
-              const n = Math.min(block - used, bytes.length - i);
-              buffer.set(bytes.subarray(i, i + n), used);
-              used += n;
-              i += n;
-              if (used === block) {
-                yield size2(used);
-                yield Buffer.from(buffer);
-                used = 0;
-              }
-            }
-          }
-          if (used) {
-            yield size2(used);
-            yield buffer.subarray(0, used);
-          }
-          const sum = digest.digest();
-          if (name.startsWith("media/"))
-            check5(name.slice(6) === sum.toString("hex"));
-          yield size2(0);
-          yield sum;
-          manifest.update(JSON.stringify([name, length, sum.toString("hex")]));
-          count++;
-        }
-        yield size2(0);
-        sha256 = manifest.digest("hex");
-        yield Buffer.from(sha256, "hex");
-      }
-      try {
-        await pipeline4(encode(), createGzip(), createWriteStream4(tmp, { flags: "wx", mode: 384 }), { signal });
-        signal.throwIfAborted();
-        await link5(tmp, path);
-        return { path, entries: count, sha256, byteSize: (await stat6(path)).size };
-      } finally {
-        await rm6(tmp, { force: true });
-      }
-    }
-    static async read(path, kind, dir, signal, extract = true) {
-      const root = await mkdtemp4(join12(dir, ".verify-"));
-      const manifest = hash2();
-      let count = 0, sha256 = "";
-      try {
-        await pipeline4(createReadStream3(path), createGunzip(), async (source) => {
-          const iterator = source[Symbol.asyncIterator]();
-          let buf = new Uint8Array;
-          async function take(n) {
-            const part = Buffer.allocUnsafe(n);
-            for (let offset = 0;offset < n; ) {
-              if (!buf.length) {
-                const next = await iterator.next();
-                check5(!next.done);
-                buf = next.value;
-              }
-              const length = Math.min(n - offset, buf.length);
-              part.set(buf.subarray(0, length), offset);
-              offset += length;
-              buf = buf.subarray(length);
-            }
-            return part;
-          }
-          const length = async () => (await take(4)).readUInt32BE();
-          check5((await take(magic(kind).length)).equals(magic(kind)));
-          for (let namesize = await length();namesize; namesize = await length()) {
-            check5(namesize <= 4096);
-            const name = new TextDecoder("utf-8", { fatal: true }).decode(await take(namesize));
-            valid(name, kind);
-            const target = join12(root, name), digest = hash2();
-            let total = 0, file;
-            if (extract) {
-              await mkdir7(dirname6(target), { recursive: true, mode: 448 });
-              file = await open6(target, "wx", 384);
-            }
-            try {
-              for (let n = await length();n; n = await length()) {
-                check5(n <= block);
-                const bytes = await take(n);
-                digest.update(bytes);
-                if (file)
-                  await file.writeFile(bytes);
-                total += n;
-              }
-            } finally {
-              await file?.close();
-            }
-            const sum = digest.digest();
-            check5(sum.equals(await take(32)));
-            if (name.startsWith("media/"))
-              check5(name.slice(6) === sum.toString("hex"));
-            manifest.update(JSON.stringify([name, total, sum.toString("hex")]));
-            count++;
-          }
-          sha256 = manifest.digest("hex");
-          check5(count && (await take(32)).toString("hex") === sha256);
-          check5(!buf.length && (await iterator.next()).done);
-        }, { signal });
-        return new Archive(root, count, sha256);
-      } catch (error) {
-        await rm6(root, { recursive: true, force: true });
-        signal.throwIfAborted();
-        throw new Error("Invalid archive or checksum", { cause: error });
-      }
-    }
-  };
-});
-
-// src/kernel/update/releases.ts
-import { lstat as lstat2, readlink, rename as rename4, rm as rm7, symlink, writeFile as writeFile7 } from "fs/promises";
-import { join as join13, resolve as resolve11 } from "path";
-async function save2(path, state) {
-  const temp = path + "-" + crypto.randomUUID();
-  try {
-    await writeFile7(temp, JSON.stringify(state), { flag: "wx", mode: 384 });
-    await rename4(temp, path);
-  } finally {
-    await rm7(temp, { force: true });
-  }
-}
-async function journal(app, state) {
-  await save2(stateFile(app), { ...state, updatedAt: Date.now() });
-}
-async function activeChannel(dataDir) {
-  for (const name of ["config.json", "app/update.json", "app/current/release-meta.json", "app/current/dist/rpe.files.json"]) {
-    const file = Bun.file(join13(dataDir, name));
-    if (!await file.exists())
-      continue;
-    const state = await file.json(), channel = state?.update?.channel ?? state?.updateChannel ?? state?.channel;
-    if (channel != null && compile(channelSchema).check(channel))
-      return channel;
-  }
-  return "alpha";
-}
-async function release2(app, name) {
-  let link;
-  try {
-    link = await readlink(join13(app, name));
-  } catch (e) {
-    const code = e.code;
-    if (code === "ENOENT" || code === "EINVAL" && (await lstat2(join13(app, name))).isDirectory())
-      return null;
-    throw e;
-  }
-  const path = resolve11(app, link), id = path.split("/").at(-1);
-  await checkTree(app, id);
-  if (tree(app, id) !== path)
-    throw Error("Invalid release pointer");
-  return id;
-}
-async function checkTree(app, id) {
-  if (!compile(version3).check(id) || !(await lstat2(tree(app, id))).isDirectory())
-    throw Error("Invalid release folder");
-}
-async function flip(app, name, id) {
-  const tmp = join13(app, ".link-" + crypto.randomUUID());
-  try {
-    await symlink(join13("releases", id), tmp);
-    await rename4(tmp, join13(app, name));
-  } finally {
-    await rm7(tmp, { force: true });
-  }
-}
-function pair3(value) {
-  if (!value?.preUpgradeBackupId)
-    return {};
-  const { preUpgradeBackupId, backupSha256, backupSchemaVersion, backupVersion } = value;
-  if (!validId.check(preUpgradeBackupId) || backupSchemaVersion !== undefined && !valid2.check(backupSchemaVersion) || backupVersion !== undefined && !compile(version3).check(backupVersion))
-    throw Error("Check the recorded backup.");
-  return { preUpgradeBackupId, backupSha256, backupSchemaVersion, backupVersion };
-}
-function record4(app, id, meta) {
-  return save2(join13(tree(app, id), "release-meta.json"), { version: id, ...meta });
-}
-async function installed(app, id, state) {
-  await checkTree(app, id);
-  const dir = tree(app, id);
-  const meta = await localJson(join13(dir, "release-meta.json"));
-  const selected = state?.current === id || !state?.current && (state?.version === id || !state?.version && await release2(app, "current") === id);
-  const saved = selected && state?.schemaVersion !== undefined ? state : undefined;
-  let value = meta ?? saved;
-  if (!value) {
-    const manifest = await localJson(join13(dir, "manifest.json"));
-    const files = await localJson(join13(dir, "dist/rpe.files.json"));
-    value = manifest?.payload ? JSON.parse(manifest.payload) : manifest ?? files;
-    if (files?.schemaVersion >= 51 && !value?.schemaVersion)
-      throw Error("Missing installed schema version.");
-  }
-  const schemaVersion = value?.schemaVersion ?? 50;
-  const releaseSeq = value?.releaseSeq ?? (schemaVersion < 51 ? 1 : undefined);
-  if (!valid2.check(schemaVersion) || !valid2.check(releaseSeq) || meta?.version && meta.version !== id || value?.schemaVersion === undefined && value?.releaseSeq !== undefined)
-    throw Error("Check the installed release information for " + id + ".");
-  return { schemaVersion, releaseSeq, ...compile(channelSchema).check(value?.channel) && { channel: value.channel }, ...pair3(value) };
-}
-async function selection(app, uninitialized) {
-  const selected = await release2(app, "current");
-  const build = selected ? undefined : await uninitialized?.();
-  const current = selected ?? build?.version;
-  if (!current)
-    throw Error("Missing current release");
-  const state = await localJson(stateFile(app));
-  const meta = build ?? await installed(app, current, state);
-  for (const n of [state?.highestReleaseSeq, state?.releaseSeq]) {
-    if (n !== undefined && !valid2.check(n))
-      throw Error("Invalid installed release sequence");
-  }
-  const high = Math.max(meta.releaseSeq, state?.highestReleaseSeq ?? 1, state?.releaseSeq ?? 1);
-  return { current, meta, high, state, fromBuild: !!build };
-}
-async function verifyArchive(dataDir, id, signal) {
-  if (!validId.check(id))
-    throw Error("Choose a local backup.");
-  const path = backupPath(dataDir, id);
-  if (!(await lstat2(path)).isFile())
-    throw Error("Choose a regular backup file.");
-  await using archive = await Archive.read(path, "backup", dataDir, signal, false);
-  return archive.sha256;
-}
-async function rollbackPlan(q) {
-  const app = home(q), { current, meta, high, state } = await selection(app);
-  const pending = state?.schemaPending === true || state?.stage === "restoring";
-  const known = q.targetVersion ?? (pending ? state.backupVersion : await release2(app, "known-good"));
-  const target = known && (known !== current || pending || q.targetVersion) ? known : await release2(app, "previous");
-  if (!target || target === current && !pending)
-    throw fault("schema_invalid", "Choose an earlier installed release.");
-  const next = await installed(app, target, state);
-  const backup = pair3(state?.preUpgradeBackupId ? state : meta);
-  const cross = pending || meta.schemaVersion !== next.schemaVersion;
-  const available = backup.backupSchemaVersion === undefined || backup.backupSchemaVersion === next.schemaVersion ? backup.preUpgradeBackupId : undefined;
-  const required = () => fault("schema_rollback_requires_backup", "This release uses a different data format. Restore the matching pre-upgrade backup before switching versions. " + (available ? "Choose backup " + available + "." : "No matching backup is recorded for this version."));
-  if (cross && (!q.restoreBackupId || q.restoreBackupId !== available))
-    throw required();
-  if (q.restoreBackupId && q.restoreBackupId === backup.preUpgradeBackupId && !available)
-    throw fault("schema_rollback_requires_backup", "Choose the release that goes with this pre-upgrade backup.");
-  return { current, meta, high, target, next, cross, backup, required };
-}
-async function verifyRestore(q, plan, signal) {
-  if (!q.restoreBackupId)
-    return;
-  try {
-    const sha = await verifyArchive(q.dataDir, q.restoreBackupId, signal);
-    if (plan.cross && plan.backup.backupSha256 && sha !== plan.backup.backupSha256)
-      throw Error("The selected backup has changed.");
-  } catch (e) {
-    signal.throwIfAborted();
-    if (plan.cross)
-      throw plan.required();
-    throw e;
-  }
-}
-var channelSchema, version3, backupId, sequence3, valid2, validId, home = (q) => resolve11(q.dataDir, "app"), tree = (app, id) => join13(app, "releases", id), backupPath = (dir, id) => join13(dir, "backups", id + ".rpe-backup"), stateFile = (app) => join13(app, "update.json");
-var init_releases = __esm(() => {
-  init_dist();
-  init_archive2();
-  init_restart();
-  channelSchema = oneOf(["alpha", "beta", "rc", "stable"]);
-  version3 = str({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$" });
-  backupId = str({ pattern: "^[a-zA-Z0-9_-]{1,128}$" });
-  sequence3 = int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
-  valid2 = compile(sequence3);
-  validId = compile(backupId);
-});
-
-// src/kernel/migrate/staging.ts
-import { createHash as createHash13 } from "crypto";
-import { open as open7 } from "fs/promises";
-async function hashFile2(path, sample) {
-  await using file = await open7(path, "r");
-  const hash = createHash13("sha256"), chunk = Buffer.alloc(1024 * 1024);
-  for (;; ) {
-    const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
-    if (!bytesRead)
-      return hash.digest("hex");
-    hash.update(chunk.subarray(0, bytesRead));
-    sample();
-  }
-}
-function uuid6(...parts) {
-  const hex = sha(JSON.stringify(parts));
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
-function ident(name) {
-  if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(name))
-    throw new Error("Invalid source identifier");
-  return `"${name}"`;
-}
-function parse4(value) {
-  return typeof value === "string" ? JSON.parse(value) : value;
-}
-function jsonOrText(value) {
-  if (typeof value !== "string" || !/^\s*[\[{]/.test(value))
-    return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
-}
-function recognized(t) {
-  return /^(world|world_part|world_file|fold_mark|snapshot|snapshot_part|branch|chat|reality|turn|turn_change|change|swipe|take|beat|character|character_doc|note_version|migration_put|store_proj_\w+|cast_\w+|entity|floor_plan|pack_record|economy_\w+|lore_index|lore_entry_number|lore_old_id|lore_binding|lore_proposal|world_books|world_book_entries|memory_font_colors|regex_scripts|presets|loom_items|lumia_items|personas|characters|portal)$/.test(t);
-}
-async function setupInput(tx) {
-  await tx`CREATE TEMP TABLE v4_input (
-    n bigserial PRIMARY KEY, t text NOT NULL, d jsonb NOT NULL,
-    owner_id text GENERATED ALWAYS AS (coalesce(d->>'user','')) STORED,
-    b text GENERATED ALWAYS AS (coalesce(d->>'chat',d->>'branch_id',d->>'branch')) STORED,
-    rid text GENERATED ALWAYS AS (coalesce(d->>'reality',d->>'reality_id','r1')) STORED
-  ) ON COMMIT DROP`;
-  await tx`CREATE TEMP TABLE v4_assets(media_sha256 text primary key,mime_type text,width int,height int,
-    byte_size bigint,storage_rel_path text,created_at bigint,thumb_sha256 text) ON COMMIT DROP`;
-}
-async function setup2(tx) {
-  for (const t of tables) {
-    const name = ident("rpe_" + t);
-    await tx.unsafe(`CREATE TEMP TABLE ${name} (LIKE rpe_v5.${name} INCLUDING DEFAULTS INCLUDING GENERATED INCLUDING INDEXES) ON COMMIT DROP`);
-  }
-}
-async function indexInput(tx) {
-  await tx`CREATE INDEX ON v4_input(t,b,rid,n)`;
-  await tx`CREATE INDEX ON v4_input(t,n)`;
-  await tx`CREATE INDEX ON v4_input(t,(coalesce(d->>'turn',d->>'turn_id')),n)`;
-  await tx`CREATE INDEX ON v4_input(t,b,(d->>'character_id'),n)`;
-  await tx`CREATE INDEX ON v4_input(t,b,(d->>'turn'))`;
-  await tx`CREATE INDEX ON v4_input(t,(d->>'id'))`;
-  await tx`CREATE INDEX ON v4_input(t,(d->>'world'),(d->>'file'))`;
-  await tx`CREATE INDEX ON v4_input(t,(d->>'character'),n)`;
-  await tx`CREATE INDEX ON v4_input((d->>'hash')) WHERE t='snapshot_part'`;
-  await tx`CREATE INDEX ON v4_input((d->>'node')) WHERE t='snapshot'`;
-  await tx`ANALYZE v4_input`;
-  const users = await tx`SELECT DISTINCT owner_id FROM v4_input WHERE owner_id<>'' LIMIT 2`;
-  if (users.length > 1)
-    throw new Error("Multiple owners require separate migration destinations");
-}
-async function* rows(tx, filter, sample) {
-  let cursor = "0";
-  for (;; ) {
-    const page = await tx`WITH sizes AS MATERIALIZED (
-        SELECT n,octet_length(d::text) AS bytes FROM v4_input
-        WHERE n>${cursor} AND (${filter}) ORDER BY n LIMIT 250
-      ), bounded AS (SELECT n,bytes,sum(bytes) OVER(ORDER BY n) AS total FROM sizes)
-      SELECT i.n,i.t,CASE WHEN bytes<=${budget} THEN i.d END AS d,bytes
-      FROM bounded JOIN v4_input i USING(n) WHERE total<=${budget} OR total=bytes ORDER BY n LIMIT 250`;
-    if (!page.length)
-      break;
-    for (const r of page) {
-      cursor = r.n;
-      if (r.d === null) {
-        const buf = Buffer.alloc(Number(r.bytes));
-        for (let pos = 0;pos < buf.length; pos += budget) {
-          const [part] = await tx`SELECT substring(convert_to(d::text,'UTF8') FROM ${pos + 1} FOR ${budget}) AS fragment
-            FROM v4_input WHERE n=${cursor} LIMIT 1`;
-          buf.set(part.fragment, pos);
-          sample();
-        }
-        r.d = JSON.parse(buf.toString());
-      }
-      yield { t: String(r.t), d: r.d, n: String(r.n) };
-      sample();
-    }
-  }
-}
-async function put3(tx, table, record, deduplicateBy) {
-  const name = ident("rpe_" + table);
-  const cols = Object.keys(record).filter((k) => record[k] !== undefined).map(ident).join(",");
-  const conflict = deduplicateBy ? `ON CONFLICT (${deduplicateBy.map(ident).join(",")}) DO NOTHING` : "";
-  await tx.unsafe(`INSERT INTO pg_temp.${name} (${cols})
-    SELECT ${cols} FROM jsonb_populate_record(NULL::pg_temp.${name},$1::text::jsonb) LIMIT 1 ${conflict}`, [JSON.stringify(record)]);
-}
-
-class InputLedger {
-  table;
-  offset;
-  hash = createHash13("sha256");
-  count = 0;
-  constructor(table, offset) {
-    this.table = table;
-    this.offset = offset;
-  }
-  add(fingerprints) {
-    for (const row of fingerprints)
-      this.hash.update(row.input_sha);
-    this.count += fingerprints.length;
-  }
-  async verify(tx, digests, sample) {
-    const hash = createHash13("sha256");
-    let count = 0, cursor = this.offset;
-    for (;; ) {
-      const page = await tx`SELECT n,sha256(convert_to(d::text,'UTF8')) AS fingerprint FROM v4_input
-        WHERE n>${cursor} ORDER BY n LIMIT 250`;
-      for (const r of page)
-        hash.update(r.fingerprint);
-      count += page.length;
-      sample();
-      if (page.length < 250)
-        break;
-      cursor = page[page.length - 1].n;
-    }
-    const sourceSha256 = this.hash.digest("hex"), targetSha256 = hash.digest("hex");
-    digests.push({ table: this.table, sourceCount: this.count, targetCount: count, sourceSha256, targetSha256 });
-    if (count !== this.count || sourceSha256 !== targetSha256)
-      throw new Error("Input checksum mismatch for " + this.table);
-  }
-}
-async function startInput(tx, table) {
-  const [r] = await tx`SELECT coalesce(max(n),0) AS last FROM v4_input`;
-  return new InputLedger(table, r.last);
-}
-async function digest(tx, table, keys, sample) {
-  const hash = createHash13("sha256"), cols = keys.map(ident).join(",");
-  let count = 0, cursor = [];
-  for (;; ) {
-    const where = cursor.length ? `WHERE (${cols}) > (${keys.map((_, i) => "$" + (i + 1)).join(",")})` : "";
-    const page = await tx.unsafe(`SELECT ${cols},sha256(convert_to(to_jsonb(r)::text,'UTF8')) AS fingerprint
-      FROM ${table} AS r ${where} ORDER BY ${cols} LIMIT 250`, cursor);
-    for (const r of page)
-      hash.update(r.fingerprint);
-    count += page.length;
-    sample();
-    if (page.length < 250)
-      return { count, sha256: hash.digest("hex") };
-    cursor = keys.map((k) => String(page[page.length - 1][k]));
-  }
-}
-async function publish2(tx, fail, digests, sample) {
-  const catalog = [];
-  for (const t of tables) {
-    const name = "rpe_" + t, table = ident(name);
-    const columns = await tx`SELECT attname,attgenerated,attnum=ANY(indkey) AS pk
-      FROM pg_attribute a JOIN pg_index i ON a.attrelid=i.indrelid AND i.indisprimary
-      WHERE a.attrelid=${"rpe_v5." + name}::regclass AND a.attnum>0 AND NOT a.attisdropped
-      ORDER BY a.attnum LIMIT 200`;
-    const keys = columns.filter((c) => c.pk).map((c) => String(c.attname));
-    const cols = columns.filter((c) => !c.attgenerated).map((c) => ident(c.attname)).join(",");
-    if (!keys.length)
-      throw new Error("Missing v5 primary key for " + name);
-    const [size] = await tx.unsafe(`SELECT count(*) AS n FROM pg_temp.${table}`);
-    await tx.unsafe(`INSERT INTO rpe_v5.${table} (${cols}) SELECT ${cols} FROM pg_temp.${table} LIMIT $1`, [size.n]);
-    catalog.push({ name, table, keys });
-  }
-  if (fail)
-    await tx`UPDATE rpe_v5.rpe_world SET title=title || '!'`;
-  for (const { name, table, keys } of catalog) {
-    const source = await digest(tx, "pg_temp." + table, keys, sample);
-    const target = await digest(tx, "rpe_v5." + table, keys, sample);
-    digests.push({
-      table: name,
-      sourceCount: source.count,
-      targetCount: target.count,
-      sourceSha256: source.sha256,
-      targetSha256: target.sha256
-    });
-    if (source.count !== target.count || source.sha256 !== target.sha256)
-      throw new Error("Checksum mismatch for " + name);
-  }
-}
-function scope3(c) {
-  return { world_id: c.world, branch_id: c.branch, reality_id: c.reality, state_seq: c.seq, literary_turn_seq: c.turn ?? c.seq };
-}
-async function receipt3(c, op, key, after, targets = [], take = "v4", index = 0, originalId) {
-  const id = originalId ?? uuid6(c.world, c.branch, c.reality, c.seq, take, op, key);
-  await put3(c.tx, "kernel_receipt", {
-    ...scope3(c),
-    receipt_id: id,
-    take_id: take,
-    beat_index: index,
-    world_clock_ms: c.clock,
-    actor_seat: "Keeper",
-    op_kind: op,
-    target_entity_ids: targets,
-    before_slice: {},
-    after_slice: after,
-    worded_summary: op,
-    sovereignty_snapshot: { master: 0.5 },
-    created_at: c.created
-  }, ["receipt_id"]);
-  return id;
-}
-var budget, sha = (value) => createHash13("sha256").update(value).digest("hex"), unref = (id) => id.replace(/^(entity|place|quest):/, ""), tables;
-var init_staging2 = __esm(() => {
-  budget = 4 * 1024 * 1024;
-  tables = [
-    "world",
-    "world_opening",
-    "branch",
-    "reality",
-    "branch_snapshot",
-    "kernel_receipt",
-    "entity_rev",
-    "kernel_head_ptr",
-    "relation_rev",
-    "place_floor_plan",
-    "portal",
-    "chronicle_turn",
-    "chronicle_take",
-    "chronicle_beat",
-    "cast_seat_config",
-    "cast_episode",
-    "cast_belief",
-    "cast_private_desk",
-    "cast_sensory_inbox",
-    "blueprint_mount",
-    "blueprint_record_rev",
-    "blueprint_head_ptr",
-    "blueprint_ref_edge",
-    "wiki_collection",
-    "wiki_article",
-    "wiki_activation_state",
-    "wiki_backlink",
-    "secret_twin_hash",
-    "search_chunk",
-    "story_horizon",
-    "canon_proposal",
-    "guidance_artifact",
-    "imported_reference",
-    "display_style_rule",
-    "media_asset",
-    "media_binding"
-  ];
-});
-
-// src/kernel/migrate/legacy-compiler/backup.ts
-import { createReadStream as createReadStream4 } from "fs";
-import { opendir as opendir2 } from "fs/promises";
-import { join as join14 } from "path";
-async function isV50(sql) {
-  const [row] = await sql`select exists (
-    select from pg_class c join pg_namespace n on c.relnamespace=n.oid
-    where n.nspname='rpe_v5' and c.relkind in ('r','p') and (c.relname=any(${[...SUPERSEDED_V50_TABLES]}::text[])
-      or c.relname in ('rpe_world','rpe_entity_rev') and not exists (
-        select from pg_attribute a where a.attrelid=c.oid and not a.attisdropped
-        and a.attname=case c.relname when 'rpe_world' then 'surface_voice' else 'state_seq' end))) as legacy`;
-  return !!row.legacy;
-}
-async function* files(dir, prefix) {
-  const folder = await opendir2(dir).catch((e) => {
-    if (e.code !== "ENOENT")
-      throw e;
-  });
-  if (!folder)
-    return;
-  for await (const item of folder) {
-    const name = prefix + "/" + item.name, path = join14(dir, item.name);
-    if (item.isDirectory() && prefix !== "media")
-      yield* files(path, name);
-    else if (item.isFile() && (prefix !== "media" || /^[a-f0-9]{64}$/.test(item.name)))
-      yield { name, data: createReadStream4(path) };
-    else if (item.isSymbolicLink())
-      throw Error("Unexpected link in backup source");
-  }
-}
-async function* dump(tx, q) {
-  const schema = q.sourceSchema ?? "public";
-  let cursor = 0;
-  for (;; ) {
-    const page = await tx`select c.oid, n.nspname ns,c.relname name,
-      string_agg(quote_ident(a.attname),',' order by a.attnum) cols
-      from pg_class c join pg_namespace n on c.relnamespace=n.oid
-      join pg_attribute a on a.attrelid=c.oid and a.attnum>0 and not a.attisdropped and a.attgenerated=''
-      where c.oid>${cursor} and c.relkind in ('r','p') and not c.relispartition
-        and (n.nspname in ('rpe_v5',${schema}) or n.nspname='public' and c.relname ~ '^rph_')
-      group by c.oid,n.nspname,c.relname order by c.oid limit 100`;
-    if (!page.length)
-      break;
-    for (const row of page) {
-      cursor = row.oid;
-      const native = row.ns === "rpe_v5" || row.ns === "public" && row.name.startsWith("rph_");
-      if (!native && q.upgradeFromV50)
-        continue;
-      if (!native && !recognized(row.name) && !row.name.startsWith("rpe_"))
-        continue;
-      const name = native ? "db/" + row.ns + "/" + row.name : "db/rpe_v5/v4_public_" + row.name;
-      yield { name, data: await tx`copy (select ${tx.unsafe(row.cols)} from ${tx.identifier(row.ns, row.name)}) to stdout`.readable() };
-    }
-  }
-  if (!q.upgradeFromV50 && q.sqlitePath)
-    for (const suffix of ["", "-wal"]) {
-      const path = q.sqlitePath + suffix;
-      if (!suffix || await Bun.file(path).exists())
-        yield { name: "db/rpe_v5/v4_sqlite" + suffix, data: createReadStream4(path) };
-    }
-  yield* files(join14(q.dataDir, "files"), "files");
-  yield* files(join14(q.dataDir, "media"), "media");
-}
-async function preUpgradeBackup(sql, q, signal) {
-  const id = q.backupId ?? Date.now() + "-" + crypto.randomUUID();
-  let expected = q.backupSha256;
-  if (!q.backupId) {
-    const path = backupPath(q.dataDir, id);
-    const result = await sql.begin("isolation level repeatable read read only", async (tx) => {
-      await tx`select pg_advisory_xact_lock_shared(7245013)`;
-      return Archive.write(path, "backup", dump(tx, q), signal);
-    });
-    expected = result.sha256;
-  }
-  const sha = await verifyArchive(q.dataDir, id, signal);
-  if (expected && sha !== expected)
-    throw Error("Pre-upgrade backup digest mismatch");
-  return { backupId: id, backupVerified: true, backupSha256: sha };
-}
-var init_backup = __esm(() => {
-  init_archive2();
-  init_releases();
-  init_ddl();
-  init_staging2();
 });
 
 // src/kernel/entities/index.ts
@@ -203362,10 +203534,10 @@ class Job2 {
     this.#run((x) => x.shrink(size.width, size.height));
   }
   png() {
-    return this.#run((x) => output(x, x.encode_png()));
+    return this.#run((x) => output2(x, x.encode_png()));
   }
   jpeg(quality) {
-    return this.#run((x) => output(x, x.encode_jpeg(quality)));
+    return this.#run((x) => output2(x, x.encode_jpeg(quality)));
   }
   close() {
     if (this.#exports !== undefined)
@@ -203392,7 +203564,7 @@ class Job2 {
     return result;
   }
 }
-function output(exports, length) {
+function output2(exports, length) {
   return length < 0 ? undefined : new Uint8Array(exports.memory.buffer, exports.output_ptr(), length);
 }
 
@@ -203599,13 +203771,13 @@ var init_pi_images = __esm(() => {
 
 // src/kernel/media/index.ts
 import { createHash as createHash14 } from "crypto";
-import { mkdir as mkdir8, readFile as readFile8, rename as rename5, rm as rm8, writeFile as writeFile8 } from "fs/promises";
-import { join as join15 } from "path";
+import { mkdir as mkdir9, readFile as readFile8, rename as rename6, rm as rm8, writeFile as writeFile8 } from "fs/promises";
+import { join as join16 } from "path";
 async function storeBlob(dir, bytes, signal) {
-  const hash = digest2(bytes), file = join15(dir, hash), temp = join15(dir, crypto.randomUUID());
+  const hash = digest2(bytes), file = join16(dir, hash), temp = join16(dir, crypto.randomUUID());
   try {
     await writeFile8(temp, bytes, { signal, flag: "wx" });
-    await rename5(temp, file);
+    await rename6(temp, file);
   } finally {
     await rm8(temp, { force: true });
   }
@@ -203621,8 +203793,8 @@ async function storeMediaAsset(sql, q) {
     ...q.limits ?? imageLimits(undefined),
     thumbnailSize: q.thumbnailSize ?? 256
   }, { signal: q.signal }) : { bytes: q.bytes, thumb: undefined, width: 0, height: 0, mimeType: q.mimeType };
-  const dir = join15(q.dataDir, "media");
-  await mkdir8(dir, { recursive: true });
+  const dir = join16(q.dataDir, "media");
+  await mkdir9(dir, { recursive: true });
   const hash = await storeBlob(dir, asset.bytes, q.signal);
   const thumb = asset.thumb ? await storeBlob(dir, asset.thumb, q.signal) : null;
   await sql`INSERT INTO rpe_v5.rpe_media_asset(media_sha256,mime_type,width,height,byte_size,thumb_sha256,
@@ -203690,7 +203862,7 @@ async function readMediaAssetBytes(sql, q) {
   const hash = q.thumbnail ? row?.thumb_sha256 : row?.media_sha256;
   if (typeof hash !== "string" || !/^[0-9a-f]{64}$/.test(hash))
     return;
-  const bytes = await readFile8(join15(q.dataDir, "media", hash), { signal: q.signal });
+  const bytes = await readFile8(join16(q.dataDir, "media", hash), { signal: q.signal });
   return {
     bytes,
     mimeType: q.thumbnail ? "image/png" : row.mime_type,
@@ -203884,7 +204056,7 @@ async function guidance2(c, path, content, world = false) {
   const branch = world ? "" : c.branch;
   await c.tx`insert into pg_temp.rpe_guidance_artifact
     (artifact_id,layer,world_id,branch_id,rel_path,state_seq,mode,content,updated_at)
-    values(${uuid6(c.world, branch, path, c.seq)},${world ? "world" : "branch"},${c.world},${branch},${path},${c.seq},
+    values(${uuid5(c.world, branch, path, c.seq)},${world ? "world" : "branch"},${c.world},${branch},${path},${c.seq},
       ${path.endsWith(".json") ? "replace" : "append"},${content},${c.created})
     on conflict(artifact_id) do update set content=case when ${path.endsWith(".json")} then excluded.content
       else concat_ws(E'\n\n',rpe_guidance_artifact.content,excluded.content) end`;
@@ -203896,7 +204068,7 @@ async function proposal2(c, id, title, body, data, status = "pending") {
     branch_id: c.branch,
     state_seq: c.seq,
     literary_turn_seq: c.turn ?? c.seq,
-    proposal_id: uuid6(c.branch, id),
+    proposal_id: uuid5(c.branch, id),
     expected_canon_rev: w.canon_rev,
     before_slice: {},
     status: status === "accepted" ? "approved" : status,
@@ -203908,7 +204080,7 @@ async function storyDesk(c, kind, id, story) {
   const f = story.fields ?? story, title = String(f.title ?? story.name ?? f.label ?? f.summary ?? id);
   const body = String(f.text ?? f.body ?? f.content ?? f.description ?? f.summary ?? f.truth ?? f.prose ?? title);
   const slug = "story-" + kind + "-" + id;
-  const rid = await receipt3(c, "v4.story", uuid6(slug, story), { story: { ...story, kind } });
+  const rid = await receipt2(c, "v4.story", uuid5(slug, story), { story: { ...story, kind } });
   if (kind === "canon" || kind === "retcon") {
     await put3(c.tx, "wiki_article", {
       ...revision3(c),
@@ -203992,7 +204164,7 @@ function kernelKind(raw) {
   return "phenomenon";
 }
 async function relation(c, id, from, to, type, d) {
-  const rid = await receipt3(c, "v4.relation", id, { relation: d }, [unref(from), unref(to)]);
+  const rid = await receipt2(c, "v4.relation", id, { relation: d }, [unref(from), unref(to)]);
   await c.tx`INSERT INTO pg_temp.rpe_relation_rev
     (world_id,branch_id,reality_id,state_seq,receipt_id,relation_id,from_entity_id,to_entity_id,relation_type,attributes_jsonb,visibility,valid_from_clock_ms)
     VALUES(${c.world},${c.branch},${c.reality},${c.seq},${rid},${id},${unref(from)},${unref(to)},${type},
@@ -204016,7 +204188,7 @@ async function entity2(c, id, d, where = {}, base = {}) {
   if (lender && !relations.some((r) => r.type === "borrowed_from"))
     relations.push({ type: "borrowed_from", to: lender });
   if (/^(abstract_concept|concept|idea|abstract|belief|theme|secret|puzzle|mystery|lore)$/i.test(rawKind)) {
-    const slug = "concept-" + uuid6(c.world, id);
+    const slug = "concept-" + uuid5(c.world, id);
     await put3(c.tx, "wiki_article", {
       ...revision3(c),
       slug,
@@ -204036,7 +204208,7 @@ async function entity2(c, id, d, where = {}, base = {}) {
       on conflict(branch,reality,label) do update set label=excluded.label returning id`;
     if (one.id !== id) {
       await c.tx`insert into v4_redirect values(${c.branch},${c.reality},${id},${one.id}) on conflict do nothing`;
-      await receipt3(c, "v4.collective", id, { mergedInto: one.id, original: d }, [one.id]);
+      await receipt2(c, "v4.collective", id, { mergedInto: one.id, original: d }, [one.id]);
       for (const [i, r] of relations.entries())
         await relation(c, id + ":" + i, one.id, r.to, r.type, r);
       return;
@@ -204080,7 +204252,7 @@ async function entity2(c, id, d, where = {}, base = {}) {
       parentPlaceIds: parentPlace ? [unref(parentPlace)] : d.place?.parentPlaceIds ?? []
     } : undefined
   };
-  const rid = await receipt3(c, "v4.entity", id, { revisions: [{ realityId: c.reality, entity: state }] }, [id]);
+  const rid = await receipt2(c, "v4.entity", id, { revisions: [{ realityId: c.reality, entity: state }] }, [id]);
   const key = { ...scope3(c), entity_id: id, kind, deleted: d.deleted, alive_or_intact: state.aliveOrIntact, canonical_name: state.canonicalName, human_handle: d.humanHandle ?? d.human_handle, standing: state.standing, receipt_id: rid };
   await put3(c.tx, "entity_rev", { ...key, state_json: state, physical_parent: parent, is_public_baseline: state.attributes.public });
   await put3(c.tx, "kernel_head_ptr", {
@@ -204206,7 +204378,7 @@ async function floorPlan(c, key, map) {
   for (const [i, link] of [...map.links ?? [], ...map.portals ?? []].entries()) {
     await portal2(c, link.id ?? prefix + ":" + i, link.from ?? link.fromPlaceId ?? place, link.to ?? link.toPlaceId, link);
   }
-  await receipt3(c, "v4.floor", id, { map }, [place]);
+  await receipt2(c, "v4.floor", id, { map }, [place]);
   if (!map.layout && !rooms.length && !walls.length && !anchors.length && !fixtures.length && !map.width && !map.widthM)
     return;
   await put3(c.tx, "place_floor_plan", {
@@ -204272,7 +204444,7 @@ async function episode(c, id, k, v, source = []) {
   await put3(c.tx, "cast_episode", {
     ...scope3(c),
     actor_id: id,
-    episode_id: v.memory_id ?? uuid6(c.branch, id, k),
+    episode_id: v.memory_id ?? uuid5(c.branch, id, k),
     literary_turn_seq: turn ?? null,
     world_clock_ms: Number.isFinite(Number(clock)) ? Number(clock) : 0,
     undated: clock == null || !Number.isFinite(+clock),
@@ -204320,7 +204492,7 @@ async function seat2(c, id, name, payload, slots, config) {
     await put3(tx, "cast_belief", {
       ...scope3(c),
       actor_id: id,
-      belief_rev_id: uuid6(c.branch, id, target, c.seq, "standing"),
+      belief_rev_id: uuid5(c.branch, id, target, c.seq, "standing"),
       subject_kind: ["place", "item", "collective"].includes(subject?.kind) ? subject.kind : "person",
       subject_id: target,
       claim_facet: "standing",
@@ -204365,7 +204537,7 @@ async function seat2(c, id, name, payload, slots, config) {
 }
 async function actor4(c, id, name, doc) {
   const { tx } = c, key = { world_id: c.world, branch_id: c.branch, actor_id: id, state_seq: c.seq };
-  const source = await receipt3(c, "v4.cast", id, { actorId: id, syntheticOrigin: "migrated_v4" }, [id]);
+  const source = await receipt2(c, "v4.cast", id, { actorId: id, syntheticOrigin: "migrated_v4" }, [id]);
   const desk = async (path, content) => {
     await put3(tx, "cast_private_desk", { ...key, doc_path: path, content_md: content });
   };
@@ -204420,11 +204592,11 @@ async function actor4(c, id, name, doc) {
     } else if (part === "perception") {
       await put3(tx, "cast_sensory_inbox", {
         ...key,
-        sensory_id: uuid6(c.branch, id, k),
+        sensory_id: uuid5(c.branch, id, k),
         reality_id: c.reality,
         literary_turn_seq: c.turn ?? c.seq,
         beat_index: sensory++,
-        source_receipt_id: await receipt3(c, "v4.perception", id + ":" + k, { actorId: id }, [id]),
+        source_receipt_id: await receipt2(c, "v4.perception", id + ":" + k, { actorId: id }, [id]),
         clarity: v.clarity ?? "clear",
         perceived_text: text6(v),
         encoding_state: "consolidated"
@@ -204535,7 +204707,7 @@ async function cast(c, presence) {
       }
       name = doc.name ?? name;
       if (name === "Narrator" && (doc.scenario || doc.dummy || doc.is_narrator)) {
-        await receipt3(c, "v4.scenario", id, { card: doc });
+        await receipt2(c, "v4.scenario", id, { card: doc });
       } else {
         const target = await bindActor(c, id, name, doc);
         await tx`insert into v4_mind values(${id},${target},${name},${JSON.stringify(doc)}::text::jsonb)`;
@@ -204708,7 +204880,7 @@ async function mount(c, pack) {
     left join v4_catalog using(id) on conflict do nothing`;
 }
 async function record5(c, pack, table, id, data, deleted = false) {
-  const { tx } = c, bp = blueprint(pack), rev = uuid6(c.world, c.branch, c.reality, bp, table, id, c.seq);
+  const { tx } = c, bp = blueprint(pack), rev = uuid5(c.world, c.branch, c.reality, bp, table, id, c.seq);
   await mount(c, bp);
   await tx`insert into pg_temp.rpe_blueprint_record_rev(rev_id,world_id,branch_id,reality_id,blueprint_id,table_id,
       record_id,state_seq,literary_turn_seq,data_jsonb,deleted)
@@ -204733,9 +204905,9 @@ async function component(c, pack, kind, id, data, posted, replay = false) {
   const f = { ...data, ...data.fields, ...typeof posted === "object" && posted };
   if (!replay) {
     const key = JSON.stringify([pack, kind, id]);
-    const rid = uuid6(c.world, c.branch, c.reality, c.seq, "v4.pack", key);
+    const rid = uuid5(c.world, c.branch, c.reality, c.seq, "v4.pack", key);
     if (!(await tx`select from pg_temp.rpe_kernel_receipt where receipt_id=${rid} limit 1`).length)
-      await receipt3(c, "v4.pack", key, { pack, kind, id, data, posted }, [], "v4", 0, rid);
+      await receipt2(c, "v4.pack", key, { pack, kind, id, data, posted }, [], "v4", 0, rid);
   }
   const label = String(f.label ?? f.name ?? f.canonicalName ?? id);
   const ownersList = owners(f);
@@ -205137,7 +205309,7 @@ async function preserveV50(tx) {
     }
   }
   await dropSupersededV50Tables(tx);
-  await rebuildSchema(tx, [...old, "rpe_system_setting"]);
+  await rebuildSchema(tx, [...old, "rpe_system_setting", "rpe_connection"]);
   return old;
 }
 async function transfer2(tx, name, stage, baseline = false) {
@@ -205464,31 +205636,56 @@ async function restoreSystemTables(tx, old) {
       coalesce(d->>'content',d->>'text',d->>'body',''),coalesce((d->>'off_flag')::boolean,false),
       coalesce((d->>'updated_at')::bigint,0)
     from v4_input where t='rpe_system_file' and nullif(coalesce(d->>'rel_path',d->>'path',d->>'file_path'),'') is not null`;
-  await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
-    select 'global','','','profile:'||coalesce(d->>'profile_id',d->>'id',d->>'name'),
-      d||jsonb_build_object('bindings',coalesce(d->'bindings',d->'bindings_jsonb',d->'config'),
-      'updatedAt',d->'updated_at') from v4_input where t='rpe_system_profile' on conflict do nothing`;
+  const roles = seatRoleSchema.enum.map((name) => name === "Principal Character" ? "character" : name.toLowerCase().replaceAll(" ", "-"));
   const role = tx`case lower(replace(replace(key,'_','-'),' ','-'))
     when 'principal-cast' then 'character' when 'principal-character' then 'character'
     when 'excavator' then 'corpus-excavator' when 'salience-gate' then 'salience_gate'
     else lower(replace(replace(key,'_','-'),' ','-')) end`;
-  await tx`insert into rpe_v5.rpe_seat_model_override(role,config,profile_id,updated_at)
-    select ${role},coalesce(d->'config',d->'config_jsonb',d->'value',d),
-      d->>'profile_id',coalesce((d->>'updated_at')::bigint,0) from v4_input
-      cross join lateral (select coalesce(d->>'role',d->>'agent',d->>'agent_id',d->>'agent_name') as key) a
-      where t='rpe_system_agent_config' and nullif(key,'') is not null on conflict do nothing`;
-  await tx`with profiles as (
-      select coalesce(d->>'profile_id',d->>'id',d->>'name') id,coalesce((d->>'updated_at')::bigint,0) updated,
-        coalesce(d->>'active',d->>'is_active',d->>'selected','false') in ('true','1') active,
-        coalesce(d->'bindings',d->'bindings_jsonb',d->'config') bindings
-      from v4_input where t='rpe_system_profile'
-    ), chosen as (
-      select * from profiles p where jsonb_typeof(bindings)='object' and bindings<>'{}'::jsonb
-      order by active desc,exists(select from rpe_v5.rpe_seat_model_override where profile_id=p.id) desc,
-        updated desc,id limit 1
+  const normalized = tx`(value - 'connection' - 'model' - 'thinkingLevel' - 'connectionId' - 'modelId' - 'effort')
+    || jsonb_strip_nulls(jsonb_build_object(
+      'connectionId',coalesce(nullif(value->>'connectionId',''),nullif(value->>'connection','')),
+      'modelId',coalesce(nullif(value->>'modelId',''),nullif(value->>'model','')),
+      'effort',coalesce(nullif(value->>'effort',''),nullif(value->>'thinkingLevel',''))))`;
+  await tx`create temp table v50_profiles on commit drop as
+    select d,coalesce(d->>'profile_id',d->>'id',d->>'name') id,coalesce((d->>'updated_at')::bigint,0) updated,
+      coalesce(d->>'active',d->>'is_active',d->>'selected','false') in ('true','1') active,
+      coalesce((select jsonb_object_agg(${role},${normalized} order by (key=${role}),key)
+        from jsonb_each(case when jsonb_typeof(raw)='object' then raw else '{}'::jsonb end)
+        where key<>'' and jsonb_typeof(value)='object'),'{}'::jsonb) bindings
+    from v4_input cross join lateral (select coalesce(nullif(d->'bindings','null'::jsonb),
+      nullif(d->'bindings_jsonb','null'::jsonb),d->'config') raw) source
+    where t='rpe_system_profile'`;
+  await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
+    select 'global','','','profile:'||id,d||jsonb_build_object('bindings',bindings,'updatedAt',updated)
+    from v50_profiles order by active desc,updated desc,id on conflict do nothing`;
+  await tx`update rpe_v5.rpe_seat_model_override a set config=${normalized}
+    from (select role,config as value from rpe_v5.rpe_seat_model_override) o
+    where o.role=a.role and jsonb_typeof(value)='object'`;
+  await tx`with agents as (
+      select ${role} role,${normalized} config,d->>'profile_id' profile_id,
+        coalesce((d->>'updated_at')::bigint,0) updated_at,n
+      from v4_input cross join lateral (select coalesce(d->>'role',d->>'agent',d->>'agent_id',d->>'agent_name') as key,
+        coalesce(nullif(d->'config','null'::jsonb),nullif(d->'config_jsonb','null'::jsonb),d->'value',d) as value) a
+      where t='rpe_system_agent_config' and nullif(key,'') is not null and jsonb_typeof(value)='object'
     ) insert into rpe_v5.rpe_seat_model_override(role,config,profile_id,updated_at)
-      select ${role},value,id,updated from chosen cross join lateral jsonb_each(bindings)
-      where key<>'' and jsonb_typeof(value)='object' order by key on conflict(role) do nothing`;
+      select distinct on (role) role,config,profile_id,updated_at from agents order by role,updated_at desc,n
+      on conflict(role) do update set config=excluded.config || rpe_seat_model_override.config,
+        profile_id=coalesce(rpe_seat_model_override.profile_id,excluded.profile_id),
+        updated_at=greatest(rpe_seat_model_override.updated_at,excluded.updated_at)`;
+  await tx`create temp table v50_chosen on commit drop as
+    select id,updated,bindings from v50_profiles where active or bindings<>'{}'::jsonb
+      order by active desc,updated desc,id limit 1`;
+  await tx`with seats as (
+      select key as role,value as config,id,updated from v50_chosen cross join lateral jsonb_each(bindings)
+        where key<>'default'
+      union all
+      select role,bindings->'default',id,updated from v50_chosen cross join unnest(${roles}::text[]) as s(role)
+        where bindings ? 'default' and not (bindings ? role)
+    ) insert into rpe_v5.rpe_seat_model_override(role,config,profile_id,updated_at)
+      select role,config,id,updated from seats
+      on conflict(role) do update set config=excluded.config || rpe_seat_model_override.config,
+        profile_id=coalesce(rpe_seat_model_override.profile_id,excluded.profile_id),
+        updated_at=greatest(rpe_seat_model_override.updated_at,excluded.updated_at)`;
   await tx`update rpe_v5.rpe_guidance_artifact a set base_shipped_sha256=coalesce(i.d->>'base_shipped_sha256',i.d->>'sha256')
     from v4_input i where i.t='rpe_system_file_pin' and a.rel_path=coalesce(i.d->>'path',i.d->>'rel_path')
       and a.world_id=coalesce(i.d->>'world_id','') and a.branch_id=coalesce(i.b,'')`;
@@ -205498,10 +205695,14 @@ async function restoreSystemTables(tx, old) {
         else 'global' end,
       coalesce(d->>'world_id',''),coalesce(b,''),'.prompts/studio.json',coalesce(d->'config',d->'config_jsonb',d)::text,
       coalesce((d->>'updated_at')::bigint,0) from v4_input where t='rpe_system_prompt_config'`;
+  return await tx`select key as role,value->>'connectionId' id,
+    value->>'modelId' model from v50_chosen cross join lateral jsonb_each(bindings)
+    where key=any(${[...roles, "default"]}::text[]) and value->>'connectionId' is not null limit ${roles.length + 1}`;
 }
 var staged, retired;
 var init_upgrade = __esm(() => {
   init_schema7();
+  init_types8();
   init_ddl();
   init_staging2();
   init_cast();
@@ -205682,18 +205883,18 @@ var init_prose = __esm(() => {
 
 // src/kernel/migrate/lumiverse-reader.ts
 import { Database } from "bun:sqlite";
-import { lstat as lstat3, open as open8, realpath as realpath3, stat as stat7 } from "fs/promises";
-import { basename as basename6, dirname as dirname7, join as join16, resolve as resolve12 } from "path";
+import { lstat as lstat3, open as open8, realpath as realpath3, stat as stat8 } from "fs/promises";
+import { basename as basename6, dirname as dirname7, join as join17, resolve as resolve12 } from "path";
 async function configuredLumiverse(dataDir) {
   if (!dataDir)
     return;
   try {
-    const config = Bun.file(join16(dataDir, "config.json"));
-    const path = await config.exists() && (await config.json())?.lumiverse?.database || await Bun.file(join16(dataDir, "lumiverse.db")).exists() && "lumiverse.db";
+    const config = Bun.file(join17(dataDir, "config.json"));
+    const path = await config.exists() && (await config.json())?.lumiverse?.database || await Bun.file(join17(dataDir, "lumiverse.db")).exists() && "lumiverse.db";
     if (typeof path !== "string" || !path.trim())
       return;
     const file = resolve12(dataDir, path);
-    if ((await stat7(file)).isFile())
+    if ((await stat8(file)).isFile())
       return file;
   } catch {
     console.warn("The configured Lumiverse database is unavailable. Story import can resume on a later boot.");
@@ -205727,11 +205928,11 @@ function telling(row) {
   };
 }
 async function sourceFile(path) {
-  const file = await stat7(path, { bigint: true });
+  const file = await stat8(path, { bigint: true });
   if (!file.isFile())
     throw new SourceUnavailable;
   try {
-    if ((await stat7(path + "-journal")).size > 0)
+    if ((await stat8(path + "-journal")).size > 0)
       throw new SourceUnavailable;
   } catch (error) {
     if (error.code !== "ENOENT")
@@ -205785,7 +205986,7 @@ async function openSource(path, queries) {
   }
 }
 async function oldTurns(dataDir) {
-  const path = join16(dataDir, "rpe.db");
+  const path = join17(dataDir, "rpe.db");
   if (!await Bun.file(path).exists())
     return;
   const source = await openSource(path, []);
@@ -205967,7 +206168,7 @@ var init_lumiverse_reader = __esm(() => {
       }
     }
     async images(tx, path, media, sample) {
-      const folder = join16(dirname7(path), "images");
+      const folder = join17(dirname7(path), "images");
       const missing = (error) => {
         if (error.code !== "ENOENT")
           throw error;
@@ -205979,7 +206180,7 @@ var init_lumiverse_reader = __esm(() => {
         sample();
         if (!filename || basename6(filename) !== filename || filename === ".." || filename === ".")
           continue;
-        const file = join16(folder, filename);
+        const file = join17(folder, filename);
         if (!(await lstat3(file).catch(missing))?.isFile())
           continue;
         await using source = await open8(file, "r").catch(missing);
@@ -206030,7 +206231,7 @@ async function writeTake(c, turn, { d, id: takeId, initial }, primary, selected 
     AND (d->>'take_id'=${takeId} OR (${primary} AND d->>'take_id' IS NULL))`, c.sample)) {
     const cid = String(change.id ?? n);
     const original = change.receipt_id && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(change.receipt_id) ? change.receipt_id : undefined;
-    const rid = await receipt3({ ...c, reality: change.reality ?? c.reality }, "v4.change", cid, { ...change, value: jsonOrText(change.value) }, [], takeId, Number(change.beat_index ?? 0), original);
+    const rid = await receipt2({ ...c, reality: change.reality ?? c.reality }, "v4.change", cid, { ...change, value: jsonOrText(change.value) }, [], takeId, Number(change.beat_index ?? 0), original);
     legacy.set(cid, rid);
     ids.push(rid);
   }
@@ -206236,7 +206437,7 @@ async function matchMessage(c, schema, msg, player) {
   for (const [idx, reply] of msg.swipes.entries()) {
     if (claimed.has(idx))
       continue;
-    const id = uuid6("v4-lumi-swipe", c.world, c.branch, msg.id, idx), swipeDate = msg.dates[idx] ?? null;
+    const id = uuid5("v4-lumi-swipe", c.world, c.branch, msg.id, idx), swipeDate = msg.dates[idx] ?? null;
     const provenance = {
       stateSeq: seq,
       message: msg.id,
@@ -206270,7 +206471,7 @@ async function greeting(c, schema, text) {
     SELECT world_id,'default',title,'solo_play',${text} FROM ${tx.identifier(schema, "rpe_world")} WHERE world_id=${c.world} LIMIT 1
     ON CONFLICT(world_id,opening_id) DO UPDATE SET prose_template=excluded.prose_template
     WHERE btrim(o.prose_template)=''`;
-  const id = uuid6("v4-lumi-opening", c.world, c.branch);
+  const id = uuid5("v4-lumi-opening", c.world, c.branch);
   const [created] = await tx`INSERT INTO ${tx.identifier(schema, "rpe_chronicle_turn")}
     (world_id,branch_id,turn_seq,active_take_id,workflow_kind,situations,phase_b1_status,phase_b2_status,created_at)
     SELECT ${c.world},${c.branch},1,${id},'line','{}','settled','settled',${c.created}
@@ -206315,7 +206516,7 @@ async function completeChronicle(c, schema, lumi, pov) {
             input = [];
             continue;
           }
-          const id = uuid6("lumi", c.branch, msg.id);
+          const id = uuid5("lumi", c.branch, msg.id);
           seq++;
           await tx`insert into ${turns}(world_id,branch_id,turn_seq,active_take_id,workflow_kind,situations,
             phase_b1_status,phase_b2_status,created_at) values(${c.world},${c.branch},${seq},${id},'line','{}','settled','settled',${msg.sent})`;
@@ -207527,7 +207728,7 @@ async function books2(c, lumi, meta, user) {
         [twin] = await tx`select slug from v4_text where branch=${c.branch} and norm % ${norm}
         order by similarity(norm,${norm}) desc,slug limit 1`;
       }
-      const slug = prior?.slug ?? twin?.slug ?? "book-" + uuid6(book, uid);
+      const slug = prior?.slug ?? twin?.slug ?? "book-" + uuid5(book, uid);
       await collection(c, book, book);
       await register2(c, book, uid, slug, e);
       if (prior || twin)
@@ -207591,7 +207792,7 @@ async function books2(c, lumi, meta, user) {
           const id = alias?.target ?? ref;
           await tx`insert into pg_temp.rpe_cast_belief(belief_rev_id,world_id,branch_id,reality_id,actor_id,
           subject_kind,subject_id,claim_facet,state_seq,stance,claim_md,confidence_bps,epistemic_mode)
-          select ${uuid6(c.branch, id, slug)},${c.world},${c.branch},${c.reality},actor_id,'wiki',${slug},'knowledge',${c.seq},
+          select ${uuid5(c.branch, id, slug)},${c.world},${c.branch},${c.reality},actor_id,'wiki',${slug},'knowledge',${c.seq},
             'certain',${plain},10000,'authored_stance' from pg_temp.rpe_cast_seat_config
           where branch_id=${c.branch} and actor_id=${id} and not deleted limit 1 on conflict do nothing`;
         }
@@ -209003,7 +209204,7 @@ async function craft(c, lumi, chat, first) {
   if (!first)
     return;
   async function reference(d, kind) {
-    const id = kind + ":" + (d.id ?? uuid6(d));
+    const id = kind + ":" + (d.id ?? uuid5(d));
     await tx`insert into pg_temp.rpe_imported_reference(ref_id,world_id,source_kind,title,category,content_md,metadata_jsonb,created_at)
       values(${id},${c.world},${kind},${d.name ?? d.title ?? d.script_name ?? id},${d.category ?? ""},
         ${readable(d, kind)},${json5(tx, d)},${c.created}) on conflict do nothing`;
@@ -209025,7 +209226,7 @@ async function craft(c, lumi, chat, first) {
       await reference(d, "legacy_regex_pcre");
     if (status === "needs_craft_migration")
       await reference(d, "legacy_regex_prompt");
-    const id = String(d.id ?? uuid6(d));
+    const id = String(d.id ?? uuid5(d));
     await tx`insert into pg_temp.rpe_display_style_rule(world_id,rule_id,label,pattern,flags,replacement_template,
       placement,min_depth,max_depth,trim_strings,enabled,engine_status) values(${c.world},${id},${d.script_name ?? d.name ?? id},
       ${pattern},${flags},${replace},${placement(d.placement)}::text[],${d.min_depth ?? null},${d.max_depth ?? null},${jsonOrText(d.trim_strings) ?? []}::text[],
@@ -209117,7 +209318,7 @@ async function offices(c) {
       reality = r.reality_id;
       holder = r.from_entity_id;
       collective = r.to_entity_id;
-      const f = r.attributes_jsonb, officeId = "office-" + uuid6(r.to_entity_id, r.from_entity_id);
+      const f = r.attributes_jsonb, officeId = "office-" + uuid5(r.to_entity_id, r.from_entity_id);
       await record5({ ...c, reality: r.reality_id }, "orgs", "offices", officeId, {
         officeId,
         holderEntityId: r.from_entity_id,
@@ -209162,7 +209363,7 @@ async function prepareScenes(tx, sample) {
       order by b.branch_id,b.reality_id limit 1`;
     if (!r)
       break;
-    const id = "world-" + uuid6(r.world_id, r.reality_id);
+    const id = "world-" + uuid5(r.world_id, r.reality_id);
     await entity2({
       tx,
       sample,
@@ -209365,10 +209566,10 @@ var init_finish = __esm(() => {
 
 // src/kernel/migrate/sqlite-reader.ts
 import { Database as Database2, constants as constants3 } from "bun:sqlite";
-import { lstat as lstat4, realpath as realpath4, stat as stat8 } from "fs/promises";
+import { lstat as lstat4, realpath as realpath4, stat as stat9 } from "fs/promises";
 async function sidecarSize(path) {
   try {
-    return (await stat8(path)).size;
+    return (await stat9(path)).size;
   } catch (error) {
     if (error.code !== "ENOENT")
       throw error;
@@ -209647,8 +209848,8 @@ var init_pg_reader = __esm(() => {
 
 // src/kernel/migrate/media.ts
 import { createHash as createHash16 } from "crypto";
-import { link as link6, mkdir as mkdir9, mkdtemp as mkdtemp5, open as open9, readFile as readFile9, rename as rename6, rm as rm9, writeFile as writeFile9 } from "fs/promises";
-import { extname, join as join17 } from "path";
+import { link as link6, mkdir as mkdir10, mkdtemp as mkdtemp5, open as open9, readFile as readFile9, rename as rename7, rm as rm9, writeFile as writeFile9 } from "fs/promises";
+import { extname, join as join18 } from "path";
 var chunkSize, MigrationMedia;
 var init_media2 = __esm(() => {
   init_ipc();
@@ -209671,11 +209872,11 @@ var init_media2 = __esm(() => {
         throw new Error("Invalid world asset size or SHA-256");
       }
       if (!this.stage) {
-        const dir = join17(this.dataDir, "media");
-        await mkdir9(dir, { recursive: true });
-        this.stage = await mkdtemp5(join17(dir, ".v4-"));
+        const dir = join18(this.dataDir, "media");
+        await mkdir10(dir, { recursive: true });
+        this.stage = await mkdtemp5(join18(dir, ".v4-"));
       }
-      const pending = join17(this.stage, "incoming"), hash = createHash16("sha256");
+      const pending = join18(this.stage, "incoming"), hash = createHash16("sha256");
       let image;
       {
         await using out = await open9(pending, "wx");
@@ -209709,21 +209910,21 @@ var init_media2 = __esm(() => {
         await rm9(pending);
         return digest;
       }
-      await rename6(pending, join17(this.stage, expected));
+      await rename7(pending, join18(this.stage, expected));
       const mime = image ? "image/" + image.format : Bun.file("asset" + extname(file)).type;
       let thumbHash = null;
       if (image && ["png", "jpeg", "jpg", "webp", "gif"].includes(image.format)) {
         const wasm = import.meta.url.endsWith(".ts") ? new URL(import.meta.resolve("@earendil-works/pi-images/pi-images.wasm")) : workerAssetUrl("photon_rs_bg.wasm");
         this.module ??= compileImages(await readFile9(wasm));
         const side = Math.min(256, Math.max(image.width, image.height));
-        const bytes = await new Bun.Image(Bun.file(join17(this.stage, expected))).resize(side, side, { fit: "inside" }).png().bytes();
+        const bytes = await new Bun.Image(Bun.file(join18(this.stage, expected))).resize(side, side, { fit: "inside" }).png().bytes();
         const job = await openImageJob(await this.module);
         try {
           const thumb = job.fit(bytes, 256, 256, 1) && job.png();
           if (!thumb)
             throw Error("Thumbnail generation failed");
           thumbHash = createHash16("sha256").update(thumb).digest("hex");
-          await writeFile9(join17(this.stage, thumbHash), thumb);
+          await writeFile9(join18(this.stage, thumbHash), thumb);
         } finally {
           job.close();
         }
@@ -209746,9 +209947,9 @@ var init_media2 = __esm(() => {
         WHERE media_sha256>${cursor} ORDER BY media_sha256 LIMIT 250`;
         for (const row of batch) {
           cursor = row.media_sha256;
-          const target = join17(this.dataDir, "media", cursor);
+          const target = join18(this.dataDir, "media", cursor);
           try {
-            await link6(join17(this.stage, cursor), target);
+            await link6(join18(this.stage, cursor), target);
           } catch (error) {
             if (error.code !== "EEXIST")
               throw error;
@@ -209918,7 +210119,7 @@ async function worldDoc(tx, id, revision, meta) {
   return raw.doc ?? raw;
 }
 async function checkpoint2(c) {
-  const { tx } = c, id = uuid6("checkpoint", c.world, c.branch, c.seq);
+  const { tx } = c, id = uuid5("checkpoint", c.world, c.branch, c.seq);
   await tx`WITH RECURSIVE path AS (
       SELECT branch_id,parent_branch_id,fork_turn_seq,head_seq cap,0 depth FROM pg_temp.rpe_branch
         WHERE world_id=${c.world} AND branch_id=${c.branch}
@@ -209965,7 +210166,7 @@ async function domain(c, doc, current) {
     }
     const card = value.kind === "person" && value.name === "Narrator" && (value.scenario || value.dummy || value.is_narrator);
     if (card) {
-      await receipt3(c, "v4.card", id, { card: value });
+      await receipt2(c, "v4.card", id, { card: value });
       return;
     }
     await entity2(c, id, { ...value, ...typeof pov === "string" && unref(pov) === id && { pov: true } }, where, base);
@@ -210014,7 +210215,7 @@ async function domain(c, doc, current) {
   }
   for await (const { d } of rows(tx, tx`${at} AND t='floor_plan'`, c.sample))
     await floorPlan(c, d.id, parse4(d.doc_json ?? d));
-  const routes = (group) => Object.fromEntries(entries3(group).map(([id, rt]) => [id ?? uuid6(rt.from, rt.to), rt]));
+  const routes = (group) => Object.fromEntries(entries3(group).map(([id, rt]) => [id ?? uuid5(rt.from, rt.to), rt]));
   for (const [id, rt] of entries3({ ...routes(doc.routes), ...routes(current.routes) })) {
     if (!rt.from || !rt.to)
       continue;
@@ -210114,7 +210315,7 @@ async function mapV4(tx, sample, lumi) {
       WHERE b.target IS NULL AND (b.parent IS NULL OR p.branch_id IS NOT NULL) ORDER BY b.id LIMIT 1`;
     if (!row)
       break;
-    const d = row.doc, world = row.world ?? row.world_id ?? uuid6("world", row.id);
+    const d = row.doc, world = row.world ?? row.world_id ?? uuid5("world", row.id);
     const branch = row.id.startsWith(world + ":") ? row.id : world + ":" + row.id;
     if (row.parent && row.world_id !== world)
       throw new Error("Cross-world branch parent");
@@ -210191,14 +210392,14 @@ async function mapV4(tx, sample, lumi) {
       head_seq: seq,
       active_reality_id: reality,
       sovereignty_profile: profile,
-      rph_session_id: d.rph_session_id ?? uuid6("session", world, row.id),
+      rph_session_id: d.rph_session_id ?? uuid5("session", world, row.id),
       created_at: created,
       updated_at: Math.max(created, Number(turns.latest ?? 0), chat?.updatedAt ?? 0)
     });
     if (!row.parent)
       for await (const { d: file } of rows(tx, tx`t IN ('world_file','world_part')
       AND d->>'world'=${world} AND d->>'byte_size' IS NOT NULL`, sample)) {
-        const id = uuid6("media", world, branch, file.file, file.sha256);
+        const id = uuid5("media", world, branch, file.file, file.sha256);
         await tx`INSERT INTO pg_temp.rpe_media_binding
         (binding_id,world_id,branch_id,media_sha256,target_kind,target_id,membrane_visibility,state_seq)
         VALUES(${id},${world},${branch},${file.sha256},'chat_attachment',${file.file},'{}',0)
@@ -210699,6 +210900,27 @@ var init_crystallize = __esm(() => {
 
 // src/kernel/migrate/index.ts
 import { dirname as dirname8 } from "path";
+async function repairSeatConnections(tx, choices) {
+  const repaired = await tx`with preferred as (
+      select p.role,c.id,coalesce(nullif(p.model,''),c.profile->>'modelId') model
+      from jsonb_to_recordset(${JSON.stringify(choices)}::text::jsonb) p(role text,id text,model text)
+      join rpe_v5.rpe_connection c on c.id=p.id where c.profile->>'kind' is distinct from 'antigravity_acp'
+    ), fallback as (
+      select id,profile->>'modelId' model from rpe_v5.rpe_connection
+        where profile->>'kind' is distinct from 'antigravity_acp' order by id limit 1
+    ), replacements as (
+      select a.role,coalesce(p.id,f.id) id,coalesce(p.model,case when p.id is null then f.model end) model
+      from rpe_v5.rpe_seat_model_override a
+      left join lateral (select id,model from preferred
+        order by (role=a.role) desc,(role='default') desc,role limit 1) p on true
+      left join fallback f on true
+      where a.config ? 'connectionId' and not exists (
+        select 1 from rpe_v5.rpe_connection c where c.id=a.config->>'connectionId')
+    ) update rpe_v5.rpe_seat_model_override a set config=(a.config-'connectionId') ||
+      jsonb_strip_nulls(jsonb_build_object('connectionId',r.id,'modelId',r.model))
+      from replacements r where a.role=r.role`;
+  return repaired.count;
+}
 function report4(r) {
   return {
     migrationId: r.migration_id,
@@ -210743,6 +210965,7 @@ var init_migrate = __esm(() => {
   init_dist();
   init_dist13();
   init_supervisor();
+  init_log();
   init_backup();
   init_upgrade();
   init_finish();
@@ -210781,162 +211004,218 @@ var init_migrate = __esm(() => {
     async fn(ctx, q) {
       const kind = q.sourceKind ?? (q.sqlitePath ? "sqlite_v4" : "pg_v4");
       const migrationId = crypto.randomUUID(), start = Date.now();
-      const tableDigests = [];
-      const summary = {
-        schemaVersion: 51,
-        backupVerified: false,
-        worlds: 0,
-        branches: 0,
-        turns: 0,
-        entities: 0,
-        floorPlans: 0,
-        castMinds: 0,
-        economyAccounts: 0,
-        totalCentsSource: 0,
-        totalCentsTarget: 0,
-        centDrift: 0,
-        sourceUntouched: true
-      };
-      let peak = 0;
-      const sample = () => {
-        ctx.signal.throwIfAborted();
-        let rss = process.memoryUsage.rss();
-        if (rss > 384 * 1024 * 1024) {
-          globalThis.Bun?.gc?.(true);
-          rss = process.memoryUsage.rss();
+      const log = q.dataDir ? configureFlightLog(q.dataDir) : createFlightLogger();
+      const jobId = q.backupId ?? (q.dataDir && !q.skipBackup ? start + "-" + migrationId : migrationId);
+      const base = { area: "migration", jobId };
+      let stage = "start";
+      function step(name, message) {
+        stage = name;
+        log.info({ ...base, event: "migration.step", message, data: { stage, backupId: q.backupId } });
+      }
+      if (q.backupOnly || !q.backupId)
+        log.info({
+          ...base,
+          event: "migration.start",
+          message: "Starting the legacy upgrade.",
+          data: { sourceKind: kind, upgradeFromV50: q.upgradeFromV50 }
+        });
+      try {
+        const result = await run();
+        const fields = {
+          ...base,
+          durationMs: Date.now() - start,
+          status: result.status,
+          data: { stage, migrationId: result.migrationId, backupId: result.summary.backupId, worlds: result.summary.worlds, turns: result.summary.turns }
+        };
+        if (result.status === "verified") {
+          log.info({ ...fields, event: "migration.step", message: "Verified the pre-upgrade backup." });
+        } else if (result.status === "completed" && result.schemaPointerFlipped) {
+          log.info({ ...fields, event: "migration.done", message: "The legacy upgrade is complete." });
+        } else {
+          log.error({ ...fields, event: "migration.fault", message: "The upgrade stopped. Check the migration report." });
         }
-        peak = Math.max(peak, rss);
-        if (peak > 512 * 1024 * 1024)
-          throw new Error("Migration exceeded 512 MiB RSS");
-      };
-      let upgrade;
-      {
+        return result;
+      } catch (error) {
+        const code = error?.code;
+        log.error({
+          ...base,
+          event: "migration.fault",
+          message: "The legacy upgrade failed.",
+          durationMs: Date.now() - start,
+          status: typeof code === "string" && /^[A-Z0-9_]{3,32}$/.test(code) ? code : "failed",
+          data: { stage }
+        });
+        throw error;
+      } finally {
+        await flushFlightLog();
+      }
+      async function run() {
+        const tableDigests = [];
+        const summary = {
+          schemaVersion: 51,
+          backupVerified: false,
+          worlds: 0,
+          branches: 0,
+          turns: 0,
+          entities: 0,
+          floorPlans: 0,
+          castMinds: 0,
+          economyAccounts: 0,
+          totalCentsSource: 0,
+          totalCentsTarget: 0,
+          centDrift: 0,
+          sourceUntouched: true
+        };
+        let peak = 0;
+        const sample = () => {
+          ctx.signal.throwIfAborted();
+          let rss = process.memoryUsage.rss();
+          if (rss > 384 * 1024 * 1024) {
+            globalThis.Bun?.gc?.(true);
+            rss = process.memoryUsage.rss();
+          }
+          peak = Math.max(peak, rss);
+          if (peak > 512 * 1024 * 1024)
+            throw new Error("Migration exceeded 512 MiB RSS");
+        };
+        let upgrade;
+        {
+          await using pool = new AsyncDisposableHandle(createPostgresPool(q.connectionUrl, { max: 1 }), (s) => s.end({ timeout: 1 }));
+          const sql = pool.value;
+          sql.options.idle_timeout = 0;
+          step("catalog", "Checking the source schema.");
+          upgrade = await isV50(sql);
+          if (q.upgradeFromV50 && !upgrade)
+            throw Error("The v50 upgrade source changed");
+          if (!upgrade && !q.backupOnly) {
+            await ensureRpeV5Schema(sql);
+            const [previous] = await sql`select * from rpe_v5.rpe_migration_report where schema_pointer_flipped
+            order by started_at desc,migration_id desc limit 1`;
+            if (previous)
+              return report4(previous);
+          }
+          if (q.dataDir && !q.skipBackup) {
+            step("backup", q.backupId ? "Verifying the pre-upgrade backup." : "Writing the pre-upgrade backup.");
+            Object.assign(summary, await preUpgradeBackup(sql, { ...q, upgradeFromV50: upgrade, dataDir: q.dataDir }, ctx.signal, jobId));
+          }
+        }
+        sample();
+        if (q.backupOnly) {
+          if (!summary.backupVerified)
+            throw Error("Missing verified pre-upgrade archive");
+          return {
+            migrationId,
+            sourceKind: kind,
+            status: "verified",
+            summary,
+            schemaPointerFlipped: false,
+            peakRssBytes: peak,
+            tableDigests,
+            startedAt: start,
+            completedAt: Date.now(),
+            errorMessage: null
+          };
+        }
         await using pool = new AsyncDisposableHandle(createPostgresPool(q.connectionUrl, { max: 1 }), (s) => s.end({ timeout: 1 }));
         const sql = pool.value;
         sql.options.idle_timeout = 0;
-        upgrade = await isV50(sql);
-        if (q.upgradeFromV50 && !upgrade)
-          throw Error("The v50 upgrade source changed");
-        if (!upgrade && !q.backupOnly) {
-          await ensureRpeV5Schema(sql);
-          const [previous] = await sql`select * from rpe_v5.rpe_migration_report where schema_pointer_flipped
-          order by started_at desc,migration_id desc limit 1`;
-          if (previous)
-            return report4(previous);
-        }
-        if (q.dataDir && !q.skipBackup) {
-          Object.assign(summary, await preUpgradeBackup(sql, { ...q, upgradeFromV50: upgrade, dataDir: q.dataDir }, ctx.signal));
-        }
-      }
-      sample();
-      if (q.backupOnly) {
-        if (!summary.backupVerified)
-          throw Error("Missing verified pre-upgrade archive");
-        return {
-          migrationId,
-          sourceKind: kind,
-          status: "verified",
-          summary,
-          schemaPointerFlipped: false,
-          peakRssBytes: peak,
-          tableDigests,
-          startedAt: start,
-          completedAt: Date.now(),
-          errorMessage: null
-        };
-      }
-      await using pool = new AsyncDisposableHandle(createPostgresPool(q.connectionUrl, { max: 1 }), (s) => s.end({ timeout: 1 }));
-      const sql = pool.value;
-      sql.options.idle_timeout = 0;
-      return await sql.begin("isolation level repeatable read", async (tx) => {
-        const [lock] = await tx`SELECT pg_try_advisory_xact_lock(7245013) AS acquired LIMIT 1`;
-        if (!lock.acquired)
-          throw new Error("Another migration is already running");
-        if (upgrade !== await isV50(tx))
-          throw Error("Migration target changed");
-        if (!upgrade) {
-          const [previous] = await tx`SELECT * FROM rpe_v5.rpe_migration_report WHERE schema_pointer_flipped
-          ORDER BY started_at DESC,migration_id DESC LIMIT 1`;
-          if (previous)
-            return report4(previous);
-          if ((await tx`SELECT 1 FROM rpe_v5.rpe_world LIMIT 1`).length)
-            throw Error("Migration requires a fresh v5 schema");
-        }
-        let error = null;
-        try {
-          await setupInput(tx);
-          const path = q.lumiverseSqlitePath ?? await configuredLumiverse(q.dataDir);
-          using lumi = await LumiverseReader.open(path);
-          if (path && !lumi)
-            throw new SourceUnavailable;
-          {
-            await using media = new MigrationMedia(q.dataDir ?? (q.sqlitePath && dirname8(q.sqlitePath)), sample);
-            if (kind !== "sqlite_v4")
-              await readPostgres(tx, q.sourceSchema ?? "public", tableDigests, sample, media, upgrade);
-            if (kind !== "pg_v4") {
-              if (!q.sqlitePath)
-                throw Error("Missing SQLite source path");
-              summary.sqliteSha256 = await readSqlite(tx, q.sqlitePath, tableDigests, sample, media, kind === "combined" && (q.sourceSchema ?? "public") === "public");
-            }
-            await tx`create temp table v4_images(filename text primary key,digest text not null) on commit drop`;
-            if (lumi && path)
-              await lumi.images(tx, path, media, sample);
-            await media.install(tx);
+        return await sql.begin("isolation level repeatable read", async (tx) => {
+          const [lock] = await tx`SELECT pg_try_advisory_xact_lock(7245013) AS acquired LIMIT 1`;
+          if (!lock.acquired)
+            throw new Error("Another migration is already running");
+          if (upgrade !== await isV50(tx))
+            throw Error("Migration target changed");
+          if (!upgrade) {
+            const [previous] = await tx`SELECT * FROM rpe_v5.rpe_migration_report WHERE schema_pointer_flipped
+            ORDER BY started_at DESC,migration_id DESC LIMIT 1`;
+            if (previous)
+              return report4(previous);
+            if ((await tx`SELECT 1 FROM rpe_v5.rpe_world LIMIT 1`).length)
+              throw Error("Migration requires a fresh v5 schema");
           }
-          await tx.savepoint(async (work) => {
-            const old = upgrade ? await preserveV50(work) : new Set;
-            await setup2(work);
-            await work`insert into pg_temp.rpe_media_asset(media_sha256,mime_type,width,height,byte_size,storage_rel_path,created_at,thumb_sha256)
-            select * from v4_assets`;
-            await indexInput(work);
-            await preparePacks(work, q.blueprintCatalog);
-            const baseline = !!(await work`select from v4_input where t in ('chat','branch','world','world_part','world_file') limit 1`).length;
-            if (baseline || !upgrade)
-              await mapV4(work, sample, lumi);
-            if (baseline)
-              Object.assign(summary, await checkMoney(work));
-            if (upgrade)
-              Object.assign(summary, await restoreV50(work, old, baseline, sample));
-            if (!baseline)
-              Object.assign(summary, await checkMoney(work));
-            Object.assign(summary, await finishCandidate(work, sample, lumi));
-            await projectRecords(work, sample);
-            await lumi?.verify();
-            await publish2(work, !!q.simulateChecksumMismatch, tableDigests, sample);
-            if (upgrade)
-              await restoreSystemTables(work, old);
-            if (lumi && (await work`select to_regclass('rpe_v5.rpe_system_setting') is not null as ready limit 1`)[0].ready)
-              await work`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
-              values('global','','',${proseMarker},'true') on conflict do nothing`;
-            await verifyTableLifecycleRegistry(work);
-            const count = (t) => tableDigests.find((d) => d.table === "rpe_" + t).targetCount;
-            Object.assign(summary, {
-              worlds: count("world"),
-              branches: count("branch"),
-              turns: count("chronicle_turn"),
-              entities: count("entity_rev"),
-              floorPlans: count("place_floor_plan"),
-              castMinds: count("cast_seat_config")
-            }, await wayfinding(work));
-            if (summary.sqliteSha256 && q.sqlitePath && summary.sqliteSha256 !== await fileHash(q.sqlitePath, sample)) {
-              summary.sourceUntouched = false;
-              throw Error("SQLite source changed during migration");
+          let error = null;
+          try {
+            step("sources", "Reading legacy records and media.");
+            await setupInput(tx);
+            const path = q.lumiverseSqlitePath ?? await configuredLumiverse(q.dataDir);
+            using lumi = await LumiverseReader.open(path);
+            if (path && !lumi)
+              throw new SourceUnavailable;
+            {
+              await using media = new MigrationMedia(q.dataDir ?? (q.sqlitePath && dirname8(q.sqlitePath)), sample);
+              if (kind !== "sqlite_v4")
+                await readPostgres(tx, q.sourceSchema ?? "public", tableDigests, sample, media, upgrade);
+              if (kind !== "pg_v4") {
+                if (!q.sqlitePath)
+                  throw Error("Missing SQLite source path");
+                summary.sqliteSha256 = await readSqlite(tx, q.sqlitePath, tableDigests, sample, media, kind === "combined" && (q.sourceSchema ?? "public") === "public");
+              }
+              await tx`create temp table v4_images(filename text primary key,digest text not null) on commit drop`;
+              if (lumi && path)
+                await lumi.images(tx, path, media, sample);
+              await media.install(tx);
             }
-            sample();
-          });
-        } catch (cause) {
-          error = (cause instanceof Error ? cause.message : String(cause)) || "Migration failed";
-          if (upgrade)
-            throw cause;
-        }
-        const [result] = await tx`insert into rpe_v5.rpe_migration_report(migration_id,source_kind,status,started_at,
-        from_schema_version,to_schema_version,pre_upgrade_backup_id,created_at,schema_pointer_flipped,peak_rss_bytes,
-        summary_jsonb,table_digests_jsonb,error_message,completed_at)
-        values(${migrationId},${kind},${error ? "aborted" : "completed"},${start},${upgrade ? 50 : 4},51,${summary.backupId ?? ""},
-          ${start},${!error},${peak},${JSON.stringify(summary)}::text::jsonb,${JSON.stringify(tableDigests)}::text::jsonb,
-          ${error},${Date.now()}) returning *`;
-        return report4(result);
-      });
+            await tx.savepoint(async (work) => {
+              step("compile", "Compiling legacy records.");
+              const old = upgrade ? await preserveV50(work) : new Set;
+              await setup(work);
+              await work`insert into pg_temp.rpe_media_asset(media_sha256,mime_type,width,height,byte_size,storage_rel_path,created_at,thumb_sha256)
+              select * from v4_assets`;
+              await indexInput(work);
+              await preparePacks(work, q.blueprintCatalog);
+              const baseline = !!(await work`select from v4_input where t in ('chat','branch','world','world_part','world_file') limit 1`).length;
+              if (baseline || !upgrade)
+                await mapV4(work, sample, lumi);
+              if (baseline)
+                Object.assign(summary, await checkMoney(work));
+              if (upgrade)
+                Object.assign(summary, await restoreV50(work, old, baseline, sample));
+              if (!baseline)
+                Object.assign(summary, await checkMoney(work));
+              Object.assign(summary, await finishCandidate(work, sample, lumi));
+              step("publish", "Verifying and publishing the compiled records.");
+              await projectRecords(work, sample);
+              await lumi?.verify();
+              await publish2(work, !!q.simulateChecksumMismatch, tableDigests, sample);
+              if (upgrade) {
+                step("roster", "Restoring company profiles and role settings.");
+                const preferred = await restoreSystemTables(work, old);
+                const repaired = await repairSeatConnections(work, preferred);
+                log.info({ ...base, event: "migration.step", message: "Checked role connections.", data: { repaired } });
+              }
+              if (lumi && (await work`select to_regclass('rpe_v5.rpe_system_setting') is not null as ready limit 1`)[0].ready)
+                await work`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
+                values('global','','',${proseMarker},'true') on conflict do nothing`;
+              await verifyTableLifecycleRegistry(work);
+              const count = (t) => tableDigests.find((d) => d.table === "rpe_" + t).targetCount;
+              Object.assign(summary, {
+                worlds: count("world"),
+                branches: count("branch"),
+                turns: count("chronicle_turn"),
+                entities: count("entity_rev"),
+                floorPlans: count("place_floor_plan"),
+                castMinds: count("cast_seat_config")
+              }, await wayfinding(work));
+              if (summary.sqliteSha256 && q.sqlitePath && summary.sqliteSha256 !== await fileHash(q.sqlitePath, sample)) {
+                summary.sourceUntouched = false;
+                throw Error("SQLite source changed during migration");
+              }
+              sample();
+            });
+          } catch (cause) {
+            error = (cause instanceof Error ? cause.message : String(cause)) || "Migration failed";
+            if (upgrade)
+              throw cause;
+          }
+          const [result] = await tx`insert into rpe_v5.rpe_migration_report(migration_id,source_kind,status,started_at,
+          from_schema_version,to_schema_version,pre_upgrade_backup_id,created_at,schema_pointer_flipped,peak_rss_bytes,
+          summary_jsonb,table_digests_jsonb,error_message,completed_at)
+          values(${migrationId},${kind},${error ? "aborted" : "completed"},${start},${upgrade ? 50 : 4},51,${summary.backupId ?? ""},
+            ${start},${!error},${peak},${JSON.stringify(summary)}::text::jsonb,${JSON.stringify(tableDigests)}::text::jsonb,
+            ${error},${Date.now()}) returning *`;
+          return report4(result);
+        });
+      }
     }
   });
   readMigrationReport = defineAsyncOp({
@@ -210988,8 +211267,8 @@ var init_kernel = __esm(() => {
 
 // src/api/acp/store.ts
 import { constants as constants4, watch } from "fs";
-import { open as open11, rename as rename7, rm as rm10 } from "fs/promises";
-import { join as join18 } from "path";
+import { open as open11, rename as rename8, rm as rm10 } from "fs/promises";
+import { join as join19 } from "path";
 async function ensureAcpSchema(sql) {
   await sql.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(hashtext('rpe_v5.rpe_connection'))`;
@@ -211031,13 +211310,13 @@ async function readPrivate(path) {
   }
 }
 function readSecrets(c) {
-  return readPrivate(join18(c.owner.dataDir, "secrets.json"));
+  return readPrivate(join19(c.owner.dataDir, "secrets.json"));
 }
 function updateSecrets(c, fn) {
   return c.sql.begin((tx) => editSecrets(tx, c.owner.dataDir, (doc) => fn(doc, tx)));
 }
 async function editSecrets(tx, dataDir, fn) {
-  const path = join18(dataDir, "secrets.json");
+  const path = join19(dataDir, "secrets.json");
   await tx`select pg_advisory_xact_lock(hashtext('rpe_v5.secrets.json'))`;
   const doc = await readPrivate(path) ?? {};
   const previous = JSON.stringify(doc);
@@ -211054,7 +211333,7 @@ async function editSecrets(tx, dataDir, fn) {
     } finally {
       await file.close();
     }
-    await rename7(temp, path);
+    await rename8(temp, path);
   } finally {
     await rm10(temp, { force: true });
   }
@@ -211116,7 +211395,7 @@ function deviceId(c, id, revision) {
   });
 }
 async function approvals(dir, capability) {
-  const doc = await readPrivate(join18(dir, "consents.json"));
+  const doc = await readPrivate(join19(dir, "consents.json"));
   const grants = doc?.version === 1 && Array.isArray(doc.grants) ? doc.grants : [];
   return new Set(grants.filter((g) => g?.capability === capability).map((g) => g.fingerprint));
 }
@@ -211911,12 +212190,6 @@ async function lockOutline(host, id, outline) {
 }
 async function composeDraft(host, id, beats, opts) {
   const prior = opts.recovering && await host.session.snapshot(MuxArtifactDocFamily, id, host.context);
-  if (opts.lockedRevision !== undefined) {
-    if (!prior || !prior.locked || prior.revision !== opts.lockedRevision || !requireSignOff(prior, [host.author]).ok || prior.partOrder.length !== opts.completed.length || prior.partOrder.some((p, i) => p !== opts.completed[i].partName))
-      throw problem("head_seq_conflict", 409);
-    return { beats: opts.completed, artifact: prior };
-  }
-  const edit = artifactWriter(host, id, prior ? prior.revision : 0);
   const result = opts.completed;
   const parts = result.map((b, orderIndex) => ({
     partName: b.partName,
@@ -211931,6 +212204,15 @@ async function composeDraft(host, id, beats, opts) {
     prose: b.prose,
     speakerSpans: b.speakerSpans
   }));
+  const released = prior ? prior.partOrder.indexOf(prior.releasedThroughPart ?? "") + 1 : 0;
+  if (released && prior && parts.slice(0, released).every((p, i) => p.partName === prior.partOrder[i]))
+    host.progress?.onReleasedPrefix?.(parts.slice(0, released));
+  if (opts.lockedRevision !== undefined) {
+    if (!prior || !prior.locked || prior.revision !== opts.lockedRevision || !requireSignOff(prior, [host.author]).ok || prior.partOrder.length !== opts.completed.length || prior.partOrder.some((p, i) => p !== opts.completed[i].partName))
+      throw problem("head_seq_conflict", 409);
+    return { beats: opts.completed, artifact: prior };
+  }
+  const edit = artifactWriter(host, id, prior ? prior.revision : 0);
   const cast = opts.cast ?? [];
   const clean = (s) => sanitizeProseAndExtractSpeakers(s, cast);
   if (!prior)
@@ -212052,9 +212334,9 @@ async function composeDraft(host, id, beats, opts) {
     throw problem("empty_reply");
   if (prior && parts.length < prior.partOrder.length)
     throw problem("incomplete_reply");
-  if (!early) {
+  if (!early && released < parts.length) {
     const { artifact } = await edit({ action: "releaseThrough", partId: parts.at(-1).partName });
-    for (const part of parts)
+    for (const part of parts.slice(released))
       await host.onRelease?.({ ...part, status: "released" }, artifact);
   }
   await edit({ action: "signOff", seatId: host.author });
@@ -212161,7 +212443,7 @@ function assertSeatToolAllowed(role, toolName, scope = {}) {
     checkActor(role, scope);
     if (toolName === "write_reply" && (scope.workflow !== "line" || !scope.trusted))
       forbidden2();
-    if (name === "Understudy" && scope.understudy === "mind" && !["canon_read", "recall", "listen", "desk_read", "cast_objection"].includes(toolName))
+    if (name === "Understudy" && scope.understudy === "mind" && !["canon_read", "recall", "desk_read", "cast_objection"].includes(toolName))
       forbidden2();
   }
   if (toolName.startsWith("mcp:")) {
@@ -212226,7 +212508,7 @@ var init_seats2 = __esm(() => {
     "friction",
     ...company
   ];
-  cast2 = ["recall", "canon_read", "say", "listen", "whisper_bid", "desk_read", "desk_write", "cast_objection", "write_reply", "bp_invoke"];
+  cast2 = ["recall", "canon_read", "whisper_bid", "desk_read", "desk_write", "cast_objection", "write_reply", "bp_invoke"];
   SEAT_EPISTEMIC_MATRIX = Object.freeze({
     Author: seat3(all, ["company", "table", "play", "knot"], [
       ...story,
@@ -212245,7 +212527,7 @@ var init_seats2 = __esm(() => {
     "Co-Writer": seat3(all, ["company"], [...story, "lore_propose", "friction", ...company], "all_read"),
     GM: seat3(all, ["company", "table"], gm, "all_read", "none", true),
     "Co-GM": seat3([1, 2, 4], ["company", "table"], gm, "all_read"),
-    Narrator: seat3([1, 2, 3], ["company"], ["write_reply", "chronicle_span", "canon_read", "picture_draw", "friction", ...company], "briefed"),
+    Narrator: seat3([1, 2, 3], ["company"], ["chronicle_span", "canon_read", "picture_draw", "friction", "window", "tool_search"], "briefed"),
     Editor: seat3([1, 2, 3], ["company"], ["reply_edit", "chronicle_search", "canon_check", "canon_read", "friction", ...company], "briefed", "none", false, "tier_a_analytic"),
     Keeper: seat3(all, ["company"], [
       "chronicle_search",
@@ -212303,9 +212585,9 @@ var init_seats2 = __esm(() => {
 });
 
 // src/api/acp/driver.ts
-import { chmod as chmod6, lstat as lstat5, mkdtemp as mkdtemp6, readdir as readdir4, rm as rm11, stat as stat9 } from "fs/promises";
+import { chmod as chmod6, lstat as lstat5, mkdtemp as mkdtemp6, readdir as readdir4, rm as rm11, stat as stat10 } from "fs/promises";
 import { tmpdir as tmpdir2 } from "os";
-import { join as join19, resolve as resolve13 } from "path";
+import { join as join20, resolve as resolve13 } from "path";
 function seatFault(f) {
   return Object.assign(new ApiFault("seat_fault", "The connected app stopped responding. Reconnect or swap this seat.", { seatId: f.seatId, code: f.code, message: f.message, retryable: true }), { seatFault: f, reported: true });
 }
@@ -212313,7 +212595,7 @@ async function buildIdentity(p) {
   const binary = Bun.which(acpConfig(p).command);
   if (!binary)
     throw new ApiFault("seat_fault", "Open the connected app on this machine and retry.");
-  const file = await stat9(binary);
+  const file = await stat10(binary);
   return configFingerprint({ binary, dev: file.dev, ino: file.ino, size: file.size, mtime: file.mtimeMs });
 }
 async function requireAcpRole(c, p, role, optIn) {
@@ -212336,7 +212618,7 @@ async function jail(runDir) {
   const folder = files.find((f) => f.startsWith("acp-jail-")), sock = files.find((f) => f.endsWith(".sock"));
   if (!folder || !sock || files.length !== 2)
     denied();
-  const cwd = join19(runDir, folder), socket = join19(runDir, sock);
+  const cwd = join20(runDir, folder), socket = join20(runDir, sock);
   const [dir, endpoint, entries] = await Promise.all([lstat5(cwd), lstat5(socket), readdir4(cwd)]);
   if (!dir.isDirectory() || !endpoint.isSocket() || (endpoint.mode & 511) !== 384 || Buffer.byteLength(socket) > socketLimit)
     denied();
@@ -212382,7 +212664,7 @@ async function mount2(c, p, options) {
   });
   const catalog = new SeatCatalog(actor ? "pov_actor" : "seat", actions, who);
   const config = acpConfig(p), owner = c.owner;
-  const base = [resolve13(tmpdir2()), resolve13(owner.dataDir)].find((dir) => Buffer.byteLength(join19(dir, runPrefix + "XXXXXX", socketName)) <= socketLimit);
+  const base = [resolve13(tmpdir2()), resolve13(owner.dataDir)].find((dir) => Buffer.byteLength(join20(dir, runPrefix + "XXXXXX", socketName)) <= socketLimit);
   if (!base)
     invalid6("Choose a shorter temporary folder for the connected app.");
   const approval = await consent(owner.dataDir, "acp-local-app", config);
@@ -212420,7 +212702,7 @@ async function mount2(c, p, options) {
       await onSession({ ...host, context: withoutAbortSignal(host.context) }, (tx) => reportSeatFault(tx, event));
   }
   try {
-    runDir = await mkdtemp6(join19(base, runPrefix));
+    runDir = await mkdtemp6(join20(base, runPrefix));
     await chmod6(runDir, 448);
     driver = await AcpSeatDriver.mountSeat({
       seatId,
@@ -212558,9 +212840,9 @@ var init_driver2 = __esm(() => {
 
 // src/api/acp/models.ts
 import { readFile as readFile10 } from "fs/promises";
-import { join as join20 } from "path";
+import { join as join21 } from "path";
 async function instruction(c, name) {
-  const body = await readFile10(join20(c.owner.providers.workspace, "probes", name + ".md"), { encoding: "utf8", signal: c.signal });
+  const body = await readFile10(join21(c.owner.providers.workspace, "probes", name + ".md"), { encoding: "utf8", signal: c.signal });
   return body.replace(/^---\r?\n[\s\S]*?\n---\r?\n/, "").trim() || invalid6();
 }
 function object5(x) {
@@ -213045,7 +213327,7 @@ class Flow {
   }
 }
 function cancelSignIns(daemon, id) {
-  const flows = active3.get(daemon);
+  const flows = active4.get(daemon);
   if (flows) {
     for (const [name, flow] of flows)
       if (!id || id === name) {
@@ -213059,15 +213341,15 @@ async function get2(c) {
   if (p.kind !== "oauth")
     invalid6();
   const daemon = c.owner.daemon;
-  const flows = active3.get(daemon) ?? new Map;
-  active3.set(daemon, flows);
+  const flows = active4.get(daemon) ?? new Map;
+  active4.set(daemon, flows);
   const existing = flows.get(p.id);
   const owner = c.viewer.sessionId ?? "owner";
   if (existing && (existing.owner !== owner || existing.revision !== p.revision))
     conflict2();
   return { p, flows, existing, owner };
 }
-var active3, path6 = "/connections/:id/signin", signInRoutes;
+var active4, path6 = "/connections/:id/signin", signInRoutes;
 var init_signin = __esm(() => {
   init_dist();
   init_dist13();
@@ -213075,7 +213357,7 @@ var init_signin = __esm(() => {
   init_wire();
   init_connections();
   init_store4();
-  active3 = new WeakMap;
+  active4 = new WeakMap;
   signInRoutes = [
     route("GET", path6, "owner", empty3, async (c) => {
       const { existing, p } = await get2(c);
@@ -213127,9 +213409,9 @@ var init_acp = __esm(() => {
   item2 = root3 + "/:id";
   test = obj({ modelId: opt(label2) });
   connectionsAcpRoutes = [
-    route("GET", root3, "owner", empty3, (c) => list4(c)),
+    route("GET", root3, "owner_any_veil", empty3, (c) => list4(c)),
     route("POST", root3, "owner", create2, save3, "main"),
-    route("GET", item2, "owner", empty3, async (c) => (await list4(c, c.params.id))[0]),
+    route("GET", item2, "owner_any_veil", empty3, async (c) => (await list4(c, c.params.id))[0]),
     route("PATCH", item2, "owner", patch, async (c, q) => {
       const saved = await save3(c, q);
       cancelSignIns(c.owner.daemon, c.params.id);
@@ -213142,7 +213424,7 @@ var init_acp = __esm(() => {
       await closeAcp(c.owner.daemon, c.params.id);
       return deleted;
     }, "main"),
-    route("GET", item2 + "/models", "owner", obj({ ...catalogPage, live: opt(oneOf(["true", "false", "1", "0"])) }), async (c, q) => enumerate(c, await connection2(c), q.live !== "false" && q.live !== "0", undefined, q)),
+    route("GET", item2 + "/models", "owner_any_veil", obj({ ...catalogPage, live: opt(oneOf(["true", "false", "1", "0"])) }), async (c, q) => enumerate(c, await connection2(c), q.live !== "false" && q.live !== "0", undefined, q)),
     route("POST", root3 + "/models", "owner", discover2, async (c, q) => {
       if (q.connectionId) {
         if (q.kind || q.provider || q.baseUrl || q.apiKey)
@@ -213168,13 +213450,13 @@ var init_acp = __esm(() => {
     }, "main"),
     route("POST", item2 + "/test-format", "owner", test, async (c, q) => testProvider(c, await connection2(c), true, q.modelId), "main"),
     route("POST", item2 + "/acp-probe", "owner", obj({ modelId: opt(label2), harnessVersion: opt(label2) }), probe2, "main"),
-    route("GET", root3 + "/refused-requests/:reqId", "owner", empty3, refused4),
+    route("GET", root3 + "/refused-requests/:reqId", "owner_any_veil", empty3, refused4),
     route("POST", item2 + "/d61-fallback", "owner", obj({ fallbackConnectionId: opt(id2) }), (c, q) => fallback(c, q.fallbackConnectionId), "main")
   ];
 });
 
 // src/kernel/backups/chronicle.ts
-import { mkdir as mkdir10, rename as rename8, rm as rm12, stat as stat10 } from "fs/promises";
+import { mkdir as mkdir11, rename as rename9, rm as rm12, stat as stat11 } from "fs/promises";
 import { createWriteStream as createWriteStream5 } from "fs";
 import { dirname as dirname9 } from "path";
 import { pipeline as pipeline5 } from "stream/promises";
@@ -213352,7 +213634,7 @@ var init_chronicle2 = __esm(() => {
         throw new Error("Invalid turn range");
       await using sql = createPostgresPool(q.connectionUrl, { max: 1 });
       const tmp = q.path + "." + crypto.randomUUID();
-      await mkdir10(dirname9(q.path), { recursive: true, mode: 448 });
+      await mkdir11(dirname9(q.path), { recursive: true, mode: 448 });
       try {
         await sql.begin("isolation level repeatable read read only", async (tx) => {
           const [world] = await tx`select title,updated_at from rpe_v5.rpe_world where world_id=${q.worldId} limit 1`;
@@ -213362,8 +213644,8 @@ var init_chronicle2 = __esm(() => {
           const stream = q.format === "epub" ? book(world.title, body, q.branchId, Number(world.updated_at)) : body;
           await pipeline5(stream, createWriteStream5(tmp, { flags: "wx", mode: 384 }), { signal });
         });
-        await rename8(tmp, q.path);
-        return { format: q.format, path: q.path, byteSize: (await stat10(q.path)).size };
+        await rename9(tmp, q.path);
+        return { format: q.format, path: q.path, byteSize: (await stat11(q.path)).size };
       } finally {
         await rm12(tmp, { force: true });
       }
@@ -213373,8 +213655,8 @@ var init_chronicle2 = __esm(() => {
 
 // src/kernel/backups/world.ts
 import { createReadStream as createReadStream5 } from "fs";
-import { link as link7, lstat as lstat6, mkdir as mkdir11, mkdtemp as mkdtemp7, rm as rm13 } from "fs/promises";
-import { join as join21 } from "path";
+import { link as link7, lstat as lstat6, mkdir as mkdir12, mkdtemp as mkdtemp7, rm as rm13 } from "fs/promises";
+import { join as join22 } from "path";
 import { createInterface as createInterface2 } from "readline";
 import { createHash as createHash17 } from "crypto";
 function portableParts(chronicle, media) {
@@ -213451,7 +213733,7 @@ async function* bundle(tx, q, signal) {
     for (const { sha } of page) {
       if (!/^[a-f0-9]{64}$/.test(sha))
         throw new Error("Invalid asset hash");
-      const file = join21(q.dataDir, "media", sha);
+      const file = join22(q.dataDir, "media", sha);
       if (!(await lstat6(file)).isFile())
         throw new Error("Invalid media file");
       yield { name: "media/" + sha, data: createReadStream5(file, { signal }) };
@@ -213469,7 +213751,7 @@ function unique3(world, value) {
 }
 async function load2(q, signal) {
   await using archive = await Archive.read(q.path, "world", q.dataDir, signal);
-  const path = (name) => join21(archive.root, "world", name);
+  const path = (name) => join22(archive.root, "world", name);
   const manifest = Bun.file(path("manifest"));
   if (manifest.size > 1024)
     throw new Error("Invalid world manifest");
@@ -213495,7 +213777,7 @@ async function load2(q, signal) {
       let title;
       await tx`create temporary table imported_media(sha text primary key,original boolean) on commit drop`;
       if (hasMedia)
-        await mkdir11(join21(q.dataDir, "media"), { mode: 448, recursive: true });
+        await mkdir12(join22(q.dataDir, "media"), { mode: 448, recursive: true });
       let blobs = 0;
       for (const part of parts) {
         const table = tx.identifier("rpe_v5", "rpe_" + part);
@@ -213514,7 +213796,7 @@ async function load2(q, signal) {
                 continue;
               if (typeof sha !== "string" || !/^[a-f0-9]{64}$/.test(sha))
                 throw new Error("Invalid media hash");
-              const file = join21(archive.root, "media", sha), dest = join21(q.dataDir, "media", sha);
+              const file = join22(archive.root, "media", sha), dest = join22(q.dataDir, "media", sha);
               const original = sha === r.media_sha256;
               if (original && (await lstat6(file)).size !== r.byte_size)
                 throw new Error("Invalid asset length");
@@ -213658,7 +213940,7 @@ var init_world = __esm(() => {
     name: "duplicateWorld",
     inputSchema: obj({ ...from, ...to }),
     async fn({ signal }, q) {
-      const dir = await mkdtemp7(join21(q.dataDir, ".clone-")), path = join21(dir, "copy.rpe-world");
+      const dir = await mkdtemp7(join22(q.dataDir, ".clone-")), path = join22(dir, "copy.rpe-world");
       try {
         await save4({ ...q, path }, signal);
         return await load2({ ...q, path }, signal);
@@ -213671,15 +213953,15 @@ var init_world = __esm(() => {
 
 // src/kernel/backups/index.ts
 import { createReadStream as createReadStream6 } from "fs";
-import { lstat as lstat7, mkdir as mkdir12, opendir as opendir3, readdir as readdir5, rename as rename9, rm as rm14, stat as stat11 } from "fs/promises";
-import { join as join22 } from "path";
+import { lstat as lstat7, mkdir as mkdir13, opendir as opendir3, readdir as readdir5, rename as rename10, rm as rm14, stat as stat12 } from "fs/promises";
+import { join as join23 } from "path";
 import { pipeline as pipeline6 } from "stream/promises";
 function locate2(q) {
   if (q.path)
     return q.path;
   if (!q.id)
     throw new Error("Missing backup id");
-  return join22(q.dataDir, "backups", q.id + ".rpe-backup");
+  return join23(q.dataDir, "backups", q.id + ".rpe-backup");
 }
 async function tables2(tx) {
   const { live } = await verifyTableLifecycleRegistry(tx);
@@ -213715,13 +213997,13 @@ async function tables2(tx) {
   return ordered.map(({ ns, name, columns, ordering }) => {
     if (!/^[a-z0-9_-]+$/.test(name))
       throw new Error("Invalid table name");
-    return { table: ns + '."' + name + '"', path: join22("db", ns, name), columns, ordering };
+    return { table: ns + '."' + name + '"', path: join23("db", ns, name), columns, ordering };
   });
 }
 async function* files3(dir, prefix) {
   const entries = await readdir5(dir, { withFileTypes: true });
   for (const item of entries.sort((a, b) => Buffer.compare(Buffer.from(a.name), Buffer.from(b.name)))) {
-    const name = prefix + "/" + item.name, path = join22(dir, item.name);
+    const name = prefix + "/" + item.name, path = join23(dir, item.name);
     if (item.isDirectory())
       yield* files3(path, name);
     else if (item.isFile())
@@ -213762,7 +214044,7 @@ async function* dump2(tx, dir) {
     const source = ordering ? "(SELECT " + columns + " FROM " + table + " ORDER BY " + ordering + ")" : table + " (" + columns + ")";
     yield { name: path, data: await tx.unsafe("COPY " + source + " TO STDOUT").readable() };
   }
-  const folder = join22(dir, "files"), info = await exists2(folder);
+  const folder = join23(dir, "files"), info = await exists2(folder);
   if (info) {
     if (!info.isDirectory())
       throw new Error("Invalid override folder");
@@ -213778,7 +214060,7 @@ async function* dump2(tx, dir) {
     for (const { sha } of page) {
       if (!/^[a-f0-9]{64}$/.test(sha))
         throw new Error("Invalid media hash");
-      const path = join22(dir, "media", sha);
+      const path = join23(dir, "media", sha);
       if (!(await lstat7(path)).isFile())
         throw new Error("Invalid media file");
       yield { name: "media/" + sha, data: createReadStream6(path) };
@@ -213787,7 +214069,7 @@ async function* dump2(tx, dir) {
   }
 }
 async function backups(dir, cursor, limit) {
-  const folder = join22(dir, "backups");
+  const folder = join23(dir, "backups");
   if (!await exists2(folder))
     return [];
   const ids = [];
@@ -213809,7 +214091,7 @@ async function backups(dir, cursor, limit) {
   return limit == null ? ids.sort().reverse() : ids;
 }
 async function info2(dataDir, id) {
-  const { size, mtimeMs } = await stat11(locate2({ dataDir, id }));
+  const { size, mtimeMs } = await stat12(locate2({ dataDir, id }));
   return { id, byteSize: size, createdAt: Math.trunc(mtimeMs) };
 }
 async function listBackups(q) {
@@ -213904,16 +214186,16 @@ var init_backups = __esm(() => {
       try {
         const restored = await sql.begin(async (tx) => {
           await tx`select pg_advisory_xact_lock(7245013)`;
-          await rebuildSchema(tx, await readdir5(join22(archive.root, "db/rpe_v5")));
+          await rebuildSchema(tx, await readdir5(join23(archive.root, "db/rpe_v5")));
           const catalog = await tables2(tx);
           for (const { path } of catalog)
-            if (!(await exists2(join22(archive.root, path)))?.isFile())
+            if (!(await exists2(join23(archive.root, path)))?.isFile())
               throw new Error("Missing database table in backup");
           for (const ns of ["public", "rpe_v5"]) {
-            const folder = join22(archive.root, "db", ns);
+            const folder = join23(archive.root, "db", ns);
             if (await exists2(folder)) {
               for (const name of await readdir5(folder))
-                if (!catalog.some((t) => t.path === join22("db", ns, name)))
+                if (!catalog.some((t) => t.path === join23("db", ns, name)))
                   throw new Error("Invalid backup table");
             }
           }
@@ -213926,7 +214208,7 @@ var init_backups = __esm(() => {
             if (links)
               await tx`create temporary table restore_links (like rpe_v5.rpe_connection including indexes) on commit drop`;
             const stream = await tx.unsafe("COPY " + (links ? "restore_links" : table) + " (" + columns + ") FROM STDIN").writable();
-            await pipeline6(createReadStream6(join22(archive.root, path)), stream, { signal });
+            await pipeline6(createReadStream6(join23(archive.root, path)), stream, { signal });
             if (links) {
               let last = null;
               for (;; ) {
@@ -213944,17 +214226,17 @@ var init_backups = __esm(() => {
             }
           }
           for await (const hash of media(tx))
-            if (!(await exists2(join22(archive.root, "media", hash)))?.isFile())
+            if (!(await exists2(join23(archive.root, "media", hash)))?.isFile())
               throw new Error("Missing media in backup");
           for (const folder of ["files", "media"]) {
-            const dest = join22(q.dataDir, folder), next = join22(archive.root, folder), old = next + ".prior";
-            await mkdir12(next, { recursive: true, mode: 448 });
+            const dest = join23(q.dataDir, folder), next = join23(archive.root, folder), old = next + ".prior";
+            await mkdir13(next, { recursive: true, mode: 448 });
             if (await exists2(dest)) {
-              await rename9(dest, old);
-              undo.push(() => rename9(old, dest));
+              await rename10(dest, old);
+              undo.push(() => rename10(old, dest));
             }
-            await rename9(next, dest);
-            undo.push(() => rename9(dest, next));
+            await rename10(next, dest);
+            undo.push(() => rename10(dest, next));
           }
           signal.throwIfAborted();
           return catalog.length;
@@ -213999,8 +214281,8 @@ var init_backups = __esm(() => {
 
 // src/kernel/update/installation.ts
 import { createHash as createHash18 } from "crypto";
-import { copyFile as copyFile2, lstat as lstat8, mkdir as mkdir13, mkdtemp as mkdtemp8, readlink as readlink2, rename as rename10, rm as rm15, symlink as symlink2 } from "fs/promises";
-import { dirname as dirname10, join as join23, resolve as resolve14 } from "path";
+import { copyFile as copyFile2, lstat as lstat8, mkdir as mkdir14, mkdtemp as mkdtemp8, readlink as readlink2, rename as rename11, rm as rm15, symlink as symlink2 } from "fs/promises";
+import { dirname as dirname10, join as join24, resolve as resolve14 } from "path";
 async function inspect3(path) {
   try {
     return await lstat8(path);
@@ -214010,14 +214292,14 @@ async function inspect3(path) {
   }
 }
 async function isFlatLink(root, name) {
-  return flatEntries.includes(name) && await readlink2(join23(root, name)) === join23("dist", name);
+  return flatEntries.includes(name) && await readlink2(join24(root, name)) === join24("dist", name);
 }
 async function prepareRelease(root) {
-  if (!(await inspect3(join23(root, "dist")))?.isDirectory())
+  if (!(await inspect3(join24(root, "dist")))?.isDirectory())
     throw Error("Invalid release distribution.");
   for (const name of flatEntries) {
-    const target = join23("dist", name), path = join23(root, name);
-    const source = await inspect3(join23(root, target)), entry = await inspect3(path);
+    const target = join24("dist", name), path = join24(root, name);
+    const source = await inspect3(join24(root, target)), entry = await inspect3(path);
     if (!source && !entry)
       continue;
     if (!source || !(flatFiles.includes(name) ? source.isFile() : source.isDirectory()))
@@ -214029,18 +214311,18 @@ async function prepareRelease(root) {
   }
 }
 async function buildRelease() {
-  const files = await localJson(join23(distribution, "rpe.files.json"));
+  const files = await localJson(join24(distribution, "rpe.files.json"));
   if (!files || !validVersion.check(files.version) || !validChannel.check(files.channel) || !validSequence.check(files.schemaVersion) || !validSequence.check(files.releaseSeq) || !files.files?.["rpe.js"] || !files.files?.["update-public.pem"])
     throw Error("Build or install the complete RPE distribution before starting the service.");
   const { version, channel, schemaVersion, releaseSeq } = files;
   return { version, channel, schemaVersion, releaseSeq, files: files.files };
 }
 async function releaseBuild(app, id) {
-  const dist = join23(tree(app, id), "dist");
-  const identity = await localJson(join23(dist, "ui/_runtime/identity.json"));
+  const dist = join24(tree(app, id), "dist");
+  const identity = await localJson(join24(dist, "ui/_runtime/identity.json"));
   if (identity?.state === "verified" && identity.identity?.version === id)
     return identity.id;
-  return (await localJson(join23(dist, "rpe.files.json")))?.build ?? id;
+  return (await localJson(join24(dist, "rpe.files.json")))?.build ?? id;
 }
 async function seed(app) {
   const { files, ...meta } = await buildRelease();
@@ -214049,19 +214331,19 @@ async function seed(app) {
   if (existing) {
     if (!existing.isDirectory())
       throw Error("Invalid release folder.");
-    const staged = await localJson(join23(dest, "release-meta.json"));
+    const staged = await localJson(join24(dest, "release-meta.json"));
     if (staged?.version !== meta.version || staged.releaseSeq !== meta.releaseSeq || staged.schemaVersion !== meta.schemaVersion)
       throw Error("Check the previously staged release.");
   }
-  const root = existing ? dest : await mkdtemp8(join23(app, "releases/.install-"));
+  const root = existing ? dest : await mkdtemp8(join24(app, "releases/.install-"));
   try {
     for (const [name, sha] of Object.entries(files)) {
       if (name.split("/").some((p) => !p || p === "." || p === ".." || p.includes("\\")))
         throw Error("Invalid build path.");
-      const file = join23(root, "dist", name);
+      const file = join24(root, "dist", name);
       if (!existing) {
-        await mkdir13(dirname10(file), { recursive: true, mode: 448 });
-        await copyFile2(join23(distribution, name), file);
+        await mkdir14(dirname10(file), { recursive: true, mode: 448 });
+        await copyFile2(join24(distribution, name), file);
       }
       const hash = createHash18("sha256");
       for await (const part of Bun.file(file).stream())
@@ -214070,12 +214352,12 @@ async function seed(app) {
         throw Error("Release checksum mismatch for " + name);
     }
     if (!existing) {
-      await copyFile2(join23(distribution, "rpe.files.json"), join23(root, "dist/rpe.files.json"));
-      await save2(join23(root, "release-meta.json"), meta);
+      await copyFile2(join24(distribution, "rpe.files.json"), join24(root, "dist/rpe.files.json"));
+      await save(join24(root, "release-meta.json"), meta);
     }
     await prepareRelease(root);
     if (!existing)
-      await rename10(root, dest);
+      await rename11(root, dest);
     return meta.version;
   } finally {
     if (!existing)
@@ -214083,40 +214365,40 @@ async function seed(app) {
   }
 }
 async function initializeRelease(dataDir) {
-  const app = home({ dataDir }), pointer = join23(app, "current");
+  const app = home({ dataDir }), pointer = join24(app, "current");
   const current = await inspect3(pointer);
   if (current?.isSymbolicLink()) {
     const id = await release2(app, "current");
-    if (!id || !await Bun.file(join23(tree(app, id), "dist/rpe.js")).exists())
+    if (!id || !await Bun.file(join24(tree(app, id), "dist/rpe.js")).exists())
       throw Error("The selected release is incomplete.");
     await prepareRelease(tree(app, id));
     return;
   }
   if (current && !current.isDirectory())
     throw Error("Invalid current release.");
-  await mkdir13(join23(app, "releases"), { recursive: true, mode: 448 });
+  await mkdir14(join24(app, "releases"), { recursive: true, mode: 448 });
   const id = await seed(app);
   for (const name of ["previous", "current"]) {
-    const path = join23(app, name);
+    const path = join24(app, name);
     if ((await inspect3(path))?.isDirectory())
-      await rename10(path, path + ".prior-" + crypto.randomUUID());
+      await rename11(path, path + ".prior-" + crypto.randomUUID());
   }
   await flip(app, "current", id);
 }
 async function promoteRelease(app, id) {
   if (await release2(app, "current") !== id)
     throw Error("The selected release changed during startup.");
-  const path = join23(app, "known-good"), prior = await inspect3(path);
-  if (prior?.isSymbolicLink() && await readlink2(path) === join23("releases", id))
+  const path = join24(app, "known-good"), prior = await inspect3(path);
+  if (prior?.isSymbolicLink() && await readlink2(path) === join24("releases", id))
     return;
   const saved = prior?.isDirectory() ? path + ".prior-" + crypto.randomUUID() : undefined;
   if (saved)
-    await rename10(path, saved);
+    await rename11(path, saved);
   try {
     await flip(app, "known-good", id);
   } catch (error) {
     if (saved)
-      await rename10(saved, path);
+      await rename11(saved, path);
     throw error;
   }
 }
@@ -214126,7 +214408,7 @@ var init_installation = __esm(() => {
   init_releases();
   init_restart();
   distribution = import.meta.url.endsWith(".ts") ? resolve14(import.meta.dir, "../../../dist") : import.meta.dir;
-  buildPublicKey = join23(distribution, "update-public.pem");
+  buildPublicKey = join24(distribution, "update-public.pem");
   validSequence = compile(sequence3);
   validChannel = compile(channelSchema);
   validVersion = compile(version3);
@@ -214135,62 +214417,111 @@ var init_installation = __esm(() => {
 });
 
 // src/kernel/update/logs.ts
-import { createReadStream as createReadStream7 } from "fs";
-import { join as join24 } from "path";
-async function readRuntimeLogs(signal, { dataDir, cursor, limit = 50, ...filters }) {
-  if (cursor && !/^\d+$/.test(cursor))
-    throw new Error("Invalid log cursor");
-  const file = join24(dataDir, "runtime.jsonl");
-  const items = [];
-  if (!await Bun.file(file).exists())
-    return { items, nextCursor: null };
-  const end = Math.min(Number(cursor ?? Infinity), Bun.file(file).size);
-  const start = Math.max(0, end - 256 * 1024);
-  const lines = [];
-  if (end > 0)
-    for await (const b of createReadStream7(file, { start, end: end - 1, signal }))
-      lines.push(b);
-  const data = Buffer.concat(lines);
-  let at = data.length, bytes = 0;
-  while (at > 0) {
-    const nl = at < 2 ? -1 : data.lastIndexOf(10, at - 2);
-    if (nl === -1 && start > 0)
-      break;
-    const line = data.subarray(nl + 1, at);
-    at = nl + 1;
-    try {
-      const row = JSON.parse(line.toString());
-      if (Object.entries(filters).every(([key, v]) => row[key] === v)) {
-        if (bytes + line.length > 240 * 1024) {
-          at += line.length;
-          break;
-        }
-        items.push(row);
-        bytes += line.length;
-        if (items.length >= limit)
-          break;
-      }
-    } catch {}
-  }
-  if (at === data.length && end > 0)
-    throw new Error("Invalid log record size");
-  return { items, nextCursor: at + start ? String(at + start) : null };
+import { open as open12 } from "fs/promises";
+import { join as join25 } from "path";
+function filter(value) {
+  return value ? new Set(value.toLowerCase().split(",")) : undefined;
 }
-var init_logs = () => {};
+async function readRuntimeLogs(signal, q) {
+  const match = q.cursor === undefined ? undefined : /^(?:([01]):)?(\d+)$/.exec(q.cursor);
+  if (match === null || match && !Number.isSafeInteger(Number(match[2])))
+    throw Error("Invalid log cursor");
+  const first = Number(match?.[1] ?? 0), offset = match ? Number(match[2]) : Infinity;
+  const levels = filter(q.level), areas = filter(q.area);
+  const limit = Math.max(1, Math.min(200, Math.floor(q.limit ?? 50) || 1));
+  const items = [];
+  let bytes = envelope;
+  for (let file = first;file <= 1; file++) {
+    signal.throwIfAborted();
+    const path = join25(q.dataDir, file ? "runtime.jsonl.1" : "runtime.jsonl");
+    await using handle = await open12(path, "r").catch((error) => {
+      if (error.code !== "ENOENT")
+        throw error;
+      return;
+    });
+    if (!handle)
+      continue;
+    const { size } = await handle.stat();
+    const end = file === first ? Math.min(offset, size) : size;
+    if (!end)
+      continue;
+    const page = (at) => ({ items, nextCursor: file + ":" + at });
+    if (items.length === limit)
+      return page(end);
+    const start = Math.max(0, end - windowBytes);
+    const buf = Buffer.allocUnsafe(end - start);
+    for (let read = 0;read < buf.length; ) {
+      signal.throwIfAborted();
+      const { bytesRead } = await handle.read(buf, read, buf.length - read, start + read);
+      if (!bytesRead)
+        throw Error("The runtime log changed during the read.");
+      read += bytesRead;
+    }
+    signal.throwIfAborted();
+    let at = buf.length, scanned = 0;
+    if (end < size && buf[at - 1] !== 10)
+      at = buf.lastIndexOf(10) + 1;
+    while (at > 0) {
+      if (++scanned > 2048)
+        return page(start + at);
+      const stop = buf[at - 1] === 10 ? at - 1 : at;
+      const begin = stop ? buf.lastIndexOf(10, stop - 1) + 1 : 0;
+      if (!begin && start)
+        return page(at === buf.length ? start : start + at);
+      const resume = at;
+      at = begin;
+      if (begin === stop || stop - begin > payloadBytes - envelope)
+        continue;
+      let row;
+      try {
+        row = JSON.parse(buf.toString("utf8", begin, stop));
+      } catch {
+        continue;
+      }
+      if (!row || typeof row !== "object" || Array.isArray(row))
+        continue;
+      if (levels && (typeof row.level !== "string" || !levels.has(row.level.toLowerCase())) || areas && (typeof row.area !== "string" || !areas.has(row.area.toLowerCase())) || q.worldId !== undefined && row.worldId !== q.worldId || q.jobId !== undefined && row.jobId !== q.jobId || q.turnSeq !== undefined && row.turnSeq !== q.turnSeq)
+        continue;
+      row.timestamp ??= row.ts;
+      let length;
+      try {
+        length = Buffer.byteLength(JSON.stringify(row)) + 1;
+      } catch {
+        continue;
+      }
+      if (length > payloadBytes - envelope)
+        continue;
+      if (bytes + length > payloadBytes)
+        return page(start + resume);
+      items.push(row);
+      bytes += length;
+      if (items.length === limit && start + at)
+        return page(start + at);
+    }
+    if (start)
+      return page(start);
+  }
+  return { items, nextCursor: null };
+}
+var windowBytes, payloadBytes, envelope = 64;
+var init_logs = __esm(() => {
+  windowBytes = 256 * 1024;
+  payloadBytes = 240 * 1024;
+});
 
 // src/kernel/update/index.ts
 import { createHash as createHash19, createPublicKey as createPublicKey2, verify as verify2 } from "crypto";
 import { createWriteStream as createWriteStream6 } from "fs";
-import { link as link8, lstat as lstat9, mkdir as mkdir14, mkdtemp as mkdtemp9, readFile as readFile11, rename as rename11, rm as rm16, statfs, writeFile as writeFile10 } from "fs/promises";
+import { link as link8, lstat as lstat9, mkdir as mkdir15, mkdtemp as mkdtemp9, readFile as readFile11, rename as rename12, rm as rm16, statfs, writeFile as writeFile10 } from "fs/promises";
 import { tmpdir as tmpdir3 } from "os";
-import { dirname as dirname11, join as join25, resolve as resolve15 } from "path";
+import { dirname as dirname11, join as join26, resolve as resolve15 } from "path";
 import { pipeline as pipeline7 } from "stream/promises";
 function controlSchema() {
   return obj(control2);
 }
 function socketDirectory(dir) {
   const data = resolve15(dir);
-  return Buffer.byteLength(join25(data, "command.sock")) <= 96 ? data : join25(tmpdir3(), "rpe-" + digest4(data));
+  return Buffer.byteLength(join26(data, "command.sock")) <= 96 ? data : join26(tmpdir3(), "rpe-" + digest4(data));
 }
 function safeUrl2(raw, base) {
   const url = new URL(raw, base);
@@ -214213,7 +214544,7 @@ async function preflight2(q, signal, checkOnly = false) {
     stable: "main/manifest.json"
   }[q.channel]);
   const installed = await selection(app, checkOnly ? buildRelease : undefined);
-  const pem = await readFile11(installed.fromBuild ? buildPublicKey : join25(tree(app, installed.current), "dist/update-public.pem"));
+  const pem = await readFile11(installed.fromBuild ? buildPublicKey : join26(tree(app, installed.current), "dist/update-public.pem"));
   const key = createPublicKey2(pem);
   const body = await response(url, signal);
   const chunks = [];
@@ -214223,7 +214554,7 @@ async function preflight2(q, signal, checkOnly = false) {
       throw new Error("Invalid manifest size");
     chunks.push(bytes);
   }
-  const signed = envelope.validate(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+  const signed = envelope2.validate(JSON.parse(Buffer.concat(chunks).toString("utf8")));
   if (!signed.ok || key.asymmetricKeyType !== "ed25519" || !verify2(null, Buffer.from(signed.value.payload), key, Buffer.from(signed.value.signature, "base64")))
     throw new Error("Invalid update signature");
   const check = manifest2.validate(JSON.parse(signed.value.payload));
@@ -214263,7 +214594,7 @@ async function service(q, action, signal) {
     const reply = await fetch("http://localhost/child/" + action, {
       method: "POST",
       redirect: "error",
-      unix: join25(socketDirectory(q.dataDir), "monitor.sock"),
+      unix: join26(socketDirectory(q.dataDir), "monitor.sock"),
       headers: { "x-monitor-operation": q.monitorToken },
       signal
     });
@@ -214309,7 +214640,7 @@ async function healthy(q, id, signal) {
     try {
       const path = q.monitorToken ? "/child/status" : "/api/v1/status";
       const r = await fetch(q.healthUrl ? safeUrl2(q.healthUrl) : "http://localhost" + path, {
-        ...!q.healthUrl && { unix: join25(socketDirectory(q.dataDir), q.monitorToken ? "monitor.sock" : "command.sock") },
+        ...!q.healthUrl && { unix: join26(socketDirectory(q.dataDir), q.monitorToken ? "monitor.sock" : "command.sock") },
         ...!q.healthUrl && q.monitorToken && { headers: { "x-monitor-operation": q.monitorToken } },
         signal: combined,
         redirect: "error"
@@ -214330,7 +214661,7 @@ async function healthy(q, id, signal) {
 async function rollback(q, signal) {
   const app = home(q), plan = await rollbackPlan(q);
   const { current, meta, high, target, next } = plan;
-  if ((await localJson(join25(app, "recovery-mode.json")))?.readOnly)
+  if ((await localJson(join26(app, "recovery-mode.json")))?.readOnly)
     throw Error("Leave safe mode before rolling back.");
   await verifyRestore(q, plan, signal);
   await approvedRestart(q.dataDir);
@@ -214352,14 +214683,14 @@ async function rollback(q, signal) {
     await journal(app, restoring);
     await runProgram([
       process.execPath,
-      join25(tree(app, target), "dist/rpe.js"),
+      join26(tree(app, target), "dist/rpe.js"),
       "restore",
       backupPath(q.dataDir, q.restoreBackupId),
       "--data",
       q.dataDir
     ], signal, "Restoring the backup");
   }
-  await record4(app, target, next);
+  await record2(app, target, next);
   const status = {
     version: target,
     previous: current,
@@ -214376,7 +214707,7 @@ async function rollback(q, signal) {
   return receipt;
 }
 async function exclusive2(q, run) {
-  const path = join25(home(q), ".update.lock");
+  const path = join26(home(q), ".update.lock");
   const token = path + "-" + crypto.randomUUID();
   await writeFile10(token, String(process.pid), { flag: "wx", mode: 384 });
   try {
@@ -214418,7 +214749,7 @@ function systemdUnits(q) {
       throw new Error("Invalid unit path");
     return JSON.stringify(s.replaceAll("%", "%%").replaceAll("$", "$$"));
   };
-  const prefix = quote(q.bunPath ?? process.execPath) + " " + quote(join25(home(q), "current/dist/rpe.js"));
+  const prefix = quote(q.bunPath ?? process.execPath) + " " + quote(join26(home(q), "current/dist/rpe.js"));
   const data = " --data " + quote(resolve15(q.dataDir));
   const unit = (monitor) => `[Unit]
 Description=` + (monitor ? "RPE monitor" : "RPE") + " " + id + `
@@ -214440,7 +214771,7 @@ WantedBy=default.target
     monitor: { name: "rpe-monitor-" + id + ".service", content: unit(true) }
   };
 }
-var compilerMs = 3600000, terminal3, manifest2, envelope, control2, ask2, digest4 = (s) => createHash19("sha256").update(s).digest("hex").slice(0, 16), instance = (q) => q.instance ?? digest4(resolve15(q.dataDir)), windowed, checkUpdateOp, rollbackInput, rollbackUpdateOp, stageAndApplyUpdateOp, readSystemdUnitSpecsOp, resumeUpdateOp;
+var compilerMs = 3600000, terminal3, manifest2, envelope2, control2, ask2, digest4 = (s) => createHash19("sha256").update(s).digest("hex").slice(0, 16), instance = (q) => q.instance ?? digest4(resolve15(q.dataDir)), windowed, checkUpdateOp, rollbackInput, rollbackUpdateOp, stageAndApplyUpdateOp, readSystemdUnitSpecsOp, resumeUpdateOp;
 var init_update = __esm(() => {
   init_dist();
   init_supervisor();
@@ -214457,7 +214788,7 @@ var init_update = __esm(() => {
     sha256: str({ pattern: "^[0-9a-f]{64}$" }),
     url: str()
   }), { minItems: 1 }) }));
-  envelope = compile(obj({ payload: str(), signature: str({ pattern: "^[A-Za-z0-9+/]{86}==$" }) }));
+  envelope2 = compile(obj({ payload: str(), signature: str({ pattern: "^[A-Za-z0-9+/]{86}==$" }) }));
   control2 = { dataDir: str(), monitorToken: opt(str()), instance: opt(version3), healthUrl: opt(str()), startupMs: opt(int({ minimum: 1 })) };
   ask2 = obj({ ...control2, channel: channelSchema, manifestUrl: opt(str()), expectedVersion: opt(version3) });
   windowed = { ...terminal3, timeoutMs: terminal3.timeoutMs + 3 * compilerMs + 60000 };
@@ -214484,8 +214815,8 @@ var init_update = __esm(() => {
     inputSchema: ask2,
     async fn({ signal }, q) {
       return await exclusive2(q, async () => {
-        const app = home(q), root = join25(app, "releases");
-        if ((await localJson(join25(app, "recovery-mode.json")))?.readOnly)
+        const app = home(q), root = join26(app, "releases");
+        if ((await localJson(join26(app, "recovery-mode.json")))?.readOnly)
           throw Error("Leave safe mode before updating.");
         const { files, summary, installed } = await preflight2(q, signal);
         const { current, version } = summary;
@@ -214498,28 +214829,28 @@ var init_update = __esm(() => {
           throw Error("Finish the pending recovery before updating.");
         const cross = schemaVersion !== meta.schemaVersion;
         let currentMeta = meta, highestReleaseSeq = high, schemaPending = false, selected = current;
-        let next = { schemaVersion, releaseSeq, channel: q.channel, ...pair3(meta) };
+        let next = { schemaVersion, releaseSeq, channel: q.channel, ...pair2(meta) };
         const progress = (elapsedMs) => journal(app, {
           stage,
           version,
           current: selected,
           ...currentMeta,
           channel: q.channel,
-          ...pair3(next),
+          ...pair2(next),
           highestReleaseSeq,
           schemaPending,
           elapsedMs,
           targetSchemaVersion: schemaVersion,
           targetReleaseSeq: releaseSeq
         });
-        await record4(app, current, meta);
-        const tmp = await mkdtemp9(join25(root, ".stage-")), dest = join25(root, version);
+        await record2(app, current, meta);
+        const tmp = await mkdtemp9(join26(root, ".stage-")), dest = join26(root, version);
         let stage = "downloading";
         try {
           await progress();
           for (const f of files) {
-            const path = join25(tmp, f.path), sha = createHash19("sha256");
-            await mkdir14(dirname11(path), { recursive: true, mode: 448 });
+            const path = join26(tmp, f.path), sha = createHash19("sha256");
+            await mkdir15(dirname11(path), { recursive: true, mode: 448 });
             let size = 0;
             const body = await response(safeUrl2(f.url), signal);
             async function* verified() {
@@ -214535,18 +214866,18 @@ var init_update = __esm(() => {
               throw new Error("Invalid release checksum");
           }
           try {
-            await rename11(tmp, dest);
+            await rename12(tmp, dest);
           } catch (error) {
             if (!["ENOTEMPTY", "EEXIST"].includes(error.code ?? ""))
               throw error;
             if (!(await lstat9(dest)).isDirectory())
               throw Error("Invalid release directory");
-            const known = await localJson(join25(dest, "release-meta.json"));
+            const known = await localJson(join26(dest, "release-meta.json"));
             if (known && (known.schemaVersion !== schemaVersion || known.releaseSeq !== releaseSeq))
               throw Error("The staged release does not match the previously installed version.");
             const expected = new Map(files.map((file) => [file.path, file]));
             for await (const name of new Bun.Glob("**/*").scan({ cwd: dest, dot: true, onlyFiles: false, followSymlinks: false })) {
-              const path = join25(dest, name), stat = await lstat9(path);
+              const path = join26(dest, name), stat = await lstat9(path);
               if (stat.isDirectory() || name === "release-meta.json" && stat.isFile())
                 continue;
               if (stat.isSymbolicLink() && await isFlatLink(dest, name))
@@ -214573,7 +214904,7 @@ var init_update = __esm(() => {
           const id = Date.now() + "-" + crypto.randomUUID();
           await runProgram([
             process.execPath,
-            join25(tree(app, current), "dist/rpe.js"),
+            join26(tree(app, current), "dist/rpe.js"),
             "backup",
             "--out",
             backupPath(q.dataDir, id),
@@ -214590,11 +214921,11 @@ var init_update = __esm(() => {
             backupSchemaVersion: meta.schemaVersion,
             backupVersion: current
           };
-          await record4(app, version, next);
+          await record2(app, version, next);
           schemaPending = cross;
           stage = "unit-prestart";
           await progress(0);
-          await prestart(q, join25(dest, "dist/rpe.js"), signal, progress);
+          await prestart(q, join26(dest, "dist/rpe.js"), signal, progress);
           await flip(app, "previous", current);
           stage = "starting";
           await progress();
@@ -214624,7 +214955,7 @@ var init_update = __esm(() => {
               current: selected,
               ...currentMeta,
               channel: q.channel,
-              ...pair3(next),
+              ...pair2(next),
               highestReleaseSeq,
               schemaPending
             });
@@ -214704,10 +215035,10 @@ var init_update = __esm(() => {
 });
 
 // src/api/server/socket.ts
-import { join as join26 } from "path";
+import { join as join27 } from "path";
 import { lstat as lstat10 } from "fs/promises";
 async function localRequest(dir, action, monitor = false) {
-  const unix = join26(socketDirectory(dir), monitor ? "monitor.sock" : "command.sock");
+  const unix = join27(socketDirectory(dir), monitor ? "monitor.sock" : "command.sock");
   const info = await lstat10(unix);
   if (!info.isSocket() || info.uid !== process.getuid?.() || info.mode & 63)
     throw Error("Unsafe command socket");
@@ -214743,7 +215074,7 @@ var init_schema8 = __esm(() => {
 
 // src/guidance/artifacts.ts
 import { lstat as lstat11, readFile as readFile12, realpath as realpath5 } from "fs/promises";
-import { join as join27 } from "path";
+import { join as join28 } from "path";
 function logicalPath(path) {
   return physical2.includes(path) ? path.slice(defaults3.length) : path;
 }
@@ -214757,7 +215088,7 @@ function safePath(path) {
 async function readDisk(root, path) {
   try {
     const base = await realpath5(root);
-    const file = join27(base, path);
+    const file = join28(base, path);
     if (!(await lstat11(file)).isFile() || await realpath5(file) !== file)
       throw new TypeError("Invalid guidance path");
     return await readFile12(file, "utf8");
@@ -216038,7 +216369,7 @@ var init_files8 = __esm(() => {
 });
 
 // src/api/system/company.ts
-import { join as join28 } from "path";
+import { join as join29 } from "path";
 import { createHash as createHash20 } from "crypto";
 function roleName(value) {
   const slug = value.toLowerCase().replace(/[ _]/g, "-");
@@ -216046,8 +216377,8 @@ function roleName(value) {
 }
 async function defaults4(root) {
   return await Promise.all(roles.map(async ({ role, seat, name }) => {
-    const dir = join28(root, ".agents", role);
-    const [source, tools, prompt] = await Promise.all(["agent.yml", "tools.yml", "system-prompt.md"].map((f) => Bun.file(join28(dir, f)).text()));
+    const dir = join29(root, ".agents", role);
+    const [source, tools, prompt] = await Promise.all(["agent.yml", "tools.yml", "system-prompt.md"].map((f) => Bun.file(join29(dir, f)).text()));
     const doc = Bun.YAML.parse(source);
     const list = Bun.YAML.parse(tools).tools;
     const promptTokens = tokens(prompt.length), toolTokens = tokens(JSON.stringify(list).length);
@@ -216074,7 +216405,8 @@ async function agents(c, q = {}) {
     });
     agentDefaults.set(root, loaded);
   }
-  const rows = await c.sql`select role,config,profile_id from rpe_v5.rpe_seat_model_override where role<>'salience_gate' limit ${roles.length}`;
+  const rows = await c.sql`select role,config,profile_id from rpe_v5.rpe_seat_model_override
+    where role=any(${roles.map((r) => r.role)}::text[]) limit ${roles.length}`;
   const model = c.owner.providers.model;
   const items = (await loaded).filter((item) => item.role > (q.cursor ?? "")).sort((a, b) => a.role < b.role ? -1 : 1).map((item) => {
     const row = rows.find((r) => r.role === item.role);
@@ -216109,11 +216441,12 @@ function expand(bindings) {
     return { role, value };
   });
 }
-async function settingsChange(c, change) {
+async function settingsChange(c, change, committed) {
   const { result, revision } = await c.sql.begin(async (tx) => {
     const result = await change(tx);
     return { result, revision: await advanceSettingsRevision(tx) };
   });
+  committed?.(result);
   await c.owner.providers.invalidateGuidance(revision);
   return result;
 }
@@ -216245,7 +216578,7 @@ async function edit3(c, data) {
 }
 async function shippedProfiles(c) {
   const file = await readScopedFile(c, { path: "RPE-global.yml", full: true });
-  const text = file.off ? await Bun.file(join28(c.owner.providers.workspace, "RPE-global.yml")).text() : file.content;
+  const text = file.off ? await Bun.file(join29(c.owner.providers.workspace, "RPE-global.yml")).text() : file.content;
   const root = Bun.YAML.parse(text);
   return Object.entries(root?.profiles ?? {}).map(([name, bindings]) => ({
     name,
@@ -216264,6 +216597,7 @@ var init_company = __esm(() => {
   init_schema8();
   init_files8();
   init_write2();
+  init_log();
   init_artifacts4();
   init_studio();
   roles = Object.entries(SEAT_EPISTEMIC_MATRIX).map(([name, seat]) => ({
@@ -216300,7 +216634,16 @@ var init_company = __esm(() => {
       await settingsChange(c, async (tx) => {
         for (const role of [...selected].sort())
           await upsert3(tx, role, patch);
-      });
+      }, () => flightLog.info({
+        area: "runtime",
+        event: "runtime.roster_updated",
+        message: "Updated role settings.",
+        role: roleName(c.params.role),
+        connectionId: patch.connectionId,
+        modelId: patch.modelId,
+        effort: patch.effort,
+        data: { roles: [...selected] }
+      }));
       return await agents(c);
     }),
     opsRoute("GET", "/profiles", obj({ cursor: page2.cursor, limit: page2.limit }), async (c, q) => {
@@ -216340,7 +216683,12 @@ var init_company = __esm(() => {
           await upsert3(tx, role, keepModel ? { effort: value.effort } : value, profileId);
         }
         return { profileId, applied: roles.length };
-      });
+      }, () => flightLog.info({
+        area: "runtime",
+        event: "runtime.roster_updated",
+        message: "Applied a company profile.",
+        data: { roles: roles.map((r) => r.role), profileId }
+      }));
     })),
     opsRoute("GET", branch3 + "/prompt-cache-layers", preview, inspect4),
     opsRoute("GET", branch3 + "/prompt-studio", preview, inspect4),
@@ -216933,7 +217281,7 @@ class GuestBudget {
     if (!reply || typeof reply !== "object" || !("value" in reply) || !("rolls" in reply) || !Array.isArray(reply.rolls)) {
       throw new TypeError("Invalid guest result");
     }
-    const parsed = envelope2.validate(evolve ? { output: reply.value } : reply.value);
+    const parsed = envelope3.validate(evolve ? { output: reply.value } : reply.value);
     if (!parsed.ok)
       throw new TypeError("Invalid causal envelope " + parsed.errors.map((e) => e.path).join(", "));
     const drift = parsed.value.centDrift;
@@ -216984,7 +217332,7 @@ function topologicalRanks(bundles) {
     visit(id);
   return ranks;
 }
-var prelude, envelope2;
+var prelude, envelope3;
 var init_runtime2 = __esm(() => {
   init_dist();
   init_supervisor();
@@ -217014,7 +217362,7 @@ var init_runtime2 = __esm(() => {
   });
   const input = Object.freeze({...snapshot, bp});
 `.replace(/\s+/g, " ");
-  envelope2 = compile(CausalEnvelopeSchema);
+  envelope3 = compile(CausalEnvelopeSchema);
 });
 
 // src/blueprints/forge/validate.ts
@@ -221308,8 +221656,8 @@ function property2(line) {
 function properties(c) {
   return c.schema.properties;
 }
-function field4(b, line) {
-  const target = b.components.find((c) => line.split(/[^\w-]/).some((word) => token(word) === token(c.componentId)));
+function field5(b, line) {
+  const target = b.components.find((c) => line.split(/[^\w-]/).some((word) => token2(word) === token2(c.componentId)));
   const explicit = /\b(?:on|in|to|for)\s+(?:the\s+)?(?:component\s+)?([a-z][\w-]*)/i.exec(line)?.[1] ?? /\bcomponent\s+([a-z][\w-]*)\s+(?:field|property)\b/i.exec(line)?.[1];
   const componentId = target?.componentId ?? (explicit && !/^(?:a|an|number|string|text|integer|boolean)$/i.test(explicit) ? identifier(explicit) : b.components[0]?.componentId ?? "record");
   const c = b.components.find((c) => c.componentId === componentId);
@@ -221321,7 +221669,7 @@ function field4(b, line) {
     const fields = properties(c);
     if (!fields || c.schema.type !== "object")
       throw new TypeError("Invalid component for this field");
-    const key = Object.keys(fields).find((k) => token(k) === token(name)) ?? name;
+    const key = Object.keys(fields).find((k) => token2(k) === token2(name)) ?? name;
     c.schema = { ...c.schema, properties: { ...fields, [key]: schema } };
   }
   return readable2(componentId) + " \xB7 " + readable2(name);
@@ -221351,7 +221699,7 @@ function delta(line) {
   return /\b(?:decrease|reduce|decrement|subtract|lower|lose)\b/i.test(line) ? -amount : amount;
 }
 function addVerb(b, line, name, key = name, schema = num()) {
-  const prior = b.verbs.find((v) => token(v.name) === token(name));
+  const prior = b.verbs.find((v) => token2(v.name) === token2(name));
   const approvalPolicy = policy(line);
   if (prior && approvalPolicy) {
     prior.approvalPolicy = approvalPolicy;
@@ -221383,7 +221731,7 @@ function hook2(b, line) {
   const phase = /\b(?:onClockTick|clock tick|hourly|daily|each tick)\b/i.test(line) ? "onClockTick" : /\b(?:onTurnClose|turn close|end of (?:each |every |the )?turn|each turn|every turn)\b/i.test(line) ? "onTurnClose" : /\b(?:onEvent|event)\b/i.test(line) ? "onEvent" : undefined;
   const clean = line.replace(/\b(?:onClockTick|onTurnClose|onEvent|clock tick|turn close)\b/ig, /\bhook\b/i.test(line) ? " " : "hook").trim();
   const name = nameOf(clean, /\bhook\b/i, (phase ?? "onEvent") + "Count");
-  const prior = b.hooks.find((h) => token(h.hookId) === token(name));
+  const prior = b.hooks.find((h) => token2(h.hookId) === token2(name));
   const event = phase ?? prior?.event ?? "onEvent";
   const priority = Number(/\bpriority\s+(-?\d+)/i.exec(line)?.[1] ?? prior?.priority ?? 0);
   const hookId = prior?.hookId ?? name;
@@ -221414,7 +221762,7 @@ function panel3(b, line) {
   const noun = /\b(?:metric(?:[ -]?row)?|callout|key[ -]?value(?:[ -]?list)?)\b/i;
   const name = nameOf(line, noun.test(line) ? noun : /\b(?:track|show|display|add)\b/i);
   const label = readable2(name);
-  const found = b.components.flatMap((c) => !c.audiences || c.audiences.includes("gm_steward") ? Object.entries(properties(c) ?? {}).filter(([k, s]) => token(k) === token(name) && (s?.type === "string" || kind !== "Callout" && (s?.type === "number" || s?.type === "integer"))).map(([path]) => ({ componentId: c.componentId, path })) : [])[0];
+  const found = b.components.flatMap((c) => !c.audiences || c.audiences.includes("gm_steward") ? Object.entries(properties(c) ?? {}).filter(([k, s]) => token2(k) === token2(name) && (s?.type === "string" || kind !== "Callout" && (s?.type === "number" || s?.type === "integer"))).map(([path]) => ({ componentId: c.componentId, path })) : [])[0];
   let binding = found;
   if (!binding) {
     const schema = kind === "Callout" ? text5 : num();
@@ -221450,7 +221798,7 @@ function transform(b, line) {
   if (/\b(?:metric(?:[ -]?row)?|callout|key[ -]?value(?:[ -]?list)?)\b/i.test(line))
     return panel3(b, line);
   if (/\b(?:field|property|attribute)\b/i.test(line))
-    return field4(b, line);
+    return field5(b, line);
   const level = /\b(off|narrative|detailed|simulation)\b/i.exec(line)?.[1].toLowerCase();
   if (level) {
     b.defaultGranularity = level;
@@ -221488,7 +221836,7 @@ async function draftChange(input, executor, signal) {
   const validation = await validateBlueprintBundle(bundle, executor, input.peers, signal);
   return { bundle, validation, summary, source: proposal === undefined ? "deterministic_ast" : "architect" };
 }
-var readable2 = (id) => id.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase()), token = (s) => s.replace(/[^A-Za-z0-9]/g, "").toLowerCase(), draftBlueprintChangeOp;
+var readable2 = (id) => id.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase()), token2 = (s) => s.replace(/[^A-Za-z0-9]/g, "").toLowerCase(), draftBlueprintChangeOp;
 var init_draft2 = __esm(() => {
   init_dist();
   init_supervisor();
@@ -221749,7 +222097,7 @@ var init_blueprints = __esm(() => {
 
 // src/api/server/blueprint.ts
 import { readFile as readFile13 } from "fs/promises";
-import { join as join29 } from "path";
+import { join as join30 } from "path";
 async function answer4(client, text, requestId, signal) {
   const result = Promise.withResolvers();
   let submission;
@@ -221805,7 +222153,7 @@ async function architectProposal(c, cut, bundle, instruction) {
     const available = await providers.hostModels.resolve({ ...model, sessionId, scope }, withAbortSignal(c.signal, BACKGROUND_CONTEXT));
     if (!available || available.api === "faux")
       return;
-    const systemPrompt = await readFile13(join29(providers.workspace, ".agents/workshop-architect/system-prompt.md"), { encoding: "utf8", signal: c.signal });
+    const systemPrompt = await readFile13(join30(providers.workspace, ".agents/workshop-architect/system-prompt.md"), { encoding: "utf8", signal: c.signal });
     await using open = new AsyncDisposableStack;
     const parent = await openSessionClient(daemon.hostInstance, sessionId, BACKGROUND_CONTEXT, () => scope);
     open.defer(() => parent.close());
@@ -224502,14 +224850,14 @@ var init_rules3 = __esm(() => {
 });
 
 // src/api/system/media.ts
-import { join as join30 } from "path";
+import { join as join31 } from "path";
 function webSearchConnection(provider) {
   return { ...provider, name: provider.connectionId, transport: "http" };
 }
 async function connection3(c, kind, connectionId) {
   if (c.params.worldId)
     one2(await c.sql`select 1 from rpe_v5.rpe_branch where world_id=${c.w} and branch_id=${c.b} limit 1`);
-  const file = Bun.file(join30(c.owner.dataDir, "config.json"));
+  const file = Bun.file(join31(c.owner.dataDir, "config.json"));
   const result = validate4.validate(await file.exists() && (await file.json())[kind]);
   if (!result.ok || connectionId && result.value.connectionId !== connectionId)
     invalid6("Configure this provider on the server first.");
@@ -224550,7 +224898,7 @@ async function synthesize(c, q) {
     const tx = c.sql;
     const [row] = await tx`select media_sha256,mime_type from rpe_v5.rpe_system_audio
       join rpe_v5.rpe_media_asset using(media_sha256) where request_hash=${hash} limit 1`;
-    if (row && await Bun.file(join30(dataDir, "media", row.media_sha256)).exists())
+    if (row && await Bun.file(join31(dataDir, "media", row.media_sha256)).exists())
       return { cached: true, mediaSha256: row.media_sha256, mimeType: row.mime_type };
     const speech = await c.supervisor.dispatch(mediaProviderOp, {
       config,
@@ -224573,7 +224921,7 @@ async function synthesize(c, q) {
     if (generating.get(taskKey) === work)
       generating.delete(taskKey);
   });
-  return new Response(Bun.file(join30(dataDir, "media", result.mediaSha256)), { headers: {
+  return new Response(Bun.file(join31(dataDir, "media", result.mediaSha256)), { headers: {
     "content-type": result.mimeType,
     "x-media-sha256": result.mediaSha256,
     "x-cache": pending || result.cached ? "hit" : "miss",
@@ -224622,7 +224970,7 @@ var init_media3 = __esm(() => {
         await requireSystemConsent(sql, "web-search", fingerprint);
         gate.enable(target);
       }
-      const secrets = Bun.file(join30(q.dataDir, "secrets.json"));
+      const secrets = Bun.file(join31(q.dataDir, "secrets.json"));
       const token = await secrets.exists() && (await secrets.json())[provider.connectionId];
       const limit = q.limit ?? 10;
       const response = await fetch(endpoint, {
@@ -224876,8 +225224,8 @@ var init_settings2 = __esm(() => {
 });
 
 // src/api/system/command-socket.ts
-import { chmod as chmod7, lstat as lstat12, mkdir as mkdir15, unlink as unlink4 } from "fs/promises";
-import { join as join31 } from "path";
+import { chmod as chmod7, lstat as lstat12, mkdir as mkdir16, unlink as unlink4 } from "fs/promises";
+import { join as join32 } from "path";
 import { connect as connect6 } from "net";
 async function liveSocket(path, privateOnly) {
   const inspect = () => lstat12(path).catch((e) => {
@@ -224919,12 +225267,12 @@ async function removeStale(path) {
     throw new Error("Command socket in use");
 }
 function monitorSocket(dir) {
-  return liveSocket(join31(dir, "monitor.sock"), true);
+  return liveSocket(join32(dir, "monitor.sock"), true);
 }
 async function startCommandSocket(options) {
   const { dataDir, busy, status, recover } = options;
-  await mkdir15(dataDir, { recursive: true, mode: 448 });
-  const path = join31(dataDir, "command.sock");
+  await mkdir16(dataDir, { recursive: true, mode: 448 });
+  const path = join32(dataDir, "command.sock");
   await removeStale(path);
   let ready = false, active = false;
   const server = Bun.serve({
@@ -224984,7 +225332,7 @@ async function startCommandSocket(options) {
           return json6(await recover(q));
         } catch (error) {
           const cause = error;
-          if ((q.operation === "update" || q.operation === "rollback") && cause.code === "ENOENT" && cause.path === join31(dataDir, "monitor.sock"))
+          if ((q.operation === "update" || q.operation === "rollback") && cause.code === "ENOENT" && cause.path === join32(dataDir, "monitor.sock"))
             invalid6("Start the recovery monitor before switching releases.");
           throw error;
         } finally {
@@ -225038,18 +225386,18 @@ var init_command_socket = __esm(() => {
 });
 
 // src/api/system/index.ts
-import { link as link9, lstat as lstat13, mkdtemp as mkdtemp10, open as open12, rm as rm17 } from "fs/promises";
-import { join as join32 } from "path";
+import { link as link9, lstat as lstat13, mkdtemp as mkdtemp10, open as open13, rm as rm17 } from "fs/promises";
+import { join as join33 } from "path";
 import { Readable as Readable7 } from "stream";
 import { createWriteStream as createWriteStream7 } from "fs";
 import { pipeline as pipeline8 } from "stream/promises";
 async function download2(c, extension, type, write) {
-  const dir = await mkdtemp10(join32(c.owner.dataDir, ".export-"));
-  const path = join32(dir, "export." + extension);
+  const dir = await mkdtemp10(join33(c.owner.dataDir, ".export-"));
+  const path = join33(dir, "export." + extension);
   try {
     const { byteSize } = await write(path);
     c.signal.throwIfAborted();
-    const file = await open12(path, "r");
+    const file = await open13(path, "r");
     try {
       const stream = file.createReadStream({ autoClose: true, signal: c.signal });
       return new Response(Readable7.toWeb(stream), { headers: {
@@ -225129,8 +225477,8 @@ async function initialize2(c, world) {
   return world;
 }
 async function upload(c, source, q) {
-  const dir = await mkdtemp10(join32(c.owner.dataDir, ".import-"));
-  const path = join32(dir, "bundle.rpe-world");
+  const dir = await mkdtemp10(join33(c.owner.dataDir, ".import-"));
+  const path = join33(dir, "bundle.rpe-world");
   try {
     if (source instanceof Request)
       await pipeline8(source.body, async function* (chunks) {
@@ -225157,7 +225505,7 @@ async function importWorldRequest(c, request) {
   await ensureSystemOpsSchema(c.sql, c.connectionUrl);
   if (new URL(request.url).pathname.endsWith("/backups/restore")) {
     await recoveryMonitor(c);
-    const dir = await mkdtemp10(join32(c.owner.dataDir, ".restore-")), path = join32(dir, "upload.rpe-backup");
+    const dir = await mkdtemp10(join33(c.owner.dataDir, ".restore-")), path = join33(dir, "upload.rpe-backup");
     try {
       await pipeline8(request.body, createWriteStream7(path, { flags: "wx", mode: 384 }), { signal: c.signal });
       return await recovery(c, { operation: "restore", path });
@@ -225192,7 +225540,7 @@ async function recovery(c, q) {
   const supervised = monitor && !q.path;
   if (supervised && c.owner.kernel.resources()["control-main"].activeTasks)
     throw new ApiFault("head_seq_conflict", "Wait for active work to finish.");
-  const path = supervised ? monitor : join32(dir, "command.sock");
+  const path = supervised ? monitor : join33(dir, "command.sock");
   return await fetch("http://localhost/_local/recovery", {
     unix: path,
     method: "POST",
@@ -225228,7 +225576,7 @@ async function check6(c, q) {
   const result = await c.supervisor.dispatch(checkUpdateOp, { dataDir, ...q, channel: q.channel ?? await activeChannel(dataDir) }, { signal: c.signal });
   return { ...result, restartAllowed: await restartAllowed(c) };
 }
-var flag, natural7, selection4, target4, chronicle2, channel2, base2 = (c) => ({ connectionUrl: c.connectionUrl, dataDir: c.owner.dataDir }), select4 = (q) => ({
+var flag, natural7, selection4, target4, chronicle2, channel2, logFilter, base2 = (c) => ({ connectionUrl: c.connectionUrl, dataDir: c.owner.dataDir }), select4 = (q) => ({
   includeChronicle: String(q.includeChronicle) === "true",
   includeBranches: String(q.includeBranches) === "true"
 }), portable, status4 = (c) => storageStatus(c.sql, base2(c)), operations, systemOpsRoutes;
@@ -225265,6 +225613,7 @@ var init_system = __esm(() => {
   target4 = { newWorldId: opt(id2), title: opt(label2) };
   chronicle2 = obj({ format: oneOf(["markdown", "epub", "json"]), fromTurnSeq: opt(natural7), toTurnSeq: opt(natural7) });
   channel2 = obj({ channel: opt(channelSchema), expectedVersion: opt(id2) });
+  logFilter = str({ minLength: 1, maxLength: 128, pattern: "^[a-zA-Z0-9_,-]+$" });
   portable = [
     opsRoute("POST", world + "/duplicate", obj({ ...target4, ...selection4 }), async (c, q) => {
       const result = await c.supervisor.dispatch(duplicateWorldOp, {
@@ -225304,7 +225653,7 @@ var init_system = __esm(() => {
       if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id))
         invalid6();
       return download2(c, "rpe-backup", "application/gzip", async (path) => {
-        await link9(join32(dataDir, "backups", id + ".rpe-backup"), path);
+        await link9(join33(dataDir, "backups", id + ".rpe-backup"), path);
         const file = await lstat13(path);
         if (!file.isFile())
           invalid6();
@@ -225317,8 +225666,8 @@ var init_system = __esm(() => {
     opsRoute("GET", "/runtime/logs", obj({
       cursor: page2.cursor,
       limit: page2.limit,
-      level: opt(id2),
-      area: opt(id2),
+      level: opt(logFilter),
+      area: opt(logFilter),
       turnSeq: opt(seq2),
       worldId: opt(id2),
       jobId: opt(id2)
@@ -225343,8 +225692,8 @@ var init_system = __esm(() => {
 });
 
 // src/api/server/control.ts
-import { join as join33 } from "path";
-import { lstat as lstat14, mkdir as mkdir16, rmdir } from "fs/promises";
+import { join as join34 } from "path";
+import { lstat as lstat14, mkdir as mkdir17, rmdir } from "fs/promises";
 async function withStorage(dataDir, databaseUrl, run) {
   const pg = await localPg(dataDir, databaseUrl);
   const kernel = createSupervisor();
@@ -225359,7 +225708,7 @@ async function withStorage(dataDir, databaseUrl, run) {
   }
 }
 async function syncGrants(sql, dir, changed) {
-  const file = await readOptional(join33(dir, "consents.json"));
+  const file = await readOptional(join34(dir, "consents.json"));
   if (!file)
     return;
   const { version, grants } = JSON.parse(file);
@@ -225385,7 +225734,7 @@ async function syncGrants(sql, dir, changed) {
 async function commandOwner(options, start) {
   const { dataDir } = options, dir = socketDirectory(dataDir);
   if (dir !== dataDir) {
-    await mkdir16(dir, { recursive: true, mode: 448 });
+    await mkdir17(dir, { recursive: true, mode: 448 });
     const info = await lstat14(dir);
     if (!info.isDirectory() || info.uid !== process.getuid?.() || info.mode & 63)
       throw Error("Unsafe control folder");
@@ -225456,7 +225805,7 @@ var init_control = __esm(() => {
 
 // src/api/server/v4-state.ts
 import { readdir as readdir6, readFile as readFile14 } from "fs/promises";
-import { join as join34 } from "path";
+import { join as join35 } from "path";
 function connection4(c) {
   const limits = Object.create(null);
   const prices = Object.create(null);
@@ -225526,12 +225875,22 @@ async function importConnections(tx, dataDir, models) {
         preferred ??= find(list, settings.default);
       }
     });
-  return (config) => {
-    const c = config.connection && config.connection !== "default" ? find(all, config.connection) : preferred;
-    const modelId = config.model || c?.model;
-    if (c && modelId)
-      return { connectionId: c.id, modelId, effort: config.effort || c.effort || "high" };
+  const [fallback] = await tx`
+    select id,profile->>'modelId' model,profile->>'effort' effort from rpe_v5.rpe_connection
+    where profile->>'kind' is distinct from 'antigravity_acp'
+    order by case when id=${preferred?.id ?? null} then 0 else 1 end,id limit 1`;
+  const bind = (config) => {
+    const ref = config.connectionId || config.connection;
+    const named = ref && ref !== "default" ? find(all, ref) : undefined;
+    const c = named ?? fallback;
+    if (!c || !ref && !preferred && !config.modelId && !config.model)
+      return;
+    const deleted = ref && ref !== "default" && !named;
+    const modelId = deleted && c.model || config.modelId || config.model || c.model;
+    if (modelId)
+      return { connectionId: c.id, modelId, effort: config.effort || config.thinkingLevel || c.effort || "high" };
   };
+  return { bind, fallback };
 }
 function yaml(files, path) {
   const text = files.get(path);
@@ -225546,7 +225905,7 @@ function yaml(files, path) {
 async function importFiles(tx, root) {
   const config = new Map;
   async function walk(dir) {
-    const entries = await readdir6(join34(root, dir), { withFileTypes: true }).catch((e) => {
+    const entries = await readdir6(join35(root, dir), { withFileTypes: true }).catch((e) => {
       if (e.code !== "ENOENT")
         throw e;
       return [];
@@ -225569,7 +225928,7 @@ async function importFiles(tx, root) {
       const stub = (isProfile || path.startsWith(".agents/")) && name === "config.yml";
       if (isProfile && name !== "profile.yml" && !stub)
         continue;
-      const content = await readFile14(join34(root, path), "utf8");
+      const content = await readFile14(join35(root, path), "utf8");
       if (isProfile || stub || path === "RPE-global.yml")
         config.set(path, content);
       if (isProfile || stub)
@@ -225584,13 +225943,18 @@ async function importFiles(tx, root) {
 }
 async function importCompany(tx, dataDir, files) {
   const global2 = yaml(files, "RPE-global.yml");
-  const bind = await importConnections(tx, dataDir, global2.models ?? {});
+  const { bind, fallback } = await importConnections(tx, dataDir, global2.models ?? {});
   const roles = Object.keys(SEAT_EPISTEMIC_MATRIX).map((name) => name === "Principal Character" ? "character" : name.toLowerCase().replaceAll(" ", "-"));
   const choice = (root, role) => yaml(files, root + "/" + role + "/config.yml");
   const common = choice(".agents", "_all");
   for (const role of roles) {
     const local = choice(".agents", role);
-    const config = bind({ ...common, ...local }) ?? {};
+    const settings = { ...common, ...local };
+    const config = bind(settings) ?? {};
+    if (typeof settings.enabled === "boolean")
+      config.enabled = settings.enabled;
+    if (!config.effort && (settings.effort || settings.thinkingLevel))
+      config.effort = settings.effort || settings.thinkingLevel;
     for (const name of ["limits", "sampling"]) {
       for (const layer of [common, local])
         for (const [field, value] of Object.entries(layer[name] ?? {})) {
@@ -225600,7 +225964,8 @@ async function importCompany(tx, dataDir, files) {
     }
     if (Object.keys(config).length)
       await tx`insert into rpe_v5.rpe_seat_model_override(role,config,profile_id,updated_at)
-      values(${role},${tx.json(config)},null,${Date.now()}) on conflict do nothing`;
+      values(${role},${tx.json(config)},null,${Date.now()}) on conflict(role) do update
+        set config=excluded.config || rpe_seat_model_override.config`;
   }
   for (const path of files.keys()) {
     const slug = /^\.profiles\/([^/]+)\/profile\.yml$/.exec(path)?.[1];
@@ -225623,6 +225988,7 @@ async function importCompany(tx, dataDir, files) {
     await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
       values('global','','',${"profile:" + slug},${tx.json({ name: meta.name || slug, bindings, updatedAt: Date.now() })}) on conflict do nothing`;
   }
+  return repairSeatConnections(tx, fallback ? [{ role: "default", id: fallback.id, model: fallback.model }] : []);
 }
 async function importKeys(tx, dataDir) {
   const [table] = await tx`select to_regclass('public.page_token') is not null as present`;
@@ -225648,10 +226014,10 @@ async function importKeys(tx, dataDir) {
     after = rows[rows.length - 1].hash;
   }
   if (existing.length)
-    await privateWrite(join34(dataDir, "owner-keys.json"), JSON.stringify({ version: 1, keys: existing }));
+    await privateWrite(join35(dataDir, "owner-keys.json"), JSON.stringify({ version: 1, keys: existing }));
 }
 async function migrateV4SystemState(sql, dataDir, runtime) {
-  await sql.begin(async (tx) => {
+  const repaired = await sql.begin(async (tx) => {
     const [labels] = await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
       values('global','','','migration.v4.timeline','true'::jsonb) on conflict do nothing returning key`;
     if (labels)
@@ -225662,10 +226028,20 @@ async function migrateV4SystemState(sql, dataDir, runtime) {
       return;
     await tx`create index if not exists rpe_branch_recent_live on rpe_v5.rpe_branch(updated_at desc,branch_id)
       where disposition='live'`;
-    const files = await importFiles(tx, join34(dataDir, "files"));
-    await importCompany(tx, dataDir, files);
+    const files = await importFiles(tx, join35(dataDir, "files"));
+    const count = await importCompany(tx, dataDir, files);
     await importKeys(tx, dataDir);
+    return count;
   });
+  if (repaired !== undefined) {
+    flightLog.info({
+      area: "migration",
+      event: "migration.step",
+      message: "Imported company settings and checked role connections.",
+      data: { repaired }
+    });
+    await flushFlightLog();
+  }
   if ((await sql`select 1 from rpe_v5.rpe_system_setting where scope='global' and world_id='' and branch_id=''
       and key=${proseMarker} limit 1`).length)
     return;
@@ -225680,6 +226056,7 @@ async function migrateV4SystemState(sql, dataDir, runtime) {
 var tokens2 = (v) => typeof v === "number" ? v : v?.tokens;
 var init_v4_state = __esm(() => {
   init_migrate();
+  init_log();
   init_lumiverse_reader();
   init_seats2();
   init_connections();
@@ -225971,7 +226348,7 @@ var init_access2 = __esm(() => {
 
 // src/api/chord/index.ts
 import { EventEmitter as EventEmitter2 } from "events";
-async function chordBridge(daemon, log) {
+async function chordBridge(daemon, log, getBranchActivity, flightLog) {
   const timers = new TrackedTimerRegistry;
   const changes = new EventEmitter2;
   changes.setMaxListeners(maxLinks);
@@ -225983,16 +226360,35 @@ async function chordBridge(daemon, log) {
   const active = [];
   let stopped = false;
   async function snapshot(w, b, open) {
-    return daemon.pg.sql.begin("isolation level repeatable read read only", async (sql) => {
+    const activity = getBranchActivity(b);
+    const values = await daemon.pg.sql.begin("isolation level repeatable read read only", async (sql) => {
       const cut = open ? await readCut(sql, { worldId: w, branchId: b }) : undefined;
       return one2(await sql`select ${cut ? sql`(select count(*)::int from (${pendingDecisions(sql, cut)}) pending)` : sql`null`} as "pendingDecisionsCount",
-      b.head_seq::float8 as "headSeq",t.phase_b1_status as "phaseB1Status",
-      t.phase_b2_status as "phaseB2Status",case when ${open} then (select count(*)::int from
-        rpe_v5.rpe_pending_external_request where world_id=${w} and branch_id=${b} and status='pending') end as "pendingExternalRequests"
-      from rpe_v5.rpe_branch b left join lateral (select phase_b1_status,phase_b2_status from rpe_v5.rpe_chronicle_turn
-        where world_id=${w} and branch_id=${b} and turn_seq<=b.head_turn_seq order by turn_seq desc limit 1) t on true
-      where b.world_id=${w} and b.branch_id=${b} and disposition in ('live','rehearsal') limit 1`);
+        b.head_seq::float8 as "headSeq",t.phase_b1_status as "phaseB1Status",
+        t.phase_b2_status as "phaseB2Status",case when ${open} then (select count(*)::int from
+          rpe_v5.rpe_pending_external_request where world_id=${w} and branch_id=${b} and status='pending') end as "pendingExternalRequests"
+        from rpe_v5.rpe_branch b left join lateral (select phase_b1_status,phase_b2_status from rpe_v5.rpe_chronicle_turn
+          where world_id=${w} and branch_id=${b} and turn_seq<=b.head_turn_seq order by turn_seq desc limit 1) t on true
+        where b.world_id=${w} and b.branch_id=${b} and disposition in ('live','rehearsal') limit 1`);
     });
+    return { ...values, ...activity };
+  }
+  const reads = new BoundedLru({
+    maxEntries: maxLinks * 2,
+    maxBytes: maxLinks * 2 * bytes4,
+    sizeOf: () => bytes4
+  });
+  function shared(w, b, open) {
+    const key = Number(open) + b;
+    const pending = reads.get(key);
+    if (pending)
+      return pending;
+    const read = snapshot(w, b, open).finally(() => {
+      if (reads.get(key) === read)
+        reads.delete(key);
+    });
+    reads.set(key, read);
+    return read;
   }
   const facet = defineFacet((service) => {
     service.serve(BranchWatch, ({ worldId, branchId }, caller, self2) => ({
@@ -226001,7 +226397,7 @@ async function chordBridge(daemon, log) {
         if (viewer.worldId && (viewer.worldId !== worldId || viewer.branchId !== branchId))
           denied();
         const b = branchKey(worldId, branchId);
-        const load = () => snapshot(worldId, b, viewer.veilState === "open");
+        const load = () => shared(worldId, b, viewer.kind === "owner" && viewer.veilState === "open");
         let dirty = false, reading = true, detached = false;
         const detach = () => {
           detached = true;
@@ -226034,6 +226430,15 @@ async function chordBridge(daemon, log) {
           reading = false;
           if (dirty)
             refresh();
+          flightLog.info({
+            area: "chord",
+            event: "chord.branch_watch_attached",
+            message: "Branch watch attached.",
+            worldId,
+            branchId: b,
+            turnSeq: value.activeTurnSeq ?? undefined,
+            data: { working: value.working }
+          });
           return { value, detach };
         } catch (error) {
           detach();
@@ -226292,6 +226697,8 @@ async function chordBridge(daemon, log) {
       return json6({ op, linkId });
     },
     changed(b) {
+      reads.delete("0" + b);
+      reads.delete("1" + b);
       changes.emit(b);
     },
     disconnect(scope) {
@@ -230462,6 +230869,166 @@ var init_phase_b2 = __esm(() => {
   flights = new WeakMap;
 });
 
+// src/pipeline/phase-a/progress.ts
+function humanizeToolName(tool) {
+  switch (tool) {
+    case "recall":
+      return "Checking memories";
+    case "canon_read":
+      return "Reading canon";
+    case "canon_check":
+      return "Checking continuity";
+    case "chronicle_search":
+    case "chronicle_span":
+      return "Reading story history";
+    case "world_graph_query":
+      return "Checking world graph";
+    case "epistemic_query":
+      return "Checking who knows";
+    case "picture_draw":
+      return "Drawing illustration";
+    case "desk_read":
+    case "desk_write":
+      return "Checking notes";
+    case "friction":
+      return "Recording note";
+    case "bp_invoke":
+      return "Checking ledger";
+    default:
+      return "Checking details";
+  }
+}
+function flightEvents(options) {
+  const { worldId, branchId, turnSeq, takeId } = options;
+  const ref = { worldId, branchId, turnSeq, takeId };
+  const log = options.flightLog ?? {
+    info: (fields) => console.info(JSON.stringify({ level: "info", ...fields })),
+    error: (fields) => console.error(JSON.stringify({ level: "error", ...fields }))
+  };
+  const fields = (seat) => {
+    const { seatId, role, connectionId, connectionName, modelId, effort } = seat;
+    return { ...ref, area: "seat", seatId, role, connectionId, connectionName, modelId, effort };
+  };
+  return {
+    start(seat) {
+      options.onSeatStart?.(seat);
+      log.info({ ...fields(seat), event: "seat.start", message: "Seat started." });
+    },
+    tool(seat, tool, durationMs) {
+      options.onSeatTool?.(seat, tool);
+      const toolLabel = humanizeToolName(tool);
+      log.info({ ...fields(seat), event: "seat.tool", message: toolLabel, tool, toolLabel, durationMs });
+    },
+    done(seat, durationMs, usage) {
+      options.onSeatDone?.(seat);
+      log.info({ ...fields(seat), event: "seat.done", message: "Seat finished.", durationMs, data: { usage } });
+    },
+    fault(seat, error, durationMs) {
+      options.onSeatFault?.(seat, error);
+      const e = error;
+      const status = e?.status ?? /\b([45]\d\d)\b/.exec(e?.message ?? "")?.[1];
+      log.error({ ...fields(seat), event: "seat.fault", message: "Seat could not finish.", durationMs, status });
+    },
+    released(part) {
+      options.onBeatReleased?.(part);
+      log.info({
+        ...ref,
+        area: "draft",
+        event: "draft.beat_released",
+        message: "Beat released.",
+        data: { beat: part.orderIndex, chars: part.prose.length }
+      });
+    }
+  };
+}
+
+// src/pipeline/phase-a/standing.ts
+import { resolve as resolve17 } from "path";
+function identity9(actor, person) {
+  const role = person?.role ?? (actor === "lead" ? "author" : actor);
+  const displayName = person?.canonicalName ?? roles3[role];
+  if (!displayName)
+    throw problem("seat_forbidden", 403);
+  return { seatId: actor, role, displayName, placeId: person?.placeId };
+}
+async function resolveSeat(sql, options, actor, person) {
+  const seat = identity9(actor, person), role = seat.role;
+  const override = options.retryModel;
+  const retry = override && (!override.seatId ? override.role === role : override.seatId === actor) ? override : undefined;
+  const external = options.external?.bound(actor, role) && (!retry || retry.external);
+  const read = options.guidance ?? ((path) => Bun.file(resolve17(import.meta.dir, "../../../guidance", path)).text());
+  const [rows, agentText, doc] = await Promise.all([
+    sql`select a.config,p.id,p.profile->>'modelId' model,p.profile->>'label' label,
+      p.profile->>'effort' effort,p.fallback_connection_id,
+      d.profile->>'label' default_label,d.profile->>'effort' default_effort,d.fallback_connection_id default_fallback
+      from (values (${role}::text)) r(role) left join rpe_v5.rpe_seat_model_override a using(role)
+      left join rpe_v5.rpe_connection p on p.id=a.config->>'connectionId'
+      left join rpe_v5.rpe_connection d on d.id=${retry?.provider ?? options.model?.provider ?? null} limit 1`,
+    read(".agents/" + role + "/agent.yml"),
+    read(".agents/" + role + "/tools.yml")
+  ]);
+  const binding = rows[0], config = binding.config;
+  const defaults = Bun.YAML.parse(agentText);
+  const spec = Bun.YAML.parse(doc);
+  if (!defaults || !Array.isArray(spec?.tools) || spec.tools.some((t) => typeof t !== "string"))
+    throw problem("seat_fault", 502);
+  const useBinding = !retry && binding.id && (config?.modelId || binding.model);
+  const selected = retry ? { provider: retry.provider, modelId: retry.modelId } : useBinding ? { provider: binding.id, modelId: config.modelId ?? binding.model } : options.model;
+  const effort = config?.effort ?? config?.thinkingLevel ?? (useBinding ? binding.effort : binding.default_effort) ?? defaults.thinkingLevel;
+  const thinkingLevel = modes2.find((m) => m === effort) ?? null;
+  if (effort && !thinkingLevel)
+    throw problem("schema_invalid");
+  const permitted = SEAT_EPISTEMIC_MATRIX[roles3[role]].tools;
+  const tools = spec.tools.filter((t) => permitted.includes(t) && !["say", "listen", "write_reply"].includes(t) && (role !== "understudy" || person?.mode !== "off" && (person?.mode !== "mind" || ["canon_read", "recall", "desk_read", "cast_objection"].includes(t))));
+  const info = {
+    ...seat,
+    connectionId: selected?.provider,
+    modelId: selected?.modelId,
+    connectionName: (useBinding ? binding.label : binding.default_label) ?? selected?.provider,
+    fallbackConnectionId: (useBinding ? binding.fallback_connection_id : binding.default_fallback) ?? undefined,
+    effort: thinkingLevel ?? undefined
+  };
+  const disabled = config?.enabled === false;
+  const settings = {
+    id: actor,
+    role,
+    name: info.displayName,
+    standing: true,
+    model: external || disabled ? null : selected ?? null,
+    thinkingLevel,
+    sampling: config?.sampling ?? defaults.sampling ?? null,
+    limits: config?.limits ?? defaults.limits ?? null,
+    tools
+  };
+  return {
+    actor,
+    role,
+    person,
+    selected,
+    external,
+    info,
+    settings,
+    disabled,
+    offline: !external && !selected,
+    tools,
+    toolSchema: JSON.stringify({ ...spec, tools })
+  };
+}
+var roles3, modes2;
+var init_standing = __esm(() => {
+  init_seats2();
+  init_store5();
+  roles3 = {
+    author: "Author",
+    narrator: "Narrator",
+    gm: "GM",
+    understudy: "Understudy",
+    character: "Principal Character",
+    ensemble: "Ensemble"
+  };
+  modes2 = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+});
+
 // src/pipeline/phase-a/spatial.ts
 async function projectWitnesses(sql, ref, beat, asOfStateSeq, voice = "normal_speech", focusActorId) {
   const text = extractAndStripThoughtSpans(beat.prose).publicProse;
@@ -231184,7 +231751,7 @@ var init_activation = __esm(() => {
 });
 
 // src/pipeline/phase-a/material.ts
-import { resolve as resolve17 } from "path";
+import { resolve as resolve18 } from "path";
 function formatTier3Self(geologicalSelf, fallbackName, config) {
   const fits = (content) => compileZonedPrompt([{
     id: "z1.tier3",
@@ -231320,16 +231887,15 @@ async function chronicle3(sql, p, placeId) {
   }
   return { tail, digests };
 }
-async function materialize2(sql, options, actor, role, text, stateless, plan, person, placeId, beatIndex = 0) {
+async function materialize2(sql, options, actor, role, text, stateless, tools, toolSchema, plan, person, placeId, beatIndex = 0) {
   const { worldId, branchId } = options;
   const ref = { worldId, branchId }, seat = person?.entityId, cast = !!person;
-  const read = options.guidance ?? (async (path) => Bun.file(resolve17(import.meta.dir, "../../../guidance", path)).text());
+  const read = options.guidance ?? (async (path) => Bun.file(resolve18(import.meta.dir, "../../../guidance", path)).text());
   const load = (file) => read("chat-defaults/" + file + ".md");
   const company = cast ? undefined : companyRole(role);
   const pillar = (name) => visibleDocument(name + ".md", company, []) ? load(name) : "";
-  const [roleGuidance, doc, world, boundaries, writing, simulation, showrunnerNotes, closingCraftReminder] = await Promise.all([
+  const [roleGuidance, world, boundaries, writing, simulation, showrunnerNotes, closingCraftReminder] = await Promise.all([
     read(".agents/" + role + "/system-prompt.md"),
-    read(".agents/" + role + "/tools.yml"),
     load("WORLD"),
     load("BOUNDARIES"),
     pillar("WRITING"),
@@ -231337,11 +231903,8 @@ async function materialize2(sql, options, actor, role, text, stateless, plan, pe
     pillar("SHOWRUNNER_NOTES"),
     options.studio ? options.studio.reminder : company === "narrator" ? read(reminderPath) : undefined
   ]);
-  if (!roleGuidance || !doc)
+  if (!roleGuidance)
     throw problem("seat_fault", 502);
-  const tools = Bun.YAML.parse(doc)?.tools;
-  if (!Array.isArray(tools) || tools.some((t) => typeof t !== "string"))
-    throw problem("schema_invalid");
   const [branch] = await sql`SELECT b.active_reality_id,b.head_turn_seq,b.head_seq,r.clock_epoch_ms FROM rpe_v5.rpe_branch b
     LEFT JOIN rpe_v5.rpe_reality r ON r.world_id=b.world_id AND r.branch_id=b.branch_id AND r.reality_id=b.active_reality_id
     WHERE b.world_id=${worldId} AND b.branch_id=${branchId} LIMIT 1`;
@@ -231391,7 +231954,7 @@ async function materialize2(sql, options, actor, role, text, stateless, plan, pe
     role,
     seatId: seat,
     roleGuidance,
-    toolSchemas: [doc],
+    toolSchemas: [toolSchema],
     guidanceFragments: [],
     boundaries,
     publicWorld: world,
@@ -231445,7 +232008,7 @@ async function materialize2(sql, options, actor, role, text, stateless, plan, pe
     return cause;
   }
   await trace(0);
-  return { tools, prompt, activeCanonRevs, trace, canon: { remembered, entered, unopened, withheld } };
+  return { prompt, activeCanonRevs, trace, canon: { remembered, entered, unopened, withheld } };
 }
 var init_material = __esm(() => {
   init_activation();
@@ -231462,11 +232025,19 @@ var init_material = __esm(() => {
 });
 
 // src/pipeline/phase-a/coordinator.ts
-async function submit2(client, text, requestId, signal) {
+async function submit2(client, text, requestId, progress, signal) {
   signal?.throwIfAborted();
   const initial = client.getSnapshot().view.entries.at(-1)?.id ?? 0;
   const answer = Promise.withResolvers();
   let receipt, task;
+  let lastEntry = initial, preview = "", written = 0;
+  const tools = new Set;
+  function tool(id, name) {
+    if (!id || !name || tools.has(id))
+      return;
+    tools.add(id);
+    progress.tool(name);
+  }
   const observe = () => {
     if (receipt === undefined)
       return;
@@ -231474,10 +232045,40 @@ async function submit2(client, text, requestId, signal) {
     if (status === "disconnected" || status === "failed")
       return answer.reject(problem("seat_disconnected", 503));
     const live = view.docs["pi.live"];
-    if (live?.runFailure?.inputs.includes(receipt))
+    let first = view.entries.length;
+    while (first && view.entries[first - 1].id > lastEntry)
+      first--;
+    for (const entry of view.entries.slice(first)) {
+      lastEntry = entry.id;
+      for (const m of entry.model ?? [])
+        if (m.role === "assistant")
+          for (const part of m.content) {
+            if (part.type === "toolCall")
+              tool(part.id, part.name);
+            if (part.type === "thinking" && part.thinking && preview !== part.thinking.slice(-480)) {
+              preview = part.thinking.slice(-480);
+              progress.thinking(preview, false);
+            }
+          }
+    }
+    if (live?.runFailure?.inputs.some((id) => id === receipt))
       return answer.reject(Object.assign(new Error(live.runFailure.detail || live.runFailure.reason), { runFailureReason: live.runFailure.reason }));
-    if (live?.run?.inputs.includes(receipt)) {
+    if (live?.run?.inputs.some((id) => id === receipt)) {
       task = live.run.taskId;
+      for (const slot of [...live.tools ?? [], ...live.nestedTools ?? []])
+        tool(slot.callId, slot.name);
+      for (const part of live.generation?.message?.content ?? []) {
+        if (part.type === "toolCall")
+          tool(part.id, part.name);
+        if (part.type === "thinking" && part.thinking && preview !== part.thinking.slice(-480)) {
+          preview = part.thinking.slice(-480);
+          progress.thinking(preview, false);
+        }
+        if (part.type === "text" && part.text && written !== part.text.length) {
+          written = part.text.length;
+          progress.thinking(undefined, true);
+        }
+      }
       return;
     }
     const entry = view.entries.findLast((e) => e.id > initial && e.kind === "pi.assistant" && (task === undefined || e.byTaskId === task));
@@ -231492,7 +232093,7 @@ async function submit2(client, text, requestId, signal) {
   const unsubscribe = client.subscribe(observe);
   const abort = () => answer.reject(signal?.reason);
   try {
-    receipt = (await client.submit({ text, requestId, whenBusy: "reject", onAbort: "keep" })).id;
+    receipt = (await client.submit({ text, requestId, whenBusy: "reject" })).id;
     signal?.throwIfAborted();
     signal?.addEventListener("abort", abort, { once: true });
     observe();
@@ -231501,7 +232102,7 @@ async function submit2(client, text, requestId, signal) {
     unsubscribe();
     signal?.removeEventListener("abort", abort);
     if (signal?.aborted && receipt !== undefined)
-      await client.abort({ submissionId: receipt });
+      await client.abort({});
   }
 }
 async function createRphTurnHost(sql, options) {
@@ -231510,14 +232111,51 @@ async function createRphTurnHost(sql, options) {
   const summary = await daemon.catalog.getSession(id);
   if (!summary || summary.scope?.worldId !== worldId || summary.scope.branchId !== branchId)
     throw problem("seat_forbidden", 403);
-  const client = await openSessionClient(daemon.hostInstance, id, context, () => ({ worldId, branchId }));
+  const client = await openSessionClient(daemon.hostInstance, id, withoutAbortSignal(context), () => ({ worldId, branchId }));
   const close = new AsyncDisposableStack;
   close.defer(() => client.close());
   try {
     const author = "lead", narrator = "narrator", clerk = "clerk", keeper = "keeper", company = "company";
     const members = [author, narrator, clerk, keeper];
-    const model = options.model ?? client.getSnapshot().view.docs["pi.agent"]?.model;
-    await client.ensureActor({ id: narrator, role: narrator, name: narrator, standing: true, model });
+    const model = options.model, events = flightEvents(options);
+    options.onSession?.(() => client.getSnapshot().taskGraph);
+    close.defer(() => options.onSession?.(undefined));
+    const resolveSeat2 = async (actor, person) => {
+      context.abortSignal?.throwIfAborted();
+      try {
+        return await resolveSeat(sql, options, actor, person);
+      } catch (e) {
+        if (!context.abortSignal?.aborted)
+          events.fault(identity9(actor, person), e, 0);
+        throw e;
+      }
+    };
+    const ensure = async (seat, systemPrompt, limit) => {
+      context.abortSignal?.throwIfAborted();
+      const maxTurns = limit && Math.min(limit, seat.settings.limits?.maxTurns ?? limit);
+      const actor = await client.ensureActor({
+        ...seat.settings,
+        ...systemPrompt && { systemPrompt },
+        tools: maxTurns === 1 || seat.disabled ? [] : seat.tools,
+        limits: maxTurns ? { ...seat.settings.limits, maxTurns } : seat.settings.limits
+      });
+      options.onConversation?.(actor.conversationId);
+      return actor;
+    };
+    const refresh = async (actor, person) => {
+      const seat = await resolveSeat2(actor, person);
+      try {
+        await ensure(seat);
+        return seat.info;
+      } catch (e) {
+        if (!context.abortSignal?.aborted)
+          events.fault(seat.info, e, 0);
+        throw e;
+      }
+    };
+    const authorInfo = await refresh(author);
+    const narratorInfo = await refresh(narrator);
+    await refresh("gm");
     for (const id of [clerk, keeper]) {
       if (!client.getSnapshot().rooms.find((r) => r.id === company)?.members.includes(id))
         await client.registerSeat({ id, name: id, kind: "external" });
@@ -231557,18 +232195,6 @@ async function createRphTurnHost(sql, options) {
         await target.close();
       }
     };
-    const resolveSeat = async (actor, person) => {
-      const role = person?.role ?? (actor === author ? "author" : actor);
-      if (role === "understudy" && person?.mode === "off")
-        violation();
-      const external = options.external?.bound(actor, role) ?? false;
-      const [binding] = await sql`select a.config,p.id,p.profile->>'modelId' model from rpe_v5.rpe_seat_model_override a
-        left join rpe_v5.rpe_connection p on p.id=a.config->>'connectionId' where a.role=${role} limit 1`;
-      const selected = binding?.id && !external ? { provider: binding.id, modelId: binding.config.modelId ?? binding.model } : model;
-      if (binding?.config?.enabled === false)
-        throw problem("seat_fault", 502);
-      return { actor, person, role, external, selected, binding, offline: !selected && !external };
-    };
     const worldProse = async (clock, opening = false) => {
       clock ??= (await realityAt(sql, await readCut(sql, { worldId, branchId })))?.clockEpochMs;
       const [world] = await sql`SELECT w.title,(SELECT o.prose_template FROM rpe_v5.rpe_world_opening o
@@ -231579,131 +232205,161 @@ async function createRphTurnHost(sql, options) {
       const prose = publicWorld(world.prose ?? "");
       return prose.trim() ? prose : [world.title, new Date(clock).toISOString()].join(" \xB7 ");
     };
-    const speak = async (seat, text, callId, plan, placeId, index = 0, anchor, entries = plan?.entries, allowance, conversationId, recovery) => {
-      const { actor, person, role, external, selected, binding, offline } = seat;
-      const maxTurns = allowance ?? plan?.remaining?.();
-      plan?.charge?.();
-      const { prompt, trace, tools, activeCanonRevs, canon } = await materialize2(sql, options, actor, role, text, external || offline, plan, person, placeId, index);
-      const join = (segments) => segments.map((b) => b.text).join(`
+    const speak = async (seat, text, callId, plan, placeId, index = 0, anchor, entries = plan?.entries, allowance, conversationId, recovery, signal = context.abortSignal) => {
+      signal?.throwIfAborted();
+      const { actor, person, role, external, selected, offline, info } = seat;
+      const started = Date.now(), elapsed = () => Date.now() - started;
+      const observer = {
+        tool: (name) => events.tool(info, name, elapsed()),
+        thinking: (preview, writing) => options.onSeatThinking?.(info, preview, writing)
+      };
+      if (!person)
+        options.onPhase?.("narrator", Math.max(0, index - (plan?.parts?.length ?? 0)));
+      events.start(info);
+      try {
+        if (seat.disabled)
+          throw problem("seat_fault", 502);
+        if (role === "understudy" && person?.mode === "off")
+          violation();
+        if (offline && !options.offline)
+          throw problem("no_model", 502);
+        const maxTurns = allowance ?? plan?.remaining?.();
+        plan?.charge?.();
+        const { prompt, trace, activeCanonRevs, canon } = await materialize2(sql, options, actor, role, text, external || offline, seat.tools, seat.toolSchema, plan, person, placeId, index);
+        const join = (segments) => segments.map((b) => b.text).join(`
 
 `);
-      const systemPrompt = join(prompt.systemBlocks.filter((b) => b.zone < 2));
-      const configure = (limit = maxTurns) => client.ensureActor({
-        id: actor,
-        role,
-        name: person?.canonicalName ?? actor,
-        standing: true,
-        model: external ? undefined : selected,
-        systemPrompt,
-        tools: limit === 1 && tools.length ? [] : tools,
-        limits: limit ? { ...binding?.config?.limits, maxTurns: limit } : binding?.config?.limits,
-        ...binding?.config?.thinkingLevel && { thinkingLevel: binding.config.thinkingLevel }
-      });
-      const standing = await configure();
-      let reply, record, toolPayloads = [], ratio = 0, weightedTokens = prompt.totalEstimatedTokens;
-      if (offline) {
-        reply = await worldProse(plan?.endClock, plan?.turnSeq === 1 && index === plan.parts?.length);
-        record = { transport: "offline", source: "estimated", costUsd: 0 };
-      } else if (external) {
-        const result = await options.external.speak(host, actor, join(prompt.systemBlocks), plan, role);
-        recovery?.initialDone?.();
-        reply = result.text;
-        record = { ...result.provenance, source: "estimated" };
-      } else {
-        const parent = conversationId ?? standing.conversationId;
-        const conversation = anchor == null ? { conversationId: parent } : await client.fork({ conversationId: parent, entryId: anchor });
-        const child = await client.openChild(conversation.conversationId);
-        try {
-          const before = child.getSnapshot().view.entries.at(-1)?.id ?? 0;
-          const sinceStart = () => child.getSnapshot().view.entries.filter((e) => e.id > before);
-          let result;
-          const initial = await submit2(child, join([...prompt.workingSetBlocks, ...prompt.volatileBlocks]), callId, context.abortSignal).then((reply) => ({ reply }), (error) => ({ error }));
-          let span = sinceStart();
-          let messages = span.flatMap((e) => e.model ?? []);
-          const assistant = messages.filter((m) => m.role === "assistant");
-          for (let n = 1;n < assistant.length; n++)
-            plan?.charge?.();
+        const systemPrompt = join(prompt.systemBlocks.filter((b) => b.zone < 2));
+        const configure = (limit = maxTurns) => ensure(seat, systemPrompt, limit);
+        const standing = await configure();
+        signal?.throwIfAborted();
+        let reply, record, toolPayloads = [], ratio = 0, weightedTokens = prompt.totalEstimatedTokens;
+        if (offline) {
+          reply = await worldProse(plan?.endClock, plan?.turnSeq === 1 && index === plan.parts?.length);
+          record = { transport: "offline", source: "estimated", costUsd: 0 };
+        } else if (external) {
+          const result = await options.external.speak(host, actor, join(prompt.systemBlocks), plan, role);
           recovery?.initialDone?.();
-          if ("reply" in initial)
-            result = initial.reply;
-          else {
-            if (initial.error?.runFailureReason !== "turn_limit")
-              throw initial.error;
-            if (recovery ? recovery.canWrap() : (plan?.remaining?.() ?? 0) >= 1) {
-              plan?.charge?.();
-              await configure(1);
-              try {
-                result = await submit2(child, "Tool limit reached. Reply now in plain text with your final response using what you already know and recalled.", callId + "/wrapup", context.abortSignal);
-              } finally {
-                await configure();
-              }
-              span = sinceStart();
-              messages = span.flatMap((e) => e.model ?? []);
-            } else {
-              if (!recovery?.allowPartialOnTurnLimit)
-                throw initial.error;
-              result = { text: assistant.map((m) => m.content.map((c) => c.type === "text" ? c.text : "").join("")).join(`
-`).trim() };
-            }
-          }
-          const usage = messages.reduce((total, m) => {
-            if (m.role === "assistant") {
-              total.cacheRead += m.usage.cacheRead;
-              total.input += m.usage.input;
-              total.output += m.usage.output;
-              total.cacheWrite += m.usage.cacheWrite;
-              total.cost += m.usage.cost.total;
-            }
-            return total;
-          }, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 });
-          ratio = usage.cacheRead / Math.max(1, usage.cacheRead + usage.cacheWrite + usage.input);
-          weightedTokens = usage.input + usage.output + usage.cacheWrite + usage.cacheRead * 0.1;
-          toolPayloads = messages.flatMap((m) => m.role === "toolResult" ? [m] : m.role === "assistant" ? m.content.filter((c) => c.type === "toolCall") : []);
-          if (entries && span.length)
-            entries[actor] = {
-              entryId: String(span.at(-1).id),
-              firstEntryId: String(span[0].id),
-              previousEntryId: String(before),
-              conversationId: conversation.conversationId,
-              activeCanonRevs
-            };
           reply = result.text;
-          record = {
-            connectionId: selected?.provider ?? result.provider,
-            modelId: selected?.modelId ?? result.model,
-            transport: "direct",
-            source: "providerBilled",
-            usage,
-            costUsd: usage.cost,
-            timestamp: Date.now()
-          };
-        } finally {
-          await child.close();
+          record = { ...result.provenance, source: "estimated" };
+        } else {
+          const parent = conversationId ?? standing.conversationId;
+          const conversation = anchor == null ? { conversationId: parent } : await client.fork({ conversationId: parent, entryId: anchor });
+          options.onConversation?.(conversation.conversationId);
+          const child = await client.openChild(conversation.conversationId);
+          try {
+            if (conversation.conversationId !== standing.conversationId && selected)
+              await child.configure({ model: selected, thinkingLevel: standing.thinkingLevel });
+            if (plan && "recovery" in plan && plan.recovery)
+              callId += "/retry/" + crypto.randomUUID();
+            const before = child.getSnapshot().view.entries.at(-1)?.id ?? 0;
+            const sinceStart = () => child.getSnapshot().view.entries.filter((e) => e.id > before);
+            let result;
+            const initial = await submit2(child, join([...prompt.workingSetBlocks, ...prompt.volatileBlocks]), callId, observer, signal).then((reply) => ({ reply }), (error) => ({ error }));
+            let span = sinceStart();
+            let messages = span.flatMap((e) => e.model ?? []);
+            const assistant = messages.filter((m) => m.role === "assistant");
+            for (let n = 1;n < assistant.length; n++)
+              plan?.charge?.();
+            recovery?.initialDone?.();
+            if ("reply" in initial)
+              result = initial.reply;
+            else {
+              if (initial.error?.runFailureReason !== "turn_limit")
+                throw initial.error;
+              if (recovery ? recovery.canWrap() : (plan?.remaining?.() ?? 0) >= 1) {
+                plan?.charge?.();
+                await configure(1);
+                try {
+                  result = await submit2(child, "Tool limit reached. Reply now in plain text with your final response using what you already know and recalled.", callId + "/wrapup", observer, signal);
+                } finally {
+                  await configure();
+                }
+                span = sinceStart();
+                messages = span.flatMap((e) => e.model ?? []);
+              } else {
+                if (!recovery?.allowPartialOnTurnLimit)
+                  throw initial.error;
+                result = { text: assistant.map((m) => m.content.map((c) => c.type === "text" ? c.text : "").join("")).join(`
+`).trim() };
+              }
+            }
+            const usage = messages.reduce((total, m) => {
+              if (m.role === "assistant") {
+                total.cacheRead += m.usage.cacheRead;
+                total.input += m.usage.input;
+                total.output += m.usage.output;
+                total.cacheWrite += m.usage.cacheWrite;
+                total.cost += m.usage.cost.total;
+              }
+              return total;
+            }, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 });
+            ratio = usage.cacheRead / Math.max(1, usage.cacheRead + usage.cacheWrite + usage.input);
+            weightedTokens = usage.input + usage.output + usage.cacheWrite + usage.cacheRead * 0.1;
+            toolPayloads = messages.flatMap((m) => m.role === "toolResult" ? [m] : m.role === "assistant" ? m.content.filter((c) => c.type === "toolCall") : []);
+            if (entries && span.length)
+              entries[actor] = {
+                entryId: String(span.at(-1).id),
+                firstEntryId: String(span[0].id),
+                previousEntryId: String(before),
+                conversationId: conversation.conversationId,
+                activeCanonRevs
+              };
+            reply = result.text;
+            record = {
+              connectionId: selected?.provider ?? result.provider,
+              modelId: selected?.modelId ?? result.model,
+              transport: "direct",
+              source: "providerBilled",
+              usage,
+              costUsd: usage.cost,
+              timestamp: Date.now()
+            };
+          } finally {
+            await child.close();
+          }
         }
+        if (plan) {
+          const cause = await trace(ratio);
+          const snapshot = await recordSeatPrompt(context.telemetry, id, actor, prompt, ratio);
+          const traceId = crypto.randomUUID();
+          plan.callPayloads[traceId] = Object.fromEntries(prompt.breakdown.map((z) => [
+            "z" + z.zone,
+            { blocks: prompt.blocks.filter((b) => b.zone === z.zone), ...z.zone === 2 && { canon }, ...z.zone === 3 && { toolPayloads } }
+          ]));
+          plan.recordExternal?.({
+            ...snapshot,
+            ...record,
+            callId: traceId,
+            beatIndex: index,
+            seatRole: role,
+            weightedTokens,
+            cacheHitRatio: ratio,
+            cacheBreakCause: cause
+          });
+          if (person && reply.trim())
+            plan.consulted.add(person.entityId);
+        }
+        events.done(info, elapsed(), record.usage);
+        return reply;
+      } catch (error) {
+        if (!signal?.aborted)
+          events.fault(info, error, elapsed());
+        throw error;
       }
-      if (plan) {
-        const cause = await trace(ratio);
-        const snapshot = await recordSeatPrompt(context.telemetry, id, actor, prompt, ratio);
-        const traceId = crypto.randomUUID();
-        plan.callPayloads[traceId] = Object.fromEntries(prompt.breakdown.map((z) => [
-          "z" + z.zone,
-          { blocks: prompt.blocks.filter((b) => b.zone === z.zone), ...z.zone === 2 && { canon }, ...z.zone === 3 && { toolPayloads } }
-        ]));
-        plan.recordExternal?.({
-          ...snapshot,
-          ...record,
-          callId: traceId,
-          beatIndex: index,
-          seatRole: role,
-          weightedTokens,
-          cacheHitRatio: ratio,
-          cacheBreakCause: cause
-        });
-        if (person && reply.trim())
-          plan.consulted.add(person.entityId);
-      }
-      return reply;
     };
+    async function parallel(people, maxConcurrency, work) {
+      const pending = [];
+      try {
+        return await mapParallel(people, (person, _, signal) => {
+          const job = work(person, signal);
+          pending.push(job);
+          return job;
+        }, { maxConcurrency: Math.max(1, maxConcurrency), signal: context.abortSignal });
+      } finally {
+        await Promise.allSettled(pending);
+      }
+    }
     const host = {
       author,
       narrator,
@@ -231712,6 +232368,7 @@ async function createRphTurnHost(sql, options) {
       company,
       context,
       session,
+      progress: options,
       multiplex: { id },
       rph: { client, room },
       async canonCheck(plan) {
@@ -231729,6 +232386,7 @@ async function createRphTurnHost(sql, options) {
       editor: options.editor,
       project: options.project,
       async onRelease(part, artifact) {
+        events.released(part);
         revision = Math.max(revision, room.getSnapshot().room.revision);
         if (!await room.updatePart({
           actorId: author,
@@ -231738,14 +232396,14 @@ async function createRphTurnHost(sql, options) {
         }))
           throw problem("head_seq_conflict", 409);
         revision++;
-        for (const actorId of part.membraneAcl.knownSeatIds) {
-          const actor = "character:" + actorId;
-          if (!client.getSnapshot().actors.some((a) => a.id === actor)) {
-            const [seat] = await roster2(sql, options, [], [actorId]);
-            if (!seat)
-              continue;
-            await client.ensureActor({ id: actor, role: seat.role, name: seat.canonicalName, standing: true, model });
-          }
+        const recipients = part.membraneAcl.knownSeatIds;
+        const participants = recipients.length ? await roster2(sql, options, [], recipients) : [];
+        const known = new Map(participants.map((p) => [p.entityId, p]));
+        for (const actorId of recipients) {
+          const actor = "character:" + actorId, person = known.get(actorId);
+          if (!person)
+            continue;
+          await refresh(actor, person);
           const view = projectProse(part.prose, part.speakerSpans, actorId);
           if (view.proseLiteral)
             await deliver(actorId, JSON.stringify({
@@ -231761,9 +232419,11 @@ async function createRphTurnHost(sql, options) {
       async* play(plan) {
         const line = plan.workflow === "line";
         const inputCount = plan.parts.length, offset = plan.recovery?.nextBeat ?? 0;
+        if (line && offset)
+          return;
         const writer = !model && options.external?.bound(author, "author") && !options.external.bound(narrator, "narrator") ? author : narrator;
         if (!model && options.offline) {
-          const seat = line ? await resolveSeat("character:" + plan.lineActorId, plan.active[0]) : await resolveSeat(writer);
+          const seat = line ? await resolveSeat2("character:" + plan.lineActorId, plan.active[0]) : await resolveSeat2(writer);
           if (seat.offline) {
             yield* await options.offline(plan);
             return;
@@ -231772,22 +232432,31 @@ async function createRphTurnHost(sql, options) {
         const scenes = plan.places.length ? [...new Set(plan.places)] : [undefined];
         const pieces = scenes.flatMap((placeId) => ((plan.outline?.length) ? plan.outline : [undefined]).map((outline) => ({ placeId, outline })));
         const remaining = line ? 0 : Math.max(0, pieces.length - offset);
-        if (remaining + plan.active.length > plan.remaining())
+        const ready = new Map(plan.castResults.map((result) => [result.actor, result]));
+        const pending = plan.active.filter((p) => {
+          const done = ready.get("character:" + p.entityId);
+          if (done?.consulted)
+            plan.consulted.add(p.entityId);
+          return !done;
+        });
+        if (remaining + pending.length > plan.remaining())
           throw problem("conflicts_unresolved", 409);
-        const perSeat = Math.floor((plan.remaining() - remaining) / Math.max(1, plan.active.length));
-        let pendingFirst = plan.active.length;
-        let inFlightExtra = plan.active.length * Math.max(0, perSeat - 1);
+        const perSeat = Math.floor((plan.remaining() - remaining) / Math.max(1, pending.length));
+        let pendingFirst = pending.length;
+        let inFlightExtra = pending.length * Math.max(0, perSeat - 1);
         const initialDone = () => {
           inFlightExtra -= Math.max(0, perSeat - 1);
         };
-        const bids = await mapParallel(plan.active, async (person) => {
+        for (const p of pending)
+          options.onSeatQueued?.(identity9("character:" + p.entityId, p));
+        if (!line)
+          options.onSeatQueued?.(writer === narrator ? narratorInfo : authorInfo);
+        if (pending.length)
+          options.onPhase?.("cast");
+        await parallel(pending, budget2[plan.workflow][0], async (person, signal) => {
           const actor = "character:" + person.entityId;
-          const castSeat = await resolveSeat(actor, person);
+          const castSeat = await resolveSeat2(actor, person);
           pendingFirst--;
-          if (castSeat.offline && !line) {
-            initialDone();
-            return;
-          }
           const own = plan.players.find((p) => p.seatId === person.entityId);
           const perceptions = plan.parts.flatMap((b) => (b.witnesses ?? []).filter((w) => w.actorId === person.entityId).map((w) => ({ clarity: w.clarity, text: extractAndStripThoughtSpans(w.perceivedText).publicProse })));
           const mind = person.human && person.mode === "mind";
@@ -231802,17 +232471,24 @@ async function createRphTurnHost(sql, options) {
             initialDone,
             allowPartialOnTurnLimit: !line && !mind,
             canWrap: () => plan.remaining() - remaining - inFlightExtra - pendingFirst >= 1
-          });
-          if (mind) {
+          }, signal);
+          if (mind)
             mindReply(reply);
-            return;
-          }
-          if (!line && !reply.trim())
-            return;
-          if (person.human && person.mode === "spirit")
+          else if (person.human && person.mode === "spirit" && (line || reply.trim()))
             withinIntent(playerIntent(own), reply);
-          return { actor, placeId: person.placeId, reply };
-        }, { maxConcurrency: Math.max(1, budget2[plan.workflow][0]), signal: context.abortSignal });
+          const result = {
+            actor,
+            placeId: person.placeId,
+            consulted: plan.consulted.has(person.entityId),
+            reply: !mind && reply.trim() ? reply : undefined
+          };
+          plan.castResults.push(result);
+          ready.set(actor, result);
+        });
+        const bids = plan.active.flatMap((p) => {
+          const result = ready.get("character:" + p.entityId);
+          return result?.reply ? [{ actor: result.actor, placeId: result.placeId, reply: result.reply }] : [];
+        });
         if (line) {
           const bid = bids[0] ?? violation();
           yield { authorSeatId: bid.actor, partName: "0", prose: bid.reply, placeId: bid.placeId, mode: "asked" };
@@ -231831,7 +232507,7 @@ async function createRphTurnHost(sql, options) {
           })) } : { ...input, directive: plan.inputFor("Author").directive };
           const laterPieces = pieces.length - i - 1;
           const writerAllowance = plan.remaining() - laterPieces;
-          const prose = await speak(await resolveSeat(writer), JSON.stringify({
+          const prose = await speak(await resolveSeat2(writer), JSON.stringify({
             ...body,
             focalizer,
             outline,
@@ -231983,26 +232659,31 @@ async function createRphTurnHost(sql, options) {
         for (const call of prior.provenance.calls ?? [])
           if (typeof call.seatId === "string" && Number(call.beatIndex) >= from)
             originalActors.add(call.seatId);
-        const writer = lineActor ? await resolveSeat("character:" + lineActor.entityId, lineActor) : await resolveSeat(narrator);
+        const writerSeat = () => lineActor ? resolveSeat2("character:" + lineActor.entityId, lineActor) : resolveSeat2(narrator);
+        const writer = await writerSeat();
         const limit = budget2[prior.workflow_kind];
         const generated = suffix.filter((r) => continuing || !playerId(r.part_name)).length;
         if (generated > remaining)
           throw problem("conflicts_unresolved", 409);
         const revisiting = !line && (change.operation === "revise" || fresh) ? cast.filter((p) => !p.human && originalActors.has("character:" + p.entityId)).slice(0, Math.min(limit[0], remaining - generated)) : [];
-        const bids = await mapParallel(revisiting, async (p) => {
+        options.onSeatQueued?.(writer.info);
+        const waking = revisiting.filter((p) => anchorFor("character:" + p.entityId).entryId);
+        for (const p of waking)
+          options.onSeatQueued?.(identity9("character:" + p.entityId, p));
+        if (waking.length || line)
+          options.onPhase?.("cast");
+        const bids = await parallel(waking, limit[0], async (p, signal) => {
           const actor = "character:" + p.entityId, { entryId, conversationId } = anchorFor(actor);
           if (!entryId)
             return;
-          const seat = await resolveSeat(actor, p);
-          if (seat.offline)
-            return;
+          const seat = await resolveSeat2(actor, p);
           const perceptions = await sql`SELECT i.clarity,i.perceived_text FROM rpe_v5.rpe_cast_sensory_inbox i
             WHERE i.world_id=${worldId} AND i.branch_id=${prior.branch_id} AND i.actor_id=${p.entityId}
               AND i.literary_turn_seq=${ref.turnSeq} AND i.beat_index<${from}
             ORDER BY i.beat_index,i.sensory_id LIMIT 32`;
-          const reply = await speak(seat, JSON.stringify({ perceptions: perceptions.map((w) => w.clarity === "clear" ? extractAndStripThoughtSpans(w.perceived_text).publicProse : "\u2026") }), request + "/" + actor, plan, p.placeId, from, entryId, entries, Math.floor((limit[1] - generated) / Math.max(1, revisiting.length)), conversationId);
+          const reply = await speak(seat, JSON.stringify({ perceptions: perceptions.map((w) => w.clarity === "clear" ? extractAndStripThoughtSpans(w.perceived_text).publicProse : "\u2026") }), request + "/" + actor, plan, p.placeId, from, entryId, entries, Math.floor((limit[1] - generated) / Math.max(1, revisiting.length)), conversationId, undefined, signal);
           return { actor, reply, placeId: p.placeId };
-        }, { maxConcurrency: Math.max(1, limit[0]), signal: context.abortSignal });
+        });
         const consulted = new Set(plan.consulted);
         if (change.mode === "play_carry") {
           for (const actor of originalActors)
@@ -232012,47 +232693,48 @@ async function createRphTurnHost(sql, options) {
         for (const p of players)
           if (playerIntent(p).trim() && cast.some((a) => a.entityId === p.seatId && a.mode === "spirit"))
             consulted.add(p.seatId);
-        const beats = [];
-        const anchor = anchorFor(writer.actor);
-        let callsLeft = generated;
-        for (const row of suffix) {
-          const placeId = row.place_id ?? undefined, submitted = !continuing && playerId(row.part_name);
-          const partName = continuing ? "joined-" + (row.beat_index + 1) : row.part_name;
-          const part = { partName, placeId, sceneFocalizerActorId: row.scene_focalizer_actor_id ?? undefined };
-          if (submitted) {
-            beats.push({
-              ...part,
-              authorSeatId: author,
-              playerSeatId: submitted,
-              prose: row.prose_literal,
-              speakerSpans: row.speaker_spans,
-              entryPoints: { ...entries }
-            });
-            continue;
+        async function* rewrite() {
+          const anchor = anchorFor(writer.actor);
+          let callsLeft = generated;
+          for (const row of suffix) {
+            const placeId = row.place_id ?? undefined, submitted = !continuing && playerId(row.part_name);
+            const partName = continuing ? "joined-" + (row.beat_index + 1) : row.part_name;
+            const part = { partName, placeId, sceneFocalizerActorId: row.scene_focalizer_actor_id ?? undefined };
+            if (submitted) {
+              yield {
+                ...part,
+                authorSeatId: author,
+                playerSeatId: submitted,
+                prose: row.prose_literal,
+                speakerSpans: row.speaker_spans,
+                entryPoints: { ...entries }
+              };
+              continue;
+            }
+            const local = players.filter((p) => !p.placeId || p.placeId === placeId);
+            const own = lineActor ? players.find((p) => p.seatId === lineActor.entityId) : undefined;
+            const visible = local.length === 1 ? local[0].channels : !players.length ? channels : {};
+            const body = lineActor ? {
+              line: channels.speech,
+              mode: lineActor.mode,
+              intent: own && { speech: own.channels.speech, action: own.channels.action }
+            } : {
+              ...instructions,
+              bids: bids.filter((b) => b && b.placeId === placeId),
+              worldClockMs: plan.endClock,
+              original: fresh ? undefined : extractAndStripThoughtSpans(row.prose_literal).publicProse,
+              speech: visible.speech,
+              action: visible.action,
+              players: local.map(({ seatId, channels }) => ({ seatId, speech: channels.speech, action: channels.action }))
+            };
+            const firstBeat = callsLeft === generated;
+            const prose = await speak(await writerSeat(), JSON.stringify(body), request + "/" + row.beat_index, plan, placeId, row.beat_index + Number(continuing), firstBeat ? anchor.entryId : undefined, entries, remaining - --callsLeft, firstBeat ? anchor.conversationId : entries[writer.actor]?.conversationId);
+            if (lineActor)
+              consulted.add(lineActor.entityId);
+            yield { ...part, prose, authorSeatId: writer.actor, entryPoints: { ...entries } };
           }
-          const local = players.filter((p) => !p.placeId || p.placeId === placeId);
-          const own = lineActor ? players.find((p) => p.seatId === lineActor.entityId) : undefined;
-          const visible = local.length === 1 ? local[0].channels : !players.length ? channels : {};
-          const body = lineActor ? {
-            line: channels.speech,
-            mode: lineActor.mode,
-            intent: own && { speech: own.channels.speech, action: own.channels.action }
-          } : {
-            ...instructions,
-            bids: bids.filter((b) => b && b.placeId === placeId),
-            worldClockMs: plan.endClock,
-            original: fresh ? undefined : extractAndStripThoughtSpans(row.prose_literal).publicProse,
-            speech: visible.speech,
-            action: visible.action,
-            players: local.map(({ seatId, channels }) => ({ seatId, speech: channels.speech, action: channels.action }))
-          };
-          const firstBeat = callsLeft === generated;
-          const prose = await speak(writer, JSON.stringify(body), request + "/" + row.beat_index, plan, placeId, row.beat_index + Number(continuing), firstBeat ? anchor.entryId : undefined, entries, remaining - --callsLeft, firstBeat ? anchor.conversationId : entries[writer.actor]?.conversationId);
-          if (lineActor)
-            consulted.add(lineActor.entityId);
-          beats.push({ ...part, prose, authorSeatId: writer.actor, entryPoints: { ...entries } });
         }
-        const draft = await composeDraft(host, "reply-" + request, beats, {
+        const draft = await composeDraft(host, "reply-" + request, rewrite(), {
           workflow: prior.workflow_kind,
           completed: [],
           cast,
@@ -232075,8 +232757,8 @@ async function createRphTurnHost(sql, options) {
         const [person] = await roster2(sql, options, [], [actorId]);
         if (!person || !person.human || person.mode === "off" || person.mode === "mind" || person.mode !== mode || mode === "spirit" && !intent.trim())
           violation();
-        const seat = await resolveSeat("character:" + actorId, person);
-        const prose = seat.offline ? intent : await speak(seat, JSON.stringify({ mode, intent }), crypto.randomUUID(), undefined, person.placeId);
+        const seat = await resolveSeat2("character:" + actorId, person);
+        const prose = await speak(seat, JSON.stringify({ mode, intent }), crypto.randomUUID(), undefined, person.placeId);
         if (mode === "spirit")
           withinIntent(intent, prose);
         if (await claim(prose) !== "clear")
@@ -232085,10 +232767,8 @@ async function createRphTurnHost(sql, options) {
       },
       verifyLine: options.verifyLine ?? (async (prose) => await claim(prose) === "clear"),
       async ruling(query, plan) {
-        const seat = await resolveSeat("gm");
-        if (seat.offline && await claim(query) !== "clear")
-          throw problem("protected_unknown_locked", 409);
-        const answer = seat.offline ? await worldProse(plan?.endClock) : await speak(seat, query, crypto.randomUUID(), plan);
+        const seat = await resolveSeat2("gm");
+        const answer = await speak(seat, query, crypto.randomUUID(), plan);
         if (await claim(answer) !== "clear")
           throw problem("protected_unknown_locked", 409);
         return { answer };
@@ -232100,7 +232780,7 @@ async function createRphTurnHost(sql, options) {
         const [person] = await roster2(sql, options, [], [receipt.actorId]);
         if (!person || person.human && person.mode === "off")
           return;
-        await client.ensureActor({ id: "character:" + person.entityId, role: person.role, name: person.canonicalName, standing: true, model });
+        await refresh("character:" + person.entityId, person);
         await deliver(receipt.actorId, receipt.perceivedText);
       } },
       [Symbol.asyncDispose]: () => close.disposeAsync()
@@ -232115,6 +232795,7 @@ var init_coordinator = __esm(() => {
   init_context();
   init_dist5();
   init_dist13();
+  init_standing();
   init_spatial3();
   init_dist6();
   init_agency();
@@ -232260,7 +232941,8 @@ async function preDraft(sql, plan, host) {
   for (const id of telemetry.keys())
     if (!active.has(id))
       telemetry.delete(id);
-  await Promise.all(alerts.filter((a) => active.has(a.receipt.actorId)).map((a) => host.salience?.wake(a.receipt, a.frame)));
+  const finished = new Set(plan.castResults.map((b) => b.actor));
+  await Promise.all(alerts.filter((a) => active.has(a.receipt.actorId) && !finished.has("character:" + a.receipt.actorId)).map((a) => host.salience?.wake(a.receipt, a.frame)));
   return telemetry;
 }
 async function executeTurn(sql, input, host, recovery) {
@@ -232285,7 +232967,7 @@ async function executeTurn(sql, input, host, recovery) {
     throw problem("schema_invalid");
   if (recovery && (recovery.turnSeq !== barrier.head.lastTurnSeq + 1 || recovery.checkpoint?.priorTake !== barrier.head.lastTurnActiveTake || recovery.checkpoint.startClock !== clock))
     throw problem("head_seq_conflict", 409);
-  const ref = { worldId, branchId, turnSeq: barrier.head.lastTurnSeq + 1, takeId: recovery?.takeId ?? crypto.randomUUID() };
+  const ref = { worldId, branchId, turnSeq: barrier.head.lastTurnSeq + 1, takeId: recovery?.takeId ?? host.progress?.takeId ?? crypto.randomUUID() };
   const { turnSeq, takeId } = ref;
   const seed = recovery ? BigInt(recovery.seed) : deriveDeterministicSeed(branchId, turnSeq, realityId);
   const calls = recovery?.checkpoint?.calls ?? [];
@@ -232316,8 +232998,9 @@ async function executeTurn(sql, input, host, recovery) {
     places: input.placeIds ?? [],
     parts: input.playerParts ?? [],
     consulted: new Set,
+    castResults: recovery?.checkpoint?.castResults ?? [],
     alerts: new Map,
-    entries: { ...priorEntries },
+    entries: { ...priorEntries, ...recovery?.checkpoint?.entries },
     callPayloads: {},
     realityId,
     stateSeq: expectedHeadSeq,
@@ -232359,6 +233042,7 @@ async function executeTurn(sql, input, host, recovery) {
   const completed = recovery?.checkpoint?.beats ?? [];
   const interrupt = async (cause) => {
     const fault = cause;
+    const preservedRequestId = fault?.preservedRequestId ?? fault?.details?.preservedRequestId;
     await recordInterruptedTurn(host, {
       ...ref,
       artifactId,
@@ -232368,11 +233052,13 @@ async function executeTurn(sql, input, host, recovery) {
         input: { ...input, expectedHeadSeq, preTurnStateSeq, changedEntities: [...new Set([...input.changedEntities ?? [], ...barrier.waypoints])], workflowOverride: workflow },
         beats: completed,
         calls,
+        castResults: plan.castResults,
+        entries: plan.entries,
         priorTake: barrier.head.lastTurnActiveTake,
         startClock: clock,
         lockedRevision: draft?.artifact.revision
       },
-      ...fault?.preservedRequestId && { preservedRequestId: fault.preservedRequestId },
+      ...preservedRequestId && { preservedRequestId },
       ...fault?.seatFault && { seatFault: fault.seatFault }
     }, fault?.reported);
     throw Object.assign(cause instanceof Error ? cause : new Error(String(cause)), { artifactId, turnSeq, takeId, seed: String(seed) });
@@ -232577,11 +233263,13 @@ async function executeTurn(sql, input, host, recovery) {
       await setClock(tx, ref, realityId, plan.endClock);
     }
     await recordSideEffects(tx, input, ref, stateSeq);
+    host.context.abortSignal?.throwIfAborted();
   }).catch((error) => {
     if (draft)
       return interrupt(error);
     throw error;
   });
+  host.progress?.onCommitted?.();
   await stageSettlement(host, ref);
   return {
     ...ref,
@@ -233056,7 +233744,7 @@ async function swipeTurn(sql, ask) {
   });
   if (previous.workflow_kind === "ruling")
     throw problem("invalid_workflow");
-  const target = { worldId, branchId, turnSeq, takeId: crypto.randomUUID() };
+  const target = { worldId, branchId, turnSeq, takeId: ask.takeId ?? crypto.randomUUID() };
   const carry = ask.mode === "another_telling";
   const flight = carry ? await preflightSwipe(sql, ask) : undefined;
   if (flight && !flight.compatible && !ask.forceProseOnly)
@@ -233149,6 +233837,7 @@ async function swipeTurn(sql, ask) {
     if (carry)
       await syncLived(tx, target, previous, 0);
     await activate(tx, target, "swipe", head.lastTurnSeq);
+    ask.signal?.throwIfAborted();
     return { ...target, prngSeed: seed, mode: carry ? "play_carry" : "afresh", outcomes, feedback };
   });
 }
@@ -233170,7 +233859,7 @@ async function reviseTurn(sql, ask) {
     return { ...preview, previewOnly: true, takeId: old.take_id };
   }
   const kept = ask.editedProse !== undefined;
-  const ref = { worldId, branchId, turnSeq, takeId: crypto.randomUUID() };
+  const ref = { worldId, branchId, turnSeq, takeId: ask.takeId ?? crypto.randomUUID() };
   const beats = kept ? [{
     partName: anchor.part_name,
     prose: ask.editedProse,
@@ -233207,6 +233896,7 @@ async function reviseTurn(sql, ask) {
     }
     const dropped = await syncLived(tx, ref, old, from);
     await activate(tx, ref, kept ? historical ? "earlier" : "edited" : "revise", head.lastTurnSeq);
+    ask.signal?.throwIfAborted();
     return { ...preview, ...ref, replacedTakeId: old.take_id, kept, dropped, previewOnly: false };
   });
 }
@@ -233684,6 +234374,7 @@ async function joinReply(sql, host, action) {
     await tx`UPDATE rpe_v5.rpe_chronicle_turn SET phase_b1_status='pending',phase_b2_status='pending',
         situations=array_append(array_remove(situations,'continue'),'continue')
       WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq}`;
+    host.context.abortSignal?.throwIfAborted();
   });
   return { ...ref, joined: true, beatIndex: index };
 }
@@ -233715,6 +234406,9 @@ async function growth(sql, input) {
 }
 async function settleStages(sql, host, hooks) {
   for (const stage of ["post_release_b1", "post_release_b2"]) {
+    host.context.abortSignal?.throwIfAborted();
+    const phase = stage === "post_release_b1" ? "b1" : "b2";
+    host.progress?.onPhase?.(phase);
     const messages = await drainSettlement(host, stage);
     for (const message of messages) {
       const ref = message.payload;
@@ -233745,6 +234439,8 @@ async function settleStages(sql, host, hooks) {
         } else
           await runPhaseB2Consolidation(sql, ref, hooks);
         status = "settled";
+        if (ref.turnSeq === host.progress?.turnSeq && ref.takeId === host.progress?.takeId)
+          host.progress.onSettledStage?.(phase);
       } finally {
         await finish(status);
       }
@@ -233801,6 +234497,7 @@ async function send2(sql, host, action, hooks) {
   return { ...released, settlement };
 }
 async function afterEdit(sql, host, result, hooks) {
+  host.progress?.onCommitted?.();
   await stageSettlement(host, result);
   return { ...result, settlement: settleStages(sql, host, hooks).catch((error) => ({ status: "faulted", error: String(error) })) };
 }
@@ -233821,13 +234518,18 @@ async function dispatchTurnSituation(sql, host, action, hooks = {}) {
     case "base-older":
       return send2(sql, host, action, hooks);
     case "swipe":
-      return afterEdit(sql, host, await swipeTurn(sql, action.input), hooks);
+      return afterEdit(sql, host, await swipeTurn(sql, {
+        ...action.input,
+        takeId: host.progress?.takeId,
+        signal: host.context.abortSignal
+      }), hooks);
     case "revise": {
       if (action.input.editedProse !== undefined)
         await host.checkProse?.(action.input.editedProse);
-      const result = await reviseTurn(sql, action.input);
+      const result = await reviseTurn(sql, { ...action.input, takeId: host.progress?.takeId, signal: host.context.abortSignal });
       if (result.previewOnly)
         return result;
+      host.progress?.onCommitted?.();
       await host.replaceSpan?.(result);
       return afterEdit(sql, host, result, hooks);
     }
@@ -233837,6 +234539,7 @@ async function dispatchTurnSituation(sql, host, action, hooks = {}) {
       const result = await editTurnProse(sql, action.input);
       if (result.previewOnly)
         return result;
+      host.progress?.onCommitted?.();
       await host.replaceSpan?.(result);
       return afterEdit(sql, host, result, hooks);
     }
@@ -234929,22 +235632,602 @@ var init_library = __esm(() => {
   ];
 });
 
+// src/api/server/active-turns.ts
+class BranchTurnRegistry {
+  active = new Map;
+  exclusive = new Set;
+  stops = new Map;
+  recovery = new BoundedLru({ maxEntries: 256, maxBytes: 16 * 1024 * 1024 });
+  requireIdle(b) {
+    if (this.active.has(b) || this.stops.has(b) || this.exclusive.has(b))
+      throw new ApiFault("head_seq_conflict", "A turn is already running on this branch.");
+  }
+  activity(b) {
+    const turn = this.active.get(b);
+    return {
+      working: !!turn,
+      activeTurnSeq: turn?.turnSeq ?? null,
+      phase: turn?.phase ?? null,
+      updatedAtMs: turn?.lastEventAtMs ?? this.recovery.get(b)?.snapshot.atMs ?? Date.now()
+    };
+  }
+}
+function turnsFor(daemon) {
+  let registry = registries2.get(daemon);
+  if (!registry)
+    registries2.set(daemon, registry = new BranchTurnRegistry);
+  return registry;
+}
+async function drainTurns(daemon) {
+  const { active, stops } = turnsFor(daemon);
+  await Promise.allSettled([...Array.from(active.values(), (t) => t.promise), ...Array.from(stops.values(), (s) => s.done)]);
+}
+function faultOf(error, stopped = false) {
+  const e = error;
+  const text = [e?.status, e?.code, typeof error === "string" ? error : e?.message, e?.runFailureReason].join(" ");
+  const status = /\b([45]\d\d)\b/.exec(text)?.[1];
+  const kind = stopped || e?.runFailureReason === "aborted" || e?.message === "aborted" ? "stopped" : /provider_policy_refusal|policy.refusal|content.filter/i.test(text) ? "refusal" : e?.seatFault || /\bacp\b|connected app|local app/i.test(text) ? "acp" : /\b(401|403)\b|oauth|no_model|auth_required|auth_expired|unauthorized|sign[ -]?in|api[ _-]?key|invalid.grant|credentials?|missing.connection|connection.*(missing|not found)/i.test(text) ? "auth" : /\b(502|504|524)\b|gateway/i.test(text) && e?.code !== "seat_fault" ? "gateway" : "stall";
+  return { kind, status, e };
+}
+function recoveryFor(turn, error, stopped = turn.controller.signal.aborted) {
+  const { kind, status, e } = faultOf(turn.seatFailure ?? error, stopped);
+  const seat = turn.failedSeat;
+  const { turnSeq, restorableDraft } = turn;
+  const fallbackConnectionId = e?.details?.fallbackConnectionId ?? seat?.fallbackConnectionId;
+  const headline = {
+    auth: "Connection couldn't sign in",
+    refusal: "Provider declined this call",
+    gateway: "The server connection timed out",
+    stall: seat ? seat.displayName + " stopped responding" : "Turn paused before finishing",
+    acp: "Local app disconnected",
+    stopped: "Turn stopped"
+  }[kind];
+  const detail = {
+    auth: "The provider rejected sign-in. Check your connection or choose another model. Your draft is safe.",
+    refusal: "The model provider declined this request under its own policy. Your draft and any finished beats are preserved.",
+    gateway: "The gateway closed the connection before the reply finished. You can retry the turn.",
+    stall: "The reply could not finish. You can retry or choose another model.",
+    acp: "Reconnect the local app or choose another connection for this turn.",
+    stopped: "Nothing was saved to the story. Your draft is ready below."
+  }[kind];
+  const interrupted = error;
+  const artifactId = interrupted?.takeId === turn.takeId && interrupted.turnSeq === turnSeq ? interrupted.artifactId : turn.lastSubmission.kind === "recover" && !turn.committed ? turn.lastSubmission.input.artifactId : undefined;
+  const base = { turnSeq, restorableDraft, atMs: Date.now(), artifactId, faultKind: kind, headline, detail };
+  if (turn.committed)
+    return { ...base, detail: "The story was saved. Check pending updates before continuing." };
+  if (kind === "stopped")
+    return base;
+  return {
+    ...base,
+    seatId: seat?.seatId,
+    seatDisplayName: seat?.displayName,
+    role: seat?.role,
+    connectionName: seat?.connectionName,
+    modelId: seat?.modelId,
+    connectionId: seat?.connectionId,
+    technicalDetail: status && "HTTP " + status,
+    ...kind === "refusal" && {
+      refused: true,
+      preservedRequestId: e?.preservedRequestId ?? e?.details?.preservedRequestId,
+      fallbackAvailable: e?.details?.fallbackAvailable ?? !!fallbackConnectionId,
+      fallbackConnectionId
+    }
+  };
+}
+function update4(c, t, event) {
+  t.lastEventAtMs = Date.now();
+  if (event) {
+    t.activity.push({ ...event, atMs: t.lastEventAtMs });
+    if (t.activity.length > 20)
+      t.activity.shift();
+  }
+  c.owner.notifyBranch?.(c.b);
+}
+function progress2(c, t) {
+  const log = c.owner.flightLog ?? flightLog;
+  const base = fields7(c, t);
+  const event = (kind, summary, s) => update4(c, t, { kind, summary, seatId: s?.seatId, displayName: s?.displayName });
+  function get(info) {
+    const { seatId, role } = info;
+    const kind = seatId.startsWith("character:") ? "character" : role === "narrator" || role === "gm" || role === "referee" || role === "author" ? role : "other";
+    const seat = t.seats.get(seatId) ?? { ...info, kind, status: "waiting", toolCount: 0 };
+    Object.assign(seat, info);
+    t.seats.set(seatId, seat);
+    return seat;
+  }
+  return {
+    turnSeq: t.turnSeq,
+    takeId: t.takeId,
+    flightLog: log,
+    onConversation(id) {
+      t.conversations.add(id);
+    },
+    onSession(tasks) {
+      t.tasks = tasks;
+    },
+    onReleasedPrefix(parts) {
+      if (t.status !== "running")
+        return;
+      t.completedBeats = parts.slice();
+      update4(c, t);
+    },
+    onCommitted() {
+      t.committed = true;
+    },
+    onPhase(phase, beat) {
+      if (t.status !== "running")
+        return;
+      t.phase = phase;
+      t.beat = beat;
+      log.info({ ...base, event: "turn.phase", status: phase, message: phases[phase] });
+      event("phase", phases[phase]);
+    },
+    onSeatQueued(info) {
+      if (t.status !== "running")
+        return;
+      get(info);
+      update4(c, t);
+    },
+    onSeatStart(info) {
+      if (t.status !== "running")
+        return;
+      const s = get(info);
+      s.startedAtMs = Date.now();
+      s.finishedAtMs = s.thinkingPreview = s.currentTool = undefined;
+      s.status = "thinking";
+      event("seat_start", s.displayName + " started", s);
+    },
+    onSeatThinking(info, preview, writing) {
+      if (t.status !== "running")
+        return;
+      const s = get(info);
+      const next = writing ? "writing" : "thinking";
+      if (s.status === next && !preview && !s.currentTool)
+        return;
+      s.status = next;
+      s.currentTool = undefined;
+      if (preview)
+        s.thinkingPreview = preview.slice(-480);
+      update4(c, t);
+    },
+    onSeatTool(info, tool) {
+      if (t.status !== "running")
+        return;
+      const s = get(info);
+      s.toolCount++;
+      s.currentTool = tool;
+      s.status = "thinking";
+      event("tool", humanizeToolName(tool), s);
+    },
+    onSeatDone(info) {
+      if (t.status !== "running")
+        return;
+      const s = get(info);
+      s.finishedAtMs = Date.now();
+      s.status = "ready";
+      s.currentTool = undefined;
+      event("seat_done", s.displayName + " finished", s);
+    },
+    onSeatFault(info, error) {
+      if (t.status !== "running")
+        return;
+      const s = get(info);
+      s.status = "faulted";
+      s.finishedAtMs = Date.now();
+      t.failedSeat ??= info;
+      t.seatFailure ??= error;
+      s.errorSummary = recoveryFor(t, error).headline;
+      event("fault", s.errorSummary, s);
+    },
+    onBeatReleased(part) {
+      if (t.status !== "running")
+        return;
+      t.completedBeats.push(part);
+      event("beat", "Beat " + (part.orderIndex + 1) + " ready");
+    },
+    onSettledStage(stage) {
+      log.info({
+        ...base,
+        event: stage === "b1" ? "turn.b1_settled" : "turn.b2_settled",
+        message: stage === "b1" ? "World updated." : "Memories settled.",
+        durationMs: Date.now() - t.startedAtMs
+      });
+      update4(c, t);
+    }
+  };
+}
+function startTurn(c, identity, respondAsync, run) {
+  const { daemon, lifetimeSignal, flightLog: log = flightLog } = c.owner;
+  const registry = turnsFor(daemon);
+  registry.requireIdle(c.b);
+  const controller = new AbortController, now = Date.now();
+  const signal = lifetimeSignal ? AbortSignal.any([lifetimeSignal, controller.signal]) : controller.signal;
+  signal.throwIfAborted();
+  const detached = { ...c, signal };
+  const { turnSeq, takeId, headSeq, workflowKind } = identity;
+  const promise = Promise.resolve().then(async () => {
+    const base = fields7(detached, turn);
+    try {
+      signal.throwIfAborted();
+      const value = await run(detached, turn);
+      signal.throwIfAborted();
+      const status = value?.settlement;
+      if (status === "faulted") {
+        const snapshot = recoveryFor(turn, new Error("settlement"));
+        registry.recovery.set(c.b, { snapshot, takeId, workflowKind });
+        log.error({ ...base, event: "turn.fault", message: "The story was saved but settlement needs attention.", status });
+      } else
+        log.info({
+          ...base,
+          event: "turn.settled",
+          message: "Turn finished.",
+          durationMs: Date.now() - now,
+          data: { beats: turn.completedBeats.length, seats: turn.seats.size }
+        });
+      return value;
+    } catch (error) {
+      const snapshot = recoveryFor(turn, error, signal.aborted);
+      const stopped = snapshot.faultKind === "stopped";
+      turn.status = stopped ? "aborted" : "faulted";
+      registry.recovery.set(c.b, {
+        snapshot,
+        takeId,
+        workflowKind,
+        lastSubmission: turn.committed ? undefined : turn.lastSubmission
+      });
+      if (!controller.signal.aborted) {
+        log.log(stopped ? "warn" : "error", {
+          ...base,
+          event: stopped ? "turn.aborted" : "turn.fault",
+          message: stopped ? "Turn stopped." : "Turn paused before finishing.",
+          status: snapshot.faultKind,
+          durationMs: Date.now() - now,
+          seatId: snapshot.seatId,
+          role: snapshot.role,
+          connectionId: snapshot.connectionId,
+          modelId: snapshot.modelId
+        });
+      }
+      if (stopped)
+        return { aborted: true, turnSeq, restorableDraft: turn.restorableDraft };
+      if (respondAsync)
+        return snapshot;
+      throw error;
+    } finally {
+      if (!controller.signal.aborted || !registry.stops.has(c.b)) {
+        registry.active.delete(c.b);
+        update4(detached, turn);
+      }
+    }
+  });
+  const turn = {
+    ...identity,
+    promise,
+    controller,
+    startedAtMs: now,
+    lastEventAtMs: now,
+    status: "running",
+    phase: "a0",
+    workflowLabel: workflowLabels[workflowKind],
+    committed: false,
+    seats: new Map,
+    completedBeats: [],
+    activity: [],
+    conversations: new Set
+  };
+  registry.active.set(c.b, turn);
+  registry.recovery.delete(c.b);
+  log.info({
+    ...fields7(c, turn),
+    event: "turn.accepted",
+    message: "Turn accepted.",
+    data: { mode: workflowKind, veil: c.viewer.veilPolicy, headSeq }
+  });
+  progress2(c, turn).onPhase?.("a0");
+  if (!respondAsync)
+    return promise;
+  return new Response(JSON.stringify({ accepted: true, status: "running", turnSeq, takeId, headSeq }), { status: 202, headers: { "content-type": "application/json; charset=utf-8" } });
+}
+function captureTasks(graph, conversations, tasks) {
+  for (const task of Object.values(graph.tasks)) {
+    conversations.add(task.conversationId);
+    for (const id of task.conversations)
+      conversations.add(id);
+    if (!task.abortRequested && !task.background)
+      tasks.add(task.id);
+  }
+}
+async function abortSession(c, sessionId, conversations, tasks) {
+  const { daemon } = c.owner;
+  const client = await openSessionClient(daemon.hostInstance, sessionId, BACKGROUND_CONTEXT, () => ref(c));
+  try {
+    const { actors, taskGraph, view } = client.getSnapshot();
+    captureTasks(taskGraph, conversations, tasks);
+    const ids = Array.from(new Set([
+      ROOT_CONVERSATION_ID,
+      view.conversation.id,
+      ...actors.map((a) => a.conversationId),
+      ...conversations
+    ]));
+    const failures = [];
+    for (let i = 0;i < ids.length; i += 16) {
+      const results = await Promise.allSettled(ids.slice(i, i + 16).map(async (id) => {
+        const child = await client.openChild(id);
+        try {
+          await child.abort({});
+        } finally {
+          await child.close();
+        }
+      }));
+      for (const r of results)
+        if (r.status === "rejected")
+          failures.push(r.reason);
+    }
+    if (failures.length)
+      throw new AggregateError(failures, "Some conversations could not stop.");
+    return tasks.size;
+  } finally {
+    await client.close();
+  }
+}
+async function abortTurn(c, turnSeq) {
+  const { daemon, notifyBranch, flightLog: log = flightLog } = c.owner;
+  const registry = turnsFor(daemon), pending = registry.stops.get(c.b);
+  if (pending)
+    return pending.turnSeq === turnSeq ? pending.done : conflict2();
+  const t = registry.active.get(c.b);
+  const start = Date.now();
+  async function stop() {
+    const h = t?.turnSeq === turnSeq ? undefined : await c.sql.begin((tx) => lockBranch2(tx, ref(c)));
+    if (h && turnSeq !== h.lastTurnSeq && turnSeq !== h.lastTurnSeq + 1)
+      conflict2();
+    if (t && registry.active.get(c.b) !== t)
+      conflict2();
+    const conversations = t?.conversations ?? new Set, tasks = new Set;
+    if (t) {
+      if (t.tasks)
+        captureTasks(t.tasks(), conversations, tasks);
+      t.status = "stopping";
+      t.phase = "stopping";
+      log.info({ ...fields7(c, t), event: "turn.phase", status: t.phase, message: phases.stopping });
+      update4(c, t, { kind: "abort", summary: "Stopping turn" });
+      t.controller.abort(new Error("Turn stopped by owner"));
+    }
+    const seq = t?.turnSeq ?? turnSeq;
+    const prior = registry.recovery.get(c.b);
+    const restorableDraft = t?.restorableDraft ?? (prior?.snapshot.turnSeq === seq ? prior.snapshot.restorableDraft : undefined);
+    const base = { ...ref(c), area: "turn", turnSeq: seq, takeId: t?.takeId };
+    try {
+      const tasksAborted = await abortSession(c, t?.sessionId ?? h.sessionId, conversations, tasks);
+      if (t)
+        await Promise.allSettled([t.promise]);
+      const recovery = registry.recovery.get(c.b);
+      const saved = recovery?.snapshot.turnSeq === seq ? recovery : undefined;
+      if (saved?.snapshot.faultKind !== "stopped")
+        registry.recovery.set(c.b, { ...saved, snapshot: {
+          turnSeq: seq,
+          restorableDraft,
+          artifactId: saved?.snapshot.artifactId,
+          atMs: Date.now(),
+          faultKind: "stopped",
+          headline: "Turn stopped",
+          detail: "Nothing was saved to the story. Your draft is ready below."
+        } });
+      log.warn({
+        ...base,
+        event: "turn.aborted",
+        message: "Turn stopped by owner.",
+        durationMs: Date.now() - start,
+        data: { by: "owner", tasksAborted }
+      });
+      return { aborted: true, turnSeq: seq, restorableDraft };
+    } catch (error) {
+      if (t) {
+        await Promise.allSettled([t.promise]);
+        const saved = registry.recovery.get(c.b);
+        registry.recovery.set(c.b, { ...saved, snapshot: {
+          ...saved?.snapshot,
+          turnSeq: seq,
+          restorableDraft,
+          atMs: Date.now(),
+          faultKind: "stall",
+          headline: "Could not confirm the stop",
+          detail: "Check the connection and stop the turn again before retrying."
+        } });
+      }
+      log.error({ ...base, event: "turn.fault", message: "Could not confirm cancellation of every conversation." });
+      throw error;
+    }
+  }
+  const done = stop().finally(async () => {
+    if (t?.controller.signal.aborted) {
+      await Promise.allSettled([t.promise]);
+      registry.active.delete(c.b);
+    }
+    registry.stops.delete(c.b);
+    notifyBranch?.(c.b);
+  });
+  registry.stops.set(c.b, { turnSeq, done });
+  return done;
+}
+var workflowLabels, phases, registries2, fields7 = (c, t) => ({ ...ref(c), turnSeq: t.turnSeq, takeId: t.takeId, area: "turn" });
+var init_active_turns = __esm(() => {
+  init_dist5();
+  init_dist13();
+  init_log();
+  init_supervisor();
+  init_store5();
+  init_wire();
+  workflowLabels = {
+    scene: "Writing scene",
+    line: "Direct line",
+    ruling: "Answering ruling",
+    another_telling: "Another telling",
+    afresh: "Replaying afresh",
+    revise: "Revising beat",
+    continue: "Continuing"
+  };
+  phases = {
+    a0: "Setting the scene",
+    cast: "Characters reacting",
+    narrator: "Writing the scene",
+    b1: "Updating the world",
+    b2: "Settling memories",
+    stopping: "Stopping turn"
+  };
+  registries2 = new WeakMap;
+});
+
+// src/api/routes/perception.ts
+function knownName({ sql }, h, seat) {
+  return sql`coalesce((
+    select a->>'alias' from jsonb_array_elements(e.state_json->'aliases') with ordinality u(a,i)
+    where (a->>'knownByScope'='public' or (a->>'knownByScope'<>'collective' and a->'knownBySeatIds' ? ${seat}))
+      and coalesce((a->>'validFromClockMs')::float8,'-Infinity')<=${h.clock}
+      and coalesce((a->>'validUntilClockMs')::float8,'Infinity')>${h.clock}
+    order by coalesce(a->'knownBySeatIds' ? ${seat},false) desc,i limit 1), e.canonical_name)`;
+}
+async function playContext(c, h) {
+  if (c.viewer.principalKind === "owner" && c.viewer.veilPolicy === "open" && !c.viewer.seatId)
+    return c;
+  const seatId = (await pov(c, h.cut))?.replace(/^(character|ensemble|understudy):/, "");
+  return { ...c, viewer: { ...c.viewer, seatId, veilPolicy: "down" } };
+}
+function visibleEntities(c, h, only, kind) {
+  const { sql } = c, seat = c.viewer.seatId ?? "", open = c.viewer.principalKind === "owner" && c.viewer.veilPolicy === "open" && !seat;
+  const name = open ? sql`e.canonical_name` : knownName(c, h, seat);
+  return sql`select e.*,${name} as display_name from (${effective(sql, h.cut, kind ? { kind } : false, only)}) e
+    ${open ? sql`` : sql`left join (${effective(sql, h.cut, false, seat)}) me on me.kind='person' and not me.deleted and me.state_seq<=${h.at}`}
+    where not e.deleted ${open ? sql`` : sql`and e.state_seq<=${h.at} and (e.entity_id=${seat} or e.state_json#>>'{attributes,public}'='true'
+      or e.state_json#>'{attributes,knownBySeatIds}' ? ${seat}
+      or (e.kind='place' and (me.place_id=e.entity_id or me.state_json#>'{attributes,cellsSeen}' ? e.entity_id
+        or e.state_json#>'{attributes,visitedBySeatIds}' ? ${seat})))
+      and (e.kind<>'place' or me.place_id=e.entity_id or e.state_json#>>'{attributes,cellId}' is null
+        or me.state_json#>'{attributes,cellsSeen}' ? (e.state_json#>>'{attributes,cellId}'))`}`;
+}
+function knownPortals(c, h) {
+  const { sql } = c, open = c.viewer.veilPolicy === "open";
+  return sql`with latest as (select distinct on (portal_id) p.*
+    from (${lineage3(sql, h.cut)}) l join rpe_v5.rpe_portal p using(branch_id)
+    where p.world_id=${c.w} and p.state_seq<=l.max_seq order by portal_id,l.ord desc,p.state_seq desc)
+    ${open ? sql`` : sql`, known as (select entity_id from (${visibleEntities(c, h, undefined, "place")}) v)`}
+    select portal_id,from_place_id,to_place_id,from_reality_id,to_reality_id,bidirectional,
+      jsonb_build_object('traversal',${open ? sql`traversal_jsonb` : sql`traversal_jsonb-'keyEntityIds'-'requiredAuthorityGrant'`},
+        'visual',visual_jsonb,'acoustic',jsonb_build_object('attenuationDb',attenuation_db)) permeability
+    from latest where not deleted ${open ? sql`` : sql`and from_reality_id=${h.r} and to_reality_id=${h.r}
+      and from_place_id in (select entity_id from known) and to_place_id in (select entity_id from known)`}`;
+}
+function perceptible(zone) {
+  return zone.visible || zone.clarity !== "out_of_earshot";
+}
+function portalPose({ realityId, placeId, posture }) {
+  return { realityId, placeId, posture };
+}
+async function sensoryField(c, h, focus) {
+  const { sql, runSync } = c, origin = focus.placeId, down = c.viewer.veilPolicy !== "open";
+  if (!runSync)
+    throw new Error("Sensory reads require the control plane.");
+  const scopeAtFocus = { ...ref(c), realityId: h.r, asOfStateSeq: h.at, blueprintId: "weather" };
+  const [paths, [mount], floor] = await Promise.all([
+    sql`with recursive portals as (${knownPortals(c, h)}), edges as (
+      select from_reality_id a,from_place_id x,to_reality_id z,to_place_id y,permeability p,portal_id from portals
+      union all select to_reality_id,to_place_id,from_reality_id,from_place_id,permeability,portal_id from portals where bidirectional),
+    reach(reality_id,place_id,passages,hops) as (select ${h.r}::text,${origin}::text,'[]'::jsonb,0
+      union all select z,y,passages||jsonb_build_array(jsonb_build_object('base',p,'id',portal_id,'from',x,'to',y)),hops+1 from reach join edges on a=reality_id and x=place_id
+      where hops<2 and (z,y)<>(${h.r},${origin}))
+    select * from reach order by hops,place_id,reality_id,passages limit 201`,
+    sql`select enabled,granularity from (${blueprintRows(sql, h.cut, "mount", { blueprintId: "weather" })}) m
+      where bundle_jsonb is not null limit 1`,
+    getPlaceFloorPlan(sql, { ...ref(c), placeId: origin, realityId: h.r, asOfStateSeq: h.at })
+  ]);
+  const weather = new Map;
+  if (mount) {
+    const entityIds = [...new Set(paths.slice(0, 200).filter((p) => p.reality_id === h.r).map((p) => p.place_id))];
+    for (const row of await readBlueprintComponents(sql, { ...scopeAtFocus, entityIds, componentId: "weatherState" }))
+      weather.set(row.entityId, row.data);
+  }
+  const active = mount?.enabled && mount.granularity !== "off";
+  function passage({ base, id, from, to }) {
+    const skies = [weather.get(from), weather.get(to)].filter((s) => !!s);
+    const registered = skies.flatMap((s) => s.outdoorPortals).find((p) => p.portalId === id);
+    const sky = skies.sort((a, b) => b.ambientNoiseDb - a.ambientNoiseDb || a.visibilityMeters - b.visibilityMeters)[0];
+    const dry = registered?.basePermeability ?? base;
+    return active && sky ? computeWeatherPortalPermeability(dry, sky) : dry;
+  }
+  const walls = floor?.walls;
+  const routes = paths.slice(0, 200).map((p) => ({ realityId: p.reality_id, placeId: p.place_id, hops: p.hops, portals: p.passages.map(passage) }));
+  function solve(point, portals) {
+    const across = portals.length > 0;
+    const local = active && !across ? weather.get(origin) : undefined;
+    const input = {
+      portals,
+      voice: "normal_speech",
+      ...across ? { source: portalPose(down ? point : focus), listener: portalPose(down ? focus : point), zoneHops: portals.length } : { source: focus, listener: point, walls, ambientNoiseDb: local?.ambientNoiseDb, visibilityMeters: local?.visibilityMeters }
+    };
+    const result = Bun.isMainThread ? runSync(solveSensoryEnvelope, input) : runSync(solveActorSensoryEnvelope, input);
+    return {
+      ...result,
+      visible: result.lineOfSight,
+      sensoryClarity: result.clarity,
+      clarity: result.clarity === "clear" || result.clarity === "muffled" ? result.clarity : "out_of_earshot"
+    };
+  }
+  return { focus, routes, solve, partial: paths.length > routes.length };
+}
+function present2({ sql }, h) {
+  return sql`k.state_json->>'presence' is distinct from 'away' and k.physical_parent#>>'{pose,realityId}'=${h.r}`;
+}
+function observedRows(c, h, { focus, routes, solve }, placeId) {
+  const { sql } = c;
+  const local = sql`k.place_id=${focus.placeId}`;
+  const rooms = new Set;
+  for (const p of routes) {
+    if (!p.hops || p.realityId !== h.r || placeId && p.placeId !== placeId || rooms.has(p.placeId))
+      continue;
+    if (perceptible(solve({ realityId: h.r, placeId: p.placeId }, p.portals)))
+      rooms.add(p.placeId);
+  }
+  if (!rooms.size)
+    return sql`(${present2(c, h)} and ${local})`;
+  const semantic = sql`k.place_id=any(${[...rooms]}::text[])`;
+  return sql`(${present2(c, h)} and (${local} or ${semantic}))`;
+}
+async function liveOccupancy(c, h, placeId) {
+  const { sql, viewer } = c;
+  if (viewer.veilPolicy === "open")
+    return { predicate: sql`true` };
+  if (!viewer.seatId)
+    return { predicate: sql`false` };
+  const [me] = await sql`select physical_parent->'pose' as pose from (${effective(sql, h.cut, false, viewer.seatId)}) k
+    where not deleted and kind='person' and state_seq<=${h.at} and parent_mode='at_place' and ${present2(c, h)} limit 1`;
+  if (!me)
+    return { predicate: sql`false` };
+  const focus = me.pose;
+  if (placeId === focus.placeId)
+    return { predicate: sql`(${present2(c, h)} and k.place_id=${placeId})` };
+  return { predicate: observedRows(c, h, await sensoryField(c, h, focus), placeId) };
+}
+var init_perception = __esm(() => {
+  init_blueprints();
+  init_projections();
+  init_spatial();
+  init_blueprint();
+  init_wire();
+});
+
 // src/api/server/scene.ts
 import { createHash as createHash24 } from "crypto";
 async function cast3(c, h, here, povId = c.viewer.seatId) {
-  const { sql } = c, seat = c.viewer.seatId ?? "", open = c.viewer.veilPolicy === "open";
+  const { sql } = c, seat = c.viewer.seatId ?? "", open = c.viewer.principalKind === "owner" && c.viewer.veilPolicy === "open";
+  const { predicate } = await liveOccupancy(c, h, here ?? undefined);
   const names = await sql`with people as not materialized (
-    select e.entity_id,e.place_id,e.state_seq,e.state_json->>'presence' as presence,
+    select e.entity_id,e.place_id,e.state_seq,e.state_json,e.physical_parent,e.state_json->>'presence' as presence,
       e.entity_id ~ '_ret$' or e.standing in ('retired','archived') or e.state_json#>>'{attributes,retired}'='true'
         or e.state_json#>>'{attributes,archived}'='true' as retired,
       case when ${open} then left(coalesce(nullif(e.human_handle,''),e.state_json->>'humanHandle'),48) end as handle,
-      left(coalesce(${open ? sql`null::text` : sql`(select a->>'alias' from jsonb_array_elements(e.state_json->'aliases')
-        with ordinality as aliases(a,i) where (a->'knownBySeatIds' ? ${seat} or a->>'knownByScope'='public')
-        and coalesce((a->>'validFromClockMs')::float8,'-Infinity')<=${h.clock}
-        and coalesce((a->>'validUntilClockMs')::float8,'Infinity')>${h.clock}
-        order by (a->'knownBySeatIds' ? ${seat}) desc nulls last,i limit 1)`},e.canonical_name),256) as name
+      left(${open ? sql`e.canonical_name` : knownName(c, h, seat)},256) as name
     from (${effective(sql, h.cut, { kind: "person" })}) e
-    where (${open} or e.entity_id=${seat} or e.state_json#>>'{attributes,public}'='true'
+    where not e.deleted and (${open} or e.entity_id=${seat} or e.state_json#>>'{attributes,public}'='true'
         or e.state_json#>'{attributes,knownBySeatIds}' ? ${seat})
   ), focus as materialized (
     select coalesce((select place_id from people where entity_id=${povId ?? ""}
@@ -234952,10 +236235,10 @@ async function cast3(c, h, here, povId = c.viewer.seatId) {
       (select place_id from people where retired is not true and place_id is not null
         and presence in ('present','on_stage') order by state_seq desc,entity_id limit 1)) as here
   )
-    select entity_id,name,handle,retired is not true and presence is distinct from 'away'
+    select entity_id,name,handle,(${predicate}) and retired is not true and presence is distinct from 'away'
       and case when here is null then coalesce(presence in ('present','on_stage'),false)
         else place_id is not distinct from here end as on_stage
-    from people cross join focus order by (entity_id=${seat}) desc,on_stage desc,entity_id limit 200`;
+    from people k cross join focus order by (entity_id=${seat}) desc,on_stage desc,entity_id limit 200`;
   const used = new Set, duplicates = new Set;
   for (const { name } of names) {
     if (used.has(name))
@@ -235089,13 +236372,13 @@ async function whispers(c, h, people) {
   }
   return lines;
 }
-async function draft(c, h, turn, working) {
+async function draft(c, h, turn, activeTake) {
   const { sql } = c, id = h.cut.rphSessionId;
-  if (!working && !turn)
+  if (!activeTake && !turn)
     return;
   const [latest] = await sql`select key_value from rph_documents where session_id=${id} and kind='mux.artifact'
     and scope_kind='session' and owner_id=0 and family=1 and retired_at is null
-    ${working ? sql`and key_value like 'reply-%' order by id desc` : sql`and key_value=${"reply-" + turn.activeTakeId}`}
+    and key_value=${"reply-" + (activeTake ?? turn.activeTakeId)}
     limit 1`;
   if (!latest)
     return;
@@ -235171,11 +236454,137 @@ function sceneReceipts(sql, cut, open, seat) {
         or after_slice#>'{membraneAcl,knownSeatIds}' ? ${seat})))
     order by state_seq desc,created_at desc limit 20`;
 }
-async function projectScene(c, h, turn, working) {
+function visibleSeat(id, onStage) {
+  if (id === "narrator")
+    return { seatId: "narrator", displayName: "Narrator" };
+  return id.startsWith("character:") ? onStage.get(id.slice("character:".length)) : undefined;
+}
+function projectRecovery(c, s, open, onStage) {
+  if (!s)
+    return null;
+  if (open)
+    return s;
+  const owner = c.viewer.principalKind === "owner", seat = s.seatId ? visibleSeat(s.seatId, onStage) : undefined;
+  const hidden = !!s.seatId && !seat;
+  const headline = hidden ? "Turn paused before finishing" : seat && s.faultKind === "stall" ? seat.displayName + " stopped responding" : s.headline;
+  return {
+    turnSeq: s.turnSeq,
+    faultKind: s.faultKind,
+    headline,
+    atMs: s.atMs,
+    detail: hidden ? "You can retry the turn or choose another model." : s.detail,
+    ...seat && { seatId: seat.seatId, seatDisplayName: seat.displayName },
+    ...owner && {
+      restorableDraft: s.restorableDraft,
+      artifactId: s.artifactId,
+      refused: s.refused,
+      fallbackAvailable: s.fallbackAvailable,
+      connectionId: s.connectionId,
+      connectionName: s.connectionName,
+      modelId: s.modelId,
+      fallbackConnectionId: s.fallbackConnectionId,
+      preservedRequestId: s.preservedRequestId,
+      ...!hidden && { role: s.role, technicalDetail: s.technicalDetail }
+    }
+  };
+}
+function phaseLabel(t, seats, open) {
+  if (t.phase === "stopping")
+    return "Stopping Turn #" + t.turnSeq + "\u2026";
+  if (t.phase === "narrator" && open)
+    return "Writing Beat " + ((t.beat ?? 0) + 1) + "\u2026";
+  if (t.phase === "cast") {
+    const cast = seats.filter((s) => s.kind === "character");
+    const ready = cast.filter((s) => s.status === "ready").length;
+    if (open)
+      return "Characters reacting \xB7 " + ready + " of " + cast.length + " ready";
+    if (ready === cast.length)
+      return "Scene unfolding\u2026";
+  }
+  return phases[t.phase];
+}
+async function placesFor(c, h, active) {
+  const { sql } = c;
+  const places = new Set;
+  for (const seat of active?.seats.values() ?? [])
+    if (seat.placeId)
+      places.add(seat.placeId);
+  const names = new Map;
+  if (places.size) {
+    const rows = await sql`select entity_id,canonical_name from (${effective(sql, h.cut, { kind: "place" })}) p
+      where not deleted and entity_id=any(${[...places]}::text[]) limit ${places.size}`;
+    for (const row of rows)
+      names.set(row.entity_id, row.canonical_name);
+  }
+  return names;
+}
+function projectActive(c, t, open, onStage, places) {
+  if (!t)
+    return null;
+  const now = Date.now(), viewer = c.viewer.seatId;
+  const seats = [];
+  for (const s of t.seats.values()) {
+    const { seatId, displayName, kind, status } = s;
+    if (open) {
+      seats.push({
+        seatId,
+        displayName,
+        kind,
+        status,
+        role: s.role,
+        placeName: s.placeId && !visibleSeat(seatId, onStage) ? places?.get(s.placeId) : undefined,
+        connectionName: s.connectionName,
+        modelId: s.modelId,
+        effort: s.effort,
+        currentTool: s.currentTool,
+        currentToolLabel: s.currentTool && humanizeToolName(s.currentTool),
+        toolCount: s.toolCount,
+        elapsedMs: s.startedAtMs ? (s.finishedAtMs ?? now) - s.startedAtMs : 0,
+        thinkingPreview: s.thinkingPreview,
+        errorSummary: s.errorSummary
+      });
+    } else {
+      const person = visibleSeat(seatId, onStage);
+      if (person && (kind === "character" || kind === "narrator"))
+        seats.push({ seatId: person.seatId, displayName: person.displayName, kind, status });
+    }
+  }
+  const completedBeats = t.completedBeats.flatMap((part) => {
+    const acl = part.membraneAcl;
+    if (!open && acl.visibility !== "public" && !(viewer && acl.visibility === "restricted" && acl.knownSeatIds.includes(viewer)))
+      return [];
+    const view = projectProse(part.prose, part.speakerSpans, viewer, open);
+    if (!view.proseLiteral)
+      return [];
+    const speakerSpans = view.speakerSpans.flatMap((span) => {
+      const person = onStage.get(span.speakerEntityId);
+      return person ? [{ ...span, speakerName: person.displayName }] : open ? [span] : [];
+    });
+    const partName = !open && part.partName.startsWith("player-") ? "player-" + part.orderIndex : part.partName;
+    return [{ beatIndex: part.orderIndex, partName, proseLiteral: view.proseLiteral, speakerSpans }];
+  });
+  return {
+    turnSeq: t.turnSeq,
+    takeId: t.takeId,
+    status: t.status,
+    workflowLabel: t.workflowLabel,
+    phase: t.phase,
+    phaseLabel: phaseLabel(t, seats, open),
+    startedAtMs: t.startedAtMs,
+    elapsedMs: now - t.startedAtMs,
+    lastEventAtMs: t.lastEventAtMs,
+    canStop: c.viewer.principalKind === "owner",
+    completedBeats,
+    seats,
+    ...open && { activity: t.activity.slice() }
+  };
+}
+async function projectScene(c, h, turn) {
+  const registry = turnsFor(c.owner.daemon), current = registry.active.get(c.b);
   const { sql } = c, open = c.viewer.veilPolicy === "open" && c.viewer.principalKind === "owner";
   const here = turn?.beats.findLast((b) => b.placeId)?.placeId;
   const povId = c.viewer.seatId ?? (here ? undefined : await pov(c, h.cut));
-  const [{ people, onStage }, receipts, objections, artifact, actors] = await Promise.all([
+  const [{ people, onStage }, receipts, objections, artifact, actors, places] = await Promise.all([
     cast3(c, h, here, povId),
     sceneReceipts(sql, h.cut, open, c.viewer.seatId ?? ""),
     open ? sql`with ${lineage4(sql, { ...ref(c), asOfStateSeq: h.at })}
@@ -235183,8 +236592,9 @@ async function projectScene(c, h, turn, working) {
         left(o.reason_text,2048) reason from lineage l join rpe_v5.rpe_cast_objection o on o.world_id=l.wid
         and o.branch_id=l.bid and o.state_seq<=l.cap ${transition(sql, "objection", sql`o.objection_id`, sql`o.actor_id`)}
       where coalesce(revision.state->>'disposition',o.disposition)='pending' order by o.state_seq desc,o.beat_index desc limit 20` : [],
-    open || c.viewer.seatId ? draft(c, h, turn, working) : undefined,
-    open ? c.owner.daemon.readPlane.readActors(h.cut.rphSessionId) : []
+    open || !current && c.viewer.seatId ? draft(c, h, turn, current?.takeId) : undefined,
+    open ? c.owner.daemon.readPlane.readActors(h.cut.rphSessionId) : [],
+    open ? placesFor(c, h, current) : undefined
   ]);
   const lines = turn?.beats.map((b) => ({
     displayName: people.find((p) => p.actorId === b.speakerSpans[0]?.speakerEntityId)?.displayName ?? "Narrator",
@@ -235200,7 +236610,22 @@ async function projectScene(c, h, turn, working) {
   lines.push(...await whispers(c, h, people));
   const company = actors.filter((a) => !a.id.includes(":")).slice(0, 32).map((a) => ({ seatId: a.id, displayName: a.name }));
   const gmEdits = open ? receipts.filter((r) => ["gm", "steward"].includes(r.actor_seat.toLowerCase())).map((r) => ({ receiptId: r.receipt_id, summary: r.summary, realityId: r.reality_id })) : [];
-  return { gmEdits, scene: { working, turnSeq: turn?.turnSeq ?? 0, onStage, castCount: people.length, company, lines, objections, draft: artifact } };
+  const visible = new Map(onStage.map((p) => [p.seatId, p]));
+  const live = registry.active.get(c.b);
+  const activeTurn = projectActive(c, live, open, visible, live === current ? places : undefined);
+  const recovery = live ? null : projectRecovery(c, registry.recovery.get(c.b)?.snapshot, open, visible);
+  return { gmEdits, scene: {
+    working: !!activeTurn,
+    activeTurn,
+    recovery,
+    turnSeq: turn?.turnSeq ?? 0,
+    onStage,
+    castCount: open ? people.length : onStage.length,
+    company,
+    lines,
+    objections,
+    draft: live === current ? artifact : undefined
+  } };
 }
 var init_scene = __esm(() => {
   init_context();
@@ -235216,6 +236641,8 @@ var init_scene = __esm(() => {
   init_prose2();
   init_store5();
   init_blueprint();
+  init_perception();
+  init_active_turns();
 });
 
 // src/minds/ensemble/index.ts
@@ -235390,143 +236817,6 @@ var init_belongings = __esm(() => {
   init_wire();
 });
 
-// src/api/routes/perception.ts
-function knownName({ sql }, h, seat) {
-  return sql`coalesce((
-    select a->>'alias' from jsonb_array_elements(e.state_json->'aliases') with ordinality u(a,i)
-    where (a->>'knownByScope'='public' or (a->>'knownByScope'<>'collective' and a->'knownBySeatIds' ? ${seat}))
-      and coalesce((a->>'validFromClockMs')::float8,'-Infinity')<=${h.clock}
-      and coalesce((a->>'validUntilClockMs')::float8,'Infinity')>${h.clock}
-    order by coalesce(a->'knownBySeatIds' ? ${seat},false) desc,i limit 1), e.canonical_name)`;
-}
-async function playContext(c, h) {
-  if (c.viewer.principalKind === "owner" && c.viewer.veilPolicy === "open" && !c.viewer.seatId)
-    return c;
-  const seatId = (await pov(c, h.cut))?.replace(/^(character|ensemble|understudy):/, "");
-  return { ...c, viewer: { ...c.viewer, seatId, veilPolicy: "down" } };
-}
-function visibleEntities(c, h, only, kind) {
-  const { sql } = c, seat = c.viewer.seatId ?? "", open = c.viewer.principalKind === "owner" && c.viewer.veilPolicy === "open" && !seat;
-  const name = open ? sql`e.canonical_name` : knownName(c, h, seat);
-  return sql`select e.*,${name} as display_name from (${effective(sql, h.cut, kind ? { kind } : false, only)}) e
-    ${open ? sql`` : sql`left join (${effective(sql, h.cut, false, seat)}) me on me.kind='person' and not me.deleted and me.state_seq<=${h.at}`}
-    where not e.deleted ${open ? sql`` : sql`and e.state_seq<=${h.at} and (e.entity_id=${seat} or e.state_json#>>'{attributes,public}'='true'
-      or e.state_json#>'{attributes,knownBySeatIds}' ? ${seat}
-      or (e.kind='place' and (me.place_id=e.entity_id or me.state_json#>'{attributes,cellsSeen}' ? e.entity_id
-        or e.state_json#>'{attributes,visitedBySeatIds}' ? ${seat})))
-      and (e.kind<>'place' or me.place_id=e.entity_id or e.state_json#>>'{attributes,cellId}' is null
-        or me.state_json#>'{attributes,cellsSeen}' ? (e.state_json#>>'{attributes,cellId}'))`}`;
-}
-function knownPortals(c, h) {
-  const { sql } = c, open = c.viewer.veilPolicy === "open";
-  return sql`with latest as (select distinct on (portal_id) p.*
-    from (${lineage3(sql, h.cut)}) l join rpe_v5.rpe_portal p using(branch_id)
-    where p.world_id=${c.w} and p.state_seq<=l.max_seq order by portal_id,l.ord desc,p.state_seq desc)
-    ${open ? sql`` : sql`, known as (select entity_id from (${visibleEntities(c, h, undefined, "place")}) v)`}
-    select portal_id,from_place_id,to_place_id,from_reality_id,to_reality_id,bidirectional,
-      jsonb_build_object('traversal',${open ? sql`traversal_jsonb` : sql`traversal_jsonb-'keyEntityIds'-'requiredAuthorityGrant'`},
-        'visual',visual_jsonb,'acoustic',jsonb_build_object('attenuationDb',attenuation_db)) permeability
-    from latest where not deleted ${open ? sql`` : sql`and from_reality_id=${h.r} and to_reality_id=${h.r}
-      and from_place_id in (select entity_id from known) and to_place_id in (select entity_id from known)`}`;
-}
-function perceptible(zone) {
-  return zone.visible || zone.clarity !== "out_of_earshot";
-}
-function portalPose({ realityId, placeId, posture }) {
-  return { realityId, placeId, posture };
-}
-async function sensoryField(c, h, focus) {
-  const { sql, runSync } = c, origin = focus.placeId, down = c.viewer.veilPolicy !== "open";
-  if (!runSync)
-    throw new Error("Sensory reads require the control plane.");
-  const scopeAtFocus = { ...ref(c), realityId: h.r, asOfStateSeq: h.at, blueprintId: "weather" };
-  const [paths, [mount], floor] = await Promise.all([
-    sql`with recursive portals as (${knownPortals(c, h)}), edges as (
-      select from_reality_id a,from_place_id x,to_reality_id z,to_place_id y,permeability p,portal_id from portals
-      union all select to_reality_id,to_place_id,from_reality_id,from_place_id,permeability,portal_id from portals where bidirectional),
-    reach(reality_id,place_id,passages,hops) as (select ${h.r}::text,${origin}::text,'[]'::jsonb,0
-      union all select z,y,passages||jsonb_build_array(jsonb_build_object('base',p,'id',portal_id,'from',x,'to',y)),hops+1 from reach join edges on a=reality_id and x=place_id
-      where hops<2 and (z,y)<>(${h.r},${origin}))
-    select * from reach order by hops,place_id,reality_id,passages limit 201`,
-    sql`select enabled,granularity from (${blueprintRows(sql, h.cut, "mount", { blueprintId: "weather" })}) m
-      where bundle_jsonb is not null limit 1`,
-    getPlaceFloorPlan(sql, { ...ref(c), placeId: origin, realityId: h.r, asOfStateSeq: h.at })
-  ]);
-  const weather = new Map;
-  if (mount) {
-    const entityIds = [...new Set(paths.slice(0, 200).filter((p) => p.reality_id === h.r).map((p) => p.place_id))];
-    for (const row of await readBlueprintComponents(sql, { ...scopeAtFocus, entityIds, componentId: "weatherState" }))
-      weather.set(row.entityId, row.data);
-  }
-  const active = mount?.enabled && mount.granularity !== "off";
-  function passage({ base, id, from, to }) {
-    const skies = [weather.get(from), weather.get(to)].filter((s) => !!s);
-    const registered = skies.flatMap((s) => s.outdoorPortals).find((p) => p.portalId === id);
-    const sky = skies.sort((a, b) => b.ambientNoiseDb - a.ambientNoiseDb || a.visibilityMeters - b.visibilityMeters)[0];
-    const dry = registered?.basePermeability ?? base;
-    return active && sky ? computeWeatherPortalPermeability(dry, sky) : dry;
-  }
-  const walls = floor?.walls;
-  const routes = paths.slice(0, 200).map((p) => ({ realityId: p.reality_id, placeId: p.place_id, hops: p.hops, portals: p.passages.map(passage) }));
-  function solve(point, portals) {
-    const across = portals.length > 0;
-    const local = active && !across ? weather.get(origin) : undefined;
-    const input = {
-      portals,
-      voice: "normal_speech",
-      ...across ? { source: portalPose(down ? point : focus), listener: portalPose(down ? focus : point), zoneHops: portals.length } : { source: focus, listener: point, walls, ambientNoiseDb: local?.ambientNoiseDb, visibilityMeters: local?.visibilityMeters }
-    };
-    const result = Bun.isMainThread ? runSync(solveSensoryEnvelope, input) : runSync(solveActorSensoryEnvelope, input);
-    return {
-      ...result,
-      visible: result.lineOfSight,
-      sensoryClarity: result.clarity,
-      clarity: result.clarity === "clear" || result.clarity === "muffled" ? result.clarity : "out_of_earshot"
-    };
-  }
-  return { focus, routes, solve, partial: paths.length > routes.length };
-}
-function present2({ sql }, h) {
-  return sql`k.state_json->>'presence' is distinct from 'away' and k.physical_parent#>>'{pose,realityId}'=${h.r}`;
-}
-function observedRows(c, h, { focus, routes, solve }, placeId) {
-  const { sql } = c;
-  const local = sql`k.place_id=${focus.placeId}`;
-  const rooms = new Set;
-  for (const p of routes) {
-    if (!p.hops || p.realityId !== h.r || placeId && p.placeId !== placeId || rooms.has(p.placeId))
-      continue;
-    if (perceptible(solve({ realityId: h.r, placeId: p.placeId }, p.portals)))
-      rooms.add(p.placeId);
-  }
-  if (!rooms.size)
-    return sql`(${present2(c, h)} and ${local})`;
-  const semantic = sql`k.place_id=any(${[...rooms]}::text[])`;
-  return sql`(${present2(c, h)} and (${local} or ${semantic}))`;
-}
-async function liveOccupancy(c, h, placeId) {
-  const { sql, viewer } = c;
-  if (viewer.veilPolicy === "open")
-    return { predicate: sql`true` };
-  if (!viewer.seatId)
-    return { predicate: sql`false` };
-  const [me] = await sql`select physical_parent->'pose' as pose from (${effective(sql, h.cut, false, viewer.seatId)}) k
-    where not deleted and kind='person' and state_seq<=${h.at} and parent_mode='at_place' and ${present2(c, h)} limit 1`;
-  if (!me)
-    return { predicate: sql`false` };
-  const focus = me.pose;
-  if (placeId === focus.placeId)
-    return { predicate: sql`(${present2(c, h)} and k.place_id=${placeId})` };
-  return { predicate: observedRows(c, h, await sensoryField(c, h, focus), placeId) };
-}
-var init_perception = __esm(() => {
-  init_blueprints();
-  init_projections();
-  init_spatial();
-  init_blueprint();
-  init_wire();
-});
-
 // src/api/server/entities.ts
 async function entity5(c, h, entityId, kind) {
   const e = await getEntityHead(c.sql, { ...ref(c), realityId: h.r, asOfStateSeq: h.at, entityId }) ?? missing2();
@@ -235688,7 +236978,7 @@ async function inventory(c, q) {
   });
   return { ...result, entityId, viewerLens: lens, viewerActorId };
 }
-var data3, fields7, createEntity, createPlace, patchEntity, ask4, viewerLens, belongingsPage, interaction;
+var data3, fields8, createEntity, createPlace, patchEntity, ask4, viewerLens, belongingsPage, interaction;
 var init_entities2 = __esm(() => {
   init_dist();
   init_types8();
@@ -235701,7 +236991,7 @@ var init_entities2 = __esm(() => {
   init_perception();
   init_wire();
   data3 = map(unknown());
-  fields7 = {
+  fields8 = {
     ...revision2,
     confirmProtectedUnlock: opt(bool()),
     aliases: opt(arr(eraAliasSchema)),
@@ -235723,9 +237013,9 @@ var init_entities2 = __esm(() => {
     public: opt(bool()),
     knownBySeatIds: opt(arr(id2))
   };
-  createEntity = obj({ ...fields7, kind: entityKindSchema, entityId: opt(id2), canonicalName: label2 });
-  createPlace = obj({ ...fields7, placeId: opt(id2), canonicalName: label2 });
-  patchEntity = obj({ ...fields7, mergeIntoEntityId: opt(id2), retract: opt(bool()) });
+  createEntity = obj({ ...fields8, kind: entityKindSchema, entityId: opt(id2), canonicalName: label2 });
+  createPlace = obj({ ...fields8, placeId: opt(id2), canonicalName: label2 });
+  patchEntity = obj({ ...fields8, mergeIntoEntityId: opt(id2), retract: opt(bool()) });
   ask4 = obj({ ...page2, kind: opt(entityKindSchema), standing: opt(entityStandingSchema), q: opt(label2), placeId: opt(id2) });
   viewerLens = opt(oneOf(["veil_down", "veil_open"]));
   belongingsPage = obj({ ...page2, viewerLens, viewerActorId: opt(id2), entityId: opt(id2) });
@@ -235765,7 +237055,7 @@ async function focusBeat(c, turnSeq, beatIndex, h) {
     where a.beat_index=${beatIndex} and a.place_id=${params.placeId}
       and ${allowed(sql, sql`a.membrane_acl`, viewer(scope6(c, h)))} limit 1`);
 }
-async function envelope3(c, q) {
+async function envelope4(c, q) {
   const { sql, params } = c, origin = params.placeId;
   if (q.focusActorId ? q.focusTurnSeq != null || q.focusBeatIndex != null : q.focusTurnSeq == null || q.focusBeatIndex == null)
     invalid6();
@@ -236284,7 +237574,7 @@ async function atlas(c, q) {
     })
   };
 }
-var entities3, item3, places2, place4, portal3, cast4, actor6, desk, shapes, xy2, floor, fields8, create4, patch5, focus, cutFields, mindAsk, poseOf = (e) => e.physicalParent?.mode === "at_place" ? e.physicalParent.pose : undefined, settings3, claimFields, createClaim, editClaim, strike2, persona, seatRead, picker, kinds2, packPage, clocks2 = (h) => ({ asOfStateSeq: h.at, asOfTurnSeq: h.cut.asOfTurnSeq, realityId: h.r }), atlasPage, graph;
+var entities3, item3, places2, place4, portal3, cast4, actor6, desk, shapes, xy2, floor, fields9, create4, patch5, focus, cutFields, mindAsk, poseOf = (e) => e.physicalParent?.mode === "at_place" ? e.physicalParent.pose : undefined, settings3, claimFields, createClaim, editClaim, strike2, persona, seatRead, picker, kinds2, packPage, clocks2 = (h) => ({ asOfStateSeq: h.at, asOfTurnSeq: h.cut.asOfTurnSeq, realityId: h.r }), atlasPage, graph;
 var init_world_cast_wiki = __esm(() => {
   init_blueprints();
   init_dist();
@@ -236333,7 +237623,7 @@ var init_world_cast_wiki = __esm(() => {
     fixtures: shapes,
     anchorZones: arr(obj({ name: label2, posM: obj({ x: num(), y: num(), z: num() }), portalId: opt(id2) }))
   });
-  fields8 = {
+  fields9 = {
     ...revision2,
     kind: opt(crossRealityPortalKindSchema),
     fromRealityId: opt(id2),
@@ -236341,8 +237631,8 @@ var init_world_cast_wiki = __esm(() => {
     bidirectional: opt(bool()),
     transitRuleBlueprint: opt(id2)
   };
-  create4 = obj({ ...fields8, portalId: opt(id2), fromPlaceId: id2, toPlaceId: id2, permeability: portalPermeabilitySchema });
-  patch5 = obj({ ...fields8, fromPlaceId: opt(id2), toPlaceId: opt(id2), permeability: opt(portalPermeabilitySchema) });
+  create4 = obj({ ...fields9, portalId: opt(id2), fromPlaceId: id2, toPlaceId: id2, permeability: portalPermeabilitySchema });
+  patch5 = obj({ ...fields9, fromPlaceId: opt(id2), toPlaceId: opt(id2), permeability: opt(portalPermeabilitySchema) });
   focus = obj({ realityId: opt(id2), asOfStateSeq: opt(seq2), focusActorId: opt(id2), focusTurnSeq: opt(seq2), focusBeatIndex: opt(seq2) });
   cutFields = { asOfStateSeq: page2.asOfStateSeq, asOfTurnSeq: page2.asOfTurnSeq, realityId: page2.realityId };
   mindAsk = obj({ ...page2, q: opt(str({ maxLength: 512 })), knowledgeCursor: page2.cursor, sharedWikiCursor: page2.cursor, blindScope: opt(oneOf(["in_scene", "all_tracked"])) });
@@ -236480,7 +237770,7 @@ var init_world_cast_wiki = __esm(() => {
     route("POST", portal3, "owner", create4, writePortal),
     route("PATCH", portal3 + "/:portalId", "owner", patch5, writePortal),
     route("DELETE", portal3 + "/:portalId", "owner", obj(revision2), async (c, q) => await deletePortal(c.sql, { ...await write2(c, q), portalId: c.params.portalId })),
-    route("GET", place4 + "/sensory-envelope", "play", focus, envelope3),
+    route("GET", place4 + "/sensory-envelope", "play", focus, envelope4),
     route("GET", cast4, "play", ask4, (c, q) => list9(c, { ...q, kind: "person" }, true)),
     route("GET", actor6 + "/mind", "play", mindAsk, mind2),
     route("GET", actor6 + "/settings", "owner", seatRead, readSeat2),
@@ -236737,16 +238027,20 @@ async function window2(c, q, includeScene = true) {
   if (!includeScene)
     return page;
   const latest = q.afterTurnSeq == null ? items[0] : items.at(-1);
-  const projection = await projectScene(c, h, latest, !!running.get(c.owner.daemon)?.has(c.b));
+  const projection = await projectScene(c, h, latest);
   const result = { ...page, ...projection, ...open && c.viewer.principalKind === "owner" && { rphSessionId: h.cut.rphSessionId } };
   const { scene } = result;
   const bytes = (v) => Buffer.byteLength(JSON.stringify(v));
-  let excess = bytes(result) - 256 * 1024;
+  let excess = bytes(result) + 32 - 256 * 1024;
   if (excess > 0 && scene.draft) {
     excess -= bytes(scene.draft);
     scene.draft = undefined;
   }
-  for (const rows of [scene.lines, scene.objections, result.gmEdits, scene.company, scene.onStage]) {
+  while (excess > 0 && items.length > 1) {
+    excess -= bytes(items.pop());
+    result.nextCursor = String(items.at(-1).turnSeq);
+  }
+  for (const rows of [scene.lines, scene.objections, result.gmEdits, scene.company]) {
     while (excess > 0 && rows.length)
       excess -= bytes(rows.pop());
   }
@@ -236780,6 +238074,111 @@ async function activeRoom(sql, scope, head) {
     ) last ORDER BY last.turn_seq DESC,l.hop DESC LIMIT 1`;
   return room?.place_id;
 }
+async function prepare3(c, input, seatId, open = false) {
+  const { sql } = c, scope = ref(c);
+  const current = await sql.begin((tx) => lockBranch2(tx, scope, input.expectedHeadSeq));
+  const actor = seatId && await getEntityHead(sql, { ...scope, entityId: seatId, realityId: current.realityId });
+  const focalizer = input.sceneFocalizerActorId && await getEntityHead(sql, {
+    ...scope,
+    entityId: input.sceneFocalizerActorId,
+    realityId: current.realityId
+  });
+  if (input.sceneFocalizerActorId && (!focalizer || focalizer.kind !== "person"))
+    missing2();
+  const placeId = actor && actor.placeId || focalizer && focalizer.placeId || undefined;
+  const cast = actor ? [{
+    entityId: actor.entityId,
+    canonicalName: actor.canonicalName,
+    humanHandle: actor.humanHandle,
+    speakerColor: actor.speakerColor
+  }] : [];
+  const hashes = [...new Set(input.attachmentMediaHashes ?? [])];
+  if (hashes.length) {
+    await Promise.resolve().then(() => init_media());
+    for (let offset = 0;offset < hashes.length; offset += 32) {
+      const batch = hashes.slice(offset, offset + 32);
+      const found = await Promise.all(batch.map((mediaSha256) => {
+        const ask = { ...scope, mediaSha256, viewerSeatId: seatId, veilState: open ? "open" : "down", limit: 1 };
+        return listMediaBindingsForSeat(sql, ask);
+      }));
+      if (found.some((rows, i) => rows[0]?.mediaSha256 !== batch[i]))
+        missing2();
+    }
+  }
+  const clean = (text) => literalBrackets(sanitizeProseAndExtractSpeakers(text, cast).proseLiteral);
+  const rawInput = input.rawInput && clean(input.rawInput);
+  const channels = input.channels && Object.fromEntries(Object.entries(input.channels).map(([k, v]) => [k, clean(v)]));
+  const parsed = parseFiveChannelInput(rawInput, channels, input.oocMode, input.newestInputMode ?? (current.storySource === "replies" || await directiveDefault(sql, scope) ? "directive" : "normal"));
+  if (!rawInput?.trim() && !Object.values(parsed.channels).some((v) => v.trim()) && !hashes.length)
+    invalid6();
+  let trusted = false;
+  if (seatId && parsed.newestInputMode === "normal" && !parsed.channels.speech?.trim() && !parsed.channels.action?.trim()) {
+    const player = await storedSeat(sql, { ...scope, actorId: seatId, asOfStateSeq: current.headSeq });
+    if (player?.understudyMode === "spirit" && parsed.oocMode !== "pure_ruling" && input.workflowOverride !== "ruling")
+      violation();
+  }
+  if (input.lineActorId) {
+    const [seat] = await roster2(sql, scope, [], [input.lineActorId], current.headSeq);
+    if (seat?.human && (seat.mode === "off" || seat.mode === "mind" || seat.mode === "spirit" && (seatId !== seat.entityId || parsed.newestInputMode !== "normal" || !parsed.diegeticText)))
+      violation();
+    const self2 = await storedSeat(sql, { ...scope, actorId: input.lineActorId, asOfStateSeq: current.headSeq });
+    trusted = !!self2 && self2.castLineTrusted && self2.seatTier === "principal";
+  }
+  const workflow = routeTurn(input, parsed, trusted);
+  return { current, actor, placeId, seatId, cast, parsed, rawInput, workflow, input };
+}
+async function sceneParts(c, prepared) {
+  const { actor, seatId, parsed, cast, current, rawInput, input, workflow } = prepared;
+  const placeId = prepared.placeId ?? (!seatId && !input.sceneFocalizerActorId ? await c.sql.begin((tx) => activeRoom(tx, ref(c), current)) : undefined);
+  const clean = (text) => literalBrackets(sanitizeProseAndExtractSpeakers(text, cast).proseLiteral);
+  const parts = [];
+  if (parsed.diegeticText && workflow !== "line") {
+    const heard = placeId && seatId ? await c.supervisor.dispatch(turnScene, { ...ref(c), db: c.connectionUrl, seatId, placeId }, { actorKey: c.b, signal: c.signal }) : undefined;
+    for (const name of ["action", "speech"]) {
+      const text = parsed.channels[name];
+      if (!text?.trim())
+        continue;
+      const prose = name === "speech" && seatId && actor ? '<span speaker="' + seatId + '">' + text + "</span>" : text;
+      const witnesses = [];
+      let literal;
+      for (const { actorId, sensoryClarity: clarity, visible } of heard?.zones ?? []) {
+        if (!actorId)
+          continue;
+        if (name === "action") {
+          if (visible)
+            witnesses.push({ actorId, perceivedText: text, clarity: "visual_only" });
+          continue;
+        }
+        if (!clarity || clarity === "inaudible")
+          continue;
+        if (clarity === "clear") {
+          witnesses.push({ actorId, perceivedText: text, clarity });
+          continue;
+        }
+        const speaker = visible && actor ? resolveKnownName(actor.aliases.length ? { ...actor, canonicalName: "" } : actor, actorId, current.clock) : undefined;
+        let perceivedText = filteredSpeech(clarity, speaker);
+        if (clarity === "visual_only") {
+          literal ??= clean((!parts.length && input.prefillPrefix ? clean(input.prefillPrefix) : "") + prose);
+          if (perceivedText === literal)
+            perceivedText = "Someone is speaking beyond earshot.";
+        }
+        witnesses.push({ actorId, clarity, perceivedText });
+      }
+      if (seatId && placeId)
+        witnesses.push({ actorId: seatId, perceivedText: text, clarity: "clear" });
+      parts.push({
+        partName: "player-" + name + "-" + (seatId ?? "owner"),
+        playerSeatId: seatId,
+        authorSeatId: "lead",
+        prose,
+        placeId,
+        witnesses,
+        entityIds: seatId ? [seatId] : []
+      });
+    }
+  }
+  return { rawInput, channels: parsed.channels, newestInputMode: parsed.newestInputMode, cast, parts, placeId, clock: current.clock, lastTurnSeq: current.lastTurnSeq };
+}
 async function defaultSavedModel(sql) {
   const [bound] = await sql`select p.id,coalesce(a.config->>'modelId',p.profile->>'modelId') as model
     from rpe_v5.rpe_seat_model_override a join rpe_v5.rpe_connection p on p.id=a.config->>'connectionId'
@@ -236791,27 +238190,50 @@ async function defaultSavedModel(sql) {
   if (row)
     return { provider: row.id, modelId: row.model };
 }
-async function withHost(c, fn, retry) {
-  const { daemon, providers } = c.owner;
-  const active = running.get(daemon) ?? new Set;
-  if (active.has(c.b))
-    conflict2();
-  running.set(daemon, active);
-  active.add(c.b);
+async function externalSeats(c, retry) {
+  const original = await liveSeats(c);
+  if (!retry?.external)
+    return original;
+  const replacement = await liveSeats(c, {
+    action: "swap_seat_connection",
+    seatId: retry.role,
+    replacementConnectionId: retry.provider,
+    modelId: retry.modelId
+  });
+  function forSeat(actor, role) {
+    return (retry.seatId ? actor === retry.seatId : role === retry.role) ? replacement : original;
+  }
+  return {
+    bound: (actor, role) => forSeat(actor, role).bound(actor, role),
+    speak: (host, actor, text, plan, role) => forSeat(actor, role).speak(host, actor, text, plan, role)
+  };
+}
+async function withHost(c, fn, turn, retryModel) {
+  const { daemon, providers } = c.owner, registry = turnsFor(daemon);
+  if (!turn) {
+    registry.requireIdle(c.b);
+    registry.exclusive.add(c.b);
+  }
   try {
-    const external = await liveSeats(c, retry);
-    const swap = retry?.action === "swap_seat_connection" && retry.seatId && external.bound(retry.seatId);
-    const model = retry && !swap ? providers.retryModel(retry) : providers.model ?? await defaultSavedModel(c.sql);
+    const [external, model, studio] = await Promise.all([
+      externalSeats(c, retryModel),
+      providers.model ?? defaultSavedModel(c.sql),
+      c.sql.begin("isolation level repeatable read read only", (tx) => promptConfig(tx, c))
+    ]);
+    c.signal.throwIfAborted();
     await using host = await createRphTurnHost(c.sql, {
       ...ref(c),
       daemon,
       model,
       external,
+      studio,
+      retryModel,
+      flightLog: c.owner.flightLog,
+      ...turn && progress2(c, turn),
       async guidance(path) {
         const file = await readScopedFile(c, { path, worldId: c.w, branchId: shortId(c.b), full: true });
         return file.off ? "" : file.content;
       },
-      studio: await c.sql.begin("isolation level repeatable read read only", (tx) => promptConfig(tx, c)),
       async project(beat, plan) {
         if (!beat.witnesses)
           beat.witnesses = await projectWitnesses(c.sql, ref(c), beat, plan.stateSeq);
@@ -236825,7 +238247,8 @@ async function withHost(c, fn, retry) {
     c.session = host.multiplex.id;
     return await fn(host);
   } finally {
-    active.delete(c.b);
+    if (!turn)
+      registry.exclusive.delete(c.b);
   }
 }
 async function result3(c, turnSeq, settlement, start) {
@@ -236859,10 +238282,10 @@ async function play(c, host, action, start) {
   }
   return output;
 }
-function includeInput(host, parts) {
+function includeInput(host) {
   const generate = host.play;
   host.play = async function* (plan) {
-    const skip = plan.recovery?.nextBeat ?? 0;
+    const parts = plan.parts, skip = plan.recovery?.nextBeat ?? 0;
     for (const part of parts.slice(skip))
       yield part;
     const recovery = plan.recovery && { ...plan.recovery, nextBeat: Math.max(0, skip - parts.length) };
@@ -236870,47 +238293,36 @@ function includeInput(host, parts) {
       yield part;
   };
 }
-async function submit3(c, q) {
-  if (c.viewer.principalKind === "seat_player" && (q.sceneFocalizerActorId || q.lineActorId || q.workflowOverride || q.prefillPrefix || q.outline || q.advanceMs != null))
-    denied();
-  const seatId = c.viewer.seatId ?? await pov(c, (await head(c, {})).cut);
-  const at = (expectedHeadSeq) => c.supervisor.dispatch(turnScene, {
+async function submit3(c, host, prepared) {
+  const { seatId, input: q } = prepared;
+  const scene = await sceneParts(c, prepared);
+  host.refreshScene = async (seq) => {
+    const next = await sceneParts(c, await prepare3(c, { ...q, expectedHeadSeq: seq }, seatId, c.viewer.veilPolicy === "open"));
+    scene.parts.splice(0, scene.parts.length, ...next.parts);
+    if (input.players[0])
+      input.players[0].placeId = next.placeId;
+    return { placeIds: next.placeId ? [next.placeId] : [] };
+  };
+  includeInput(host);
+  const input = {
     ...ref(c),
-    db: c.connectionUrl,
-    input: { ...q, expectedHeadSeq },
-    seatId,
-    open: c.viewer.veilPolicy === "open"
-  }, { actorKey: c.b, signal: c.signal });
-  const scene = await at(q.expectedHeadSeq);
-  return await withHost(c, async (host) => {
-    host.refreshScene = async (seq) => {
-      const next = await at(seq);
-      scene.parts.splice(0, scene.parts.length, ...next.parts);
-      if (input.players[0])
-        input.players[0].placeId = next.placeId;
-      return { placeIds: next.placeId ? [next.placeId] : [] };
-    };
-    includeInput(host, scene.parts);
-    const input = {
-      ...ref(c),
-      ...q,
-      newestInputMode: scene.newestInputMode,
-      playerParts: scene.parts,
-      players: seatId && scene.newestInputMode === "normal" ? [{ seatId, channels: scene.channels, placeId: scene.placeId }] : [],
-      rawInput: scene.rawInput,
-      channels: scene.channels,
-      cast: scene.cast,
-      advanceMs: q.advanceMs ?? 1000,
-      actorIds: seatId ? [seatId] : [],
-      placeIds: scene.placeId ? [scene.placeId] : []
-    };
-    return await play(c, host, q.prefillPrefix ? { situation: "prefill", input: { ...input, prefillPrefix: q.prefillPrefix } } : { situation: "new", input }, scene.clock);
-  });
+    ...q,
+    newestInputMode: scene.newestInputMode,
+    playerParts: scene.parts,
+    players: seatId && scene.newestInputMode === "normal" ? [{ seatId, channels: scene.channels, placeId: scene.placeId }] : [],
+    rawInput: scene.rawInput,
+    channels: scene.channels,
+    cast: scene.cast,
+    advanceMs: q.advanceMs ?? 1000,
+    actorIds: seatId ? [seatId] : [],
+    placeIds: scene.placeId ? [scene.placeId] : []
+  };
+  return await play(c, host, q.prefillPrefix ? { situation: "prefill", input: { ...input, prefillPrefix: q.prefillPrefix } } : { situation: "new", input }, scene.clock);
 }
 async function control4(c, command, q) {
   const h = await c.sql.begin((tx) => lockBranch2(tx, ref(c)));
-  const active = running.get(c.owner.daemon)?.has(c.b);
-  if (target5(c).turnSeq !== h.lastTurnSeq + (active ? 1 : 0))
+  const active = turnsFor(c.owner.daemon).active.get(c.b);
+  if (target5(c).turnSeq !== (active?.turnSeq ?? h.lastTurnSeq))
     conflict2();
   const client = await openSessionClient(c.owner.daemon.hostInstance, h.sessionId, BACKGROUND_CONTEXT, () => ref(c));
   try {
@@ -236923,7 +238335,7 @@ async function control4(c, command, q) {
         return await child.submit({ text: q.text, requestId: q.requestId ?? key5(), whenBusy: q.whenBusy ?? "steer", onAbort: "keep" });
       if (command === "resume")
         return await child.continueRun({ requestId: q.requestId ?? key5() });
-      return { [command === "pause" ? "paused" : "aborted"]: await child.abort({ submissionId: q.submissionId }) };
+      return { paused: await child.abort({ submissionId: q.submissionId }) };
     } finally {
       await child.close();
     }
@@ -236934,71 +238346,294 @@ async function control4(c, command, q) {
 function projectTable(c, round) {
   return tableView(round, c.viewer.principalKind === "owner" && c.viewer.veilPolicy === "open", c.viewer.seatId);
 }
-async function resolveTable(c, q) {
-  return withHost(c, async (host) => {
-    const { round, current } = await c.sql.begin(async (tx) => ({
-      current: await lockBranch2(tx, ref(c), q.expectedHeadSeq),
-      round: await readTable2(tx, ref(c))
-    }));
-    const ready = round.staged.filter((s) => s.ready && canStage(round, s.seatId));
-    if (!ready.length || q.roundSeq != null && q.roundSeq !== round.roundSeq)
-      throw new ApiFault("conflicts_unresolved", "Check the current round and its ready seats.");
-    const gather = async (expectedHeadSeq) => Promise.all(ready.map((s) => c.supervisor.dispatch(turnScene, {
-      ...ref(c),
-      db: c.connectionUrl,
-      seatId: s.seatId,
-      open: false,
-      input: { expectedHeadSeq, channels: s.channels, newestInputMode: "normal", oocMode: "turn_direction" }
-    }, { actorKey: c.b, signal: c.signal })));
-    const scenes = await gather(current.headSeq);
-    const players = scenes.map((s, i) => ({
-      seatId: ready[i].seatId,
-      channels: s.channels,
-      placeId: s.placeId,
-      quotedSpeech: quotedSpeech(ready[i].rawInput, s.channels)
-    }));
-    const parts = scenes.flatMap((s) => s.parts);
-    const places = () => [...new Set(players.flatMap((p) => p.placeId ? [p.placeId] : []))];
-    host.refreshScene = async (seq) => {
-      const next = await gather(seq);
-      for (const [i, scene] of next.entries())
-        players[i].placeId = scene.placeId;
-      parts.splice(0, parts.length, ...next.flatMap((s) => s.parts));
-      return { placeIds: places() };
-    };
-    includeInput(host, parts);
-    const input = {
-      ...ref(c),
-      expectedHeadSeq: current.headSeq,
-      tableRound: round,
-      players,
-      playerParts: parts,
-      actorIds: ready.map((s) => s.seatId),
-      placeIds: places(),
-      cast: scenes.flatMap((s) => s.cast),
-      advanceMs: 1000,
-      newestInputMode: "normal",
-      pacingPolicy: "full_table_before_release"
-    };
-    const result = await play(c, host, {
-      situation: "group",
-      input,
-      order: ready.map((s) => ({ seatId: s.seatId, muted: false })),
-      principalSeatId: ready[0].seatId,
-      actingSeatId: ready[0].seatId
-    }, current.clock);
-    if (!result || typeof result !== "object")
-      invalid6();
-    return { ...result, roundSeq: round.roundSeq + 1 };
+async function prepareTable(c, q) {
+  const { round, current } = await c.sql.begin(async (tx) => ({
+    current: await lockBranch2(tx, ref(c), q.expectedHeadSeq),
+    round: await readTable2(tx, ref(c))
+  }));
+  const ready = round.staged.filter((s) => s.ready && canStage(round, s.seatId));
+  if (!ready.length || q.roundSeq != null && q.roundSeq !== round.roundSeq)
+    throw new ApiFault("conflicts_unresolved", "Check the current round and its ready seats.");
+  return { current, ready, round };
+}
+async function resolveTable(c, host, { current, ready, round }) {
+  const gather = async (expectedHeadSeq) => Promise.all(ready.map(async (s) => sceneParts(c, await prepare3(c, { expectedHeadSeq, channels: s.channels, newestInputMode: "normal", oocMode: "turn_direction" }, s.seatId))));
+  const scenes = await gather(current.headSeq);
+  const players = scenes.map((s, i) => ({
+    seatId: ready[i].seatId,
+    channels: s.channels,
+    placeId: s.placeId,
+    quotedSpeech: quotedSpeech(ready[i].rawInput, s.channels)
+  }));
+  const parts = scenes.flatMap((s) => s.parts);
+  const places = () => [...new Set(players.flatMap((p) => p.placeId ? [p.placeId] : []))];
+  host.refreshScene = async (seq) => {
+    const next = await gather(seq);
+    for (const [i, scene] of next.entries())
+      players[i].placeId = scene.placeId;
+    parts.splice(0, parts.length, ...next.flatMap((s) => s.parts));
+    return { placeIds: places() };
+  };
+  includeInput(host);
+  const input = {
+    ...ref(c),
+    expectedHeadSeq: current.headSeq,
+    tableRound: round,
+    players,
+    playerParts: parts,
+    actorIds: ready.map((s) => s.seatId),
+    placeIds: places(),
+    cast: scenes.flatMap((s) => s.cast),
+    advanceMs: 1000,
+    newestInputMode: "normal",
+    pacingPolicy: "full_table_before_release"
+  };
+  const result = await play(c, host, {
+    situation: "group",
+    input,
+    order: ready.map((s) => ({ seatId: s.seatId, muted: false })),
+    principalSeatId: ready[0].seatId,
+    actingSeatId: ready[0].seatId
+  }, current.clock);
+  if (!result || typeof result !== "object")
+    invalid6();
+  return { ...result, roundSeq: round.roundSeq + 1 };
+}
+function draftText(q) {
+  if (q.rawInput?.trim())
+    return q.rawInput;
+  const { thought, speech, action, proseGuidance, ooc } = q.channels ?? {};
+  return [
+    action,
+    speech && '"' + speech + '"',
+    thought && "**" + thought + "**",
+    proseGuidance && "[" + proseGuidance + "]",
+    ooc && "(((OOC " + ooc + ")))"
+  ].filter(Boolean).join(`
+`) || undefined;
+}
+async function persistModel(c, choice) {
+  const { role, provider: connectionId, modelId } = choice;
+  const revision = await c.sql.begin(async (tx) => {
+    await tx`insert into rpe_v5.rpe_seat_model_override(role,config,profile_id,updated_at)
+      values(${role},${tx.json({ connectionId, modelId })},null,${Date.now()})
+      on conflict(role) do update set config=rpe_seat_model_override.config||excluded.config,
+        profile_id=null,updated_at=excluded.updated_at`;
+    return advanceSettingsRevision(tx);
+  });
+  await c.owner.providers.invalidateGuidance(revision);
+}
+async function retryChoice(c, q, saved) {
+  const prior = saved?.snapshot;
+  const persist = q.action === "switch_model" || q.action === "switch_model_retry";
+  const fallback = q.action === "fallback_connection_retry";
+  const connection = q.replacementConnectionId ?? q.connectionId ?? (fallback ? prior?.fallbackConnectionId : undefined);
+  if (!connection && (q.action === "swap_seat_connection" || fallback))
+    invalid6("Choose a connection for this retry.");
+  if (!connection && !q.modelId && !persist)
+    return { saved, persist };
+  if (persist && !q.modelId)
+    invalid6("Choose a model for this retry.");
+  const provider = connection ?? prior?.connectionId ?? c.owner.providers.model?.provider ?? (await defaultSavedModel(c.sql))?.provider ?? invalid6();
+  const [row] = await c.sql`select profile->>'modelId' model,profile->>'kind' kind from rpe_v5.rpe_connection
+    where id=${provider} limit 1`;
+  const modelId = q.modelId ?? row?.model;
+  const selected = row ? { provider, modelId } : c.owner.providers.retryModel({
+    action: "switch_model_retry",
+    replacementConnectionId: provider,
+    modelId
+  });
+  if (!selected?.modelId?.trim() || row?.kind === "antigravity_acp" && row.model !== selected.modelId)
+    invalid6();
+  const seatId = prior?.seatId ?? (q.seatId && actorIdOf(q.seatId));
+  const role = prior?.role ?? (seatId?.startsWith("character:") ? "character" : seatId === "lead" ? "author" : seatId === "gm" || saved?.workflowKind === "ruling" ? "gm" : "narrator");
+  return { saved, persist, model: { ...selected, role, seatId, external: row?.kind === "antigravity_acp" } };
+}
+async function resume2(c, host, turn, q, retry) {
+  const saved = await host.rph.client.readArtifact({ id: "interruption-" + q.artifactId });
+  const journal = saved?.text && JSON.parse(saved.text);
+  if (journal?.worldId !== c.w || journal.branchId !== c.b || journal.turnSeq !== turn.turnSeq || journal.takeId !== turn.takeId || journal.artifactId !== q.artifactId)
+    missing2();
+  if (journal.completed || journal.running || !journal.checkpoint)
+    conflict2();
+  const { input } = JSON.parse(journal.checkpoint);
+  if (input.worldId !== c.w || input.branchId !== c.b)
+    denied();
+  if (input.expectedHeadSeq !== turn.headSeq)
+    conflict2();
+  if (input.playerParts)
+    includeInput(host);
+  if (retry?.persist && retry.model)
+    await persistModel(c, retry.model);
+  const appRetry = journal.seatId && retry?.saved?.snapshot.faultKind === "acp" && (q.action === "retry_beat" || q.action === "switch_model_retry");
+  const output = await recoverPhaseA1Turn(c.sql, host, appRetry ? {
+    ...q,
+    seatId: journal.seatId,
+    action: q.replacementConnectionId ? "swap_seat_connection" : "retry_seat"
+  } : q);
+  return result3(c, output.turnSeq, await settleStages(c.sql, host, c.owner.providers.consolidation(c)));
+}
+async function admit3(c, submission, respondAsync, retry) {
+  const registry = turnsFor(c.owner.daemon);
+  registry.requireIdle(c.b);
+  const s = structuredClone(submission);
+  if (s.kind !== "recover")
+    delete s.input.async;
+  const prepared = s.kind === "send" ? await prepare3(c, s.input, s.seatId, !s.player && c.viewer.veilPolicy === "open") : undefined;
+  const staged = s.kind === "resolve" ? await prepareTable(c, s.input) : undefined;
+  const current = prepared?.current ?? staged?.current ?? await c.sql.begin((tx) => lockBranch2(tx, ref(c), s.kind === "recover" ? undefined : s.input.expectedHeadSeq));
+  const { headSeq, sessionId, lastTurnSeq } = current;
+  const turnSeq = prepared || staged ? lastTurnSeq + 1 : target5(c).turnSeq;
+  let takeId = key5(), workflowKind = "scene";
+  let restorableDraft = retry?.saved?.snapshot.restorableDraft;
+  if (retry && (registry.recovery.get(c.b) !== retry.saved || target5(c).turnSeq !== turnSeq))
+    conflict2();
+  if (s.kind === "send") {
+    const workflow = prepared.workflow;
+    if (workflow === "line" || workflow === "ruling")
+      workflowKind = workflow;
+    if (!s.player)
+      restorableDraft = draftText(s.input);
+    if (!s.player && c.viewer.veilPolicy !== "open")
+      c = { ...c, viewer: { ...c.viewer, seatId: s.seatId } };
+  } else if (s.kind === "recover") {
+    if (turnSeq !== lastTurnSeq + 1 || !s.input.artifactId.startsWith("reply-"))
+      conflict2();
+    takeId = s.input.artifactId.slice(6);
+    workflowKind = retry?.saved?.workflowKind ?? "scene";
+  } else {
+    s.input.expectedHeadSeq = headSeq;
+    if (s.kind === "resolve")
+      s.input.roundSeq = staged.round.roundSeq;
+    else {
+      if (turnSeq > lastTurnSeq || s.kind !== "revise" && turnSeq !== lastTurnSeq)
+        conflict2();
+      if (s.kind === "continue") {
+        workflowKind = "continue";
+        takeId = current.lastTurnActiveTake ?? missing2();
+      } else if (s.kind === "revise") {
+        workflowKind = "revise";
+        restorableDraft = s.input.editedProse ?? s.input.instructions;
+      } else {
+        workflowKind = s.input.mode === "afresh" ? "afresh" : "another_telling";
+        restorableDraft = s.input.feedback;
+      }
+    }
+  }
+  return startTurn(c, { turnSeq, takeId, headSeq, sessionId, workflowKind, lastSubmission: s, restorableDraft }, respondAsync, async (context, turn) => {
+    if (s.kind !== "recover" && retry?.persist && retry.model)
+      await persistModel(context, retry.model);
+    return withHost(context, async (host) => {
+      context.signal.throwIfAborted();
+      if (host.multiplex.id !== sessionId)
+        conflict2();
+      const at = { ...ref(context), turnSeq };
+      switch (s.kind) {
+        case "send":
+          return submit3(context, host, prepared);
+        case "resolve":
+          return resolveTable(context, host, staged);
+        case "recover":
+          return resume2(context, host, turn, s.input, retry);
+        case "swipe":
+          return play(context, host, { situation: "swipe", input: {
+            ...at,
+            ...s.input,
+            expectedHeadSeq: headSeq,
+            play: async (plan) => ({ beats: await host.retell(at, {
+              operation: "swipe",
+              takeId: plan.takeId,
+              mode: plan.mode,
+              lockedReceipts: plan.lockedReceipts,
+              feedback: plan.feedback,
+              seed: plan.seed,
+              outcomes: plan.outcomes
+            }), outcomes: plan.outcomes })
+          } });
+        case "revise":
+          return play(context, host, { situation: "revise", input: {
+            ...at,
+            ...s.input,
+            expectedHeadSeq: headSeq,
+            write: async (instructions, fromBeatIndex, takeId) => host.retell(at, {
+              operation: "revise",
+              takeId,
+              feedback: [instructions],
+              fromBeatIndex
+            })
+          } });
+        case "continue":
+          return play(context, host, {
+            situation: "continue",
+            input: { ...at, ...s.input, expectedHeadSeq: headSeq },
+            narrate: async (preceding) => (await host.retell(at, { operation: "continue", preceding }))[0]
+          });
+      }
+    }, turn, retry?.model);
   });
 }
-var chronicle4, turns, turn, takes, revision4, send3, windowAsk, recover, target5 = (c) => ({ ...ref(c), turnSeq: Number(c.params.turnSeq) }), expected = async (c, q) => q.expectedHeadSeq ?? (await head(c, {})).n, turnScene, running, table3, history2;
+async function sendTurn(c, q) {
+  turnsFor(c.owner.daemon).requireIdle(c.b);
+  const player = c.viewer.principalKind === "seat_player";
+  if (player && (q.sceneFocalizerActorId || q.lineActorId || q.workflowOverride || q.prefillPrefix || q.outline || q.advanceMs != null))
+    denied();
+  const seatId = c.viewer.seatId ?? await pov(c, await readCut(c.sql, ref(c)));
+  return admit3(c, { kind: "send", input: q, seatId, player }, q.async);
+}
+async function recoverTurn2(c, q) {
+  const registry = turnsFor(c.owner.daemon), { turnSeq } = target5(c);
+  registry.requireIdle(c.b);
+  const saved = registry.recovery.get(c.b);
+  if (saved && (saved.snapshot.turnSeq !== turnSeq || q.artifactId && q.artifactId !== saved.snapshot.artifactId))
+    conflict2();
+  if (q.action === "dismiss") {
+    registry.recovery.delete(c.b);
+    c.owner.notifyBranch?.(c.b);
+    return { dismissed: true, turnSeq };
+  }
+  if (!c.viewer.seatId && c.viewer.veilPolicy === "down") {
+    const seatId = await pov(c, await readCut(c.sql, ref(c)));
+    c = { ...c, viewer: { ...c.viewer, seatId } };
+  }
+  const artifactId = q.artifactId ?? saved?.snapshot.artifactId;
+  const retry = await retryChoice(c, q, saved);
+  if (!artifactId) {
+    if (!saved?.lastSubmission || ![
+      "retry",
+      "switch_model",
+      "switch_model_retry",
+      "continue",
+      "retry_beat",
+      "continue_from_here",
+      "fallback_connection_retry",
+      "retry_seat",
+      "swap_seat_connection"
+    ].includes(q.action))
+      missing2();
+    return admit3(c, saved.lastSubmission, q.async, retry);
+  }
+  const action = q.action === "continue" ? "continue_from_here" : q.action === "retry" ? "retry_beat" : q.action === "switch_model" ? "switch_model_retry" : q.action;
+  const seat = saved?.snapshot.seatId ?? q.seatId;
+  if (q.seatId && seat && actorIdOf(q.seatId) !== seat && q.seatId !== seat && q.seatId !== seat.replace(/^character:/, ""))
+    denied();
+  return admit3(c, { kind: "recover", input: {
+    action,
+    artifactId,
+    seatId: seat && seatId(actorIdOf(seat)),
+    replacementConnectionId: retry.model?.provider,
+    modelId: retry.model?.modelId,
+    autoMendOnFault: q.autoMendOnFault
+  } }, q.async, retry);
+}
+var chronicle4, turns, turn, takes, revision4, send3, windowAsk, asynchronous, swipe, revise, continuation, resolve19, recover, target5 = (c) => ({ ...ref(c), turnSeq: Number(c.params.turnSeq) }), expected = async (c, q) => q.expectedHeadSeq ?? (await head(c, {})).n, turnScene, table3, history2;
 var init_history = __esm(() => {
   init_dist();
   init_context();
   init_dist13();
   init_types8();
   init_blueprints();
+  init_seat();
+  init_active_turns();
   init_scene();
   init_live3();
   init_blueprint();
@@ -237028,6 +238663,7 @@ var init_history = __esm(() => {
   takes = turn + "/takes";
   revision4 = { expectedHeadSeq: opt(seq2) };
   send3 = obj({
+    async: opt(bool()),
     rawInput: opt(str()),
     channels: opt(fiveChannelInputSchema),
     expectedHeadSeq: seq2,
@@ -237043,9 +238679,20 @@ var init_history = __esm(() => {
     sceneFocalizerActorId: opt(id2)
   });
   windowAsk = obj({ realityId: opt(id2), cursor: page2.cursor, beforeTurnSeq: opt(seq2), afterTurnSeq: opt(seq2), limit: opt(int({ minimum: 1, maximum: 100 })) });
+  asynchronous = { ...revision4, async: opt(bool()) };
+  swipe = obj({ ...asynchronous, mode: swipeModeSchema, feedback: opt(str()), forceProseOnly: opt(bool()) });
+  revise = obj({ ...asynchronous, fromBeatIndex: opt(seq2), instructions: opt(str()), editedProse: opt(str()), previewOnly: opt(bool()) });
+  continuation = obj({ ...asynchronous, advanceMs: opt(num({ minimum: 0 })) });
+  resolve19 = obj({ ...asynchronous, roundSeq: opt(seq2) });
   recover = obj({
-    artifactId: id2,
+    async: opt(bool()),
+    artifactId: opt(id2),
+    connectionId: opt(id2),
     action: oneOf([
+      "retry",
+      "continue",
+      "switch_model",
+      "dismiss",
       "retry_beat",
       "continue_from_here",
       "switch_model_retry",
@@ -237063,118 +238710,31 @@ var init_history = __esm(() => {
     name: "api.turnScene",
     plane: "worker-actor",
     moduleUrl: import.meta.url,
-    inputSchema: obj({ db: str(), worldId: id2, branchId: str(), seatId: opt(id2), open: bool(), input: send3 }),
+    inputSchema: obj({ db: str(), worldId: id2, branchId: str(), seatId: id2, placeId: id2 }),
     timeoutMs: 30000,
     memoryBudgetMiB: 128,
     maxInputBytes: 262144,
-    async fn(ctx, { db, worldId: w, branchId: b, seatId, open, input }) {
+    async fn(ctx, { db, worldId: w, branchId: b, seatId, placeId }) {
       await using sql = createPostgresPool(db, { max: 1 });
-      const scope = { worldId: w, branchId: b };
-      const current = await sql.begin(async (tx) => {
-        const head = await lockBranch2(tx, scope, input.expectedHeadSeq);
-        const room = !seatId && !input.sceneFocalizerActorId ? await activeRoom(tx, scope, head) : undefined;
-        return { ...head, room };
-      });
-      const actor = seatId && await getEntityHead(sql, { ...scope, entityId: seatId, realityId: current.realityId });
-      const focalizer = input.sceneFocalizerActorId && await getEntityHead(sql, {
-        ...scope,
-        entityId: input.sceneFocalizerActorId,
-        realityId: current.realityId
-      });
-      if (input.sceneFocalizerActorId && (!focalizer || focalizer.kind !== "person"))
-        missing2();
-      const placeId = actor && actor.placeId || focalizer && focalizer.placeId || current.room;
-      const cast = actor ? [{
-        entityId: actor.entityId,
-        canonicalName: actor.canonicalName,
-        humanHandle: actor.humanHandle,
-        speakerColor: actor.speakerColor
-      }] : [];
-      const hashes = [...new Set(input.attachmentMediaHashes ?? [])];
-      if (hashes.length) {
-        await Promise.resolve().then(() => init_media());
-        for (let offset = 0;offset < hashes.length; offset += 32) {
-          const batch = hashes.slice(offset, offset + 32);
-          const found = await Promise.all(batch.map((mediaSha256) => {
-            const ask = { ...scope, mediaSha256, viewerSeatId: seatId, veilState: open ? "open" : "down", limit: 1 };
-            return listMediaBindingsForSeat(sql, ask);
-          }));
-          if (found.some((rows, i) => rows[0]?.mediaSha256 !== batch[i]))
-            missing2();
+      await using worker = new KernelSupervisor;
+      return await envelope4({
+        sql,
+        w,
+        b,
+        params: { placeId },
+        signal: ctx.signal,
+        connectionUrl: db,
+        supervisor: worker,
+        runSync: worker.runSync.bind(worker),
+        viewer: {
+          principalKind: "owner",
+          authenticated: true,
+          veilPolicy: "open",
+          allowedPostures: ["play"]
         }
-      }
-      const clean = (text) => literalBrackets(sanitizeProseAndExtractSpeakers(text, cast).proseLiteral);
-      const rawInput = input.rawInput && clean(input.rawInput);
-      const channels = input.channels && Object.fromEntries(Object.entries(input.channels).map(([k, v]) => [k, clean(v)]));
-      const parsed = parseFiveChannelInput(rawInput, channels, input.oocMode, input.newestInputMode ?? (current.storySource === "replies" || await directiveDefault(sql, scope) ? "directive" : "normal"));
-      if (!rawInput?.trim() && !Object.values(parsed.channels).some((v) => v.trim()) && !hashes.length)
-        invalid6();
-      const parts = [];
-      if (parsed.diegeticText && input.workflowOverride !== "line") {
-        await using worker = new KernelSupervisor;
-        const heard = placeId && seatId ? await envelope3({
-          sql,
-          w,
-          b,
-          params: { placeId },
-          signal: ctx.signal,
-          connectionUrl: db,
-          supervisor: worker,
-          runSync: worker.runSync.bind(worker),
-          viewer: {
-            principalKind: "owner",
-            authenticated: true,
-            veilPolicy: "open",
-            allowedPostures: ["play"]
-          }
-        }, { focusActorId: seatId }) : undefined;
-        for (const name of ["action", "speech"]) {
-          const text = parsed.channels[name];
-          if (!text?.trim())
-            continue;
-          const prose = name === "speech" && seatId && actor ? '<span speaker="' + seatId + '">' + text + "</span>" : text;
-          const witnesses = [];
-          let literal;
-          for (const { actorId, sensoryClarity: clarity, visible } of heard?.zones ?? []) {
-            if (!actorId)
-              continue;
-            if (name === "action") {
-              if (visible)
-                witnesses.push({ actorId, perceivedText: text, clarity: "visual_only" });
-              continue;
-            }
-            if (!clarity || clarity === "inaudible")
-              continue;
-            if (clarity === "clear") {
-              witnesses.push({ actorId, perceivedText: text, clarity });
-              continue;
-            }
-            const speaker = visible && actor ? resolveKnownName(actor.aliases.length ? { ...actor, canonicalName: "" } : actor, actorId, current.clock) : undefined;
-            let perceivedText = filteredSpeech(clarity, speaker);
-            if (clarity === "visual_only") {
-              literal ??= clean((!parts.length && input.prefillPrefix ? clean(input.prefillPrefix) : "") + prose);
-              if (perceivedText === literal)
-                perceivedText = "Someone is speaking beyond earshot.";
-            }
-            witnesses.push({ actorId, clarity, perceivedText });
-          }
-          if (seatId && placeId)
-            witnesses.push({ actorId: seatId, perceivedText: text, clarity: "clear" });
-          parts.push({
-            partName: "player-" + name + "-" + (seatId ?? "owner"),
-            playerSeatId: seatId,
-            authorSeatId: "lead",
-            prose,
-            placeId,
-            witnesses,
-            entityIds: seatId ? [seatId] : []
-          });
-        }
-      }
-      return { rawInput, channels: parsed.channels, newestInputMode: parsed.newestInputMode, cast, parts, placeId, clock: current.clock, lastTurnSeq: current.lastTurnSeq };
+      }, { focusActorId: seatId });
     }
   });
-  running = new WeakMap;
   table3 = branch3 + "/table-turn";
   history2 = [
     route("GET", table3, "play", obj({}), async (c) => projectTable(c, await readTable2(c.sql, ref(c)))),
@@ -237193,71 +238753,36 @@ var init_history = __esm(() => {
         denied();
       return projectTable(c, await updateTable(c.sql, ref(c), q));
     }, "main"),
-    route("POST", table3 + "/resolve", "owner", obj({ ...revision4, roundSeq: opt(seq2) }), resolveTable, "main"),
+    route("POST", table3 + "/resolve", "owner", resolve19, (c, input) => admit3(c, { kind: "resolve", input }, input.async), "main"),
     route("POST", branch3 + "/whispers", "play", obj({ recipientSeatId: id2, body: str({ minLength: 1, maxLength: 4096, pattern: "\\S" }) }), whisper, "main"),
     route("GET", chronicle4, "play", windowAsk, window2),
-    route("POST", turns + "/send", "play", send3, submit3, "main"),
+    route("POST", turns + "/send", "play", send3, sendTurn, "main"),
     route("POST", turn + "/swipe/preflight", "owner", obj({ ...revision4, mode: opt(swipeModeSchema), feedback: opt(str()) }), async (c, q) => {
       if (q.mode === "afresh")
         return { compatible: true, conflicts: [] };
       const { compatible, conflicts } = await preflightSwipe(c.sql, { ...target5(c), feedback: q.feedback });
       return { compatible, conflicts };
     }, "main"),
-    route("POST", turn + "/swipe", "owner", obj({ ...revision4, mode: swipeModeSchema, feedback: opt(str()), forceProseOnly: opt(bool()) }), async (c, q) => await withHost(c, async (host) => await play(c, host, { situation: "swipe", input: {
-      ...target5(c),
-      ...q,
-      expectedHeadSeq: await expected(c, q),
-      play: async (plan) => ({ beats: await host.retell(target5(c), {
-        operation: "swipe",
-        takeId: plan.takeId,
-        mode: plan.mode,
-        lockedReceipts: plan.lockedReceipts,
-        feedback: plan.feedback,
-        seed: plan.seed,
-        outcomes: plan.outcomes
-      }), outcomes: plan.outcomes })
-    } })), "main"),
-    route("POST", turn + "/revise", "owner", obj({ ...revision4, fromBeatIndex: opt(seq2), instructions: opt(str()), editedProse: opt(str()), previewOnly: opt(bool()) }), async (c, q) => await withHost(c, async (host) => await play(c, host, { situation: "revise", input: {
-      ...target5(c),
-      ...q,
-      expectedHeadSeq: await expected(c, q),
-      write: async (instructions, fromBeatIndex, takeId) => await host.retell(target5(c), { operation: "revise", takeId, feedback: [instructions], fromBeatIndex })
-    } })), "main"),
+    route("POST", turn + "/swipe", "owner", swipe, (c, input) => admit3(c, { kind: "swipe", input }, input.async), "main"),
+    route("POST", turn + "/revise", "owner", revise, (c, input) => admit3(c, { kind: "revise", input }, input.async), "main"),
     route("PATCH", turn + "/edit", "owner", obj({ ...revision4, fromBeatIndex: opt(seq2), editedProse: str({ minLength: 1 }) }), async (c, q) => await withHost(c, async (host) => await play(c, host, { situation: "edited", input: { ...target5(c), ...q, expectedHeadSeq: await expected(c, q) } })), "main"),
-    route("POST", turn + "/continue", "owner", obj({ ...revision4, advanceMs: opt(num({ minimum: 0 })) }), async (c, q) => await withHost(c, async (host) => await play(c, host, {
-      situation: "continue",
-      input: { ...target5(c), ...q, expectedHeadSeq: await expected(c, q) },
-      narrate: async (preceding) => (await host.retell(target5(c), { operation: "continue", preceding }))[0]
-    })), "main"),
-    route("POST", turn + "/impersonate", "owner", obj({ actorId: id2, intent: label2 }), async (c, q) => await withHost(c, async (host) => {
+    route("POST", turn + "/continue", "owner", continuation, (c, input) => admit3(c, { kind: "continue", input }, input.async), "main"),
+    route("POST", turn + "/impersonate", "owner", obj({ actorId: id2, intent: label2 }), async (c, q) => {
       const [seat] = await roster2(c.sql, ref(c), [], [q.actorId]);
-      if (!seat || !seat.human || seat.mode === "off" || seat.mode === "mind")
+      if (!seat?.human || seat.mode === "off" || seat.mode === "mind")
         violation();
-      if ((await window2(c, { limit: 1 }, false)).asOfTurnSeq !== target5(c).turnSeq)
+      if ((await head(c, {})).cut.asOfTurnSeq !== target5(c).turnSeq)
         conflict2();
-      return await play(c, host, {
+      return withHost(c, (host) => play(c, host, {
         situation: "impersonate",
         input: { ...ref(c), ...q },
-        understudy: async (mode, intent) => await host.impersonate(q.actorId, mode, intent)
-      });
-    }), "main"),
+        understudy: async (mode, intent) => host.impersonate(q.actorId, mode, intent)
+      }));
+    }, "main"),
     route("POST", turn + "/steer", "owner", obj({ text: label2, whenBusy: opt(oneOf(["steer", "followUp"])), requestId: opt(id2) }), (c, q) => control4(c, "steer", q), "main"),
-    ...["pause", "resume", "abort"].map((cmd) => route("POST", turn + "/" + cmd, "owner", obj({ requestId: opt(id2), submissionId: opt(seq2) }), (c, q) => control4(c, cmd, q), "main")),
-    route("POST", turn + "/recover", "owner", recover, async (c, q) => await withHost(c, async (host) => {
-      const saved = await host.rph.client.readArtifact({ id: "interruption-" + q.artifactId });
-      const journal = saved?.text && JSON.parse(saved.text);
-      if (journal?.worldId !== c.w || journal.branchId !== c.b || journal.turnSeq !== target5(c).turnSeq)
-        missing2();
-      if (journal.checkpoint) {
-        const { input } = JSON.parse(journal.checkpoint);
-        if (input.worldId !== c.w || input.branchId !== c.b)
-          denied();
-        if (input.playerParts)
-          includeInput(host, input.playerParts);
-      }
-      const output = await recoverPhaseA1Turn(c.sql, host, q);
-      return await result3(c, output.turnSeq, await settleStages(c.sql, host, c.owner.providers.consolidation(c)));
-    }, q), "main"),
+    ...["pause", "resume"].map((cmd) => route("POST", turn + "/" + cmd, "owner", obj({ requestId: opt(id2), submissionId: opt(seq2) }), (c, q) => control4(c, cmd, q), "main")),
+    route("POST", turn + "/abort", "owner_any_veil", obj({ requestId: opt(id2), submissionId: opt(seq2) }), (c) => abortTurn(c, target5(c).turnSeq), "main"),
+    route("POST", turn + "/recover", "owner_any_veil", recover, recoverTurn2, "main"),
     route("POST", turn + "/run-pending-updates", "owner", obj({}), async (c) => {
       const input = target5(c), b1 = await runPhaseB1Settlement(c.sql, input);
       if (b1.status === "faulted")
@@ -237571,7 +239096,7 @@ import { AsyncLocalStorage as AsyncLocalStorage4 } from "async_hooks";
 import { createHash as createHash25, randomBytes as randomBytes5 } from "crypto";
 function catalog5(scope, mounts) {
   const { context: c, principal, role, writePolicy } = scope;
-  const audience = role && roles3[role];
+  const audience = role && roles4[role];
   const tools = mounts.flatMap((m) => m.bundle.verbs.filter((v) => (!role || audience && v.audience === audience) && !m.pausedVerbs.includes(v.name)).map((v) => ({ m, v, name: m.blueprintId + "." + v.name })));
   const permitted = mounts.filter((m) => tools.some((t) => t.m === m));
   const state = {
@@ -237672,11 +239197,11 @@ async function mcp(daemon, owner, authenticate) {
     const role = grant?.seat_role;
     const viewer = grant ? {
       authenticated: true,
-      principalKind: roles3[role] === "pov_actor" ? "seat_player" : "owner",
+      principalKind: roles4[role] === "pov_actor" ? "seat_player" : "owner",
       worldId: grant.world_id,
       branchId: shortId(grant.branch_id),
-      seatId: roles3[role] === "pov_actor" ? grant.seat_id : undefined,
-      veilPolicy: roles3[role] === "pov_actor" ? "down" : "open",
+      seatId: roles4[role] === "pov_actor" ? grant.seat_id : undefined,
+      veilPolicy: roles4[role] === "pov_actor" ? "down" : "open",
       allowedPostures: ["play"]
     } : (await authenticate(request)).viewer;
     if (!grant && (viewer.principalKind !== "owner" || viewer.veilPolicy !== "open"))
@@ -237693,7 +239218,7 @@ async function mcp(daemon, owner, authenticate) {
       denied();
     const principal = grant?.grant_id ?? viewer.sessionId ?? "owner";
     const c = { sql, connectionUrl, owner, supervisor: owner.kernel, viewer, w, b, params: { worldId: w, branchId: shortId(b) }, signal: request.signal, embedQuery: owner.providers.embedding?.embedQuery };
-    const registry = catalog5({ context: c, principal, role, writePolicy: grant?.write_policy, client: grant?.label }, await active4(c));
+    const registry = catalog5({ context: c, principal, role, writePolicy: grant?.write_policy, client: grant?.label }, await active5(c));
     handler ??= createMcpHttpHandler(new Discovery(registry));
     const reply = await current2.run(registry, () => handler(request, principal + "@" + b));
     const id = request.headers.get("mcp-session-id");
@@ -237766,7 +239291,7 @@ data: ` + JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_cha
     }
   };
 }
-var grants = "/integrations/mcp-grants", pending4 = "/integrations/pending-requests", digest9 = (token) => createHash25("sha256").update(token).digest("hex"), policy3, roles3, integrations, current2, Discovery, active4 = (c) => readBlueprintMounts(c.sql, { worldId: c.w, branchId: c.b }).then((ms) => ms.filter((m) => m.enabled && m.bundle && m.granularity !== "off"));
+var grants = "/integrations/mcp-grants", pending4 = "/integrations/pending-requests", digest9 = (token) => createHash25("sha256").update(token).digest("hex"), policy3, roles4, integrations, current2, Discovery, active5 = (c) => readBlueprintMounts(c.sql, { worldId: c.w, branchId: c.b }).then((ms) => ms.filter((m) => m.enabled && m.bundle && m.granularity !== "off"));
 var init_mcp = __esm(() => {
   init_collections();
   init_driver2();
@@ -237784,7 +239309,7 @@ var init_mcp = __esm(() => {
   init_blueprint();
   init_wire();
   policy3 = oneOf(["read_only", "draft_only", "confirm_writes"]);
-  roles3 = {
+  roles4 = {
     "Principal Character": "pov_actor",
     Ensemble: "pov_actor",
     Understudy: "pov_actor",
@@ -237806,7 +239331,7 @@ var init_mcp = __esm(() => {
       writePolicy: opt(policy3),
       write_policy: opt(policy3)
     }), async (c, q) => {
-      if (roles3[q.seatRole] === "pov_actor" && !q.seatId || q.writePolicy && q.write_policy && q.writePolicy !== q.write_policy)
+      if (roles4[q.seatRole] === "pov_actor" && !q.seatId || q.writePolicy && q.write_policy && q.writePolicy !== q.write_policy)
         invalid6();
       const token = randomBytes5(32).toString("base64url"), grantId = key5();
       one2(await c.sql`insert into rpe_v5.rpe_mcp_grant
@@ -237859,7 +239384,7 @@ var init_mcp = __esm(() => {
 });
 
 // src/api/server/providers.ts
-import { resolve as resolve18 } from "path";
+import { resolve as resolve20 } from "path";
 async function guidanceProvider({ sql, connectionUrl, supervisor, daemon, lifetime, log }, root, shipped) {
   let current = "0", connected = false, initial = true;
   let pending = Promise.resolve();
@@ -237942,8 +239467,8 @@ async function guidanceProvider({ sql, connectionUrl, supervisor, daemon, lifeti
 }
 async function createProviders(config = {}, host) {
   const source = import.meta.url.endsWith(".ts");
-  const base = resolve18(import.meta.dir, source ? "../../.." : ".");
-  const workspace = resolve18(base, "guidance"), shipped = resolve18(base, source ? "node_modules/rp-harness/guidance" : "guidance-harness");
+  const base = resolve20(import.meta.dir, source ? "../../.." : ".");
+  const workspace = resolve20(base, "guidance"), shipped = resolve20(base, source ? "node_modules/rp-harness/guidance" : "guidance-harness");
   const models = config.models ?? createRphModels();
   if (!config.models)
     for (const p of builtinProviders())
@@ -238090,7 +239615,7 @@ var init_model = __esm(() => {
 });
 
 // src/ingestion/model.ts
-import { join as join35 } from "path";
+import { join as join36 } from "path";
 async function provider2(info) {
   const target = info.targetProvider ?? info.provider, auth = info.auth;
   if (!info.api || !info.baseUrl || !info.cost || !auth)
@@ -238151,7 +239676,7 @@ async function role(info, schema, files, name) {
   ]));
   return { p, schema, systemPrompt, response_format, identity };
 }
-async function roles4(b) {
+async function roles5(b) {
   const load = (name) => file2(b.workspace, name);
   const character = await role(b.character, crystallization, [load(".agents/character/system-prompt.md"), load(".rules/perceptions.md")], "crystallize");
   const excavator = b.excavator && await role(b.excavator, excavation, [
@@ -238190,7 +239715,7 @@ class ModelExtractor {
   }
   static async load(sql, b) {
     if (b)
-      return new ModelExtractor(sql, await roles4(b));
+      return new ModelExtractor(sql, await roles5(b));
   }
   get identity() {
     return [this.seats.excavator?.identity, this.seats.character.identity].join(".");
@@ -238314,7 +239839,7 @@ class ModelExtractor {
     return this.call(this.seats.character, { actorId, evidence, reliveSceneId }, id, signal, !!reliveSceneId);
   }
 }
-var text9, key9, strings2, report5, excavation, crystallization, seat5, bindings3, SpendLimit3, digest10 = (s) => new Bun.CryptoHasher("sha256").update(s).digest("hex"), file2 = (dir, name) => Bun.file(join35(dir, name)).text(), encoded = (value) => JSON.stringify(value);
+var text9, key9, strings2, report5, excavation, crystallization, seat5, bindings3, SpendLimit3, digest10 = (s) => new Bun.CryptoHasher("sha256").update(s).digest("hex"), file2 = (dir, name) => Bun.file(join36(dir, name)).text(), encoded = (value) => JSON.stringify(value);
 var init_model2 = __esm(() => {
   init_dist();
   init_dist13();
@@ -238674,11 +240199,11 @@ function convert(text) {
     }
     const content = rest.replace(/^\s*(?:::|:|-)?\s*/, "").trim();
     if (content)
-      return secret + content + "{{/secret}}";
+      return secret2 + content + "{{/secret}}";
     if (open)
       return "";
     open = true;
-    return secret;
+    return secret2;
   }) + (open ? "{{/secret}}" : "");
   const ast = compileMacro(marked);
   if (ast.diagnostics.some((d) => d.code.endsWith("_LIMIT")))
@@ -238980,7 +240505,7 @@ var invalid10, json8 = (s) => {
     return value.replace(/[\da-f]/gi, (digit) => digit + digit);
   if (typeof value === "string" && /^#[\da-f]{6}$/i.test(value))
     return value;
-}, secret = '{{#secret known="owner" hidden_from="owner"}}', parseSourceOp;
+}, secret2 = '{{#secret known="owner" hidden_from="owner"}}', parseSourceOp;
 var init_stage1 = __esm(() => {
   init_dist();
   init_supervisor();
@@ -241588,7 +243113,7 @@ async function submitImport(c, q) {
     useDeterministicOnly: q.useDeterministicOnly
   });
 }
-var jobs2, job, epoch2, intake = (c) => new IngestionJobs(c.sql, c.signal), review = (c) => new Review(c.w, c.params.jobId), forge2 = (c) => new EpochForge(ref(c)), worker3 = (c) => ({ ...ref(c), connectionUrl: c.connectionUrl }), options2 = (c) => ({ actorKey: c.b, signal: c.signal }), category, submission2, styles, depth, placements, fields9, newStyle, previewStyle, changeStyle, presentation, crystalAsk, crystallizeCastOp, ingestionEpochRoutes;
+var jobs2, job, epoch2, intake = (c) => new IngestionJobs(c.sql, c.signal), review = (c) => new Review(c.w, c.params.jobId), forge2 = (c) => new EpochForge(ref(c)), worker3 = (c) => ({ ...ref(c), connectionUrl: c.connectionUrl }), options2 = (c) => ({ actorKey: c.b, signal: c.signal }), category, submission2, styles, depth, placements, fields10, newStyle, previewStyle, changeStyle, presentation, crystalAsk, crystallizeCastOp, ingestionEpochRoutes;
 var init_ingestion_epoch = __esm(() => {
   init_dist();
   init_dist13();
@@ -241614,7 +243139,7 @@ var init_ingestion_epoch = __esm(() => {
   styles = branch3 + "/display-styles";
   depth = nullable(int({ minimum: 0 }));
   placements = arr(str({ minLength: 1 }), { minItems: 1 });
-  fields9 = {
+  fields10 = {
     flags: opt(str()),
     replacementTemplate: opt(str()),
     placement: opt(placements),
@@ -241625,9 +243150,9 @@ var init_ingestion_epoch = __esm(() => {
     promptOnly: opt(bool()),
     expectedHeadSeq: opt(seq2)
   };
-  newStyle = obj({ ...fields9, label: label2, pattern: str({ minLength: 1 }) });
+  newStyle = obj({ ...fields10, label: label2, pattern: str({ minLength: 1 }) });
   previewStyle = obj({
-    ...fields9,
+    ...fields10,
     pattern: str(),
     previewOnly: oneOf([true]),
     input: str(),
@@ -241635,7 +243160,7 @@ var init_ingestion_epoch = __esm(() => {
     atDepth: seq2,
     maxOutputBytes: opt(int({ minimum: 1, maximum: 240000 }))
   });
-  changeStyle = obj({ ...fields9, label: opt(label2), pattern: opt(str({ minLength: 1 })) });
+  changeStyle = obj({ ...fields10, label: opt(label2), pattern: opt(str({ minLength: 1 })) });
   presentation = [
     route("GET", styles, "play", obj({
       cursor: page2.cursor,
@@ -241941,7 +243466,7 @@ var init_studio2 = __esm(() => {
         missing2();
       return { cancelled: id };
     }, "main"),
-    route("GET", branch3 + "/requests/:reqId", "owner", empty3, async (c) => {
+    route("GET", branch3 + "/requests/:reqId", "owner_any_veil", empty3, async (c) => {
       await head(c, {});
       return refused4(c);
     }),
@@ -242013,7 +243538,7 @@ var init_studio2 = __esm(() => {
 
 // src/api/routes/blueprints-upgrade.ts
 import { lstat as lstat15, opendir as opendir4, readFile as readFile15 } from "fs/promises";
-import { join as join36 } from "path";
+import { join as join37 } from "path";
 async function request3(c, q) {
   const h = await head(c, q);
   if (q.expectedHeadSeq != null && h.n !== q.expectedHeadSeq)
@@ -242094,7 +243619,7 @@ async function attachedBooks(c) {
   const books = new Map;
   const absent = (e) => ["ENOENT", "ENOTDIR"].includes(e.code ?? "");
   async function scan(folder) {
-    const dir = join36(c.owner.dataDir, folder);
+    const dir = join37(c.owner.dataDir, folder);
     const files = [];
     try {
       if (!(await lstat15(dir)).isDirectory())
@@ -242112,7 +243637,7 @@ async function attachedBooks(c) {
         throw error;
     }
     async function load(name) {
-      const file = join36(dir, name), fallback = name.slice(0, -5);
+      const file = join37(dir, name), fallback = name.slice(0, -5);
       try {
         const stat = await lstat15(file);
         if (!stat.isFile() || stat.size > importLorebooksToWiki.maxInputBytes)
@@ -243094,7 +244619,7 @@ async function undoChange(c, q) {
     return undoKernelReceipt(tx, { ...wr, receiptId: rows[0]?.receipt_id ?? params.receiptId });
   });
 }
-var media2, pictures, visibility, fields10, upload2, draw, viewer2 = (c) => ({ ...ref(c), viewerSeatId: c.viewer.seatId, veilState: c.viewer.veilPolicy }), checkUpload, mediaList, story2, create5, patch6, storyPage = () => obj(page2), storyRoutes, homes, makeStory, homesRoutes, decisionPage, resolve19, tray, undoAsk, stage;
+var media2, pictures, visibility, fields11, upload2, draw, viewer2 = (c) => ({ ...ref(c), viewerSeatId: c.viewer.seatId, veilState: c.viewer.veilPolicy }), checkUpload, mediaList, story2, create5, patch6, storyPage = () => obj(page2), storyRoutes, homes, makeStory, homesRoutes, decisionPage, resolve21, tray, undoAsk, stage;
 var init_stage = __esm(() => {
   init_dist();
   init_media();
@@ -243116,16 +244641,16 @@ var init_stage = __esm(() => {
   media2 = branch3 + "/media";
   pictures = branch3 + "/pictures";
   visibility = obj({ public: opt(bool()), allowSeatIds: opt(arr(id2)), denySeatIds: opt(arr(id2)) });
-  fields10 = { ...revision2, targetId: id2, membraneVisibility: opt(visibility), pictureLedgerState: opt(oneOf(["kept", "lost"])) };
+  fields11 = { ...revision2, targetId: id2, membraneVisibility: opt(visibility), pictureLedgerState: opt(oneOf(["kept", "lost"])) };
   upload2 = obj({
-    ...fields10,
+    ...fields11,
     targetKind: oneOf(["entity_portrait", "entity_expression", "place_map", "wiki_plate", "turn_picture", "chat_attachment"]),
     expressionTag: opt(id2),
     mediaSha256: opt(str({ pattern: "^[a-f0-9]{64}$" })),
     mimeType: opt(str({ pattern: "^image/(png|jpeg|webp|gif)$" })),
     base64: opt(str({ minLength: 1, pattern: "^[A-Za-z0-9+/]+={0,2}$" }))
   });
-  draw = obj({ ...fields10, prompt: label2 });
+  draw = obj({ ...fields11, prompt: label2 });
   checkUpload = compile(upload2);
   mediaList = obj({ ...page2, targetId: opt(id2) });
   story2 = { ...revision2, payload: opt(map(unknown())), dueClockMs: opt(num()), discoveredBySeatIds: opt(arr(id2)) };
@@ -243158,7 +244683,7 @@ var init_stage = __esm(() => {
     ];
   });
   decisionPage = obj({ ...page2, kind: opt(oneOf(["unconfirmed_mention", "wiki_proposal", "collective_motion", "cast_growth", "external_request"])) });
-  resolve19 = obj({
+  resolve21 = obj({
     ...revision2,
     decision: oneOf(["establish", "merge", "retract", "file_note", "approve", "deny", "reject", "for", "against", "accept", "edit", "strike"]),
     actorId: opt(id2),
@@ -243171,7 +244696,7 @@ var init_stage = __esm(() => {
   stage = [
     ...homesRoutes,
     route("GET", branch3 + "/decisions", "owner", decisionPage, decisions),
-    route("POST", branch3 + "/decisions/:kind/:id/resolve", "owner", resolve19, decide),
+    route("POST", branch3 + "/decisions/:kind/:id/resolve", "owner", resolve21, decide),
     route("GET", tray, "play", storyPage(), adjustments),
     route("PATCH", tray + "/:adjustmentId", "play", obj({ ...revision2, includeInNextTurn: bool() }), async (c, q) => {
       const { sql } = c, h = await head(c, q);
@@ -243308,7 +244833,7 @@ async function settle3(c, mode, q = {}) {
   }
   return { ...result, branchId: shortId(child.branchId), parentBranchId: shortId(c.b), archiveSessions: [child.rphSessionId] };
 }
-var worldFields, forkAsk, rehearsal3, openings, opening2, modes2, preset2, openingFields, discovery, discoveries, take, worlds;
+var worldFields, forkAsk, rehearsal3, openings, opening2, modes3, preset2, openingFields, discovery, discoveries, take, worlds;
 var init_worlds_chronicle = __esm(() => {
   init_dist();
   init_types8();
@@ -243329,7 +244854,7 @@ var init_worlds_chronicle = __esm(() => {
   rehearsal3 = obj({ forkTurnSeq: opt(seq2), label: opt(label2) });
   openings = world + "/openings";
   opening2 = openings + "/:openingId";
-  modes2 = union([postureModeSchema, oneOf(["play", "table", "showrun", "workshop"])]);
+  modes3 = union([postureModeSchema, oneOf(["play", "table", "showrun", "workshop"])]);
   preset2 = { play: "solo_play", table: "vtt_table", showrun: "book_showrun", workshop: "world_forge" };
   openingFields = {
     initialPlaceId: opt(id2),
@@ -243417,10 +244942,10 @@ var init_worlds_chronicle = __esm(() => {
       order by sort_order,opening_id limit ${limit + 1}`;
       return directoryPage(rows.map(wire), limit, (r) => r.sortOrder + ":" + r.openingId);
     }),
-    route("POST", openings, "owner", obj({ openingId: opt(id2), label: label2, modePreset: modes2, proseTemplate: str(), ...openingFields }), async ({ sql, w }, q) => await createOpening(sql, { ...q, worldId: w, openingId: q.openingId ?? key5() }), "main"),
+    route("POST", openings, "owner", obj({ openingId: opt(id2), label: label2, modePreset: modes3, proseTemplate: str(), ...openingFields }), async ({ sql, w }, q) => await createOpening(sql, { ...q, worldId: w, openingId: q.openingId ?? key5() }), "main"),
     route("GET", opening2, "owner", empty3, async ({ sql, w, params: p }) => wire(one2(await sql`select * from rpe_v5.rpe_world_opening
     where world_id=${w} and opening_id=${p.openingId} limit 1`))),
-    route("PATCH", opening2, "owner", obj({ label: opt(label2), modePreset: opt(modes2), proseTemplate: opt(str()), ...openingFields }), async ({ sql, w, params: p }, q) => {
+    route("PATCH", opening2, "owner", obj({ label: opt(label2), modePreset: opt(modes3), proseTemplate: opt(str()), ...openingFields }), async ({ sql, w, params: p }, q) => {
       if (!Object.keys(q).length)
         invalid6();
       const mode = q.modePreset && q.modePreset in preset2 ? preset2[q.modePreset] : q.modePreset;
@@ -243607,15 +245132,17 @@ function lookup3(method, parts) {
       return { route, params };
   }
 }
-async function execute3(daemon, supervisor, providers, dataDir, services, route, params, viewer, raw, signal, upload) {
+async function execute3(daemon, supervisor, providers, dataDir, services, route, params, viewer, raw, signal, upload, events) {
   const { path, method, plane } = route;
+  if (path === branch3 + "/turns/send" && raw.role === "understudy")
+    throw new ApiFault("player_agency_violation", "A player must choose their own action.");
   const input = upload ? {} : route.parse(raw);
   const w = params.worldId ?? viewer.worldId ?? String(input.worldId ?? key5()), b = branchKey(w, params.branchId ?? viewer.branchId ?? String(input.branchId ?? "main"));
   const c = {
     sql: daemon.pg.sql,
     connectionUrl: daemon.pg.connectionUrl,
     supervisor,
-    owner: { dataDir, daemon, kernel: supervisor, providers },
+    owner: { dataDir, daemon, kernel: supervisor, providers, ...events },
     w,
     b,
     viewer,
@@ -243623,16 +245150,18 @@ async function execute3(daemon, supervisor, providers, dataDir, services, route,
     signal,
     runSync: supervisor.runSync.bind(supervisor),
     embedQuery: services.embedQuery ?? providers.embedding?.embedQuery,
-    macroBatch: (ask) => supervisor.dispatch(apiTerminal, {
-      db: daemon.pg.connectionUrl,
-      path: world + "/macros/evaluate",
-      method: "POST",
-      params,
-      input: { ...ask },
-      w,
-      b,
-      viewer: { ...viewer }
-    }, { signal })
+    macroBatch(ask) {
+      return supervisor.dispatch(apiTerminal, {
+        db: daemon.pg.connectionUrl,
+        path: world + "/macros/evaluate",
+        method: "POST",
+        params,
+        input: { ...ask },
+        w,
+        b,
+        viewer: { ...this.viewer }
+      }, { signal: this.signal });
+    }
   };
   if ([branch3 + "/chronicle", branch3 + "/media", branch3 + "/media/:sha256", branch3 + "/pictures", branch3 + "/whispers"].includes(route.path) && viewer.principalKind === "owner" && viewer.veilPolicy === "down" && !viewer.seatId) {
     c.viewer = viewer = { ...viewer, seatId: await pov(c, (await head(c, {})).cut) };
@@ -243737,7 +245266,7 @@ var init_operations = __esm(() => {
 });
 
 // src/api/server/tools.ts
-import { join as join37 } from "path";
+import { join as join38 } from "path";
 function roleFor2(actor) {
   if (actor === "lead")
     return "Author";
@@ -243760,7 +245289,7 @@ async function hostTools(providers, daemon, kernel, dataDir) {
   }
   const definitions = [];
   for (const name of [...Object.keys(paths), ...Object.keys(custom)]) {
-    const text = await Bun.file(join37(providers.workspace, ".tools", name + ".md")).text();
+    const text = await Bun.file(join38(providers.workspace, ".tools", name + ".md")).text();
     const doc = Bun.YAML.parse(text.split("---")[1]);
     const path = paths[name];
     let schema = path ? shared(path[0], path[1]).schema : custom[name];
@@ -244117,8 +245646,8 @@ var init_tools6 = __esm(() => {
 });
 
 // src/api/server/index.ts
-import { realpath as realpath8, rm as rm18, stat as stat12 } from "fs/promises";
-import { join as join38, resolve as resolve20, sep as sep2 } from "path";
+import { realpath as realpath8, rm as rm18, stat as stat13 } from "fs/promises";
+import { join as join39, resolve as resolve22, sep as sep2 } from "path";
 function firstForwarded(value) {
   const pair = /\s*([^=,;"\s]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^,;"\s]+))\s*([;,]|$)/y;
   const fields = {};
@@ -244175,12 +245704,12 @@ async function studio2(dir, url) {
   const suffix = url.pathname.slice(4).replace(/\/$/, "");
   const path = suffix ? pathParts("/" + suffix) : ["index.html"];
   const root = await realpath8(dir).catch(missing2);
-  let file = await realpath8(join38(root, ...path)).catch(() => {
+  let file = await realpath8(join39(root, ...path)).catch(() => {
     return;
   });
   if (!file && !path.at(-1)?.includes("."))
-    file = await realpath8(join38(root, "index.html")).catch(missing2);
-  if (!file || !file.startsWith(root + sep2) || !(await stat12(file)).isFile())
+    file = await realpath8(join39(root, "index.html")).catch(missing2);
+  if (!file || !file.startsWith(root + sep2) || !(await stat13(file)).isFile())
     missing2();
   return new Response(Bun.file(file), suffix.endsWith(".webmanifest") ? { headers: { "content-type": "application/manifest+json" } } : {});
 }
@@ -244194,8 +245723,8 @@ async function migrateV4(pg, supervisor, dataDir, upgradeFromV50) {
     to_regclass('public.chat') IS NOT NULL AS has_chat,
     to_regclass('public.world_part') IS NOT NULL AS has_part, to_regclass('public.world_file') IS NOT NULL AS has_file`;
   const hasPg = legacy.has_world && (await sql`SELECT 1 FROM public.world LIMIT 1`).length > 0 || legacy.has_chat && (await sql`SELECT 1 FROM public.chat LIMIT 1`).length > 0 || legacy.has_part && (await sql`SELECT 1 FROM public.world_part LIMIT 1`).length > 0 || legacy.has_file && (await sql`SELECT 1 FROM public.world_file LIMIT 1`).length > 0;
-  const sqlitePath = join38(dataDir, "rpe.db");
-  const source = await stat12(sqlitePath).catch((error) => {
+  const sqlitePath = join39(dataDir, "rpe.db");
+  const source = await stat13(sqlitePath).catch((error) => {
     if (error.code !== "ENOENT")
       throw error;
   });
@@ -244213,7 +245742,7 @@ async function migrateV4(pg, supervisor, dataDir, upgradeFromV50) {
     ...source && { sqlitePath },
     ...lumiverseSqlitePath && { lumiverseSqlitePath }
   };
-  const journal = await readObject(join38(dataDir, "app"), "update.json");
+  const journal = await readObject(join39(dataDir, "app"), "update.json");
   const paired = journal?.schemaPending && journal.stage === "unit-prestart" && journal.preUpgradeBackupId;
   const archive = await supervisor.dispatch(runOfflineV4Migration, {
     ...base,
@@ -244236,15 +245765,15 @@ async function createRpeV5Server(options) {
   const runtime = await commandOwner(options, startRuntime);
   const { dataDir } = options;
   try {
-    if (runtime.pg.mode === "local" && await Bun.file(join38(dataDir, "pg/data/PG_VERSION")).exists()) {
-      const info = source4 ? undefined : await readObject(join38(import.meta.dir, "ui/_runtime"), "identity.json");
+    if (runtime.pg.mode === "local" && await Bun.file(join39(dataDir, "pg/data/PG_VERSION")).exists()) {
+      const info = source4 ? undefined : await readObject(join39(import.meta.dir, "ui/_runtime"), "identity.json");
       const build = info?.state === "verified" && info.id === version4 && info.identity?.commit?.startsWith(version4) ? info.identity.version : "4.1.1.4.00";
-      await privateWrite(join38(dataDir, "pg/schema-state.json"), JSON.stringify({ schemaVersion: 51, build }));
+      await privateWrite(join39(dataDir, "pg/schema-state.json"), JSON.stringify({ schemaVersion: 51, build }));
     }
-    const app = join38(dataDir, "app");
-    await rm18(join38(app, "swapped.json"), { force: true });
-    await rm18(join38(app, "transition.json"), { force: true });
-    await rm18(join38(app, "previous-good"), { recursive: true, force: true });
+    const app = join39(dataDir, "app");
+    await rm18(join39(app, "swapped.json"), { force: true });
+    await rm18(join39(app, "transition.json"), { force: true });
+    await rm18(join39(app, "previous-good"), { recursive: true, force: true });
     return runtime;
   } catch (error) {
     await runtime.close();
@@ -244290,7 +245819,7 @@ async function startRuntime(options) {
   const port = options.port ?? (Number.isInteger(cfg?.port) && cfg.port > 0 && cfg.port <= 65535 ? cfg.port : 7891);
   const host = options.host ?? (typeof cfg?.address === "string" && cfg.address.trim() || "127.0.0.1");
   const databaseUrl = options.databaseUrl ?? process.env.RPE_DATABASE_URL ?? process.env.RPH_DATABASE_URL ?? process.env.DATABASE_URL;
-  const uiDir = options.uiDir ?? resolve20(import.meta.dir, source4 ? "../../../dist/ui" : "ui");
+  const uiDir = options.uiDir ?? resolve22(import.meta.dir, source4 ? "../../../dist/ui" : "ui");
   const log = (e) => (options.log ?? console.error)(formatChordError(e));
   const secret = await ownerKey(dataDir, options.ownerKey);
   const pg = await localPg(dataDir, databaseUrl, 16);
@@ -244298,6 +245827,9 @@ async function startRuntime(options) {
   let remote;
   let http, closing;
   const lifetime = new AbortController;
+  if (!options.flightLog)
+    configureFlightLog(dataDir);
+  const flightLog2 = options.flightLog ?? flightLog;
   const close = (drain = false) => closing ??= (async () => {
     lifetime.abort();
     const stop = http?.stop(!drain);
@@ -244307,6 +245839,7 @@ async function startRuntime(options) {
     if (rph) {
       cancelSignIns(rph);
       await closeAcp(rph).catch(log);
+      await drainTurns(rph);
     }
     try {
       await bridge?.close();
@@ -244322,6 +245855,7 @@ async function startRuntime(options) {
             await rph?.close();
           } finally {
             await pg.close();
+            await flightLog2.flush();
           }
         }
       }
@@ -244391,14 +245925,15 @@ async function startRuntime(options) {
         }
       },
       hostGuidance: providers.hostGuidance,
-      ...!source4 && { workerMode: "prebuilt", workerBundlePath: resolve20(import.meta.dir, "workers/rph-worker.js") }
+      ...!source4 && { workerMode: "prebuilt", workerBundlePath: resolve22(import.meta.dir, "workers/rph-worker.js") }
     });
     await daemon.migrateLegacy();
     await provisionBranchSessions(daemon);
-    const chord = bridge = await chordBridge(daemon, log);
+    const chord = bridge = await chordBridge(daemon, log, (b) => turnsFor(daemon).activity(b), flightLog2);
+    const events = { lifetimeSignal: lifetime.signal, flightLog: flightLog2, notifyBranch: (b) => chord.changed(b) };
     const auth = authentication(pg.sql, secret, chord.disconnect, dataDir);
     const inbound = remote = await mcp(daemon, { daemon, kernel: supervisor, providers, dataDir }, auth.authenticate);
-    async function fetch2(req, server) {
+    async function fetch2(req, server, meta) {
       const url = effectiveRequestUrl(req, server), path = url.pathname, method = req.method;
       if (method === "GET" && (path === "/" || path === "/ui" || path.startsWith("/ui/")))
         return studio2(uiDir, url);
@@ -244455,16 +245990,21 @@ async function startRuntime(options) {
         missing2();
       }
       const { route, params } = found;
+      meta.data.path = "/api/v1" + route.path;
       const type = req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
       const media = route.path.endsWith("/media"), bundle = route.path === "/worlds/import";
       const upload = method === "POST" && (bundle || media || route.path === "/backups/restore") && (type === "application/octet-stream" || type === "application/gzip" || media && (type === "multipart/form-data" || type?.startsWith("image/")));
       if (upload && url.search)
         invalid6();
-      if (upload || bundle || route.path.startsWith("/backups") || route.path.endsWith("/turns/send"))
+      const turn = method === "POST" && /\/(?:turns\/(?:send|:turnSeq\/(?:swipe|revise|continue|recover))|table-turn\/resolve)$/.test(route.path);
+      const stopTurn = method === "POST" && route.path.endsWith("/turns/:turnSeq/abort");
+      if (upload || bundle || route.path.startsWith("/backups") || turn || stopTurn)
         server.timeout(req, 0);
       if (upload || bundle || media)
         authorizeRequest(viewer, route.access, params, {});
       const input = upload ? {} : await readInput(req, url, false, bundle || media ? 128 * 1024 * 1024 : 65536);
+      if (turn && input.async === undefined && req.headers.get("prefer")?.split(",").some((p) => p.trim().split(";")[0].trim().toLowerCase() === "respond-async"))
+        input.async = true;
       const reading = method === "GET" && path === "/api/v1/settings/values" && !url.search;
       if (reading)
         input.keys = ["font", "size", "leading", "ink", "mode", "portraits", "displayStyles", "fontSize", "lineHeight", "measure", "dialogueIntensity", "theme", "speakerColors"].map((name) => "ui.reading." + name).concat(viewer.principalKind === "owner" ? ["ui.composerSnippets", "ui.presentationRules"] : []).join(",");
@@ -244475,12 +246015,18 @@ async function startRuntime(options) {
         if (name === "turnSeq" && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))))
           invalid6();
       }
-      const data = await execute3(daemon, supervisor, providers, dataDir, services, route, params, viewer, input, req.signal, upload ? req : undefined);
+      if (params.worldId)
+        meta.worldId = params.worldId;
+      if (params.worldId && params.branchId)
+        meta.branchId = branchKey(params.worldId, params.branchId);
+      if (params.turnSeq)
+        meta.turnSeq = Number(params.turnSeq);
+      const data = await execute3(daemon, supervisor, providers, dataDir, services, route, params, viewer, input, req.signal, upload ? req : undefined, events);
       if (method === "DELETE" && params.grantId)
         inbound.revoke(params.grantId);
       if (route.path.endsWith("/config") || route.path.endsWith("/evolve-commit"))
         inbound.changed(branchKey(params.worldId, params.branchId ?? String(input.branchId ?? "main")));
-      if (method !== "GET" && params.branchId)
+      if (method !== "GET" && params.branchId && !turn && !stopTurn)
         chord.changed(branchKey(params.worldId, params.branchId));
       if (method === "DELETE" && (parts.length === 2 || parts.length === 4 && parts[2] === "branches"))
         chord.disconnect(params);
@@ -244492,7 +246038,34 @@ async function startRuntime(options) {
       websocket: chord.websocket,
       maxRequestBodySize: Number.MAX_SAFE_INTEGER,
       async fetch(req, server) {
-        const result = await fetch2(req, server).catch((e) => req.signal.aborted ? new Response(null, { status: 499 }) : failure3(e, log));
+        const path = new URL(req.url).pathname, method = req.method, start = Date.now();
+        const api = path.startsWith("/api/v1/");
+        const meta = { area: "http", data: { method, path: api ? "/api/v1/*" : "other" } };
+        const disconnect = () => {
+          const active = meta.branchId && turnsFor(daemon).active.get(meta.branchId);
+          flightLog2.log(method === "GET" || method === "HEAD" ? "debug" : "warn", {
+            ...meta,
+            event: "http.client_disconnect",
+            message: "The client disconnected.",
+            ...active && { turnSeq: active.turnSeq, takeId: active.takeId },
+            durationMs: Date.now() - start
+          });
+        };
+        if (api) {
+          if (req.signal.aborted)
+            disconnect();
+          else
+            req.signal.addEventListener("abort", disconnect, { once: true, passive: true });
+        }
+        const result = await fetch2(req, server, meta).catch((e) => req.signal.aborted ? new Response(null, { status: 499 }) : failure3(e, log)).finally(() => req.signal.removeEventListener("abort", disconnect));
+        if (api && method !== "GET" && method !== "HEAD" && result && result.status >= 400)
+          flightLog2.log(result.status >= 500 ? "error" : "warn", {
+            ...meta,
+            event: "http.fault",
+            message: "Request failed.",
+            status: result.status,
+            durationMs: Date.now() - start
+          });
         if (result)
           for (const [name, value] of Object.entries(security)) {
             if (name !== "cache-control" || !result.headers.has(name))
@@ -244509,7 +246082,7 @@ async function startRuntime(options) {
     throw error;
   }
 }
-var version4 = "edda599b", source4, security;
+var version4 = "be57fc95", source4, security;
 var init_server3 = __esm(() => {
   init_dist13();
   init_dist5();
@@ -244530,7 +246103,9 @@ var init_server3 = __esm(() => {
   init_chord2();
   init_mcp();
   init_wire();
+  init_log();
   init_providers();
+  init_active_turns();
   init_history();
   init_tools6();
   init_operations();
@@ -244545,15 +246120,15 @@ var init_server3 = __esm(() => {
 
 // src/api/cli/local.ts
 import { createHash as createHash26, randomBytes as randomBytes6 } from "crypto";
-import { mkdir as mkdir17, readFile as readFile16, rename as rename12, stat as stat13, unlink as unlink5, writeFile as writeFile11 } from "fs/promises";
+import { mkdir as mkdir18, readFile as readFile16, rename as rename13, stat as stat14, unlink as unlink5, writeFile as writeFile11 } from "fs/promises";
 import { connect as connect7 } from "net";
 import { homedir as homedir4 } from "os";
-import { join as join39, resolve as resolve21 } from "path";
+import { join as join40, resolve as resolve23 } from "path";
 async function privateWrite(path, data) {
   const temp = path + "." + crypto.randomUUID();
   await writeFile11(temp, data, { mode: 384, flag: "wx" });
   try {
-    await rename12(temp, path);
+    await rename13(temp, path);
   } finally {
     await unlink5(temp).catch((e) => {
       if (e.code !== "ENOENT")
@@ -244562,8 +246137,8 @@ async function privateWrite(path, data) {
   }
 }
 async function exclusive3(dir, fn) {
-  await mkdir17(dir, { recursive: true, mode: 448 });
-  const lock = join39(dir, ".admin.lock");
+  await mkdir18(dir, { recursive: true, mode: 448 });
+  const lock = join40(dir, ".admin.lock");
   await writeFile11(lock, String(process.pid), { mode: 384, flag: "wx" });
   try {
     return await fn();
@@ -244587,7 +246162,7 @@ async function readOptional(path) {
   }
 }
 async function readObject(dir, name) {
-  const text = await readOptional(join39(dir, name));
+  const text = await readOptional(join40(dir, name));
   if (text === undefined)
     return;
   try {
@@ -244622,7 +246197,7 @@ function changeKeys(dir, action, id) {
     const first = hash3(primary).slice(0, 16);
     if (action === "list")
       return [{ id: first, bootstrap: true }, ...all.map(({ id, createdAt }) => ({ id, createdAt }))];
-    const path = join39(dir, "owner-keys.json");
+    const path = join40(dir, "owner-keys.json");
     const save = (keys) => privateWrite(path, JSON.stringify({ version: 1, keys }));
     const fresh = randomBytes6(32).toString("base64url");
     const sha256 = hash3(fresh);
@@ -244632,7 +246207,7 @@ function changeKeys(dir, action, id) {
       return { id: next.id, key: fresh };
     }
     if (first === id) {
-      await privateWrite(join39(dir, "owner-key.txt"), fresh);
+      await privateWrite(join40(dir, "owner-key.txt"), fresh);
       return { revoked: id, bootstrap: next.id };
     }
     if (!all.some((k) => k.id === id))
@@ -244657,16 +246232,16 @@ function consent2(dir, action, capability, fingerprint = "") {
     if (action === "allow")
       next.push({ capability, fingerprint, ...restart && { configFingerprint: fingerprint }, grantedAt: Date.now(), label: capability });
     const value = { version: 1, grants: next };
-    await privateWrite(join39(dir, "consents.json"), JSON.stringify(value));
+    await privateWrite(join40(dir, "consents.json"), JSON.stringify(value));
     return value;
   });
 }
 async function localPg(dataDir, databaseUrl = "", maxConnections = 2) {
   const platform = (process.arch === "arm64" ? "aarch64" : "x86_64") + (process.platform === "darwin" ? "-apple-darwin" : "-unknown-linux-gnu");
-  const cached = join39(homedir4(), ".local/share/rpe/pg-bin", "17.12.0-" + platform, "bin");
-  const pgBinDir = process.env.RPE_PG_BIN || process.env.RPH_PG_BIN || (await Bun.file(join39(cached, "postgres")).exists() ? cached : undefined);
-  const options = { dataDir, databaseUrl, pgBinDir, pgCacheDir: join39(dataDir, "pg-bin"), maxConnections };
-  const existing = !databaseUrl && await Bun.file(join39(dataDir, "pg/data/PG_VERSION")).exists();
+  const cached = join40(homedir4(), ".local/share/rpe/pg-bin", "17.12.0-" + platform, "bin");
+  const pgBinDir = process.env.RPE_PG_BIN || process.env.RPH_PG_BIN || (await Bun.file(join40(cached, "postgres")).exists() ? cached : undefined);
+  const options = { dataDir, databaseUrl, pgBinDir, pgCacheDir: join40(dataDir, "pg-bin"), maxConnections };
+  const existing = !databaseUrl && await Bun.file(join40(dataDir, "pg/data/PG_VERSION")).exists();
   const pg = await ensurePostgresConnection({ ...options, databaseName: "rpe" });
   if (!existing)
     return pg;
@@ -244684,16 +246259,29 @@ async function localPg(dataDir, databaseUrl = "", maxConnections = 2) {
   await pg.close();
   return ensurePostgresConnection({ ...options, databaseName: "rph" });
 }
+async function pendingSchema(dataDir) {
+  const state = await readObject(dataDir, "pg/schema-state.json");
+  return typeof state?.schemaVersion === "number" && state.schemaVersion < RPE_SCHEMA_VERSION;
+}
+function awaiting(v50, version) {
+  const status = v50 ? "Awaiting v50 -> v51 Legacy Compiler upgrade" : "Awaiting 4.1.1 -> rpe_v5 boot migration";
+  return { schema: "rpe_v5", version, status, missing: [], needsMigration: true, ok: true };
+}
 async function databaseCheck(dataDir, databaseUrl, migration = false) {
-  if (!databaseUrl && !await Bun.file(join39(dataDir, "pg/data/PG_VERSION")).exists())
-    return { schema: "rpe_v5", status: "Awaiting first boot", ok: true };
+  if (!databaseUrl && !await Bun.file(join40(dataDir, "pg/data/PG_VERSION")).exists()) {
+    if (await pendingSchema(dataDir))
+      return awaiting(true);
+    if (await Bun.file(join40(dataDir, "rpe.db")).exists())
+      return awaiting(false);
+    return { schema: "rpe_v5", status: "Awaiting first boot", needsMigration: false, ok: true };
+  }
   if (databaseUrl)
     return inspect6(dataDir, databaseUrl, migration);
   return exclusive3(dataDir, () => inspect6(dataDir, undefined, migration));
 }
 function databaseEndpoint(url) {
   const host = url.searchParams.get("host"), port = Number(url.port || 5432);
-  return host?.startsWith("/") ? { path: join39(host, ".s.PGSQL." + port) } : { host: url.hostname.replace(/^\[|\]$/g, ""), port };
+  return host?.startsWith("/") ? { path: join40(host, ".s.PGSQL." + port) } : { host: url.hostname.replace(/^\[|\]$/g, ""), port };
 }
 async function listening(endpoint) {
   const socket = connect7(endpoint);
@@ -244714,7 +246302,7 @@ async function listening(endpoint) {
   }
 }
 async function runningDatabase(dataDir) {
-  const path = join39(dataDir, "pg/data/postmaster.pid");
+  const path = join40(dataDir, "pg/data/postmaster.pid");
   const pid = await readOptional(path);
   if (!pid)
     return;
@@ -244747,7 +246335,7 @@ async function runningDatabase(dataDir) {
     if (await readOptional(path) !== pid || (await readObject(dataDir, "pg/connection.json"))?.connectionUrl !== saved)
       throw Error("Wait until PostgreSQL is ready.");
     if (connection)
-      await unlink5(join39(dataDir, "pg/connection.json"));
+      await unlink5(join40(dataDir, "pg/connection.json"));
     await unlink5(path);
     return;
   }
@@ -244781,36 +246369,46 @@ async function inspect6(dataDir, databaseUrl, migration) {
   }
 }
 async function inspectSchema(sql, version, dataDir, migration) {
+  const [pending, legacy] = await Promise.all([pendingSchema(dataDir), isV50(sql)]);
+  if (pending || legacy)
+    return awaiting(true, version);
   const rows = await sql`select table_name from information_schema.tables
     where table_schema='rpe_v5' and table_name=any(${[...RPE_V5_CORE_TABLES]}::text[]) limit ${RPE_V5_CORE_TABLES.length}`;
   const names = new Set(rows.map((row) => row.table_name));
-  if (!names.size && version?.startsWith("17.")) {
-    const [old] = await sql`select to_regnamespace('rpe_v5') is null or to_regclass('public.world') is not null
-      or to_regclass('public.chat') is not null or to_regclass('public.migration') is not null as ready`;
-    if (old.ready || await Bun.file(join39(dataDir, "rpe.db")).exists())
-      return { schema: "rpe_v5", version, status: "Awaiting 4.1.1 -> rpe_v5 boot migration", missing: [], ok: true };
-  }
-  const missing = RPE_V5_CORE_TABLES.filter((t) => !names.has(t));
   const reports = migration && names.has("rpe_migration_report") ? await sql`select migration_id,source_kind,status,schema_pointer_flipped,started_at,completed_at,error_message
       from rpe_v5.rpe_migration_report order by started_at desc,migration_id desc limit 10` : undefined;
+  if (version?.startsWith("17.")) {
+    const [state] = await sql`select to_regnamespace('rpe_v5') is null as fresh,
+      ${names.has("rpe_world") ? sql`exists(select 1 from rpe_v5.rpe_world limit 1)` : false}
+      or ${names.has("rpe_migration_report") ? sql`exists(select 1 from rpe_v5.rpe_migration_report where schema_pointer_flipped limit 1)` : false} as ready,
+      to_regclass('public.world') is not null or to_regclass('public.chat') is not null
+      or to_regclass('public.world_part') is not null or to_regclass('public.world_file') is not null
+      or to_regclass('public.migration') is not null as has_legacy`;
+    if (!state.ready && (state.has_legacy || await Bun.file(join40(dataDir, "rpe.db")).exists()))
+      return { ...awaiting(false, version), reports, ok: reports?.[0]?.status !== "aborted" };
+    if (state.fresh)
+      return { schema: "rpe_v5", version, status: "Awaiting first boot", needsMigration: false, missing: [], ok: true };
+  }
+  const missing = RPE_V5_CORE_TABLES.filter((t) => !names.has(t));
   return {
     schema: "rpe_v5",
     version,
     missing,
     reports,
+    needsMigration: false,
     ok: !missing.length && version?.startsWith("17.") === true && reports?.[0]?.status !== "aborted"
   };
 }
 async function assets(expected) {
   const source = import.meta.url.endsWith(".ts");
-  const root = resolve21(import.meta.dir, source ? "../../../node_modules/rp-harness/dist/workers" : "workers");
+  const root = resolve23(import.meta.dir, source ? "../../../node_modules/rp-harness/dist/workers" : "workers");
   const files = ["rph-worker.js", "codemode-worker.js", "quickjs.wasm", "pi-images-worker.js", "photon_rs_bg.wasm", "re2.wasm"];
   if (!source)
     files.push("actor-worker-entry.js", "terminal-worker-entry.js", "blueprint-worker-entry.js");
   const manifest = expected ?? await readObject(root, "sha256.json");
   const digests = {};
   for (const file of files) {
-    const blob = Bun.file(join39(root, file));
+    const blob = Bun.file(join40(root, file));
     if (!blob.size)
       throw Error("Missing worker asset " + file);
     if (file.endsWith(".wasm") && await blob.slice(0, 4).text() !== "\x00asm")
@@ -244826,7 +246424,7 @@ async function assets(expected) {
 }
 async function checkInstallation(dataDir, databaseUrl, digests, { into, within } = {}) {
   const started = performance.now();
-  if (into && !(await stat13(into)).isDirectory())
+  if (into && !(await stat14(into)).isDirectory())
     throw Error("Choose a check directory.");
   const files = {};
   const errors = [];
@@ -244847,7 +246445,7 @@ async function checkInstallation(dataDir, databaseUrl, digests, { into, within }
         await grants2(dataDir);
       if (file === "owner-keys.json")
         await keys(dataDir);
-      if (file !== "config.json" && (await stat13(join39(dataDir, file))).mode & 63)
+      if (file !== "config.json" && (await stat14(join40(dataDir, file))).mode & 63)
         throw Error("Restrict access to " + file + " to its owner.");
       files[file] = "OK";
     });
@@ -244862,6 +246460,7 @@ var hash3 = (key) => createHash26("sha256").update(key).digest("hex");
 var init_local = __esm(() => {
   init_dist13();
   init_ddl();
+  init_backup();
   init_restart();
   init_supervisor();
   init_auth();
@@ -244871,9 +246470,9 @@ var init_local = __esm(() => {
 // src/api/cli/lifecycle.ts
 import { spawn as spawn5 } from "child_process";
 import { connect as connect8 } from "net";
-import { lstat as lstat16, mkdir as mkdir18 } from "fs/promises";
+import { lstat as lstat16, mkdir as mkdir19 } from "fs/promises";
 import { homedir as homedir5 } from "os";
-import { join as join40 } from "path";
+import { join as join41 } from "path";
 async function hasSocket(dir, monitor = false) {
   const path = socket(dir, monitor);
   const file = await lstat16(path).catch((e) => {
@@ -244945,10 +246544,10 @@ async function units2(q, up) {
     await systemctl("disable", "--now", monitor, main);
     return;
   }
-  const dir = join40(process.env.XDG_CONFIG_HOME || join40(homedir5(), ".config"), "systemd/user");
-  await mkdir18(dir, { recursive: true });
+  const dir = join41(process.env.XDG_CONFIG_HOME || join41(homedir5(), ".config"), "systemd/user");
+  await mkdir19(dir, { recursive: true });
   for (const { name, content } of Object.values(specs))
-    await privateWrite(join40(dir, name), content);
+    await privateWrite(join41(dir, name), content);
   await systemctl("daemon-reload");
   await systemctl("enable", "--now", main, monitor);
 }
@@ -244985,14 +246584,14 @@ async function down(q) {
   }
   return command3(q.dataDir, await hasSocket(q.dataDir, true), true);
 }
-var entry2, socket = (dir, monitor) => join40(socketDirectory(dir), monitor ? "monitor.sock" : "command.sock");
+var entry2, socket = (dir, monitor) => join41(socketDirectory(dir), monitor ? "monitor.sock" : "command.sock");
 var init_lifecycle = __esm(() => {
   init_update();
   init_installation();
   init_socket2();
   init_supervisor();
   init_local();
-  entry2 = import.meta.url.endsWith(".ts") ? join40(import.meta.dir, "../server/main.ts") : process.argv[1];
+  entry2 = import.meta.url.endsWith(".ts") ? join41(import.meta.dir, "../server/main.ts") : process.argv[1];
 });
 
 // src/api/cli/archive.ts
@@ -245030,7 +246629,7 @@ var init_archive3 = __esm(() => {
 });
 
 // src/api/cli/rpe-cli.ts
-import { join as join41, resolve as resolve22 } from "path";
+import { join as join42, resolve as resolve24 } from "path";
 function parse6(argv) {
   const [cmd, ...rest] = argv;
   const options = {
@@ -245094,7 +246693,7 @@ function parse6(argv) {
 async function run7(argv, deps) {
   const { env, data, print } = streams(deps);
   if (argv.length === 1 && ["version", "--version", "help", "--help"].includes(argv[0])) {
-    print(argv[0].endsWith("version") ? "rpe " + "edda599b" : help);
+    print(argv[0].endsWith("version") ? "rpe " + "be57fc95" : help);
     return 0;
   }
   const { cmd, args, has, value, channel } = parse6(argv);
@@ -245114,7 +246713,7 @@ async function run7(argv, deps) {
   async function http() {
     const runtime = !env.RPE_URL && await hasSocket(dataDir) ? await command3(dataDir) : undefined;
     const url = env.RPE_URL || runtime?.url || "http://127.0.0.1:7891";
-    const token = env.RPE_TOKEN || (!env.RPE_URL ? (await readOptional(join41(dataDir, "owner-key.txt")))?.trim() : undefined);
+    const token = env.RPE_TOKEN || (!env.RPE_URL ? (await readOptional(join42(dataDir, "owner-key.txt")))?.trim() : undefined);
     return apiClient(deps, url, token);
   }
   async function status() {
@@ -245122,7 +246721,7 @@ async function run7(argv, deps) {
       return command3(dataDir);
     const client = await http();
     const health = await client.json("/status");
-    if (env.RPE_TOKEN || !env.RPE_URL && await Bun.file(join41(dataDir, "owner-key.txt")).exists())
+    if (env.RPE_TOKEN || !env.RPE_URL && await Bun.file(join42(dataDir, "owner-key.txt")).exists())
       return { ...health, resources: await client.json("/runtime/resources") };
     return health;
   }
@@ -245152,7 +246751,7 @@ async function run7(argv, deps) {
           ...await databaseCheck(dataDir, databaseUrl, true)
         };
       case "backup": {
-        const out = resolve22(value.out ?? "rpe-" + Date.now() + ".rpe-backup");
+        const out = resolve24(value.out ?? "rpe-" + Date.now() + ".rpe-backup");
         if (deps.backup)
           return deps.backup({ dataDir, out });
         if (!env.RPE_URL && !await hasSocket(dataDir)) {
@@ -245163,7 +246762,7 @@ async function run7(argv, deps) {
         return writeDownload(await client.request("/backups/" + segment(id) + "/download"), out);
       }
       case "restore": {
-        const file = resolve22(action);
+        const file = resolve24(action);
         if (deps.restore)
           return deps.restore({ dataDir, file });
         if (env.RPE_URL || await hasSocket(dataDir)) {
@@ -245244,14 +246843,9 @@ var init_rpe_cli = __esm(async () => {
 });
 
 // src/kernel/update/diagnostics.ts
-import { join as join42 } from "path";
-function cleanMessage(value) {
-  if (typeof value !== "string")
-    return;
-  return value.replace(/(\b(?:set-cookie|cookie)\s*:\s*)[^\r\n]+/gi, "$1[REDACTED]").replace(/[\x00-\x1f\x7f]/g, " ").replace(/([a-z][a-z0-9+.-]*:\/\/[^\s/:@]*:)[^\s/]*@/gi, "$1[REDACTED]@").replace(/(\b(?:authorization|proxy-authorization)\s*["']?\s*[:=]\s*["']?(?:bearer\s+|basic\s+)?)[^\s,;"']+/gi, "$1[REDACTED]").replace(token2, "$1[REDACTED]").replace(field5, "$1[REDACTED]").replace(opaque, "[REDACTED]").slice(0, 2048);
-}
+import { join as join43 } from "path";
 async function updateInfo(dataDir) {
-  const state = await localJson(join42(dataDir, "app/update.json")) ?? {};
+  const state = await localJson(join43(dataDir, "app/update.json")) ?? {};
   const current = await release2(home({ dataDir }), "current");
   return {
     stage: label3(state.stage) ?? "idle",
@@ -245273,7 +246867,7 @@ async function updateInfo(dataDir) {
   };
 }
 async function diagnosticConfig(dataDir) {
-  const cfg = await localJson(join42(dataDir, "config.json"));
+  const cfg = await localJson(join43(dataDir, "config.json"));
   if (!cfg)
     return { present: false };
   return {
@@ -245297,28 +246891,26 @@ async function logTail(dataDir, signal, limit) {
   do {
     const page = await readRuntimeLogs(signal, { dataDir, cursor, limit: limit - logs.length });
     logs.push(...page.items.map(row));
-    cursor = page.nextCursor ?? undefined;
+    cursor = page.items.length ? page.nextCursor ?? undefined : undefined;
   } while (cursor && logs.length < limit);
   return logs;
 }
-var field5, token2, opaque, label3 = (v) => typeof v === "string" && /^[a-zA-Z0-9._-]{1,128}$/.test(v) ? v : undefined, number4 = (n) => Number.isSafeInteger(n) ? n : undefined;
+var label3 = (v) => typeof v === "string" && /^[a-zA-Z0-9._-]{1,128}$/.test(v) ? v : undefined, number4 = (n) => Number.isSafeInteger(n) ? n : undefined;
 var init_diagnostics2 = __esm(() => {
   init_logs();
   init_restart();
   init_releases();
-  field5 = /((?<!unexpected |duplicate |foreign )\b(?:[a-z0-9]+_)*(?:password|passwd|passphrase|(?:client[-_ ]?)?secret|(?:api|owner|private|connection)[-_ ]?key|(?:access|owner|auth|refresh|session|csrf|bearer)[-_ ]?token|token|sessionid|credential|rpe_sid|rpe_recovery|x-rpe-csrf|sign[-_ ]?in code|key)\b["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&"']+)/gi;
-  token2 = /(\b(?:bearer|owner[-_ ]?(?:key|token)|api[-_ ]?key)\s+)(?!missing\b|required\b|invalid\b|at\b)[a-z0-9._~+\/=-]+/gi;
-  opaque = /(?<![\w./\\-])(?:sk-[a-z0-9_-]+|[a-z0-9_-]{43})(?![\w/\\-]|\.[a-z0-9])/gi;
+  init_redact();
 });
 
 // src/kernel/update/recovery-shell.ts
 import { createHash as createHash27, createHmac as createHmac2, randomBytes as randomBytes7, timingSafeEqual as timingSafeEqual3 } from "crypto";
-import { join as join43 } from "path";
+import { join as join44 } from "path";
 async function ownerDigests(dir) {
-  const primary = Bun.file(join43(dir, "owner-key.txt"));
+  const primary = Bun.file(join44(dir, "owner-key.txt"));
   const key = await primary.exists() ? (await primary.text()).trim() : "";
   const list = key ? [hash4(key)] : [];
-  const additional = await localJson(join43(dir, "owner-keys.json"));
+  const additional = await localJson(join44(dir, "owner-keys.json"));
   if (additional?.version === 1 && Array.isArray(additional.keys)) {
     for (const record of additional.keys)
       if (/^[a-f0-9]{64}$/.test(record?.sha256) && record.id === record.sha256.slice(0, 16))
@@ -246454,19 +248046,31 @@ var init_pipeline = __esm(() => {
 });
 
 // src/api/server/main.ts
-import { chmod as chmod8, lstat as lstat17, mkdir as mkdir19 } from "fs/promises";
-import { join as join44 } from "path";
+import { chmod as chmod8, lstat as lstat17, mkdir as mkdir20 } from "fs/promises";
+import { join as join45 } from "path";
 async function client2(dir) {
   const url = process.env.RPE_URL || (await localRequest(dir)).url;
-  const key = process.env.RPE_TOKEN || (!process.env.RPE_URL ? (await readOptional(join44(dir, "owner-key.txt")))?.trim() : undefined);
+  const key = process.env.RPE_TOKEN || (!process.env.RPE_URL ? (await readOptional(join45(dir, "owner-key.txt")))?.trim() : undefined);
   return apiClient({}, url, key);
 }
+function boot(dataDir, command) {
+  configureFlightLog(dataDir);
+  flightLog.info({ area: "runtime", event: "runtime.boot", message: "Starting " + command + ".", data: { command, version: buildVersion } });
+}
 function shutdown(stop) {
+  async function close() {
+    flightLog.info({ area: "runtime", event: "runtime.shutdown", message: "Shutting down." });
+    try {
+      await stop();
+    } finally {
+      await flushFlightLog();
+    }
+  }
   const finish = () => {
     process.off("SIGTERM", finish);
     process.off("SIGINT", finish);
-    stop().catch((e) => {
-      console.error(e);
+    close().catch((e) => {
+      console.error(cleanMessage(String(e)));
       process.exitCode = 1;
     });
   };
@@ -246475,15 +248079,16 @@ function shutdown(stop) {
 }
 async function monitor(q) {
   const { dataDir } = q, managed = process.env.RPE_MANAGED_UNIT === "1";
-  await mkdir19(dataDir, { recursive: true, mode: 448 });
+  boot(dataDir, "monitor");
+  await mkdir20(dataDir, { recursive: true, mode: 448 });
   const dir = socketDirectory(dataDir);
-  await mkdir19(dir, { recursive: true, mode: 448 });
+  await mkdir20(dir, { recursive: true, mode: 448 });
   const info = await lstat17(dir);
   if (!info.isDirectory() || info.uid !== process.getuid?.() || info.mode & 18 || dir !== dataDir && info.mode & 63)
     throw Error("Unsafe monitor folder");
-  const unix = join44(dir, "monitor.sock"), app = join44(dataDir, "app"), modePath = join44(app, "recovery-mode.json");
+  const unix = join45(dir, "monitor.sock"), app = join45(dataDir, "app"), modePath = join45(app, "recovery-mode.json");
   await removeStale(unix);
-  await mkdir19(app, { recursive: true, mode: 448 });
+  await mkdir20(app, { recursive: true, mode: 448 });
   const timers = new TrackedTimerRegistry;
   let child, stopping = false, draining = false, failures = 0, readOnly = false;
   let operation, admitting = false, monitorToken;
@@ -246519,7 +248124,7 @@ async function monitor(q) {
       try {
         const origin = managed ? undefined : loopback;
         const response = await fetch((origin ?? "http://localhost") + "/api/v1/status", {
-          ...!origin && { unix: join44(dir, "command.sock") },
+          ...!origin && { unix: join45(dir, "command.sock") },
           redirect: "error",
           signal: AbortSignal.timeout(1500)
         });
@@ -246549,7 +248154,7 @@ async function monitor(q) {
   async function launch() {
     if (managed || child || readOnly || stopping || draining)
       return;
-    const executable = join44(app, "current/dist/rpe.js");
+    const executable = join45(app, "current/dist/rpe.js");
     if (!await Bun.file(executable).exists())
       throw Error("The selected release is incomplete. Open recovery to roll back.");
     if (child || readOnly || stopping || draining)
@@ -246637,7 +248242,7 @@ async function monitor(q) {
         stage = readOnly ? "safe" : "starting";
     });
   }
-  const program = join44(app, "current/dist/rpe.js");
+  const program = join45(app, "current/dist/rpe.js");
   const cli = (args, label) => runProgram([process.execPath, program, ...args, "--data", dataDir], AbortSignal.timeout(3600000), label);
   async function changeRelease(args, control = {}) {
     monitorToken = managed ? undefined : crypto.randomUUID();
@@ -246706,7 +248311,7 @@ async function monitor(q) {
       background(async () => {
         await new Promise((resolve) => timers.scheduleTimeout(resolve, 100));
         if (action === "safe") {
-          await save2(modePath, { readOnly: q.readOnly, updatedAt: Date.now() });
+          await save(modePath, { readOnly: q.readOnly, updatedAt: Date.now() });
           readOnly = !!q.readOnly;
           if (readOnly)
             return await drain();
@@ -246739,7 +248344,7 @@ async function monitor(q) {
     stage,
     failures,
     lastError,
-    version: version ?? "edda599b"
+    version: version ?? "be57fc95"
   });
   const shell = recoveryShell({ dataDir, status, run: admit, backups: (cursor) => listBackups({ dataDir, cursor, limit: 25 }) });
   const http = gateway({ hostname, port, target, unavailable, async recovery(req, url) {
@@ -246803,7 +248408,12 @@ async function monitor(q) {
   try {
     await chmod8(unix, 384);
     shutdown(stop);
-    console.log("Recovery available at " + http.url.origin + "/recovery");
+    flightLog.info({
+      area: "runtime",
+      event: "runtime.ready",
+      message: "Recovery is available at /recovery.",
+      data: { url: http.url.origin, port: http.port, version: buildVersion }
+    });
     background(resume);
   } catch (e) {
     await listener.stop(true);
@@ -246820,9 +248430,10 @@ async function storage2(dir, run) {
 async function serveInstallation(q) {
   if (q.monitor)
     return monitor(q);
+  boot(q.dataDir, "serve");
   if (!process.send && !process.env.RPE_MANAGED_UNIT)
     await exclusive3(q.dataDir, () => initializeRelease(q.dataDir));
-  const mode = await readObject(join44(q.dataDir, "app"), "recovery-mode.json");
+  const mode = await readObject(join45(q.dataDir, "app"), "recovery-mode.json");
   if (mode?.readOnly) {
     console.log("Safe read-only mode is active. Open recovery to start Studio.");
     return;
@@ -246833,14 +248444,18 @@ async function serveInstallation(q) {
   const initial = journal?.stage === "starting" || journal?.stage === "rolling_back" ? null : await release2(app, "current");
   const runtime = await startServer(q);
   try {
-    if (initial) {
-      const response = await fetch(runtime.url + "/api/v1/status", { signal: AbortSignal.timeout(30000), redirect: "error" });
-      const status = await response.json();
-      if (!response.ok || !status.ready)
-        throw Error("Release failed startup health check");
-      if (status.version === initial || status.version === await releaseBuild(app, initial))
-        await promoteRelease(app, initial);
-    }
+    const response = await fetch(runtime.url + "/api/v1/status", { signal: AbortSignal.timeout(30000), redirect: "error" });
+    const status = await response.json();
+    if (!response.ok || !status.ready)
+      throw Error("Release failed startup health check");
+    if (initial && (status.version === initial || status.version === await releaseBuild(app, initial)))
+      await promoteRelease(app, initial);
+    flightLog.info({
+      area: "runtime",
+      event: "runtime.ready",
+      message: "Studio is listening.",
+      data: { url: runtime.url, port: runtime.port, version: status.version }
+    });
     if (process.send)
       process.send({ studio: runtime.url });
   } catch (error) {
@@ -246855,11 +248470,11 @@ async function serveInstallation(q) {
         process.disconnect?.();
     }
   });
-  console.log("Listening at " + runtime.url);
 }
-var database, active5 = (dir) => hasSocket(dir), delegated, deps;
+var database, active6 = (dir) => hasSocket(dir), buildVersion = "be57fc95", delegated, deps;
 var init_main = __esm(async () => {
   init_supervisor();
+  init_log();
   init_io();
   init_lifecycle();
   init_recovery_shell();
@@ -246928,6 +248543,10 @@ var init_main = __esm(async () => {
       return action === "test" ? http.json(base + "/test", "POST", {}) : http.json(base, action === "remove" ? "DELETE" : "GET");
     },
     async update({ dataDir, channel = "alpha", check, rollback, restoreBackupId }) {
+      if (delegated)
+        boot(dataDir, "unit-update");
+      else
+        configureFlightLog(dataDir);
       if (!check && !delegated) {
         const action = rollback ? { operation: "rollback", restoreBackupId } : { operation: "update", channel };
         const monitored = await hasSocket(dataDir, true);
@@ -246937,7 +248556,7 @@ var init_main = __esm(async () => {
             throw Error("Wait for active work to finish.");
           return localRequest(dataDir, action, true);
         }
-        if (await active5(dataDir))
+        if (await active6(dataDir))
           return localRequest(dataDir, action);
       }
       if (!delegated)
@@ -246971,6 +248590,7 @@ var init_main = __esm(async () => {
     const amend = args[0] === "allow" || args[0] === "deny";
     let record = "";
     const code = await runRpeCli(args, resuming ? { ...deps, async check({ dataDir }) {
+      boot(dataDir, "unit-resume");
       const kernel2 = createSupervisor();
       try {
         return await kernel2.dispatch(resumeUpdateOp, { dataDir, ...delegated });
@@ -246980,23 +248600,31 @@ var init_main = __esm(async () => {
     } } : amend ? { ...deps, stdout: (s) => {
       record += s;
     } } : prestart ? { ...deps, async check({ dataDir }) {
-      const app = join44(dataDir, "app");
+      boot(dataDir, "unit-prestart");
+      const app = join45(dataDir, "app");
       const journal = await readObject(app, "update.json");
       if ((await readObject(app, "recovery-mode.json"))?.readOnly)
         return { readOnly: true, workers: await assets() };
-      if (journal?.schemaPending && journal.stage === "unit-prestart") {
+      if (journal?.stage === "restoring" || journal?.schemaPending && journal.stage !== "unit-prestart")
+        throw Error("Recovery must finish before Studio can start.");
+      if (!(journal?.schemaPending && journal.stage === "unit-prestart") && !await pendingSchema(dataDir)) {
+        const check = await checkInstallation(dataDir, database);
+        if (!check.storage?.needsMigration || !check.ok)
+          return check;
+      } else {
         await assets();
-        const runtime = await startServer({ dataDir, host: "127.0.0.1", port: 0 });
-        await runtime.close();
       }
+      const runtime = await startServer({ dataDir, host: "127.0.0.1", port: 0 });
+      await runtime.close();
       return await checkInstallation(dataDir, database);
     } } : deps);
+    await flushFlightLog();
     process.exitCode = code;
     if (amend && !code) {
       const { args: items, has, value } = flags(args.slice(1), ["data"], ["list", "recovery"]);
       const dir = streams(deps).data(value.data);
       const kind = has("recovery") ? "recovery" : items[0];
-      if (kind && kind !== "restart-command" && (database || await Bun.file(join44(dir, "pg/data/PG_VERSION")).exists())) {
+      if (kind && kind !== "restart-command" && (database || await Bun.file(join45(dir, "pg/data/PG_VERSION")).exists())) {
         const fingerprint = args[0] === "allow" ? items[1] || kind : undefined;
         await storage2(dir, async (_kernel, _url, sql) => syncGrants(sql, dir, { kind, fingerprint }));
       }
