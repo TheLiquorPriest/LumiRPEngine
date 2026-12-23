@@ -1,9 +1,9 @@
 {
-  "build": "0e2fe3b1",
-  "version": "4.1.1.6.01",
+  "build": "f53d7638",
+  "version": "4.1.1.6.02",
   "channel": "alpha",
   "schemaVersion": 51,
-  "releaseSeq": 1797963097,
+  "releaseSeq": 1797987188,
   "files": {
     "guidance-harness/.hooks/examples/hooks.yml": "904d5d003f8e369964fc21b167f7a7f03f897303d2d596154b92f14f216a666d",
     "guidance-harness/.prompts/base-tools.md": "1d464f27a3ed1178c8f05464089bb4b080f315248a470f3fe8dc3d1879312ab8",
@@ -243,7 +243,7 @@
     "guidance/workflows/skip.md": "0ff26295a4a62f911fd421dd1106301ae250964cc5caf5cec9ec0c9da1595676",
     "guidance/workflows/swipe.md": "241dac739938b2f3e1f08b5ee3937b3c7cc0e70255d68961a2395d27075ce5bf",
     "guidance/workflows/unplayed.md": "9e192bb89cdc423cabbffdd07bc111b0d2333116deefa0f23b907e4fa39ba808",
-    "rpe.js": "5d1d0fb0df65bff2d8bd7948afdcda0f557c9788fdd04eff072251bd4ea06f5a",
+    "rpe.js": "4017790565bda17d2b7f9175a4b4d6e44ecb7510efc44eddd383186b71c918cd",
     "ui/_docs/rpe/AGENT-GUIDE.md": "fef0db5352f565cd95f1281c3d7c5fe78f1a95d63b9db832befda2fa4df92093",
     "ui/_docs/rpe/DESIGN.md": "96c15383aabf3bcb1761d841a2d23cc57653b7f8ca927cb1ec9fb1a2298ddc8a",
     "ui/_docs/rpe/EXPRESSIONS.md": "0186beda0c530850d872a9f91d2e375ed107bc134b8f23ce9e5915dd4793831e",
@@ -265,9 +265,9 @@
     "ui/_docs/rph/migration.md": "976bf5108fceefc9c8564ccda17f4119a7dd045186d03f98b725cb67ca2d954d",
     "ui/_docs/rph/protocols.md": "d2e48276fa7daadf8eabc32b40378eeee5f695316c7debb56afeb678caadf886",
     "ui/_docs/rph/ui-kit.md": "3bc08cdb330d98299a000d5f36fed8d220518218af885111ee6cc6f64d4bdfc2",
-    "ui/_runtime/engine.json": "dc07146dd83e9404d560a6808a501c6744c3833c3ab619878aaa74a16ce1d2bd",
-    "ui/_runtime/harness.json": "f2dc2fed883e55d43dc41310ce6c2dc32c24c99a769c1aafc1b8e5e546b2abdc",
-    "ui/_runtime/identity.json": "ddad90684fe8ae6f4022ac64300649e6a582c80644a033719ea4a2a99fbe702f",
+    "ui/_runtime/engine.json": "b2114eb1a0df9a6f35827a655f3a0b51da62518d45665f4b46ab8eb598e4a9e8",
+    "ui/_runtime/harness.json": "f20123ec4e592f81a76fe018dc2a67fbb5d1f2cc110de85974611628f086c14d",
+    "ui/_runtime/identity.json": "15a5cd355f50acc53d7f466055556dbf3fc129564ad114fe9fff40c9a8015a3a",
     "ui/chunk-6tx29wj9.css": "b6cd5d560bd315bbc9fd9583522f475606a7423496567a73a88d33a683569e82",
     "ui/chunk-k8z2081p.js": "43858add5535d42276a72f5abc60e7f3a527b6eae14b484137f4dd12e875c6e6",
     "ui/index.html": "e4f71a1bcc33f8ddaaf38a96d34593f91abd8a366b79b3dfda04c3a1254b1602",
@@ -281,8 +281,8 @@
     "workers/pi-images-worker.js": "59884f1f49632aa037d8d15edea2eac19539edd24abe6054717f62c63d5fb6d7",
     "workers/quickjs.wasm": "d4c9375f2b1ca4dc95f72c8aa2982a7a9951ac8011490d79c6582df732b4bbd9",
     "workers/re2.wasm": "79e025a30d20157807add5e7d01acefe700f06721f4a56669b0bad5d00995e72",
-    "workers/rph-worker.js": "92befb098e5d0ea7266ce5aaef3bcd5c93ce4b6285fb95ffc2fb344040915027",
-    "workers/sha256.json": "ace947a332bc458bc92de88f32fc1db5c63501463388b4f4eb989f7afd09e473",
+    "workers/rph-worker.js": "7eaf3df24aedcbe50158aaec1e6324fa52a31867fb314aac29873fd0e53f2a1e",
+    "workers/sha256.json": "8b4c14180d2fa4ba7d3702583aec3d02d1239ab3dae1586f8d94e5593573b26b",
     "workers/terminal-worker-entry.js": "6ebf7711a5133c983fbbef297a7639f2a9fe6fbd9f971b969f4da385b7dc635e"
   }
 }

@@ -190120,6 +190120,7 @@ function prebuiltSupervisor(options, ctx) {
   const processes = new Map;
   const bySession = new Map;
   const starting = new Map;
+  const failedAt = new Map;
   let nextChannel = 1;
   let closing = false;
   const publish = (id, state) => {
@@ -190147,7 +190148,15 @@ function prebuiltSupervisor(options, ctx) {
       env: { ...process.env }
     });
     child.stdout?.resume();
-    child.stderr?.resume();
+    const stderr = Buffer.alloc(2048);
+    let stderrSize = 0;
+    child.stderr?.on("data", (chunk) => {
+      const tail = chunk.subarray(-stderr.length);
+      const keep = Math.min(stderrSize, stderr.length - tail.length);
+      stderr.copyWithin(0, stderrSize - keep, stderrSize);
+      stderr.set(tail, keep);
+      stderrSize = keep + tail.length;
+    });
     const startedAt = Date.now();
     const { promise: exited, resolve } = Promise.withResolvers();
     const proc = {
@@ -190160,22 +190169,42 @@ function prebuiltSupervisor(options, ctx) {
       channels: new Map
     };
     processes.set(sessionKey, proc);
-    const ended = (error) => {
+    const finishChannel = (ch, error) => {
+      proc.channels.delete(ch.channelId);
+      if (bySession.get(ch.sessionId) === ch)
+        bySession.delete(ch.sessionId);
+      const failed = !ch.stopping && !proc.stopping && !!error;
+      if (failed) {
+        failedAt.set(ch.sessionId, Date.now());
+        publish(ch.sessionId, { status: "failed", error, pid: proc.pid, startedAt: proc.startedAt });
+      } else {
+        publish(ch.sessionId, { status: "stopped" });
+      }
+      ch.end();
+      ch.resolveClosed();
+      return failed;
+    };
+    const ended = (reason) => {
       if (processes.get(sessionKey) !== proc)
         return;
       clearTimeout(proc.idle);
       clearTimeout(proc.grace);
       reap(child);
       processes.delete(sessionKey);
+      let first = 0;
+      while (first < stderrSize && (stderr[first] & 192) === 128)
+        first++;
+      const stderrTail = stderr.toString("utf8", first, stderrSize).trim();
+      const detail = stderrTail ? `${reason}: ${stderrTail}` : reason;
+      let unexpected = false;
       for (const ch of [...proc.channels.values()]) {
-        proc.channels.delete(ch.channelId);
-        if (bySession.get(ch.sessionId) === ch)
-          bySession.delete(ch.sessionId);
-        publish(ch.sessionId, ch.stopping || proc.stopping ? { status: "stopped" } : { status: "failed", error, pid: proc.pid, startedAt: proc.startedAt });
-        ch.end();
-        ch.resolveClosed();
+        if (finishChannel(ch, detail))
+          unexpected = true;
       }
       resolve();
+      if (!proc.stopping && (unexpected || stderrTail)) {
+        options.onError(new Error(`Session worker ${sessionKey} exited unexpectedly: ${detail}`));
+      }
     };
     child.once("exit", (code, signal) => ended(signal ?? "exit_" + code));
     child.on("error", (error) => {
@@ -190197,12 +190226,9 @@ function prebuiltSupervisor(options, ctx) {
         const ch = proc.channels.get(msg.channelId);
         if (!ch)
           return;
-        proc.channels.delete(msg.channelId);
-        if (bySession.get(ch.sessionId) === ch)
-          bySession.delete(ch.sessionId);
-        publish(ch.sessionId, ch.stopping || proc.stopping || !msg.error ? { status: "stopped" } : { status: "failed", error: msg.error, pid: proc.pid, startedAt: proc.startedAt });
-        ch.end();
-        ch.resolveClosed();
+        if (finishChannel(ch, msg.error)) {
+          options.onError(new Error(`Session worker ${ch.sessionId} failed: ${msg.error}`));
+        }
         return;
       }
       if (msg.kind === "idle") {
@@ -190257,8 +190283,14 @@ function prebuiltSupervisor(options, ctx) {
     const prev = bySession.get(id);
     if (prev)
       await prev.closed;
-    if (closing || changes.value[id]?.status === "failed")
+    if (closing)
       throw new Error("worker_unavailable");
+    if (changes.value[id]?.status === "failed") {
+      if (Date.now() - (failedAt.get(id) ?? 0) < 2000) {
+        throw new Error(changes.value[id]?.error || "worker_unavailable");
+      }
+      failedAt.delete(id);
+    }
     const info = await options.start(id);
     if (closing)
       throw new Error("daemon_closed");
@@ -190343,6 +190375,7 @@ function prebuiltSupervisor(options, ctx) {
         throw report.failed[0].error;
     },
     async retry(id) {
+      failedAt.delete(id);
       if (changes.value[id]?.status === "failed")
         publish(id, { status: "stopped" });
       route.retry(SessionKind({ id }));
@@ -190350,6 +190383,7 @@ function prebuiltSupervisor(options, ctx) {
     async stop(id) {
       route.suspend(SessionKind({ id }));
       await starting.get(id)?.catch(() => {});
+      failedAt.delete(id);
       const ch = bySession.get(id);
       if (ch)
         await closeChannel(ch);
@@ -232670,13 +232704,74 @@ async function submit2(client, text, requestId, progress, signal) {
       await client.abort({});
   }
 }
+async function openManagedSessionClient(daemon, id, context, sessionScope) {
+  context.abortSignal?.throwIfAborted();
+  if (daemon.workers.state()[id]?.status === "failed")
+    await daemon.workers.retry(id, withoutAbortSignal(context));
+  const connectScope = withCancel(withoutAbortSignal(context));
+  let settled = false;
+  let abortedEarly = false;
+  const failed = Promise.withResolvers();
+  function failConnect(error) {
+    if (settled)
+      return;
+    settled = true;
+    abortedEarly = true;
+    connectScope.cancel();
+    failed.reject(error);
+  }
+  const obs = await daemon.workers.changes.follow({
+    advance(call) {
+      if (call.kind !== "value")
+        return;
+      const state = call.value[id];
+      if (state?.status === "failed")
+        failConnect(new Error(state.error || "worker_unavailable"));
+    },
+    end() {}
+  });
+  const onAbort = () => failConnect(context.abortSignal?.reason ?? new Error("aborted"));
+  try {
+    const state = obs.value[id];
+    if (state?.status === "failed")
+      failConnect(new Error(state.error || "worker_unavailable"));
+    if (context.abortSignal?.aborted)
+      onAbort();
+    else
+      context.abortSignal?.addEventListener("abort", onAbort, { once: true });
+    const opening = openSessionClient(daemon.hostInstance, id, connectScope.context, sessionScope);
+    opening.then((client) => {
+      if (abortedEarly)
+        client.close().catch(() => {});
+    }, () => {});
+    const client = await Promise.race([opening, failed.promise]);
+    settled = true;
+    const closeClient = client.close.bind(client);
+    return {
+      ...client,
+      async close() {
+        try {
+          await closeClient();
+        } finally {
+          connectScope.cancel();
+        }
+      }
+    };
+  } catch (error) {
+    connectScope.cancel();
+    throw error;
+  } finally {
+    obs.detach();
+    context.abortSignal?.removeEventListener("abort", onAbort);
+  }
+}
 async function createRphTurnHost(sql, options) {
   const { daemon, worldId, branchId, context = BACKGROUND_CONTEXT } = options;
   const { rphSessionId: id } = await branch2(sql, { worldId, branchId });
   const summary = await daemon.catalog.getSession(id);
   if (!summary || summary.scope?.worldId !== worldId || summary.scope.branchId !== branchId)
     throw problem("seat_forbidden", 403);
-  const client = await openSessionClient(daemon.hostInstance, id, withoutAbortSignal(context), () => ({ worldId, branchId }));
+  const client = await openManagedSessionClient(daemon, id, context, () => ({ worldId, branchId }));
   const close = new AsyncDisposableStack;
   close.defer(() => client.close());
   try {
@@ -236569,11 +236664,18 @@ function startTurn(c, identity, respondAsync, run) {
       signal.throwIfAborted();
       const value = await run(detached, turn);
       signal.throwIfAborted();
-      const status = value?.settlement;
+      const result = value;
+      const status = result?.settlement;
       if (status === "faulted") {
         const snapshot = recoveryFor(turn, new Error("settlement"));
         registry.recovery.set(c.b, { snapshot, takeId, workflowKind });
-        log.error({ ...base, event: "turn.fault", message: "The story was saved but settlement needs attention.", status });
+        log.error({
+          ...base,
+          event: "turn.fault",
+          message: "The story was saved but settlement needs attention.",
+          status,
+          data: { error: formatChordError(result.error ?? result.detail ?? "settlement") }
+        });
       } else
         log.info({
           ...base,
@@ -236603,7 +236705,8 @@ function startTurn(c, identity, respondAsync, run) {
           seatId: snapshot.seatId,
           role: snapshot.role,
           connectionId: snapshot.connectionId,
-          modelId: snapshot.modelId
+          modelId: snapshot.modelId,
+          ...!stopped && { data: { error: formatChordError(turn.seatFailure ?? error) } }
         });
       }
       if (stopped)
@@ -236657,7 +236760,9 @@ function captureTasks(graph, conversations, tasks) {
 }
 async function abortSession(c, sessionId, conversations, tasks) {
   const { daemon } = c.owner;
-  const client = await openSessionClient(daemon.hostInstance, sessionId, BACKGROUND_CONTEXT, () => ref(c));
+  if (daemon.workers.state()[sessionId]?.status === "failed")
+    await daemon.workers.retry(sessionId, BACKGROUND_CONTEXT).catch(() => {});
+  const client = await openManagedSessionClient(daemon, sessionId, BACKGROUND_CONTEXT, () => ref(c));
   try {
     const { actors, taskGraph, view } = client.getSnapshot();
     captureTasks(taskGraph, conversations, tasks);
@@ -236753,7 +236858,12 @@ async function abortTurn(c, turnSeq) {
           detail: "Check the connection and stop the turn again before retrying."
         } });
       }
-      log.error({ ...base, event: "turn.fault", message: "Could not confirm cancellation of every conversation." });
+      log.error({
+        ...base,
+        event: "turn.fault",
+        message: "Could not confirm cancellation of every conversation.",
+        data: { error: formatChordError(error) }
+      });
       throw error;
     }
   }
@@ -236774,6 +236884,7 @@ var init_active_turns = __esm(() => {
   init_dist13();
   init_log();
   init_supervisor();
+  init_coordinator();
   init_store5();
   init_wire();
   workflowLabels = {
@@ -246545,16 +246656,20 @@ async function startRuntime(options) {
   const host = options.host ?? (typeof cfg?.address === "string" && cfg.address.trim() || "127.0.0.1");
   const databaseUrl = options.databaseUrl ?? process.env.RPE_DATABASE_URL ?? process.env.RPH_DATABASE_URL ?? process.env.DATABASE_URL;
   const uiDir = options.uiDir ?? resolve22(import.meta.dir, source4 ? "../../../dist/ui" : "ui");
-  const log = (e) => (options.log ?? console.error)(formatChordError(e));
+  if (!options.flightLog)
+    configureFlightLog(dataDir);
+  const flightLog2 = options.flightLog ?? flightLog;
+  const log = (e) => {
+    const text = formatChordError(e);
+    flightLog2.error({ area: "runtime", event: "rph.error", message: text });
+    options.log?.(text);
+  };
   const secret = await ownerKey(dataDir, options.ownerKey);
   const pg = await localPg(dataDir, databaseUrl, 16);
   let kernel, rph, bridge;
   let remote;
   let http, closing;
   const lifetime = new AbortController;
-  if (!options.flightLog)
-    configureFlightLog(dataDir);
-  const flightLog2 = options.flightLog ?? flightLog;
   const close = (drain = false) => closing ??= (async () => {
     lifetime.abort();
     const stop = http?.stop(!drain);
@@ -246807,7 +246922,7 @@ async function startRuntime(options) {
     throw error;
   }
 }
-var version4 = "0e2fe3b1", source4, security;
+var version4 = "f53d7638", source4, security;
 var init_server3 = __esm(() => {
   init_dist13();
   init_dist5();
@@ -247418,7 +247533,7 @@ function parse6(argv) {
 async function run7(argv, deps) {
   const { env, data, print } = streams(deps);
   if (argv.length === 1 && ["version", "--version", "help", "--help"].includes(argv[0])) {
-    print(argv[0].endsWith("version") ? "rpe " + "0e2fe3b1" : help);
+    print(argv[0].endsWith("version") ? "rpe " + "f53d7638" : help);
     return 0;
   }
   const { cmd, args, has, value, channel } = parse6(argv);
@@ -249069,7 +249184,7 @@ async function monitor(q) {
     stage,
     failures,
     lastError,
-    version: version ?? "0e2fe3b1"
+    version: version ?? "f53d7638"
   });
   const shell = recoveryShell({ dataDir, status, run: admit, backups: (cursor) => listBackups({ dataDir, cursor, limit: 25 }) });
   const http = gateway({ hostname, port, target, unavailable, async recovery(req, url) {
@@ -249196,7 +249311,7 @@ async function serveInstallation(q) {
     }
   });
 }
-var database, active6 = (dir) => hasSocket(dir), buildVersion = "0e2fe3b1", delegated, deps;
+var database, active6 = (dir) => hasSocket(dir), buildVersion = "f53d7638", delegated, deps;
 var init_main = __esm(async () => {
   init_supervisor();
   init_log();

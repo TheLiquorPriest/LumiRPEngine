@@ -327,7 +327,7 @@ var teardown = spindleBackendHelper(spindle, localRpe, async (userId) => {
   const registration = await spindle.enclave.get("rpe.hud", userId);
   if (registration)
     return JSON.parse(registration);
-}, { build: "0e2fe3b1", hash: "527dcf22a80d4826666158af4c429644989152e3d01327feff8007b5ecb4155b" });
+}, { build: "f53d7638", hash: "a39a22a387cc002aeb3cf8c292684df0134a3625173021f186954599d60ab3a4" });
 export {
   teardown
 };
