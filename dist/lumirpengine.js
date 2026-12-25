@@ -58978,6 +58978,7 @@ function actorIdOf(key) {
 var init_adapter2 = __esm(() => {
   init_context();
   init_dist5();
+  init_dist();
   init_dist6();
   init_wait_graph();
   init_engine2();
@@ -73079,7 +73080,7 @@ var init_workflow = __esm(() => {
   init_dist5();
   init_dist();
   init_dist6();
-  init_state3();
+  init_registry4();
   init_amendments();
   init_adapter2();
   init_guidance_text();
@@ -211892,9 +211893,15 @@ function runEpoch(ref, pathEpoch) {
 }
 async function checkpoint3(sql, ref, sessionId, client) {
   const actors = client.getSnapshot().actors;
+  if (!actors.length)
+    return { seats: {}, desks: {} };
   const [heads, desks] = await Promise.all([
-    sql`SELECT c,coalesce((SELECT id FROM rph_entries WHERE session_id=${sessionId}
-      AND conversation_id=c ORDER BY id DESC LIMIT 1),0) AS entry FROM unnest(${actors.map((a) => a.conversationId)}::bigint[]) c LIMIT ${actors.length}`,
+    sql`SELECT c, coalesce((SELECT id FROM rph_entries WHERE session_id = ${sessionId}
+        AND conversation_id = c ORDER BY id DESC LIMIT 1),
+        (conv.record::jsonb->'parent'->>'at')::bigint, 0) AS entry
+      FROM unnest(${actors.map((a) => a.conversationId)}::bigint[]) AS requested(c)
+      JOIN rph_conversations conv ON conv.session_id = ${sessionId} AND conv.id = c
+      LIMIT ${actors.length}`,
     sql`SELECT coalesce(owner_seat_id,'') seat,max(state_seq) seq FROM rpe_v5.rpe_workspace_artifact
       WHERE world_id=${ref.worldId} AND branch_id=${ref.branchId} AND scope_kind='window_desk'
       AND (owner_seat_id IS NULL OR owner_seat_id=ANY(${actors.map((a) => a.id)}::text[]))
@@ -211906,20 +211913,128 @@ async function checkpoint3(sql, ref, sessionId, client) {
     desks: Object.fromEntries(desks.map((d) => [d.seat, Number(d.seq)]))
   };
 }
+function conversationChain(sql, sessionId, ids, upperBound) {
+  return sql`chain(conv_id, upper_at, depth) AS (
+    SELECT c.id, ${upperBound}::bigint, 0 FROM rph_conversations c
+    WHERE c.session_id = ${sessionId} AND c.id = ANY(${ids}::bigint[])
+    UNION ALL
+    SELECT (c.record::jsonb->'parent'->>'conversationId')::bigint,
+      least(ch.upper_at, (c.record::jsonb->'parent'->>'at')::bigint), ch.depth + 1
+    FROM chain ch JOIN rph_conversations c ON c.session_id = ${sessionId} AND c.id = ch.conv_id
+    WHERE c.record::jsonb->'parent' IS NOT NULL AND ch.depth < 64
+  )`;
+}
+async function latestEntryUpTo(sql, sessionId, conversationId, upperBound) {
+  if (upperBound < 1)
+    return;
+  const [hit] = await sql`WITH RECURSIVE ${conversationChain(sql, sessionId, [conversationId], upperBound)}
+    SELECT e.conversation_id, e.id FROM chain ch CROSS JOIN LATERAL (
+      SELECT conversation_id, id FROM rph_entries
+      WHERE session_id = ${sessionId} AND conversation_id = ch.conv_id AND id <= ch.upper_at
+      ORDER BY id DESC LIMIT 1
+    ) e ORDER BY e.id DESC LIMIT 1`;
+  return hit;
+}
+async function firstEntrySinceTurn(sql, ref, sessionId, actors) {
+  const [turnRow] = await sql`SELECT created_at FROM rpe_v5.rpe_chronicle_turn
+    WHERE world_id = ${ref.worldId} AND branch_id = ${ref.branchId} AND turn_seq = ${ref.turnSeq} LIMIT 1`;
+  const since = Number(turnRow?.created_at);
+  if (!Number.isFinite(since) || since <= 0)
+    return;
+  const ids = actors.map((a) => a.conversationId);
+  const [minRow] = await sql`WITH RECURSIVE ${conversationChain(sql, sessionId, ids, Number.MAX_SAFE_INTEGER)}
+    SELECT first_entry.id FROM chain ch CROSS JOIN LATERAL (
+      SELECT e.id FROM rph_entries e
+      WHERE e.session_id = ${sessionId} AND e.conversation_id = ch.conv_id AND e.id <= ch.upper_at
+        AND (e.record::jsonb->>'createdAt')::bigint >= ${since}
+      ORDER BY e.id ASC LIMIT 1
+    ) first_entry ORDER BY first_entry.id ASC LIMIT 1`;
+  return minRow && Number(minRow.id);
+}
+async function legacySeats(sql, ref, sessionId, actors, fresh, points) {
+  const earliestByActor = new Map, latestByActor = new Map;
+  const firstIds = [], endIds = [];
+  for (const beat of Object.keys(points).sort((a, b) => Number(a) - Number(b))) {
+    for (const [id, entry] of Object.entries(points[beat])) {
+      if (!earliestByActor.has(id))
+        earliestByActor.set(id, entry);
+      latestByActor.set(id, entry);
+      const first = Number(entry.firstEntryId), end = Number(entry.entryId);
+      if (Number.isSafeInteger(first) && first > 0)
+        firstIds.push(first);
+      if (Number.isSafeInteger(end) && end > 0)
+        endIds.push(end);
+    }
+  }
+  let minFirstEntryId = firstIds.length ? Math.min(...firstIds) : endIds.length ? Math.min(...endIds) : undefined;
+  const maxBeatEntryId = endIds.length ? Math.max(...endIds) : undefined;
+  if (minFirstEntryId === undefined)
+    minFirstEntryId = await firstEntrySinceTurn(sql, ref, sessionId, actors);
+  if (minFirstEntryId === undefined)
+    return;
+  const beforeTurn = minFirstEntryId - 1;
+  const seats = Object.create(null);
+  await Promise.all(actors.map(async (actor) => {
+    const rewind = fresh || actor.id === "narrator";
+    if (rewind) {
+      const earliest = earliestByActor.get(actor.id);
+      const conversationId = Number(earliest?.conversationId), prev = Number(earliest?.previousEntryId);
+      if (Number.isSafeInteger(conversationId) && conversationId > 0 && Number.isFinite(prev) && prev >= 0 && prev < minFirstEntryId) {
+        seats[actor.id] = { conversationId, entryId: prev };
+        return;
+      }
+    }
+    const cap = rewind ? beforeTurn : maxBeatEntryId ?? beforeTurn;
+    const hit = await latestEntryUpTo(sql, sessionId, actor.conversationId, cap);
+    if (hit) {
+      seats[actor.id] = { conversationId: Number(hit.conversation_id), entryId: Number(hit.id) };
+      return;
+    }
+    if (!rewind) {
+      const latest = latestByActor.get(actor.id);
+      const conversationId = Number(latest?.conversationId), entryId = Number(latest?.entryId);
+      if (Number.isSafeInteger(conversationId) && conversationId > 0 && Number.isSafeInteger(entryId) && entryId > 0) {
+        seats[actor.id] = { conversationId, entryId };
+        return;
+      }
+    }
+    seats[actor.id] = { conversationId: actor.conversationId, entryId: 0 };
+  }));
+  return seats;
+}
 async function restoreTranscripts(sql, ref, old, sessionId, client, fresh) {
-  const [row] = await sql`SELECT path_epoch,pre_draft_checkpoint_jsonb,pre_release_checkpoint_jsonb
-    FROM rpe_v5.rpe_chronicle_take WHERE world_id=${ref.worldId} AND branch_id=${ref.branchId}
-    AND turn_seq=${ref.turnSeq} AND take_id=${old} LIMIT 1`;
+  const [row] = await sql`SELECT path_epoch, pre_draft_checkpoint_jsonb, pre_release_checkpoint_jsonb, beat_actor_entry_points
+    FROM rpe_v5.rpe_chronicle_take WHERE world_id = ${ref.worldId} AND branch_id = ${ref.branchId}
+      AND turn_seq = ${ref.turnSeq} AND take_id = ${old} LIMIT 1`;
   if (!row)
     throw problem("missing_turn_checkpoint", 409);
-  const point = fresh ? row.pre_draft_checkpoint_jsonb : row.pre_release_checkpoint_jsonb;
+  let point = fresh ? row.pre_draft_checkpoint_jsonb : row.pre_release_checkpoint_jsonb;
   const stop = await client.abortEpoch({ runEpochId: runEpoch({ ...ref, takeId: old }, Number(row.path_epoch)), silent: true });
   if (!stop.ok)
     throw problem("target_changed", 409);
-  if (!point.seats)
-    return;
-  await Promise.all(client.getSnapshot().actors.map(async (actor) => {
+  const actors = client.getSnapshot().actors;
+  if (!actors.length)
+    return point?.seats ? point : undefined;
+  if (!point?.seats || !Object.keys(point.seats).length) {
+    const seats = await legacySeats(sql, ref, sessionId, actors, fresh, row.beat_actor_entry_points ?? {});
+    if (!seats)
+      return;
+    point = { seats, desks: point?.desks ?? {} };
+  }
+  const heads = await sql`SELECT c.id, e.id AS entry, c.record::jsonb->'parent' AS parent
+    FROM rph_conversations c LEFT JOIN LATERAL (
+      SELECT id FROM rph_entries WHERE session_id = c.session_id AND conversation_id = c.id
+      ORDER BY id DESC LIMIT 1
+    ) e ON true
+    WHERE c.session_id = ${sessionId} AND c.id = ANY(${actors.map((a) => a.conversationId)}::bigint[])
+    LIMIT ${actors.length}`;
+  const currentById = new Map(heads.map((row) => [Number(row.id), row]));
+  const results = await Promise.allSettled(actors.map(async (actor) => {
+    const current = currentById.get(actor.conversationId);
+    const currentEntryId = Number(current?.entry ?? current?.parent?.at ?? 0);
     const pin = point.seats[actor.id];
+    if (pin && pin.conversationId === actor.conversationId && pin.entryId === currentEntryId)
+      return;
     if (pin?.entryId) {
       const fork = await client.fork({
         conversationId: pin.conversationId,
@@ -211931,10 +212046,20 @@ async function restoreTranscripts(sql, ref, old, sessionId, client, fresh) {
       point.seats[actor.id] = { conversationId: fork.conversationId, entryId: pin.entryId };
       return;
     }
+    if (pin)
+      point.seats[actor.id] = { conversationId: actor.conversationId, entryId: 0 };
+    if (currentEntryId === 0)
+      return;
+    if (current?.parent != null) {
+      if (!await client.windowOp({ conversationId: actor.conversationId, action: "handoff", expectedHeadEntryId: currentEntryId }))
+        throw problem("target_changed", 409);
+      return;
+    }
     let after = 0;
     for (;; ) {
-      const suffix = await sql`SELECT id FROM rph_entries WHERE session_id=${sessionId}
-        AND conversation_id=${actor.conversationId} AND id>${after} ORDER BY id LIMIT 128`;
+      const suffix = await sql`SELECT id FROM rph_entries WHERE session_id = ${sessionId}
+        AND conversation_id = ${actor.conversationId} AND id > ${after} AND id <= ${currentEntryId}
+        AND record::jsonb->>'kind' NOT IN ('rph.excise', 'rph.window') ORDER BY id LIMIT 128`;
       if (!suffix.length)
         break;
       const entryIds = suffix.map((e) => Number(e.id));
@@ -211945,6 +212070,9 @@ async function restoreTranscripts(sql, ref, old, sessionId, client, fresh) {
       after = entryIds.at(-1);
     }
   }));
+  const failed = results.find((r) => r.status === "rejected");
+  if (failed)
+    throw failed.reason;
   return point;
 }
 async function installRevision(tx, ref, mode, stateSeq) {
@@ -215841,6 +215969,12 @@ function humanizeToolName(tool) {
       return "Checking details";
   }
 }
+function seatFaultMessage(error) {
+  const message = error?.message;
+  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : typeof message === "string" ? message : String(error ?? "Seat could not finish.");
+  const redacted = raw.replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]").replace(/Basic\s+\S+/gi, "Basic [REDACTED]").replace(/eyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[REDACTED]").replace(/sk-[A-Za-z0-9_-]+/gi, "[REDACTED]");
+  return String(redactSecrets(redacted)).replace(/\s+/g, " ").trim().slice(0, 400) || "Seat could not finish.";
+}
 function flightEvents(options) {
   const { worldId, branchId, turnSeq, takeId } = options;
   const ref = { worldId, branchId, turnSeq, takeId };
@@ -215870,7 +216004,15 @@ function flightEvents(options) {
       options.onSeatFault?.(seat, error);
       const e = error;
       const status = e?.status ?? /\b([45]\d\d)\b/.exec(e?.message ?? "")?.[1];
-      log.error({ ...fields(seat), event: "seat.fault", message: "Seat could not finish.", durationMs, status });
+      const safeError = seatFaultMessage(error);
+      log.error({
+        ...fields(seat),
+        event: "seat.fault",
+        message: "Seat could not finish.",
+        durationMs,
+        status,
+        data: { error: safeError }
+      });
     },
     released(part) {
       options.onBeatReleased?.(part);
@@ -215884,6 +216026,9 @@ function flightEvents(options) {
     }
   };
 }
+var init_progress = __esm(() => {
+  init_redact();
+});
 
 // src/pipeline/phase-a/standing.ts
 import { resolve as resolve19 } from "path";
@@ -221705,8 +221850,17 @@ async function createRphTurnHost(sql, options) {
     throw problem("seat_forbidden", 403);
   const client = await openManagedSessionClient(daemon, id, context, () => ({ worldId, branchId }));
   const close = new AsyncDisposableStack;
+  let hostDisposing = false;
+  let initializing = false;
   close.defer(() => client.close());
   try {
+    let reportSeatFault = function(info, error) {
+      if (context.abortSignal?.aborted || hostDisposing)
+        return;
+      events.fault(info, error, 0);
+      if (initializing)
+        hostDisposing = true;
+    };
     const author = "lead", narrator = "narrator", clerk = "clerk", keeper = "keeper", company = "company";
     const members = [author, narrator, clerk, keeper, "co-writer", "gm", "co-gm", "stage-director", "editor"];
     const events = flightEvents(options);
@@ -221742,8 +221896,7 @@ async function createRphTurnHost(sql, options) {
       try {
         return await resolveSeat(sql, options, actor, person);
       } catch (e) {
-        if (!context.abortSignal?.aborted)
-          events.fault(identity9(actor, person), e, 0);
+        reportSeatFault(identity9(actor, person), e);
         throw e;
       }
     };
@@ -221784,12 +221937,16 @@ async function createRphTurnHost(sql, options) {
         await ensure(seat);
         return seat.info;
       } catch (e) {
-        if (!context.abortSignal?.aborted)
-          events.fault(seat.info, e, 0);
+        reportSeatFault(seat.info, e);
         throw e;
       }
     };
-    await Promise.all([...members, "referee"].map((actor) => refresh(actor)));
+    initializing = true;
+    try {
+      await Promise.all([...members, "referee"].map((actor) => refresh(actor)));
+    } finally {
+      initializing = false;
+    }
     async function channel(id, seats, controlOnly = false) {
       const existing = await client.listRoomsForActor({ actorId: seats[0] });
       const [stored] = controlOnly ? await sql`SELECT 1 FROM rph_documents WHERE session_id=${summary.id}
@@ -222502,7 +222659,7 @@ async function createRphTurnHost(sql, options) {
             role: "author",
             event: "seat.fault",
             message: "The saved reply still needs Author review.",
-            data: { runId, stage: "horizon", code: error?.code ?? "review_failed" }
+            data: { runId, stage: "horizon", code: error?.code ?? "review_failed", error: seatFaultMessage(error) }
           });
         });
         options.trackHorizon?.(pending);
@@ -222664,8 +222821,12 @@ async function createRphTurnHost(sql, options) {
       } },
       [Symbol.asyncDispose]: () => close.disposeAsync()
     };
+    close.defer(() => {
+      hostDisposing = true;
+    });
     return host;
   } catch (error) {
+    hostDisposing = true;
     await close.disposeAsync();
     throw error;
   }
@@ -222675,6 +222836,7 @@ var init_orchestrator = __esm(() => {
   init_context();
   init_dist5();
   init_dist13();
+  init_progress();
   init_standing();
   init_spatial2();
   init_dist();
@@ -236054,6 +236216,7 @@ init_dist13();
 init_log();
 init_supervisor();
 init_orchestrator();
+init_progress();
 init_store5();
 var workflowLabels = {
   scene: "Writing scene",
@@ -247712,6 +247875,8 @@ init_blueprints();
 init_seat();
 init_entities();
 init_supervisor();
+init_checkpoints3();
+init_orchestrator();
 init_workflows2();
 init_spatial2();
 init_prose2();
@@ -247962,10 +248127,36 @@ async function rewriteHead(c, expectedHeadSeq) {
   });
 }
 async function withTurnDeletion(c, input, dispatch) {
-  using intake = turnsFor(c.owner.daemon).beginRewrite(c, target6(c).turnSeq);
+  const { daemon } = c.owner;
+  const { sql } = c, { turnSeq } = target6(c);
+  if (!Number.isSafeInteger(turnSeq) || turnSeq < 1)
+    invalid6();
+  const registry = turnsFor(daemon);
+  registry.requireIdle(c.b);
+  using intake = registry.beginRewrite(c, turnSeq);
   await intake.drained;
   const current = await rewriteHead(c, input.expectedHeadSeq);
-  return await dispatch({ ...input, expectedHeadSeq: current.headSeq });
+  const b = await branch(sql, ref2(c));
+  if (b.headSeq !== current.headSeq || b.rphSessionId !== current.sessionId)
+    conflict2();
+  const [firstDeleted] = await sql`WITH ${lineage4(sql, { ...ref2(c), asOfStateSeq: b.headSeq })}
+    SELECT first_turn.* FROM lineage l CROSS JOIN LATERAL (
+      SELECT c.turn_seq, c.active_take_id, c.branch_id FROM rpe_v5.rpe_chronicle_turn c
+      WHERE c.turn_seq >= ${turnSeq} AND ${visibleTurn2(sql)}
+      ORDER BY c.turn_seq ASC LIMIT 1
+    ) first_turn ORDER BY first_turn.turn_seq ASC, l.hop DESC LIMIT 1`;
+  const undo = await dispatch({ ...input, expectedHeadSeq: b.headSeq });
+  if (firstDeleted?.active_take_id && b.rphSessionId) {
+    const { undoBranchId } = undo;
+    const takeBranchId = firstDeleted.branch_id === c.b ? undoBranchId : firstDeleted.branch_id;
+    const client = await openManagedSessionClient(daemon, b.rphSessionId, BACKGROUND_CONTEXT, () => ref2(c));
+    try {
+      await restoreTranscripts(sql, { worldId: c.w, branchId: takeBranchId, turnSeq: Number(firstDeleted.turn_seq) }, firstDeleted.active_take_id, b.rphSessionId, client, true);
+    } finally {
+      await client.close();
+    }
+  }
+  return undo;
 }
 var turnScene = defineAsyncOp({
   name: "api.turnScene",
@@ -255374,7 +255565,7 @@ async function hostTools(providers, daemon, kernel, dataDir) {
 }
 
 // src/api/server/index.ts
-var version4 = "328347b2";
+var version4 = "a2f1c1e1";
 var source3 = import.meta.url.endsWith(".ts");
 var turnMessages = {
   outline_free_workflow: "This workflow has no outline to hold.",
@@ -256597,7 +256788,7 @@ async function runLumirpengineCli(argv, io = {}) {
   let local;
   try {
     if (argv.length === 1 && ["version", "--version", "help", "--help"].includes(argv[0])) {
-      print(argv[0].endsWith("version") ? "lumirpengine " + "328347b2" : help);
+      print(argv[0].endsWith("version") ? "lumirpengine " + "a2f1c1e1" : help);
       return 0;
     }
     const parsed = parse7(argv);
