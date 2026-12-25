@@ -224992,6 +224992,7 @@ import { join as join14, resolve as resolve11 } from "path";
 
 // src/kernel/update/restart.ts
 init_dist();
+init_redact();
 import { createHash as createHash15 } from "crypto";
 import { readFile as readFile7 } from "fs/promises";
 import { basename as basename5, join as join13 } from "path";
@@ -225031,18 +225032,34 @@ async function approvedRestart(dataDir) {
     throw fault("owner_consent_required", "Review the restart command on the server and run rpe allow restart-command.");
   return command.argv;
 }
+async function drainStderr(stream, mirror = false) {
+  const tail = new Uint8Array(4096);
+  let used = 0;
+  for await (const chunk of stream) {
+    if (mirror)
+      process.stderr.write(chunk);
+    const suffix = chunk.subarray(Math.max(0, chunk.length - tail.length));
+    const keep = Math.min(used, tail.length - suffix.length);
+    tail.copyWithin(0, used - keep, used);
+    tail.set(suffix, keep);
+    used = keep + suffix.length;
+  }
+  const detail = new TextDecoder().decode(tail.subarray(0, used)).trim();
+  return cleanMessage(detail.length > 2000 ? detail.slice(-2000) : detail);
+}
 async function runProgram(argv, signal, label) {
   const options = {
     shell: false,
     stdin: "ignore",
     stdout: "ignore",
-    stderr: "ignore",
+    stderr: "pipe",
     signal,
     env: { ...process.env, RPE_URL: undefined, RPE_TOKEN: undefined }
   };
   const child = Bun.spawn(argv, options);
-  if (await child.exited !== 0)
-    throw Error(label + " failed. Check the server log.");
+  const [code, detail] = await Promise.all([child.exited, drainStderr(child.stderr)]);
+  if (code !== 0)
+    throw Error(detail ? label + " failed: " + detail : label + " failed. Check the server log.");
 }
 
 // src/kernel/update/releases.ts
@@ -225800,14 +225817,26 @@ init_log();
 import { lstat as lstat4, opendir as opendir3, readFile as readFile9, realpath as realpath4 } from "fs/promises";
 import { basename as basename6, dirname as dirname7, join as join17, resolve as resolve12 } from "path";
 init_roles7();
-import { isUtf8 } from "buffer";
+import { isUtf8 as isUtf82 } from "buffer";
 
 // src/kernel/migrate/window-stream.ts
 import { createHash as createHash18, randomUUID as randomUUID4 } from "crypto";
 import { createReadStream as createReadStream5 } from "fs";
+import { isUtf8 } from "buffer";
 var block2 = 256 * 1024;
 var highWaterMark = 64 * 1024;
-var decode6 = (value) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(value);
+
+class BinaryContent extends Error {
+  constructor() {
+    super("Window content contains NUL or invalid UTF-8.");
+  }
+}
+var binary = (value) => value.includes(0) || !isUtf8(value);
+function decode6(value) {
+  if (binary(value))
+    throw new BinaryContent;
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(value);
+}
 
 class Cold {
   tx;
@@ -225839,15 +225868,17 @@ class Cold {
   }
   async flush() {
     let end = Math.min(block2, this.length);
-    while (end < this.length && (this.bytes[end] & 192) === 128)
+    while (end < this.length && (this.bytes[end] & 192) === 128) {
+      if (block2 - end === 3)
+        throw new BinaryContent;
       end--;
-    if (!end)
-      throw Error("Invalid window UTF-8");
+    }
     const payload = this.bytes.subarray(0, end);
+    const text = decode6(payload);
     this.digest.update(payload);
     await this.tx`insert into rpe_v5.rpe_window_cold_chunk
       (world_id,content_sha256,chunk_index,byte_start,byte_end,payload_text)
-      values(${this.world},${this.key},${this.index++},${this.written},${this.written + end},${decode6(payload)})`;
+      values(${this.world},${this.key},${this.index++},${this.written},${this.written + end},${text})`;
     this.bytes.copy(this.bytes, 0, end, this.length);
     this.length -= end;
     this.written += end;
@@ -225874,8 +225905,8 @@ class Cold {
   }
 }
 var escaped = { 34: 34, 47: 47, 92: 92, 98: 8, 102: 12, 110: 10, 114: 13, 116: 9 };
-function inline(text) {
-  return { text, size: Buffer.byteLength(text), hash: createHash18("sha256").update(text).digest("hex"), cold: false, metadata: {} };
+function inline(text, metadata = {}) {
+  return { text, size: Buffer.byteLength(text), hash: createHash18("sha256").update(text).digest("hex"), cold: false, metadata };
 }
 async function scan(tx, world, input, sample) {
   const envelope = Buffer.allocUnsafe(block2);
@@ -225978,6 +226009,32 @@ async function scan(tx, world, input, sample) {
   }
   return { record: row.record, old: await old?.finish({}), replacement: await replacement?.finish({}) };
 }
+async function readableJournal(file, sample) {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let pending = "";
+  for await (const chunk of createReadStream5(file, { highWaterMark })) {
+    sample();
+    let text;
+    try {
+      text = pending + decoder.decode(chunk, { stream: true });
+    } catch (e) {
+      if (e instanceof TypeError)
+        return false;
+      throw e;
+    }
+    if (text.includes("\x00") || /(?:^|[^\\])(?:\\\\)*\\u0000/.test(text))
+      return false;
+    pending = /(?:^|[^\\])(?:\\\\)*(\\(?:u0{0,3})?)$/.exec(text)?.[1] ?? "";
+  }
+  try {
+    decoder.decode();
+  } catch (e) {
+    if (e instanceof TypeError)
+      return false;
+    throw e;
+  }
+  return true;
+}
 async function* windowLines(tx, world, file, sample) {
   const line = Buffer.allocUnsafe(block2);
   let offset = 0, size = 0, number = 0;
@@ -226018,16 +226075,65 @@ async function* windowLines(tx, world, file, sample) {
       yield { number, ...entry };
   }
 }
+async function archiveBytes(tx, world, bytes, sample, metadata = { raw: true }) {
+  const sink = new Cold(tx, world, sample);
+  try {
+    for await (const part of bytes) {
+      if (part.includes(0))
+        throw new BinaryContent;
+      await sink.write(part);
+    }
+    return await sink.finish(metadata);
+  } catch (error) {
+    await sink.discard();
+    throw error;
+  }
+}
+async function* base64Chunks(source) {
+  const raw = Buffer.allocUnsafe(48 * 1024);
+  let used = 0;
+  for await (const chunk of source) {
+    for (let offset = 0;offset < chunk.length; ) {
+      const n = chunk.copy(raw, used, offset, offset + Math.min(raw.length - used, chunk.length - offset));
+      used += n;
+      offset += n;
+      if (used === raw.length) {
+        yield Buffer.from(raw.toString("base64"), "ascii");
+        used = 0;
+      }
+    }
+  }
+  if (used)
+    yield Buffer.from(raw.toString("base64", 0, used), "ascii");
+}
+var encoded = { raw: true, encoding: "base64" };
+async function archiveSource(tx, world, bytes, open, sample) {
+  try {
+    return await archiveBytes(tx, world, open(), sample);
+  } catch (error) {
+    if (!(error instanceof BinaryContent))
+      throw error;
+  }
+  if (bytes <= 16 * 1024 * 1024)
+    return archiveBytes(tx, world, base64Chunks(open()), sample, encoded);
+  const digest = createHash18("sha256");
+  for await (const chunk of open()) {
+    digest.update(chunk);
+    sample();
+  }
+  return { text: "", hash: digest.digest("hex"), size: bytes, cold: false, metadata: { raw: true, binarySkipped: true } };
+}
+async function inlinePart(tx, world, data, sample) {
+  if (!binary(data))
+    return inline(data.toString("utf8"));
+  if (data.length <= block2 * 3 / 4)
+    return inline(data.toString("base64"), encoded);
+  return archiveBytes(tx, world, base64Chunks([data]), sample, encoded);
+}
 async function windowPart(tx, world, file, bytes, sample) {
   if (bytes > block2)
-    return archiveBytes(tx, world, createReadStream5(file, { highWaterMark }), sample);
-  return inline(decode6(await Bun.file(file).bytes()));
-}
-async function archiveBytes(tx, world, bytes, sample) {
-  const sink = new Cold(tx, world, sample);
-  for await (const part of bytes)
-    await sink.write(part);
-  return sink.finish({ raw: true });
+    return archiveSource(tx, world, bytes, () => createReadStream5(file, { highWaterMark }), sample);
+  return inlinePart(tx, world, Buffer.from(await Bun.file(file).bytes()), sample);
 }
 async function* chunks2(tx, world, body, start = 0, end = body.size) {
   if (start >= end)
@@ -226139,7 +226245,13 @@ async function editPart(tx, world, prior, at, old, replacement, all, sample) {
 var role = (id) => id === "director" ? "stage-director" : id === "author" ? "lead" : id;
 var members = (value) => Array.isArray(value) ? value.filter((x) => typeof x === "string").map(role) : typeof value === "string" ? [role(value)] : [];
 function bodyOf2(r) {
-  return { hash: String(r.hash), text: String(r.body), size: Number(r.bytes), cold: !!r.cold, metadata: {} };
+  return {
+    hash: String(r.hash),
+    text: String(r.body),
+    size: Number(r.bytes),
+    cold: !!r.cold,
+    metadata: r.metadata ?? {}
+  };
 }
 
 class JournalFold {
@@ -226249,11 +226361,11 @@ class JournalFold {
       await tx`insert into campaign_part_versions(part,version,turn,body,bytes,hash,cold)
         values(${part},${version},${r.turn ?? null},${body.text},${body.size},${body.hash},${body.cold})`;
     }
-    await tx`insert into campaign_parts(part,position,version,deleted,body,bytes,hash,cold,updated)
+    await tx`insert into campaign_parts(part,position,version,deleted,body,bytes,hash,cold,metadata,updated)
       values(${part},${position},${version},${!!removed},${body?.text ?? ""},${body?.size ?? 0},${body?.hash ?? null},
-        ${body?.cold ?? false},${updated})
+        ${body?.cold ?? false},${JSON.stringify(body?.metadata ?? {})}::text::jsonb,${updated})
       on conflict(part) do update set version=excluded.version,deleted=excluded.deleted,body=excluded.body,
-        bytes=excluded.bytes,hash=excluded.hash,cold=excluded.cold,updated=excluded.updated
+        bytes=excluded.bytes,hash=excluded.hash,cold=excluded.cold,metadata=excluded.metadata,updated=excluded.updated
       where not campaign_parts.removed and (${versions || journal} or campaign_parts.hash is null)`;
   }
   async* parts() {
@@ -226286,7 +226398,7 @@ async function* foldWindows(tx, sample) {
   await tx`create temp table campaign_hash(world text,hash text,primary key(world,hash)) on commit drop`;
   await tx`create temp table campaign_parts(part text primary key,ordinal bigint generated always as identity,
     position bigint,version bigint default 0,title text,removed boolean default false,deleted boolean default false,
-    body text,bytes bigint,hash text,cold boolean,updated bigint) on commit drop`;
+    body text,bytes bigint,hash text,cold boolean,metadata jsonb,updated bigint) on commit drop`;
   await tx`create temp table campaign_part_versions(part text,seq bigint generated always as identity,
     version bigint,turn text,body text,bytes bigint,hash text,cold boolean,primary key(part,seq)) on commit drop`;
   await tx`create index on campaign_part_versions(part,turn,version,seq)`;
@@ -226311,8 +226423,9 @@ async function* foldWindows(tx, sample) {
         source = file.source;
         priority = file.priority;
         if (source.endsWith(".jsonl")) {
-          let history = false;
-          for await (const line of windowLines(tx, world, file.file, sample)) {
+          let history = !await readableJournal(file.file, sample);
+          const lines = history ? [] : windowLines(tx, world, file.file, sample);
+          for await (const line of lines) {
             if (source === "said.jsonl" && !line.record.part && !line.record.name) {
               history = true;
               for (const body of [line.body, line.old, line.replacement])
@@ -226352,7 +226465,12 @@ async function* foldWindows(tx, sample) {
 var marker = "migration.v52.campaign_files_v1";
 var layer = (t) => t.branch ? "branch" : t.world ? "world" : "global";
 function logical(path) {
-  return stagePath(path.replace(/^(agents|prompts|rules|skills)\//, ".$1/").replace(/^chat-defaults\/(WORLD|BOUNDARIES|SHOWRUNNER_NOTES|WRITING|SIMULATION)\.md$/, "$1.md"));
+  return stagePath(path.replace(/^\.workflows\//, "workflows/").replace(/^(agents|prompts|rules|skills)\//, ".$1/").replace(/^chat-defaults\/(WORLD|BOUNDARIES|SHOWRUNNER_NOTES|WRITING|SIMULATION)\.md$/, "$1.md"));
+}
+var relativePath = (path) => path.replace(/^\/+|\/+$/g, "").replace(/^(?:\.\/)?files\/+/, "");
+function isIgnoredRuntimePath(relPath) {
+  const path = relPath.replace(/^\/+|\/+$/g, "");
+  return /^(?:rph(?:\.pre-[^/]+)?\.sqlite.*|index\.sqlite.*|lock\.db.*|.*\.(?:sqlite3?|db)(?:-(?:wal|shm|journal)|\.telemetry)?)$/i.test(basename6(path)) || /(?:^|\/)(?:\.hooks|hooks|\.tools|tools)(?:\/|$)/.test(path) || /^chats\/[^/]+\/[^/]+\/(?:sessions|turns|jobs)(?:\/|$)/.test(path) || /^(?:defaults|\.profiles|jobs)(?:\/|$)/.test(path);
 }
 async function exists2(path) {
   try {
@@ -226368,8 +226486,10 @@ async function* walk6(root, dir = "") {
     return;
   for await (const entry of await opendir3(folder)) {
     const path = dir ? dir + "/" + entry.name : entry.name;
+    if (isIgnoredRuntimePath(path))
+      continue;
     if (entry.isDirectory()) {
-      if (dir || [".agents", ".rules", ".skills", ".prompts", "chats", "persistent-workspace", "imported"].includes(path))
+      if (dir || [".agents", ".rules", ".skills", ".prompts", ".workflows", "workflows", "chats", "persistent-workspace", "imported"].includes(path))
         yield* walk6(root, path);
     } else if (entry.isFile() && (dir || /\.(md|ya?ml)$/i.test(path)))
       yield path;
@@ -226401,7 +226521,7 @@ function* folders(db) {
   }
 }
 function* versionsOf2(db) {
-  const read = db.query(`select rowid rid,"user",file,at,length(cast(text as blob)) bytes from file_version
+  const read = db.query(`select rowid rid,"user",file,at from file_version
       where ("user",file,-at,rowid)>(?,?,?,?) order by "user",file,at desc,rowid limit 64`);
   let cursor = ["", "", -9223372036854775808n, 0n];
   for (;; ) {
@@ -226414,7 +226534,7 @@ function* versionsOf2(db) {
   }
 }
 function* carriedRows(db) {
-  const read = db.query("select rowid rid,level,scope_key,key_json,value_json,at from tree_carried where rowid>? order by rowid limit 1");
+  const read = db.query("select rowid rid,level,scope_key,key_json,at from tree_carried where rowid>? order by rowid limit 1");
   let cursor = 0n;
   for (;; ) {
     const row = read.get(cursor);
@@ -226444,7 +226564,7 @@ async function targets(tx, path) {
   const rows = await tx`select world,branch,seq from campaign_chats where person=${person} and folder=${folder} limit 2`;
   if (rows.length === 1 && tail.length)
     return [{ world: rows[0].world, branch: rows[0].branch, seq: Number(rows[0].seq), path: logical(tail.join("/")) }];
-  if (rows.length || tail.length && !/^(agents|skills|rules|prompts|persistent-workspace|workspace|\.agents|\.skills|\.rules)$/.test(folder))
+  if (rows.length || tail.length && !/^(agents|skills|rules|prompts|workflows|persistent-workspace|workspace|\.agents|\.skills|\.rules|\.prompts|\.workflows)$/.test(folder))
     return [];
   const found = [];
   let after = "";
@@ -226556,40 +226676,48 @@ async function reconcile(tx, db, root, sample) {
   const has = (name) => db.query("select 1 from sqlite_schema where name=? limit 1").get(name);
   let versions = 0, carried = 0;
   if (has("file_version")) {
+    const measure = db.query("select length(cast(text as blob)) bytes from file_version where rowid=? limit 1");
+    const read = db.query("select substr(cast(text as blob),?,65536) piece from file_version where rowid=? limit 1");
+    const small = db.query("select cast(text as blob) data from file_version where rowid=? limit 1");
     for (const row of versionsOf2(db)) {
-      const path = row.file.replace(/^(\.\/)?files\//, "");
+      const path = relativePath(row.file);
+      if (isIgnoredRuntimePath(path))
+        continue;
       const mapped = await targets(tx, path);
       if (!mapped.length)
         mapped.push({ world: "", branch: "", seq: 0, path: "unmapped/" + path });
-      if (row.bytes > 262144) {
-        const read = db.query("select substr(cast(text as blob),?,65536) piece from file_version where rowid=? limit 1");
-        for (const t of mapped) {
-          const body = await archiveBytes(tx, t.world, function* () {
-            for (let i = 0;i < row.bytes; i += 65536)
-              yield Buffer.from(read.get(1 + i, row.rid).piece);
-          }(), sample);
+      const bytes = Number(measure.get(row.rid).bytes);
+      const data = bytes <= 262144 ? Buffer.from(small.get(row.rid).data) : undefined;
+      for (const t of mapped) {
+        const body = data ? await inlinePart(tx, t.world, data, sample) : await archiveSource(tx, t.world, bytes, function* () {
+          for (let i = 0;i < bytes; i += 65536)
+            yield Buffer.from(read.get(1 + i, row.rid).piece);
+        }, sample);
+        if (body.metadata.raw) {
           await workspace(tx, { ...t, path: "history/" + body.hash + "/" + t.path }, body, Number(row.at), { source: "file_version", path: t.path });
-        }
-      } else {
-        const text = db.query("select text from file_version where rowid=? limit 1").get(row.rid).text;
-        for (const t of mapped)
-          await save3(tx, root, t, { text, updated: Number(row.at), source: "file_version" });
+        } else
+          await save3(tx, root, t, { text: body.text, updated: Number(row.at), source: "file_version" });
       }
       versions++;
       sample();
     }
   }
   if (has("tree_carried")) {
+    const read = db.query("select value_json from tree_carried where rowid=? limit 1");
     for (const row of carriedRows(db)) {
-      const key = JSON.parse(row.key_json), value = JSON.parse(row.value_json);
-      const path = typeof key === "string" ? key : Array.isArray(key) ? key.join("/") : key?.file ?? key?.path;
+      const key = JSON.parse(row.key_json);
+      const raw = typeof key === "string" ? key : Array.isArray(key) ? key.join("/") : key?.file ?? key?.path;
+      const path = typeof raw === "string" ? relativePath(raw) : undefined;
+      if (path && (isIgnoredRuntimePath(path) || row.level === "chat" && /^(?:sessions|turns|jobs)(?:\/|$)/.test(path)))
+        continue;
+      const value = JSON.parse(read.get(row.rid).value_json);
       const text = typeof value === "string" ? value : value?.text ?? value?.content;
       const scopes = await tx`select distinct world,branch,seq from campaign_chats where
         ${row.level === "chat" ? tx`(person || '/' || folder)=${row.scope_key} or chat=${row.scope_key}` : tx`branch=${row.scope_key} or world=${row.scope_key} or person=${row.scope_key}`} limit 2`;
       const match = scopes.length === 1 ? scopes[0] : undefined;
       const branch = match && ["branch", "chat"].includes(row.level) ? match.branch : "";
       const t = { world: match?.world ?? "", branch, seq: branch ? Number(match.seq) : 0 };
-      if ((match || row.level === "global") && typeof text === "string" && typeof path === "string" && !path.includes("..") && /^(?:[^/]+\.(md|ya?ml)|\.?(?:agents|rules|skills|prompts)\/|workspace\/|persistent-workspace\/)/i.test(path)) {
+      if ((match || row.level === "global") && typeof text === "string" && !text.includes("\x00") && typeof path === "string" && !path.includes("\x00") && !path.includes("..") && /^(?:[^/]+\.(md|ya?ml)|\.?(?:agents|rules|skills|prompts|workflows)\/|workspace\/|persistent-workspace\/)/i.test(path)) {
         await save3(tx, root, { ...t, path: logical(path) }, { text, updated: Number(row.at), source: "tree_carried" });
       } else {
         await save3(tx, root, { ...t, path: "carried/" + uuid6(row.level, row.scope_key, row.key_json) }, { text: JSON.stringify({ level: row.level, scope: row.scope_key, key, value }), updated: Number(row.at), source: "tree_carried" });
@@ -226639,11 +226767,11 @@ async function hydrateCampaign(tx, dataDir, check) {
         const name = folder >= 0 ? relative.slice(0, folder) : relative.includes("/") ? dirname7(relative) : relative.replace(/\.(jsonl|md)$/i, "");
         const source = relative.includes("/") ? relative.slice(name.length + 1) : relative;
         await tx`insert into campaign_windows values(${t.world},${t.branch},${t.seq},${name},${source},${file},${stat.size},${updated})`;
-      } else if (t.path.startsWith("unmapped/") || /^(persistent-workspace|workspace)\//.test(t.path) && stat.size > 262144) {
+      } else if (t.path.startsWith("unmapped/") || stat.size > 4 * 1024 * 1024 || stat.size > 262144 && (/^(persistent-workspace|workspace)\//.test(t.path) || !/\.(md|ya?ml)$/i.test(t.path) && t.path !== ".prompts/studio.json")) {
         await workspace(tx, t, await windowPart(tx, t.world, file, stat.size, sample), updated, { source: rel });
       } else {
         const bytes = await Bun.file(file).bytes();
-        const binary = bytes.includes(0) || !isUtf8(bytes);
+        const binary = bytes.includes(0) || !isUtf82(bytes);
         const text = binary ? Buffer.from(bytes).toString("base64") : new TextDecoder("utf-8", { fatal: true }).decode(bytes);
         await save3(tx, root, t, { text, updated, source: binary ? "base64" : "disk" });
       }
@@ -234150,6 +234278,9 @@ var rollbackUpdateOp = defineAsyncOp({
     return await exclusive2(q, () => rollback(q, signal));
   }
 });
+function canRecoverPrestart(state, current, meta) {
+  return state?.schemaPending === true && state.stage === "failed" && state.failedAt === "unit-prestart" && typeof state.preUpgradeBackupId === "string" && state.backupVersion === current && (state.backupSchemaVersion === undefined || state.backupSchemaVersion === meta.schemaVersion);
+}
 var stageAndApplyUpdateOp = defineAsyncOp({
   ...windowed,
   name: "stageAndApplyUpdate",
@@ -234166,11 +234297,13 @@ var stageAndApplyUpdateOp = defineAsyncOp({
       await approvedRestart(q.dataDir);
       const { schemaVersion, releaseSeq } = summary;
       const { meta, high, state } = installed;
-      if (state?.schemaPending || state?.stage === "restoring")
+      const recoverablePrestart = canRecoverPrestart(state, current, meta);
+      if (state?.stage === "restoring" || state?.schemaPending && !recoverablePrestart)
         throw Error("Finish the pending recovery before updating.");
       const cross = schemaVersion !== meta.schemaVersion;
-      let currentMeta = meta, highestReleaseSeq = high, schemaPending = false, selected = current;
-      let next = { schemaVersion, releaseSeq, channel: q.channel, ...pair3(meta) };
+      const priorBackup = recoverablePrestart ? pair3(state) : pair3(meta);
+      let currentMeta = meta, highestReleaseSeq = high, schemaPending = recoverablePrestart, selected = current;
+      let next = { schemaVersion, releaseSeq, channel: q.channel, ...priorBackup };
       const progress = (elapsedMs) => journal(app, {
         stage,
         version,
@@ -234240,6 +234373,23 @@ var stageAndApplyUpdateOp = defineAsyncOp({
         stage = "draining";
         await progress();
         await service(q, "stop", signal);
+        if (recoverablePrestart) {
+          const restoreId = state.preUpgradeBackupId;
+          const sha = await verifyArchive(q.dataDir, restoreId, signal);
+          if (state.backupSha256 && sha !== state.backupSha256)
+            throw Error("The selected backup has changed.");
+          stage = "restoring";
+          await progress();
+          await runProgram([
+            process.execPath,
+            join27(tree(app, current), "dist/rpe.js"),
+            "restore",
+            backupPath(q.dataDir, restoreId),
+            "--data",
+            q.dataDir
+          ], signal, "Restoring the pre-upgrade backup");
+          schemaPending = false;
+        }
         stage = "backup";
         await progress();
         const id = Date.now() + "-" + crypto.randomUUID();
@@ -234288,10 +234438,11 @@ var stageAndApplyUpdateOp = defineAsyncOp({
         await journal(app, status);
         return status;
       } catch (error) {
-        if (stage !== "rolling_back")
+        if (stage !== "rolling_back" && stage !== "restoring") {
+          const failedAt = recoverablePrestart && (stage === "downloading" || stage === "draining") ? "unit-prestart" : stage;
           await journal(app, {
             stage: "failed",
-            failedAt: stage,
+            failedAt,
             version,
             current: selected,
             ...currentMeta,
@@ -234300,6 +234451,7 @@ var stageAndApplyUpdateOp = defineAsyncOp({
             highestReleaseSeq,
             schemaPending
           });
+        }
         throw error;
       } finally {
         await rm16(tmp, { recursive: true, force: true });
@@ -249441,7 +249593,7 @@ class SpendLimit4 extends IntakeError {
 }
 var digest11 = (s) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
 var file2 = (dir, name) => Bun.file(join37(dir, name)).text();
-var encoded = (value) => JSON.stringify(value);
+var encoded2 = (value) => JSON.stringify(value);
 async function provider2(info) {
   const target = info.targetProvider ?? info.provider, auth = info.auth;
   if (!info.api || !info.baseUrl || !info.cost || !auth)
@@ -249490,7 +249642,7 @@ async function role2(info, schema, files, name) {
 
 `);
   const response_format = { type: "json_schema", json_schema: { name, schema } };
-  const identity = digest11(encoded([
+  const identity = digest11(encoded2([
     info.revision,
     info.resolved.provider,
     p.model.id,
@@ -249558,7 +249710,7 @@ class ModelExtractor {
   static estimate(model, chunks, cast, sourceTokens, epoch = false) {
     let estimatedCalls = 0, estimatedTokens = 0, min = 0, max = 0;
     function add(seat, calls, source) {
-      const overhead = Buffer.byteLength(seat.systemPrompt) + Buffer.byteLength(encoded(seat.response_format)) + 512;
+      const overhead = Buffer.byteLength(seat.systemPrompt) + Buffer.byteLength(encoded2(seat.response_format)) + 512;
       const input = tokens(overhead) * calls + source;
       const output = calls * seat.p.model.maxTokens;
       estimatedCalls += calls;
@@ -249585,9 +249737,9 @@ class ModelExtractor {
     const j = this.job, sql = this.sql;
     const { p, schema, systemPrompt, response_format } = seat;
     const native = p.model.api === "openai-completions";
-    const content = encoded(native ? input : { ...input, response_format });
+    const content = encoded2(native ? input : { ...input, response_format });
     const fingerprint = digest11(seat.identity + content);
-    const bytes = Buffer.byteLength(content) + Buffer.byteLength(systemPrompt) + (native ? Buffer.byteLength(encoded(response_format)) : 0) + 64;
+    const bytes = Buffer.byteLength(content) + Buffer.byteLength(systemPrompt) + (native ? Buffer.byteLength(encoded2(response_format)) : 0) + 64;
     const reservation = price(p.model, bytes, p.model.maxTokens);
     const cached = await sql.begin(async (tx) => {
       const [job] = await tx`SELECT * FROM rpe_v5.rpe_ingestion_job WHERE job_id=${j.job_id}
@@ -255222,7 +255374,7 @@ async function hostTools(providers, daemon, kernel, dataDir) {
 }
 
 // src/api/server/index.ts
-var version4 = "f67beb45";
+var version4 = "328347b2";
 var source3 = import.meta.url.endsWith(".ts");
 var turnMessages = {
   outline_free_workflow: "This workflow has no outline to hold.",
@@ -256445,7 +256597,7 @@ async function runLumirpengineCli(argv, io = {}) {
   let local;
   try {
     if (argv.length === 1 && ["version", "--version", "help", "--help"].includes(argv[0])) {
-      print(argv[0].endsWith("version") ? "lumirpengine " + "f67beb45" : help);
+      print(argv[0].endsWith("version") ? "lumirpengine " + "328347b2" : help);
       return 0;
     }
     const parsed = parse7(argv);
