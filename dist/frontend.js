@@ -948,9 +948,9 @@ var hud_default = `/* UX §§2, 3.3 and 11. A one-column reading surface inside 
 .hud-road.offline { color: var(--tone-neg); }
 .hud-link { display: inline-flex; align-items: center; flex: none; min-height: 44px;
   color: var(--accent); font-weight: 650; text-underline-offset: 3px; }
-.hud > nav { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: var(--space-1);
+.hud > nav { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(0,1.25fr); gap: var(--space-1);
   margin: 0 var(--space-2); height: 36px; border-radius: var(--radius-md); background: var(--bg-surface); }
-.hud > nav button { padding-block: 0 8px; position: relative; border: 0; background: transparent; isolation: isolate; }
+.hud > nav button { padding: 0 4px 8px; position: relative; border: 0; background: transparent; isolation: isolate; }
 .hud > nav button[aria-pressed=true]::before { content: ""; position: absolute; inset: 0 0 8px;
   z-index: -1; background: var(--accent); border-radius: var(--radius-sm); }
 .hud-body { padding: var(--space-4); gap: var(--space-5); }
@@ -997,6 +997,20 @@ var hud_default = `/* UX §§2, 3.3 and 11. A one-column reading surface inside 
 .hud .view .spatial { grid-template-columns: minmax(0, 1fr); }
 .hud .view .facts > div { grid-template-columns: minmax(0, 1fr); }
 .hud .view .clocks { overflow-x: auto; display: flex; scroll-snap-type: x proximity; }
+
+.hud, .hud *, .hud *::before, .hud *::after { box-sizing: border-box; }
+.hud .hud-body, .hud .hud-line > *, .hud > div, .hud .hud-body .row { min-width: 0; }
+.hud .hud-body { grid-template-columns: minmax(0,1fr); }
+.hud header .hud-link { min-width: 44px; max-width: 45%; line-height: 1.2; }
+.hud .hud-now {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: var(--space-2);
+  border-inline-start: 3px solid currentColor; padding: var(--space-2); background: var(--bg-surface);
+}
+.hud .hud-now p { color: var(--fg-primary); white-space: pre-wrap; margin-block: var(--space-1); }
+.hud .hud-now small { display: block; color: var(--fg-secondary); font-variant-numeric: tabular-nums; }
+.hud .hud-now .hud-link { max-width: 8rem; font-size: var(--text-sm); text-align: center; }
+.hud .hud-now:has(p) { grid-template-columns: minmax(0,1fr); }
+.hud .hud-now:has(p) .hud-link { max-width: 100%; justify-self: start; }
 `;
 
 // src/studio/hud/client.ts
@@ -1064,6 +1078,7 @@ function hudFeed(client, initial) {
   let grace;
   let reading;
   let wakePending = false;
+  let sharedReaders = 0;
   const listeners = new Set;
   function publish(value) {
     state = value;
@@ -1102,7 +1117,7 @@ function hudFeed(client, initial) {
           wake();
         return;
       }
-      if (listeners.size && !document.hidden && state.status !== "pair")
+      if (listeners.size && !sharedReaders && !document.hidden && state.status !== "pair")
         next = setTimeout(wake, state.status === "direct" || state.status === "relay" ? 5000 : 1e4);
     });
     return reading;
@@ -1146,18 +1161,68 @@ function hudFeed(client, initial) {
       window.removeEventListener("pageshow", wake);
     };
   }
+  function follow(store, redraw) {
+    let prior = "";
+    sharedReaders++;
+    clearTimeout(next);
+    function update() {
+      const scene = store.snapshot;
+      if (scene?.veil !== "down")
+        return;
+      const current = JSON.stringify([
+        store.headStateSeq,
+        store.headTurnSeq,
+        scene.canStop,
+        scene.settlementStatus,
+        store.needsYouNow[0]?.itemId,
+        store.needsYouNow.length,
+        store.transportState
+      ]);
+      if (current === prior)
+        return;
+      const first = !prior;
+      prior = current;
+      redraw();
+      if (!first || state.snapshot?.headSeq !== store.headStateSeq)
+        wake();
+    }
+    const detach = store.subscribe(update);
+    update();
+    return () => {
+      detach();
+      if (--sharedReaders === 0 && listeners.size && !document.hidden)
+        wake();
+    };
+  }
   return {
     current: () => state,
     refresh,
     subscribe,
+    follow,
     ask: client.ask.bind(client),
     castPage: client.castPage?.bind(client),
     update: () => client.update?.() ?? Promise.reject(Error("unavailable"))
   };
 }
-function useFeed(feed, visible = true) {
+function useFeed(feed, visible = true, liveStore) {
   const [state, set] = d2(feed.current);
   A(() => visible ? feed.subscribe(set) : undefined, [feed, visible]);
+  const [, redraw] = d2(0);
+  const snapshot = state.snapshot;
+  const scope = liveStore?.scope;
+  const path = scope && snapshot && new URL(playLink(snapshot.studioUrl, snapshot.headSeq)).hash.split("?")[0];
+  const store = visible && scope?.veil === "down" && path === "#/w/" + scope.worldId + "/b/" + scope.branchId + "/play" ? liveStore : undefined;
+  A(() => store && feed.follow(store, () => redraw((n) => n + 1)), [feed, store]);
+  const scene = store?.snapshot;
+  if (snapshot && store && scene?.veil === "down") {
+    const first = store.needsYouNow[0];
+    return { ...state, snapshot: { ...snapshot, now: {
+      ...snapshot.now,
+      activeTurn: scene.canStop ? snapshot.now.activeTurn : null,
+      settling: scene.settlementStatus === "updating",
+      needsYouNow: { count: store.needsYouNow.length, oldestPrompt: first?.promptText }
+    } } };
+  }
   return state;
 }
 
@@ -3924,6 +3989,7 @@ var executable = /<\s*(?:\/?\s*[a-z][\w:-]*(?:\s|\/?>|$)|[!?])|javascript\s*:|\b
 var inlineStyle = /(?:^|[;\s])(?:--[\w-]+|(?:background|border|font|margin|padding|text|grid|flex|animation)(?:-[\w-]+)?|display|position|color|opacity|width|height|transform|visibility|z-index)\s*:/i;
 var primary = /^(?:title|subtitle|label|summary|triggerLabel|submitLabel|leftLabel|rightLabel|currentPhaseLabel|nextThresholdLabel|readOnlyCopy|placeholder|kindBadge|aliasUsed)$/;
 var keyName = /\b[a-z][a-z0-9]*[A-Z]\w*\b/;
+var recordContainers = new Set(["rows", "cells", "cards", "items", "defaults", "args", "tokens", "parcels", "routes"]);
 function isPlainViewText(text) {
   return !executable.test(text) && !inlineStyle.test(text);
 }
@@ -4016,16 +4082,16 @@ function readOnlyView(view) {
 function validateViewSpec(input, scope = {}) {
   const errors = new Set;
   try {
-    let visit = function(value, key = "") {
+    let visit = function(value, key = "", recordText = false) {
       if (typeof value === "string") {
         if (!isPlainViewText(value))
           errors.add("Use plain text. Remove markup, styles and scripts.");
-        if (primary.test(key) && (keyName.test(value) || auditHumanCopy(value).length)) {
+        if (!recordText && primary.test(key) && (keyName.test(value) || auditHumanCopy(value).length)) {
           errors.add("Use a readable name such as “Soil fertility” in place of an internal key or identifier.");
         }
       } else if (Array.isArray(value)) {
         for (const item of value)
-          visit(item);
+          visit(item, "", recordText);
       } else if (value && typeof value === "object") {
         if ("type" in value && typeof value.type === "string" && key !== "cells" && key !== "defaults" && key !== "args") {
           inspect(value, allowed, scope, errors);
@@ -4033,7 +4099,7 @@ function validateViewSpec(input, scope = {}) {
         for (const [name, item] of Object.entries(value)) {
           if (!isPlainViewText(name))
             errors.add("Remove markup and styles from field names.");
-          visit(item, name);
+          visit(item, name, recordText || scope.runtimeBound === true && recordContainers.has(name));
         }
       }
     };
@@ -7785,6 +7851,35 @@ function EntityQuickInspector({ host, entityId, close, asOfStateSeq = host.asOfS
   });
 }
 
+// src/studio/workshop/state.tsx
+function useRead(load, deps, delay = 0) {
+  const [attempt, retry] = d2(0);
+  const request = b2(() => load, [...deps, attempt]);
+  const [result, set] = d2();
+  A(() => {
+    const controller = new AbortController;
+    const { signal } = controller;
+    const run = async () => {
+      try {
+        const data = await request(signal);
+        if (!signal.aborted)
+          set({ request, data });
+      } catch (error) {
+        if (!signal.aborted)
+          set({ request, error });
+      }
+    };
+    const timer = delay ? setTimeout(() => void run(), delay) : undefined;
+    if (!delay)
+      run();
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [request, delay]);
+  return { ...result?.request === request ? result : {}, refresh: () => retry((n) => n + 1) };
+}
+
 // src/studio/components/workspace.tsx
 function field2(data, key) {
   return key.split(".").reduce((v, k) => v && typeof v === "object" && Object.hasOwn(v, k) ? v[k] : undefined, data);
@@ -7853,6 +7948,9 @@ function request(host, specId, blueprintId, signal, { q, filters }, cursor, sele
   return readPage(host, "/viewspecs/" + encodeURIComponent(specId), params, signal);
 }
 var empty = { q: "", filters: {} };
+function aborted(error) {
+  return error instanceof Error && error.name === "AbortError";
+}
 function ExtensionView({ selection, host, scope }) {
   const { part, id } = selection;
   const [page, load] = d2();
@@ -7878,10 +7976,11 @@ function ExtensionView({ selection, host, scope }) {
         }
         next.spec = { ...next.spec, nodes: [form] };
       }
-      load(next);
-    }
-    fetchPanel().catch(() => {
       if (!signal.aborted)
+        load(next);
+    }
+    fetchPanel().catch((error) => {
+      if (!signal.aborted && !aborted(error))
         fail(true);
     });
     return () => controller.abort();
@@ -7951,6 +8050,66 @@ function project(page) {
   }
   return { ...spec, nodes };
 }
+function WorkspaceSettlement({ specId, blueprintId, host, store }) {
+  const [, redraw] = d2(0);
+  const veil = host.veil === "open" ? "showrunner" : "down";
+  const scoped = store && store.scope.worldId === host.worldId && store.scope.branchId === host.branchId && store.scope.veil === veil ? store : undefined;
+  A(() => {
+    if (!scoped)
+      return;
+    try {
+      const detach = scoped.subscribe(() => redraw((n) => n + 1));
+      return () => {
+        try {
+          detach();
+        } catch (error) {
+          if (!aborted(error))
+            throw error;
+        }
+      };
+    } catch (error) {
+      if (!aborted(error))
+        throw error;
+    }
+  }, [scoped]);
+  const snapshot = scoped?.snapshot;
+  const read = !!host.get && (!scoped || snapshot?.veil === "down" && snapshot.settlementStatus === "updating");
+  const status = useRead(async (signal) => {
+    if (read)
+      return host.get("/promises?limit=1", signal);
+  }, [read, scoped, host.worldId, host.branchId, host.seatId, host.realityId, veil, scoped?.headStateSeq ?? host.asOfStateSeq]);
+  const result = status.data;
+  if (aborted(status.error))
+    return null;
+  if (read && status.error)
+    return u3("div", {
+      class: "row",
+      role: "status",
+      children: [
+        "Update status unavailable.",
+        u3("button", {
+          onClick: status.refresh,
+          children: "Retry"
+        })
+      ]
+    });
+  const matches = (ids) => ids.includes(specId) || !!blueprintId && (ids.includes(blueprintId) || ids.includes(blueprintId + ":" + specId));
+  let turnSeq;
+  if (veil === "down") {
+    if (!read || result?.veil !== "down" || !result.updating || !matches(result.witnessedWorkspaceIds))
+      return null;
+  } else {
+    const settlement = snapshot?.veil === "showrunner" ? snapshot.settlement : result?.veil === "showrunner" ? result : undefined;
+    if (!settlement || settlement.stage === "idle" || !matches(settlement.affectedWorkspaceIds))
+      return null;
+    turnSeq = settlement.settlingTurnSeq;
+  }
+  return u3("p", {
+    class: "workspace-settlement",
+    role: "status",
+    children: veil === "down" ? "World updating…" : turnSeq != null ? "Settling Turn #" + turnSeq + " · updating…" : "Updating world details…"
+  });
+}
 function useWorkspace(input, source, scope) {
   const [active, show] = d2();
   const current = b2(() => active?.input === input ? active : { page: input, trail: [], filter: empty }, [active, input]);
@@ -8010,9 +8169,10 @@ function useWorkspace(input, source, scope) {
           extensionFaults: page.extensionFaults?.filter((f) => f.blueprintId !== extension)
         };
       }
-      show({ input, page: result, trail: next, filter: search });
-    } catch {
       if (!signal.aborted)
+        show({ input, page: result, trail: next, filter: search });
+    } catch (error) {
+      if (!signal.aborted && !aborted(error))
         fail(extension ? "This addition is still unavailable." : "Couldn’t update this view. Refresh to try again.");
     } finally {
       if (!signal.aborted)
@@ -8034,7 +8194,10 @@ function useWorkspace(input, source, scope) {
         return;
       timer = setTimeout(() => {
         if (source.refresh)
-          Promise.resolve().then(() => source.refresh()).catch(() => fail("Couldn’t refresh this view."));
+          Promise.resolve().then(() => source.refresh()).catch((error) => {
+            if (!aborted(error))
+              fail("Couldn’t refresh this view.");
+          });
         else
           load([], filter, undefined, true);
       }, 40);
@@ -8079,13 +8242,20 @@ function useWorkspace(input, source, scope) {
         await source.refresh();
       else
         fail("Reconnect to the world to retry this addition.");
-    } catch {
-      fail("This addition is still unavailable.");
+    } catch (error) {
+      if (!aborted(error))
+        fail("This addition is still unavailable.");
     }
   }
   const tab = selection && !selection.id ? selection.part : undefined;
   const header = u3(M, {
     children: [
+      scope?.hostSlot === "world.systems.workspace" && !scope.readOnly && !scope.readOnlyCompanion && !embedded && specId && host.veil && u3(WorkspaceSettlement, {
+        specId,
+        blueprintId: page.blueprintId ?? input.blueprintId,
+        host,
+        store: input.liveStore
+      }),
       [...parts.faults].map((id) => u3("div", {
         class: "row extension-warning",
         role: "status",
@@ -8116,7 +8286,7 @@ function useWorkspace(input, source, scope) {
             onClick: () => select(undefined),
             children: page.spec?.title ?? "Overview"
           }),
-          parts.tabs.slice(0, 4).map((p) => u3("button", {
+          parts.tabs.length <= 4 && parts.tabs.map((p) => u3("button", {
             "aria-pressed": p.key === tab?.key,
             onClick: () => select({ part: p }),
             children: p.label
@@ -8131,9 +8301,9 @@ function useWorkspace(input, source, scope) {
             children: [
               u3("option", {
                 value: "",
-                children: "More views ▾"
+                children: "Choose view ▾"
               }),
-              parts.tabs.slice(4).map((p) => u3("option", {
+              parts.tabs.map((p) => u3("option", {
                 value: p.key,
                 children: p.label
               }))
@@ -8221,6 +8391,11 @@ var workspace_studio_default = `/* UX §4. Fit each reading order inside its hos
 }
 @media(pointer:coarse) {
   :is(.studio,[data-voice]) .view :is(button,input,select),:is(.studio,[data-voice]) .drawer :is(button,input,select),:is(.studio,[data-voice]) .full-stage button { min-height:44px; }
+}
+
+:is(.studio,[data-voice]) .workspace-settlement {
+  margin:0; padding:var(--space-2) var(--space-3); border-inline-start:3px solid var(--tone-info);
+  color:var(--tone-info); background:var(--bg-surface); font:var(--text-sm)/var(--leading-ui) var(--font-ui);
 }
 `;
 
@@ -8347,7 +8522,7 @@ function ViewSpecRenderer(props) {
     return { ...page, spec };
   }, [document2, props.extensions, props.extensionFaults, props.asOfStateSeq, props.nextCursor, props.blueprintId, props.specId, props.entityId, props.items, props.realityId]);
   const view = useWorkspace(input, host, scope);
-  const result = b2(() => validateViewSpec(view.document, scope), [view.document, scope]);
+  const result = b2(() => validateViewSpec(view.document, { ...scope, runtimeBound: scope?.runtimeBound ?? true }), [view.document, scope]);
   if (result.ok && !result.value.nodes.length || input.spec === null)
     return null;
   const workspace = result.ok && (result.value.workspace?.archetype ?? (result.value.nodes.some((n) => n.type === "MatrixGrid" || n.type === "BoardView" || n.type === "Constellation" && n.poolBar) ? "wide" : undefined));
@@ -8399,15 +8574,15 @@ function heading(value) {
 function settlement(snapshot) {
   if (!snapshot)
     return "Connecting…";
+  if (snapshot.now.settling)
+    return "World updating…";
   if (!snapshot.live)
     return "Idle";
   const { phaseB1Status: first, phaseB2Status: second } = snapshot.live;
   if (first === "faulted" || second === "faulted")
     return "Update needs attention";
-  if (first === "pending")
-    return "Updating the scene…";
-  if (second === "pending")
-    return "Updating memories…";
+  if (first === "pending" || second === "pending")
+    return snapshot.now.settling === false ? "Idle" : "World updating…";
   return first === "settled" && second === "settled" ? "Idle" : "Checking updates…";
 }
 function StudioLink({ snapshot }) {
@@ -8488,28 +8663,10 @@ function Cast({ snapshot, feed }) {
     class: "row",
     "aria-label": "On stage",
     children: [
-      names.slice(0, 5).map((name) => u3("span", {
+      names.map((name, index) => u3("span", {
         class: "hud-pill",
         children: name
-      })),
-      names.length > 5 && u3("details", {
-        children: [
-          u3("summary", {
-            children: [
-              "More people (",
-              names.length - 5,
-              ")"
-            ]
-          }),
-          u3("div", {
-            class: "row",
-            children: names.slice(5).map((name) => u3("span", {
-              class: "hud-pill",
-              children: name
-            }))
-          })
-        ]
-      }),
+      }, index)),
       !!trail.length && u3("button", {
         disabled: busy,
         onClick: () => go(trail.slice(0, -1)),
@@ -8533,6 +8690,42 @@ function Cast({ snapshot, feed }) {
     ]
   });
 }
+function NowStrip({ snapshot }) {
+  const { activeTurn, needsYouNow } = snapshot.now;
+  const pending = !!needsYouNow && needsYouNow.count > 0;
+  const phase = activeTurn?.phase;
+  const label = phase === "cast" ? "Characters reacting" : phase === "narrator" ? "Writing the scene" : phase === "stopping" ? "Stopping…" : phase === "b1" || phase === "b2" ? "World updating…" : "Setting the scene";
+  const status = activeTurn ? "Turn #" + activeTurn.turnSeq + " · " + label : settlement(snapshot);
+  if (!pending && status === "Idle")
+    return null;
+  return u3("aside", {
+    class: "hud-now",
+    "data-tone": pending ? "warn" : "info",
+    children: [
+      u3("div", {
+        role: "status",
+        children: [
+          pending && u3("strong", {
+            children: "Needs You Now"
+          }),
+          pending && human(needsYouNow.oldestPrompt) && u3("p", {
+            children: human(needsYouNow.oldestPrompt)
+          }),
+          status !== "Idle" && u3("small", {
+            children: status
+          })
+        ]
+      }),
+      pending && u3("a", {
+        class: "hud-link",
+        href: playLink(snapshot.studioUrl, snapshot.headSeq).split("?")[0],
+        target: "_blank",
+        rel: "noopener noreferrer",
+        children: "Answer in Play ↗"
+      })
+    ]
+  });
+}
 function Now({ snapshot, feed }) {
   const { now, cast, quests: q } = snapshot;
   const quests = Array.isArray(q) ? q : q?.items ?? [];
@@ -8542,6 +8735,9 @@ function Now({ snapshot, feed }) {
   return u3("div", {
     class: "hud-body stack",
     children: [
+      u3(NowStrip, {
+        snapshot
+      }),
       u3("section", {
         class: "hud-scene stack",
         children: [
@@ -8891,8 +9087,8 @@ function Update({ feed }) {
     })
   });
 }
-function HudApp({ feed, visible }) {
-  const { snapshot, status, rejected } = useFeed(feed, visible);
+function HudApp({ feed, visible, liveStore }) {
+  const { snapshot, status, rejected } = useFeed(feed, visible, liveStore);
   const [tab, select] = d2("Now");
   const cast = snapshot?.cast;
   const title = heading(cast?.worldTitle) || heading(snapshot?.now.label) || "Story Companion";

@@ -966,9 +966,9 @@ var hud_default = `/* UX §§2, 3.3 and 11. A one-column reading surface inside 
 .hud-road.offline { color: var(--tone-neg); }
 .hud-link { display: inline-flex; align-items: center; flex: none; min-height: 44px;
   color: var(--accent); font-weight: 650; text-underline-offset: 3px; }
-.hud > nav { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: var(--space-1);
+.hud > nav { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(0,1.25fr); gap: var(--space-1);
   margin: 0 var(--space-2); height: 36px; border-radius: var(--radius-md); background: var(--bg-surface); }
-.hud > nav button { padding-block: 0 8px; position: relative; border: 0; background: transparent; isolation: isolate; }
+.hud > nav button { padding: 0 4px 8px; position: relative; border: 0; background: transparent; isolation: isolate; }
 .hud > nav button[aria-pressed=true]::before { content: ""; position: absolute; inset: 0 0 8px;
   z-index: -1; background: var(--accent); border-radius: var(--radius-sm); }
 .hud-body { padding: var(--space-4); gap: var(--space-5); }
@@ -1015,6 +1015,20 @@ var hud_default = `/* UX §§2, 3.3 and 11. A one-column reading surface inside 
 .hud .view .spatial { grid-template-columns: minmax(0, 1fr); }
 .hud .view .facts > div { grid-template-columns: minmax(0, 1fr); }
 .hud .view .clocks { overflow-x: auto; display: flex; scroll-snap-type: x proximity; }
+
+.hud, .hud *, .hud *::before, .hud *::after { box-sizing: border-box; }
+.hud .hud-body, .hud .hud-line > *, .hud > div, .hud .hud-body .row { min-width: 0; }
+.hud .hud-body { grid-template-columns: minmax(0,1fr); }
+.hud header .hud-link { min-width: 44px; max-width: 45%; line-height: 1.2; }
+.hud .hud-now {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: var(--space-2);
+  border-inline-start: 3px solid currentColor; padding: var(--space-2); background: var(--bg-surface);
+}
+.hud .hud-now p { color: var(--fg-primary); white-space: pre-wrap; margin-block: var(--space-1); }
+.hud .hud-now small { display: block; color: var(--fg-secondary); font-variant-numeric: tabular-nums; }
+.hud .hud-now .hud-link { max-width: 8rem; font-size: var(--text-sm); text-align: center; }
+.hud .hud-now:has(p) { grid-template-columns: minmax(0,1fr); }
+.hud .hud-now:has(p) .hud-link { max-width: 100%; justify-self: start; }
 `;
 
 // src/studio/hud/client.ts
@@ -1082,6 +1096,7 @@ function hudFeed(client, initial) {
   let grace;
   let reading;
   let wakePending = false;
+  let sharedReaders = 0;
   const listeners = new Set;
   function publish(value) {
     state = value;
@@ -1120,7 +1135,7 @@ function hudFeed(client, initial) {
           wake();
         return;
       }
-      if (listeners.size && !document.hidden && state.status !== "pair")
+      if (listeners.size && !sharedReaders && !document.hidden && state.status !== "pair")
         next = setTimeout(wake, state.status === "direct" || state.status === "relay" ? 5000 : 1e4);
     });
     return reading;
@@ -1164,18 +1179,68 @@ function hudFeed(client, initial) {
       window.removeEventListener("pageshow", wake);
     };
   }
+  function follow(store, redraw) {
+    let prior = "";
+    sharedReaders++;
+    clearTimeout(next);
+    function update() {
+      const scene = store.snapshot;
+      if (scene?.veil !== "down")
+        return;
+      const current = JSON.stringify([
+        store.headStateSeq,
+        store.headTurnSeq,
+        scene.canStop,
+        scene.settlementStatus,
+        store.needsYouNow[0]?.itemId,
+        store.needsYouNow.length,
+        store.transportState
+      ]);
+      if (current === prior)
+        return;
+      const first = !prior;
+      prior = current;
+      redraw();
+      if (!first || state.snapshot?.headSeq !== store.headStateSeq)
+        wake();
+    }
+    const detach = store.subscribe(update);
+    update();
+    return () => {
+      detach();
+      if (--sharedReaders === 0 && listeners.size && !document.hidden)
+        wake();
+    };
+  }
   return {
     current: () => state,
     refresh,
     subscribe,
+    follow,
     ask: client.ask.bind(client),
     castPage: client.castPage?.bind(client),
     update: () => client.update?.() ?? Promise.reject(Error("unavailable"))
   };
 }
-function useFeed(feed, visible = true) {
+function useFeed(feed, visible = true, liveStore) {
   const [state, set] = d2(feed.current);
   A(() => visible ? feed.subscribe(set) : undefined, [feed, visible]);
+  const [, redraw] = d2(0);
+  const snapshot = state.snapshot;
+  const scope = liveStore?.scope;
+  const path = scope && snapshot && new URL(playLink(snapshot.studioUrl, snapshot.headSeq)).hash.split("?")[0];
+  const store = visible && scope?.veil === "down" && path === "#/w/" + scope.worldId + "/b/" + scope.branchId + "/play" ? liveStore : undefined;
+  A(() => store && feed.follow(store, () => redraw((n) => n + 1)), [feed, store]);
+  const scene = store?.snapshot;
+  if (snapshot && store && scene?.veil === "down") {
+    const first = store.needsYouNow[0];
+    return { ...state, snapshot: { ...snapshot, now: {
+      ...snapshot.now,
+      activeTurn: scene.canStop ? snapshot.now.activeTurn : null,
+      settling: scene.settlementStatus === "updating",
+      needsYouNow: { count: store.needsYouNow.length, oldestPrompt: first?.promptText }
+    } } };
+  }
   return state;
 }
 
@@ -3878,6 +3943,7 @@ var viewMetadata = {
 var ViewSpecDocumentSchema = obj({ ...viewMetadata, specId: opt(text), title: opt(text), hostSlot: oneOf(VIEW_SPEC_V2_HOST_SLOTS), nodes: arr(ViewNodeSchema, { minItems: 1 }) });
 // src/blueprints/viewspec/validator.ts
 var documentValidator = compile(ViewSpecDocumentSchema);
+var recordContainers = new Set(["rows", "cells", "cards", "items", "defaults", "args", "tokens", "parcels", "routes"]);
 // node_modules/preact/jsx-runtime/dist/jsxRuntime.mjs
 var o3 = 0;
 function u3(t, e, n2, f, u, i) {
@@ -3900,15 +3966,15 @@ var number2 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 20 });
 function settlement(snapshot) {
   if (!snapshot)
     return "Connecting…";
+  if (snapshot.now.settling)
+    return "World updating…";
   if (!snapshot.live)
     return "Idle";
   const { phaseB1Status: first, phaseB2Status: second } = snapshot.live;
   if (first === "faulted" || second === "faulted")
     return "Update needs attention";
-  if (first === "pending")
-    return "Updating the scene…";
-  if (second === "pending")
-    return "Updating memories…";
+  if (first === "pending" || second === "pending")
+    return snapshot.now.settling === false ? "Idle" : "World updating…";
   return first === "settled" && second === "settled" ? "Idle" : "Checking updates…";
 }
 function StudioLink({ snapshot }) {
