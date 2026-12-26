@@ -1007,7 +1007,7 @@ var hud_default = `/* UX §§2, 3.3 and 11. A one-column reading surface inside 
   border-inline-start: 3px solid currentColor; padding: var(--space-2); background: var(--bg-surface);
 }
 .hud .hud-now p { color: var(--fg-primary); white-space: pre-wrap; margin-block: var(--space-1); }
-.hud .hud-now small { display: block; color: var(--fg-secondary); font-variant-numeric: tabular-nums; }
+.hud .hud-now small { display: block; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 .hud .hud-now .hud-link { max-width: 8rem; font-size: var(--text-sm); text-align: center; }
 .hud .hud-now:has(p) { grid-template-columns: minmax(0,1fr); }
 .hud .hud-now:has(p) .hud-link { max-width: 100%; justify-self: start; }
@@ -3627,6 +3627,57 @@ var HOST_SLOT_ALLOWED_AUDIENCES = {
   "world.systems.workspace": audiences
 };
 var text = str({ pattern: "\\S" });
+var WORKSPACE_APP_IDS = [
+  "atlas-maps",
+  "finances-holdings",
+  "fleet-transit",
+  "belongings-wardrobe",
+  "orgs-governance-people",
+  "character-vitality-endeavors",
+  "comms-broadcasts",
+  "caseboard-vows-calendar"
+];
+var SUITE_IDS = ["space-world", "material-economy", "character-vitality", "society-intrigue"];
+var autoBind = oneOf(["$povEntityId", "$selectedId", "$activePlaceId", "$activeOfficeId"]);
+var semantic = oneOf([
+  "--bg-canvas",
+  "--bg-surface",
+  "--bg-elevated",
+  "--fg-primary",
+  "--fg-muted",
+  "--accent",
+  "--fg-on-accent",
+  "--border-control",
+  "--border-subtle",
+  "--tone-pos",
+  "--tone-warn",
+  "--tone-neg",
+  "--tone-info"
+]);
+var OFFICE_AUTHORITY_GRANTS = [
+  "treasury_spend",
+  "fleet_dispatch",
+  "property_access",
+  "roster_assign",
+  "policy_directive",
+  "comms_broadcast"
+];
+var MAP_SCALES = ["world_region", "settlement_compound", "interior_floorplan", "vehicle_vessel_interior"];
+var MAP_BACKINGS = ["vector_geometry", "illustrated_underlay", "geographic_tiles"];
+var MapOverlayProjectionSchema = obj({
+  layerId: text,
+  label: text,
+  tableId: text,
+  geometryField: text,
+  blueprintId: opt(text),
+  iconGlyph: opt(text),
+  semanticToken: opt(semantic),
+  defaultVisible: opt(bool()),
+  scales: opt(arr(oneOf(MAP_SCALES))),
+  placeRefField: opt(text),
+  fogPolicy: oneOf(["witnessed_only", "last_known_turn", "public_territory"])
+});
+var visibility = { audience: opt(BlueprintAudienceSchema), veilOpenOnly: opt(bool()), audiences: opt(arr(BlueprintAudienceSchema, { minItems: 1, uniqueItems: true })) };
 var positive = num({ exclusiveMinimum: 0 });
 var natural = int({ minimum: 0 });
 var tone = oneOf(["info", "pos", "warn", "neg"]);
@@ -3639,10 +3690,19 @@ var ScalarAmountSchema = union([
 ]);
 var value = union([ScalarAmountSchema, text, num()]);
 var arg = union([str(), num(), bool(), ScalarAmountSchema]);
-var field = { key: text, label: text, required: opt(bool()) };
+var formArg = union([arg, obj({ minorUnits: int(), currency: text })]);
+var field = {
+  key: text,
+  label: text,
+  required: opt(bool()),
+  autoBind: opt(autoBind),
+  hiddenInVeilDown: opt(bool()),
+  placeholder: opt(text),
+  helpText: opt(text)
+};
 var bounds = { min: opt(num()), max: opt(num()), step: opt(positive) };
 var FieldSchema = union([
-  obj({ ...field, kind: lit("text") }),
+  obj({ ...field, kind: lit("text"), multiline: opt(bool()) }),
   obj({ ...field, kind: lit("entity"), options: arr(obj(identity), { minItems: 1 }) }),
   obj({
     ...field,
@@ -3655,11 +3715,26 @@ var FieldSchema = union([
   obj({ ...field, kind: lit("number"), ...bounds, slider: opt(bool()) }),
   obj({ ...field, kind: lit("amount"), unit: text, ...bounds }),
   obj({ ...field, kind: lit("enum"), options: arr(text, { minItems: 1, uniqueItems: true }) }),
-  obj({ ...field, kind: lit("toggle") })
+  obj({ ...field, kind: lit("toggle") }),
+  obj({ ...field, kind: lit("currency"), currencyKey: opt(text), defaultCurrency: opt(text), minMajor: opt(num()), maxMajor: opt(num()), ...bounds, currency: opt(text), unit: opt(text), minorUnits: opt(int({ minimum: 0, maximum: 100 })) }),
+  obj({ ...field, kind: lit("percent_bps"), minPct: opt(num()), maxPct: opt(num()), stepPct: opt(positive), ...bounds }),
+  obj({ ...field, kind: lit("date_story"), includeTime: opt(bool()), format: opt(oneOf(["date", "clock_ms", "story"])) }),
+  obj({ ...field, kind: lit("duration"), ...bounds, unit: opt(oneOf(["seconds", "minutes", "hours", "days"])) }),
+  obj({ ...field, kind: lit("toggle_pill"), options: opt(arr(obj(identity), { minItems: 1 })) })
 ]);
 var verb = { verb: text, audience: BlueprintAudienceSchema };
 var ActionButtonSchema = obj({
   type: lit("ActionButton"),
+  inspection: opt(bool()),
+  shortcut: opt(obj({
+    kind: oneOf(["pin_to_caseboard", "open_mind", "jump_atlas", "navigate"]),
+    ref: opt(text),
+    sourceKind: opt(oneOf(["chronicle_beat", "diegetic_artifact", "wiki_article", "entity", "manual"])),
+    title: opt(text),
+    app: opt(oneOf(WORKSPACE_APP_IDS)),
+    spec: opt(text),
+    tab: opt(text)
+  })),
   label: text,
   ...verb,
   args: opt(map(arg)),
@@ -3668,12 +3743,16 @@ var ActionButtonSchema = obj({
 });
 var VerbFormSchema = obj({
   type: lit("VerbForm"),
+  requiredAuthorityGrant: opt(oneOf(OFFICE_AUTHORITY_GRANTS)),
+  description: opt(text),
+  amountObjects: opt(arr(text)),
+  inspection: opt(bool()),
   triggerLabel: text,
   title: text,
   ...verb,
   inputSchemaRef: text,
-  fields: arr(FieldSchema, { minItems: 1 }),
-  defaults: opt(map(arg)),
+  fields: arr(FieldSchema),
+  defaults: opt(map(formArg)),
   previewMode: oneOf(["dry_run", "none"]),
   submitLabel: text
 });
@@ -3686,7 +3765,9 @@ var EmptyNoticeSchema = obj({
 });
 var MetricRowSchema = obj({
   type: lit("MetricRow"),
+  ...visibility,
   items: arr(obj({
+    ...visibility,
     label: text,
     value,
     unit: opt(text),
@@ -3751,6 +3832,7 @@ var TimelineListSchema = obj({
   type: lit("TimelineList"),
   pagination,
   items: arr(obj({
+    actions: opt(arr(action)),
     id: text,
     storyDate: opt(text),
     wallTime: opt(num({ minimum: -8640000000000000, maximum: 8640000000000000 })),
@@ -3867,7 +3949,364 @@ var BoardViewSchema = obj({
   })),
   emptyNotice: EmptyNoticeSchema
 });
+var pin = obj({
+  ...identity,
+  ...position,
+  layerId: opt(text),
+  placeId: opt(text),
+  entityId: opt(text),
+  detail: opt(text),
+  lastSeenTurn: opt(natural),
+  visibleToEntityIds: opt(arr(text)),
+  public: opt(bool())
+});
+var segment = obj({
+  ...position,
+  x2: num(),
+  y2: num(),
+  label: opt(text),
+  attenuationDb: opt(num({ minimum: 0 })),
+  visual: opt(oneOf(["clear", "opaque", "tinted", "obscured"])),
+  traversal: opt(oneOf(["open", "closed", "locked", "barred"]))
+});
+var actionIdentity = { ...identity, icon: opt(text) };
+var variant = oneOf(["primary", "secondary", "ghost"]);
+var grant = oneOf(OFFICE_AUTHORITY_GRANTS);
+var drawer = obj({
+  ...actionIdentity,
+  kind: lit("drawer"),
+  ...verb,
+  title: text,
+  inputSchemaRef: text,
+  fields: arr(FieldSchema),
+  defaults: opt(map(formArg)),
+  previewMode: oneOf(["dry_run", "none"]),
+  submitLabel: text,
+  variant: opt(oneOf(["primary", "secondary", "ghost", "danger"])),
+  confirm: opt(obj({ title: text, body: text })),
+  requiredAuthorityGrant: opt(grant),
+  recordArg: opt(text),
+  when: opt(obj({ field: text, equals: union([text, arr(text)]) })),
+  writesManualWorldEdit: opt(bool())
+});
+var sourceKind = oneOf(["chronicle_beat", "diegetic_artifact", "wiki_article", "entity", "manual"]);
+var navigate = obj({
+  ...actionIdentity,
+  kind: lit("navigate"),
+  targetWorkspaceAppId: opt(oneOf(WORKSPACE_APP_IDS)),
+  targetSpecId: opt(text),
+  targetTabId: opt(text),
+  variant: opt(variant),
+  audience: opt(BlueprintAudienceSchema)
+});
+var toolbar = union([drawer, navigate]);
+var rowAction = union([
+  drawer,
+  obj({ ...identity, kind: lit("pin_to_caseboard"), sourceKind, recordArg: text }),
+  obj({ ...identity, kind: lit("open_mind"), entityField: text }),
+  obj({ ...identity, kind: lit("jump_atlas"), placeField: text })
+]);
+var emptyNotice = obj({ type: lit("EmptyNotice"), title: text, body: text, primaryAction: opt(toolbar) });
+var format = oneOf(["text", "number", "currency", "percent_bps", "duration", "date_story"]);
+var dataField = { field: text, label: text, format: opt(format) };
+var section = obj({ id: text, title: text, query: opt(text), veilOpenOnly: opt(bool()), fields: arr(obj({
+  ...dataField,
+  format: opt(union([format, lit("entity_link")])),
+  veilOpenOnly: opt(bool())
+})) });
+var detailDrawer = obj({ titleField: text, subtitleField: opt(text), sections: arr(section), actions: arr(rowAction) });
+var quickDockTile = obj({
+  tileId: text,
+  label: text,
+  workspaceAppId: oneOf(WORKSPACE_APP_IDS),
+  primaryBind: text,
+  secondaryBind: opt(text),
+  alertAggKey: opt(text),
+  icon: text
+});
+var binding = { label: text, valueBind: opt(text), valueAgg: opt(text) };
+var switcher = obj({ enabled: bool(), povLabelTemplate: text, worldLabel: text, defaultScope: lit("pov") });
+var actingAs = obj({ enabled: bool(), grants: arr(grant, { uniqueItems: true }), personalLabel: text });
+var header = obj({
+  type: lit("PortfolioHeader"),
+  hero: obj({
+    ...binding,
+    format: opt(oneOf(["text", "number", "currency"])),
+    subtitle: opt(text),
+    veilSplit: opt(obj({ povLabel: text, gmLabel: text, gmAggKey: text, deltaSummary: text }))
+  }),
+  kpis: arr(obj({ ...binding, unit: opt(text), format: opt(format), tone: opt(tone), mobilePriority: opt(bool()), veilOpenOnly: opt(bool()) }), { maxItems: 4 }),
+  scopeSwitcher: switcher,
+  actingAs: opt(actingAs),
+  toolbarActions: arr(toolbar)
+});
+var queryCollection = { query: text, emptyNotice };
+var actions = { rowActions: opt(arr(rowAction)) };
+var grid = obj({
+  type: lit("CardGrid"),
+  ...queryCollection,
+  ...actions,
+  columns: opt(obj({ desktop: positive, tablet: positive, mobile: positive })),
+  card: obj({
+    idField: text,
+    titleField: text,
+    subtitleField: opt(text),
+    avatarEntityField: opt(text),
+    badgeField: opt(text),
+    statusToneMap: opt(map(tone)),
+    metrics: opt(arr(obj(dataField))),
+    footerAction: opt(rowAction),
+    gauges: opt(arr(obj({
+      label: text,
+      currentField: text,
+      maxField: opt(text),
+      maxLiteral: opt(positive),
+      unit: opt(text),
+      toneThresholds: opt(arr(obj({ below: num(), tone })))
+    })))
+  })
+});
+var ledger = obj({
+  type: lit("LedgerTable"),
+  ...queryCollection,
+  ...actions,
+  columns: arr(obj({ key: text, label: text, align: opt(oneOf(["left", "center", "right"])), format: opt(format) }), { minItems: 2 }),
+  primaryColumn: text,
+  secondaryColumn: text
+});
+var board = obj({
+  type: lit("TransferAndSlotBoard"),
+  slotDeck: opt(obj({
+    label: text,
+    query: text,
+    slots: arr(text),
+    presetQuery: opt(text),
+    swapPresetAction: opt(drawer)
+  })),
+  containers: arr(obj({
+    ...identity,
+    query: text,
+    capacityUsedField: opt(text),
+    capacityMaxField: opt(text),
+    unit: opt(text),
+    presumedLensNote: opt(text)
+  })),
+  transferAction: drawer,
+  mobileMoveSheetLabel: text,
+  itemActions: opt(arr(rowAction)),
+  emptyNotice
+});
+var tracks = obj({
+  type: lit("ClockAndTrackGrid"),
+  ...queryCollection,
+  layout: oneOf(["clocks", "tracks", "mixed"]),
+  titleField: text,
+  subtitleField: opt(text),
+  currentField: text,
+  maxField: text,
+  stageLabelField: opt(text),
+  sensationSummaryField: opt(text),
+  allocationBadgesField: opt(text),
+  toneMap: opt(map(tone)),
+  stepActions: opt(arr(rowAction))
+});
+var deck = obj({
+  type: lit("ThreadedChannelDeck"),
+  deviceFilterQuery: text,
+  threadsQuery: text,
+  messagesQuery: text,
+  broadcastsQuery: opt(text),
+  composeAction: drawer,
+  broadcastAction: opt(drawer),
+  markReadAction: opt(drawer),
+  pinToCaseboardEnabled: bool(),
+  mobileBackLabel: text,
+  emptyNotice
+});
+var atlas = obj({
+  type: lit("MapCanvas"),
+  defaultScale: oneOf(MAP_SCALES),
+  supportedScales: arr(oneOf(MAP_SCALES)),
+  supportedBackings: arr(oneOf(MAP_BACKINGS)),
+  defaultBacking: oneOf(MAP_BACKINGS),
+  tileSource: obj({
+    originPolicy: lit("self"),
+    routeTemplate: lit("/api/v1/worlds/:w/branches/:b/atlas/tiles/:sourceId/:z/:x/:y"),
+    defaultSourceId: text,
+    fallbackBacking: lit("vector_geometry"),
+    externalProxyOptInOnly: lit(true)
+  }),
+  fogPolicy: obj({ serverFiltered: lit(true), visitedDimLabelTemplate: text, omitUnseenInVeilDown: lit(true) }),
+  mobileContract: obj({
+    activeStageTouchAction: lit("none"),
+    inlinePreviewTouchAction: lit("pan-y"),
+    minPinTapPx: lit(44),
+    clusterOnZoomOut: lit(true),
+    halfSheetPinDetail: lit(true),
+    floatingScaleBreadcrumb: lit(true),
+    explicitMoveConfirm: lit(true)
+  }),
+  overlays: arr(MapOverlayProjectionSchema),
+  pinDetailDrawer: detailDrawer,
+  toolbarActions: arr(toolbar)
+});
+var graph = obj({
+  type: lit("GraphCanvas"),
+  mode: oneOf(["hierarchy", "network", "caseboard"]),
+  layoutAlgorithm: oneOf(["sugiyama", "force", "spatial_corkboard"]),
+  nodeQuery: text,
+  edgeQuery: text,
+  nodeGrammars: arr(obj({ kind: text, label: text, glyph: text, borderToken: semantic, fillToken: semantic, badgeField: opt(text) })),
+  edgeGrammars: arr(obj({
+    kind: text,
+    label: text,
+    strokeStyle: oneOf(["solid", "dashed", "dotted"]),
+    polarity: opt(oneOf(["positive", "negative", "neutral"])),
+    strokeToken: semantic,
+    arrowHead: oneOf(["none", "target", "both"])
+  })),
+  mobileDefaultView: lit("list_grouped"),
+  fullscreenCanvasToggle: lit(true),
+  rovingTabIndex: lit(true),
+  pinToCaseboardSources: opt(arr(sourceKind)),
+  nodeInspectorActions: arr(rowAction),
+  toolbarActions: arr(toolbar),
+  emptyNotice
+});
+var pairs = obj({ type: lit("KeyValueList"), dense: opt(bool()), entries: arr(obj({
+  label: text,
+  valueBind: text,
+  format: opt(format),
+  tone: opt(tone),
+  note: opt(text),
+  veilOpenOnly: opt(bool())
+})) });
+var timeline = obj({ type: lit("TimelineList"), ...queryCollection, ...actions, filters: opt(arr(text)) });
+var callout = obj({ type: lit("Callout"), title: text, body: text, tone, actions: opt(arr(toolbar)) });
+var tabProps = { ...identity, icon: opt(text), badgeAggKey: opt(text), audiences: opt(arr(BlueprintAudienceSchema)), veilOpenOnly: opt(bool()) };
+var shellProps = {
+  type: lit("WorkspaceShell"),
+  workspaceAppId: oneOf(WORKSPACE_APP_IDS),
+  suiteId: oneOf(SUITE_IDS),
+  header,
+  detailDrawer: opt(detailDrawer),
+  quickDockTile: opt(quickDockTile)
+};
+var v3Leaves = [header, grid, ledger, board, tracks, deck, atlas, graph, pairs, timeline, callout, emptyNotice];
+var tabBase = obj(tabProps);
+var shellBase = obj(shellProps);
+var ViewSpecV3NodeSchema = recursive("ViewSpecV3Node", (self) => {
+  const tabs = obj({ type: lit("TabGroup"), defaultTabId: text, localHorizontalScroll: lit(true), tabs: arr(obj({ ...tabProps, nodes: arr(self) }), { minItems: 1 }) });
+  return union([...v3Leaves, tabs, obj({ ...shellProps, tabs: opt(tabs), body: opt(arr(self)) })]);
+});
+var MapCanvasSchema = obj({
+  type: lit("MapCanvas"),
+  maps: arr(obj({
+    ...identity,
+    scale: oneOf(MAP_SCALES),
+    backing: oneOf(MAP_BACKINGS),
+    ...dimensions,
+    metersPerPixel: positive,
+    parentId: opt(text),
+    placeId: opt(text),
+    imageMediaId: opt(text),
+    sourceId: opt(text),
+    zoom: opt(natural),
+    latitude: opt(num()),
+    longitude: opt(num()),
+    walls: opt(arr(segment)),
+    portals: opt(arr(segment)),
+    pins: opt(arr(pin)),
+    tokens: opt(arr(pin)),
+    speedMetersPerSecond: opt(positive),
+    sourceDb: opt(num())
+  })),
+  layers: opt(arr(obj({ ...identity, projection: opt(bool()), nextCursor: opt(text) }))),
+  moveAction: opt(action),
+  tokenId: opt(text),
+  inline: opt(bool())
+});
+var GraphCanvasSchema = obj({
+  type: lit("GraphCanvas"),
+  mode: oneOf(["hierarchy", "network", "caseboard"]),
+  boardId: opt(text),
+  nodes: arr(obj({ ...identity, state: opt(oneOf(["locked", "available", "active"])), entityId: opt(text), summary: opt(text), group: opt(text), lens: opt(text), posX: opt(num()), posY: opt(num()), ...visibility })),
+  edges: arr(obj({
+    from: text,
+    to: text,
+    kind: text,
+    label: opt(text),
+    polarity: opt(oneOf(["positive", "negative", "neutral"])),
+    tension: opt(num()),
+    lens: opt(text),
+    ...visibility
+  })),
+  actions: opt(arr(action))
+});
+var TransferAndSlotBoardSchema = obj({
+  type: lit("TransferAndSlotBoard"),
+  slots: arr(obj(identity)),
+  containers: arr(obj({ ...identity, parentId: opt(text), capacity: opt(positive), used: opt(num()), unit: opt(text), presumedLensNote: opt(text) })),
+  items: arr(obj({ ...identity, slotId: opt(text), actions: opt(arr(action)), containerId: opt(text), detail: opt(text), quantity: opt(num()) })),
+  moveAction: opt(action),
+  moveLabel: opt(text),
+  itemArg: opt(text),
+  destinationArg: opt(text),
+  slotArg: opt(text)
+});
+var ClockAndTrackGridSchema = obj({
+  type: lit("ClockAndTrackGrid"),
+  pagination,
+  clocks: opt(arr(CycleDialSchema)),
+  tracks: arr(obj({
+    ...identity,
+    kind: oneOf(["condition", "recovery", "trait", "skill", "allocation", "clock"]),
+    current: num(),
+    max: positive,
+    unit: opt(text),
+    detail: opt(text),
+    tone: opt(tone),
+    actions: opt(arr(action))
+  }))
+});
+var ThreadedChannelDeckSchema = obj({
+  type: lit("ThreadedChannelDeck"),
+  channels: arr(obj({ ...identity, device: opt(text), actions: opt(arr(action)), unread: opt(natural) })),
+  messages: arr(obj({ id: text, channelId: text, actions: opt(arr(action)), sender: text, body: text, time: opt(text), outgoing: opt(bool()), queued: opt(bool()) })),
+  compose: opt(VerbFormSchema),
+  backLabel: opt(text),
+  channelArg: opt(text)
+});
+var CardGridSchema = obj({ type: lit("CardGrid"), pagination, cards: arr(obj({
+  id: text,
+  detailId: opt(text),
+  title: text,
+  body: opt(text),
+  subtitle: opt(text),
+  entityId: opt(text),
+  badge: opt(badge),
+  gauges: opt(arr(ProgressBarSchema)),
+  imageMediaId: opt(text),
+  actions: opt(arr(action)),
+  ...visibility
+})), emptyNotice: EmptyNoticeSchema });
 var leaves2 = [
+  MapCanvasSchema,
+  GraphCanvasSchema,
+  TransferAndSlotBoardSchema,
+  ClockAndTrackGridSchema,
+  ThreadedChannelDeckSchema,
+  CardGridSchema,
+  obj({ type: lit("PortfolioHeader"), ...visibility, hero: opt(obj({ label: text, value, subtitle: opt(text) })), scopeSwitcher: opt(switcher), actingAs: opt(actingAs), items: arr(obj({
+    ...visibility,
+    label: text,
+    value,
+    unit: opt(text),
+    tone: opt(tone),
+    mobilePriority: opt(bool())
+  }), { maxItems: 4 }) }),
+  obj({ type: lit("ToolbarActions"), actions: arr(action) }),
+  obj({ type: lit("RowActions"), actions: arr(action) }),
   MatrixGridSchema,
   BoardViewSchema,
   MetricRowSchema,
@@ -3900,12 +4339,20 @@ function comparison(child) {
     deltaSummary: opt(text)
   });
 }
-var ViewNodeSchema = recursive("ViewNode", (self) => union([...leaves2, accordion(self), comparison(self)]));
+var ViewNodeSchema = recursive("ViewNode", (self) => union([
+  ...leaves2,
+  accordion(self),
+  comparison(self),
+  obj({ type: lit("WorkspaceShell"), title: opt(text), children: arr(self) }),
+  obj({ type: lit("TabGroup"), defaultTabId: opt(text), tabs: arr(obj({ ...identity, ...visibility, children: arr(self) })) })
+]));
 var AccordionSchema = accordion(ViewNodeSchema);
 var ComparisonSplitSchema = comparison(ViewNodeSchema);
 var WorkspaceArchetypeSchema = oneOf(["ledger", "constellation", "dossier", "spatial_overlay", "timeline", "board"]);
 var NamedQuerySchema = obj({
   tableId: text,
+  blueprintId: opt(text),
+  lens: opt(oneOf(["presumed_self", "legal_omniscient", "witnessed_only"])),
   sortBy: opt(oneOf(["sortNum", "sortText", "recordId"])),
   direction: opt(oneOf(["asc", "desc"])),
   filters: opt(map(union([text, num(), arr(text)]))),
@@ -3917,6 +4364,14 @@ var NamedQuerySchema = obj({
   veilOpenOnly: opt(bool())
 });
 var viewMetadata = {
+  version: opt(oneOf([2, 3])),
+  blueprintId: opt(text),
+  suiteId: opt(oneOf(SUITE_IDS)),
+  workspaceAppId: opt(oneOf(WORKSPACE_APP_IDS)),
+  extendsWorkspace: opt(obj({ target: text, tabId: opt(text), priority: opt(int()) })),
+  partialAudienceStrip: opt(lit(true)),
+  mapOverlayProjections: opt(arr(MapOverlayProjectionSchema)),
+  subtitle: opt(text),
   workspace: opt(obj({
     archetype: WorkspaceArchetypeSchema,
     id: opt(text),
@@ -3932,8 +4387,32 @@ var viewMetadata = {
   readOnlyCopy: opt(text)
 };
 var ViewSpecDocumentSchema = obj({ ...viewMetadata, specId: opt(text), title: opt(text), hostSlot: oneOf(VIEW_SPEC_V2_HOST_SLOTS), nodes: arr(ViewNodeSchema, { minItems: 1 }) });
+var ViewSpecV3DocumentSchema = obj({
+  ...viewMetadata,
+  version: lit(3),
+  specId: text,
+  title: text,
+  blueprintId: text,
+  suiteId: oneOf(SUITE_IDS),
+  workspaceAppId: oneOf(WORKSPACE_APP_IDS),
+  audiences: arr(BlueprintAudienceSchema, { minItems: 1 }),
+  partialAudienceStrip: lit(true),
+  queries: map(NamedQuerySchema),
+  readOnlyMode: oneOf(["strip_with_fallback", "omit_panel"]),
+  hostSlot: oneOf(VIEW_SPEC_V2_HOST_SLOTS),
+  nodes: arr(ViewSpecV3NodeSchema, { minItems: 1 })
+});
 // src/blueprints/viewspec/human-copy.ts
 var banned = [
+  "in the smallest currency unit",
+  "in parts per ten thousand",
+  "minorUnits",
+  "<s by=",
+  "[phone]",
+  "[imsg]",
+  "[dcmsg]",
+  "migration/v4.json",
+  "Choose an action available to this viewer",
   "World Info",
   "ProtectedUnknownLock",
   "Carried in Seat Window (KV Hit)",
@@ -3963,6 +4442,7 @@ var banned = [
   "Let go"
 ];
 var plumbing = [
+  /\b(?:bps|cents)\b/i,
   /\b(?:Conservation|Loom|Ingestion|z[0-3]|D\d+)\b/i,
   /\b[A-Z][a-z]+[A-Z][a-z]+[A-Z]\w*\b/,
   /[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}/i,
@@ -3984,6 +4464,7 @@ function auditHumanCopy(text) {
 }
 
 // src/blueprints/viewspec/validator.ts
+var declarations = compile(ViewSpecV3DocumentSchema);
 var documentValidator = compile(ViewSpecDocumentSchema);
 var executable = /<\s*(?:\/?\s*[a-z][\w:-]*(?:\s|\/?>|$)|[!?])|javascript\s*:|\bon\w+\s*=|@import\b|url\s*\(|[{}]\s*[-\w]+\s*:/i;
 var inlineStyle = /(?:^|[;\s])(?:--[\w-]+|(?:background|border|font|margin|padding|text|grid|flex|animation)(?:-[\w-]+)?|display|position|color|opacity|width|height|transform|visibility|z-index)\s*:/i;
@@ -3998,14 +4479,14 @@ function unique(values) {
 }
 function inspect(node, allowed, scope, errors) {
   if (node.type === "ActionButton" || node.type === "VerbForm") {
-    if (!allowed.includes(node.audience) || scope.verbAudience && scope.verbAudience(node.verb) !== node.audience) {
-      errors.add("Choose an action available to this viewer in this panel, or move it to an authorized panel.");
+    if (!allowed.includes(node.audience) || !(node.type === "ActionButton" && node.shortcut) && scope.verbAudience && scope.verbAudience(node.verb) !== node.audience) {
+      errors.add("Match the action to its declared audience and panel.");
     }
     if (node.type === "VerbForm" && (!unique(node.fields.map((f) => f.key)) || node.fields.some((f) => ["__proto__", "constructor", "prototype"].includes(f.key) || ("min" in f) && f.min !== undefined && f.max !== undefined && f.min > f.max))) {
       errors.add("Give each input its own name and check the minimum and maximum values.");
     }
   }
-  if (node.type === "MetricRow" && node.items.filter((item) => item.mobilePriority).length > 3) {
+  if ((node.type === "MetricRow" || node.type === "PortfolioHeader") && node.items.filter((item) => item.mobilePriority).length > 3) {
     errors.add("Choose at most three figures to show first on phones.");
   }
   if (node.type === "LedgerTable") {
@@ -4036,6 +4517,12 @@ function inspect(node, allowed, scope, errors) {
       errors.add("Give each point its own reference and connect only points on the chart.");
     }
   }
+  if (node.type === "MapCanvas" && (!unique(node.maps.map((m) => m.id)) || node.maps.some((m) => m.backing === "illustrated_underlay" && !m.imageMediaId || m.zoom != null && m.zoom > 26)))
+    errors.add("Give each map a unique name, an illustration when needed and a supported zoom.");
+  if (node.type === "GraphCanvas" && (!unique(node.nodes.map((n) => n.id)) || node.mode === "caseboard" && node.edges.some((e) => !["supports", "contradicts", "suspect", "alibi", "motive", "timeline"].includes(e.kind))))
+    errors.add("Check point names and the connection type on the board.");
+  if (node.type === "TabGroup" && !unique(node.tabs.map((t) => t.id)))
+    errors.add("Give each tab its own name.");
   if (node.type === "ParcelMap") {
     const floors = node.floors?.map((f) => f.id) ?? [];
     const rooms = node.parcels.map((p) => p.id);
@@ -4057,10 +4544,10 @@ function readOnlyView(view) {
     for (const [key, child] of Object.entries(value)) {
       if (["args", "defaults", "cells", "metrics"].includes(key) && !Array.isArray(child))
         continue;
-      if (["actions", "batchActions", "rowAction", "primaryAction", "verbForm", "interactiveVerb"].includes(key)) {
+      if (["actions", "batchActions", "rowAction", "primaryAction", "verbForm", "interactiveVerb", "moveAction", "compose"].includes(key)) {
         Reflect.deleteProperty(value, key);
       } else if (Array.isArray(child)) {
-        const kept = child.filter((v) => v?.type !== "ActionButton" && v?.type !== "VerbForm");
+        const kept = child.filter((v) => v?.type !== "ActionButton" && v?.type !== "VerbForm" && v?.type !== "RowActions" && v?.type !== "ToolbarActions");
         Reflect.set(value, key, kept);
         kept.forEach(strip);
       } else
@@ -4068,7 +4555,7 @@ function readOnlyView(view) {
     }
   }
   strip(copy.nodes);
-  copy.nodes = copy.nodes.filter((n) => n.type !== "ActionButton" && n.type !== "VerbForm");
+  copy.nodes = copy.nodes.filter((n) => n.type !== "ActionButton" && n.type !== "VerbForm" && n.type !== "ToolbarActions" && n.type !== "RowActions");
   const fallback = copy.readOnlyCopy?.trim();
   const generic = !fallback || fallback === "Manage in Full Studio ↗" || fallback === "Manage these details in Full Studio.";
   if (generic) {
@@ -4078,6 +4565,107 @@ function readOnlyView(view) {
     copy.nodes.push({ type: "Callout", title: "Read only", tone: "info", body: fallback });
   }
   return copy.nodes.length ? copy : null;
+}
+function projectAudience(input, allowed, pov) {
+  const view = structuredClone(input);
+  const down = !allowed.some((a) => a !== "pov_actor");
+  const hidden = new Set(Object.entries(view.queries ?? {}).filter(([, q]) => down && (q.veilOpenOnly || q.lens === "legal_omniscient")).map(([name]) => name));
+  const privateLabels = new Set;
+  for (const bindings of [view.$agg, view.$bind])
+    for (const [key, path] of Object.entries(bindings ?? {})) {
+      if (hidden.has(path.split(".")[0])) {
+        privateLabels.add(key.replace(/\.(plus|minus)$/, ""));
+        delete bindings[key];
+      }
+    }
+  for (const name of hidden)
+    delete view.queries[name];
+  if (view.workspace?.detailQuery && hidden.has(view.workspace.detailQuery))
+    delete view.workspace.detailQuery;
+  if (view.workspace?.query && hidden.has(view.workspace.query))
+    view.nodes = [];
+  function keep(item) {
+    if (!item || typeof item !== "object")
+      return true;
+    const value = item;
+    if (down && value.veilOpenOnly || Array.isArray(value.audiences) && !value.audiences.some((a) => allowed.includes(a)) || value.audience && !allowed.includes(value.audience))
+      return false;
+    if (typeof value.label === "string" && privateLabels.has(value.label))
+      return false;
+    for (const [key, child] of Object.entries(value)) {
+      if (key === "args" || key === "defaults") {
+        if (pov && child && typeof child === "object") {
+          for (const [k, v] of Object.entries(child))
+            if (v === "$povEntityId")
+              Reflect.set(child, k, pov);
+        }
+        continue;
+      }
+      if (key === "cells" && !Array.isArray(child))
+        continue;
+      if (Array.isArray(child)) {
+        const result = [];
+        for (const member of child) {
+          if (down && member?.type === "ComparisonSplit" && member.rightVeilOpenOnly)
+            result.push(...projectAudience({ hostSlot: view.hostSlot, nodes: member.left }, allowed, pov).nodes);
+          else if (keep(member))
+            result.push(member);
+        }
+        value[key] = result;
+      } else if (!keep(child))
+        delete value[key];
+    }
+    if (value.type === "GraphCanvas" && down) {
+      const nodes = new Set(value.nodes.map((n) => n.id));
+      value.edges = value.edges.filter((e) => nodes.has(e.from) && nodes.has(e.to));
+    }
+    if (value.type === "ComparisonSplit" && down && Array.isArray(value.right) && !value.right.length) {
+      const children = value.left;
+      for (const key of Object.keys(value))
+        delete value[key];
+      value.type = "WorkspaceShell";
+      value.children = children;
+    }
+    if (value.type === "LedgerTable" && value.rowAction && !Object.hasOwn(value.rowAction, "button"))
+      delete value.rowAction;
+    if (value.type === "MetricRow" || value.type === "PortfolioHeader")
+      return !!value.hero || !!value.items.length;
+    if (down && (value.hiddenInVeilDown || value.lens === "legal_omniscient"))
+      return false;
+    if (value.type === "RowActions" || value.type === "ToolbarActions")
+      return !!value.actions.length;
+    if (value.type === "TabGroup")
+      return !!value.tabs.length;
+    return !Array.isArray(value.children) || !!value.children.length;
+  }
+  const root = { nodes: view.nodes };
+  keep(root);
+  view.nodes = root.nodes;
+  return view;
+}
+function humanFields(value, strict, errors) {
+  if (!value || typeof value !== "object")
+    return;
+  if ("type" in value && value.type === "VerbForm") {
+    const form = value;
+    form.fields = form.fields.flatMap((field) => {
+      if (field.kind !== "number" && field.kind !== "text" && field.kind !== "amount")
+        return [field];
+      const percent = /(bps|basispoints)$/i.test(field.key) || /parts per ten thousand|\bbps\b/i.test(field.label);
+      if (!percent && !/(?:cents|minor(?:units)?)$/i.test(field.key) && !/smallest (?:currency )?unit|\bcents\b/i.test(field.label))
+        return [field];
+      if (strict)
+        errors.add("Use a formatted amount or percentage for this input.");
+      if (field.key === "minorUnits" && field.kind === "number")
+        return [{ ...field, label: "Decimal places" }];
+      const label = field.label.replace(/ in (?:the smallest (?:currency )?unit|parts per ten thousand).*$/i, "").replace(/\b(cents|bps)\b/gi, "").trim();
+      const { key, required } = field;
+      const limits = field.kind === "number" ? { min: field.min, max: field.max, step: field.step } : {};
+      return [{ key, required, ...limits, kind: percent ? "percent_bps" : "currency", label: (label || (percent ? "Share" : "Amount")) + (percent ? " (%)" : "") }];
+    });
+  }
+  for (const v of Object.values(value))
+    humanFields(v, strict, errors);
 }
 function validateViewSpec(input, scope = {}) {
   const errors = new Set;
@@ -4118,28 +4706,110 @@ function validateViewSpec(input, scope = {}) {
       return { ok: false, errors: [...errors] };
     }
     const { hostSlot } = parsed.value;
-    const view = scope.readOnlyCompanion ? readOnlyView(parsed.value) : parsed.value;
+    const permissions = HOST_SLOT_ALLOWED_AUDIENCES[hostSlot];
+    const viewer = scope.audiences ?? (hostSlot === "wiki.entity.infobox" || hostSlot === "world.atlas.lens" || hostSlot === "timeline.receipt.card" ? ["pov_actor"] : permissions);
+    const allowed = permissions.filter((a) => viewer.includes(a));
+    const projected = scope.authoring ? structuredClone(parsed.value) : projectAudience(parsed.value, allowed, scope.povEntityId);
+    humanFields(projected.nodes, projected.version === 3, errors);
+    const view = scope.readOnlyCompanion ? readOnlyView(projected) : projected;
     if (!view)
       return scope.hostSlot && scope.hostSlot !== hostSlot ? { ok: false, errors: ["Choose the correct panel."] } : { ok: true, value: { ...parsed.value, nodes: [] }, errors: [] };
     if ((view.workspace || view.queries) && !view.readOnlyMode)
       errors.add("Choose how this panel appears on a read-only screen.");
     for (const binding of [...Object.values(view.$bind ?? {}), ...Object.values(view.$agg ?? {})]) {
       const [query] = binding.split(".");
-      if (/(^|\.)\d+(\.|$)/.test(binding) || query !== "$selectedId" && !Object.hasOwn(view.queries ?? {}, query))
+      if (/(^|\.)\d+(\.|$)/.test(binding) || !["$selectedId", "$povEntityId", "$activePlaceId", "$activeOfficeId"].includes(query) && !Object.hasOwn(view.queries ?? {}, query))
         errors.add("Bind the panel to a named query without numbered positions.");
     }
     if (scope.hostSlot && hostSlot !== scope.hostSlot)
       errors.add("Choose a view made for this panel.");
-    const permissions = HOST_SLOT_ALLOWED_AUDIENCES[hostSlot];
-    const viewer = scope.audiences ?? (hostSlot === "wiki.entity.infobox" || hostSlot === "world.atlas.lens" || hostSlot === "timeline.receipt.card" ? ["pov_actor"] : permissions);
-    const allowed = permissions.filter((a) => viewer.includes(a));
     visit(view);
     return errors.size ? { ok: false, errors: [...errors] } : { ok: true, value: view, errors: [] };
   } catch {
     return { ok: false, errors: ["Check for circular references or excessive nesting in Blueprint Forge."] };
   }
 }
+// data-src/themes/cast-inks.json
+var cast_inks_default = {
+  version: 3,
+  swatches: [
+    { light: "#A400DC", dark: "#FF00EC" },
+    { light: "#1F3600", dark: "#65A000" },
+    { light: "#000065", dark: "#36D5FF" },
+    { light: "#467100", dark: "#E7FF00" },
+    { light: "#4100C8", dark: "#8B7DFF" },
+    { light: "#57003A", dark: "#FF9FE0" },
+    { light: "#020400", dark: "#C2C783" },
+    { light: "#883600", dark: "#FF7B00" },
+    { light: "#655F8C", dark: "#948D90" },
+    { light: "#C60068", dark: "#FA4F8B" },
+    { light: "#00426B", dark: "#FFFBFF" },
+    { light: "#002536", dark: "#00C49B" },
+    { light: "#391100", dark: "#B9A200" },
+    { light: "#5E3664", dark: "#D099AA" },
+    { light: "#582D1C", dark: "#F9EA92" },
+    { light: "#007079", dark: "#00FFCA" },
+    { light: "#99485D", dark: "#CB7A5C" },
+    { light: "#000023", dark: "#8FBFBD" },
+    { light: "#75008D", dark: "#DE5CD1" },
+    { light: "#5F40B0", dark: "#CEBDFF" },
+    { light: "#0C1900", dark: "#88BC00" },
+    { light: "#4B5342", dark: "#B9EF81" },
+    { light: "#0043A8", dark: "#00BDD1" },
+    { light: "#00483F", dark: "#8FDE00" },
+    { light: "#8D004C", dark: "#FF85A4" },
+    { light: "#005FD7", dark: "#00F3FB" },
+    { light: "#0025FF", dark: "#438DFF" },
+    { light: "#304F00", dark: "#A1FB00" },
+    { light: "#210029", dark: "#D2BCB1" },
+    { light: "#B23E00", dark: "#E3956B" },
+    { light: "#5C0067", dark: "#C575B6" },
+    { light: "#675A00", dark: "#E1D500" },
+    { light: "#3D3383", dark: "#C8D5E8" },
+    { light: "#3E007A", dark: "#D59DFF" },
+    { light: "#A40075", dark: "#FF70CC" },
+    { light: "#0000D6", dark: "#00A1DD" },
+    { light: "#6B31FF", dark: "#B769FF" },
+    { light: "#414E76", dark: "#00A097" },
+    { light: "#000E3C", dark: "#9BFFFF" },
+    { light: "#453CDB", dark: "#8391CD" },
+    { light: "#5500A1", dark: "#B488EE" },
+    { light: "#B600AF", dark: "#FF35BB" },
+    { light: "#7800D0", dark: "#DD77FF" },
+    { light: "#37274E", dark: "#D7E8C6" },
+    { light: "#766158", dark: "#97933B" },
+    { light: "#8644C2", dark: "#FF89FF" },
+    { light: "#0000A1", dark: "#95C7FF" },
+    { light: "#843670", dark: "#FFB5C6" },
+    { light: "#6C203B", dark: "#FEA98A" },
+    { light: "#9100AF", dark: "#FF5AF1" },
+    { light: "#413E44", dark: "#90A87A" },
+    { light: "#005963", dark: "#00E1B2" },
+    { light: "#001019", dark: "#8FE1C5" },
+    { light: "#764450", dark: "#FFD0B8" },
+    { light: "#0E000D", dark: "#FFFFCB" },
+    { light: "#290053", dark: "#A1A3B7" },
+    { light: "#8F00FE", dark: "#DC4AFF" },
+    { light: "#322C29", dark: "#A3D76A" },
+    { light: "#002775", dark: "#8BE2FF" },
+    { light: "#9A3C99", dark: "#E08DCF" },
+    { light: "#34009F", dark: "#A7AAE9" },
+    { light: "#2A4DFF", dark: "#5AB6FF" },
+    { light: "#1F0500", dark: "#FFFF76" },
+    { light: "#684588", dark: "#EDE3FF" },
+    { light: "#4C00FF", dark: "#839CFF" },
+    { light: "#36122D", dark: "#B99683" },
+    { light: "#790066", dark: "#DD7790" },
+    { light: "#4D5BBA", dark: "#65A3B6" },
+    { light: "#0062A1", dark: "#24D4D2" },
+    { light: "#AB004E", dark: "#F95900" },
+    { light: "#453C00", dark: "#C1BF00" },
+    { light: "#440051", dark: "#FFC8FF" }
+  ]
+};
+
 // src/studio/tokens/palettes.ts
+var darkInks = new Map(cast_inks_default.swatches.map((s) => [s.light, s.dark]));
 var TOKENS = [
   "--bg-canvas",
   "--bg-surface",
@@ -4178,6 +4848,26 @@ var PALETTES = {
     dark: palette("#121011", "#1B181A", "#252023", "#F0E9E4", "#B4A8A2", "#E07A85", "#121011", "#877A7F", "#342E31", "#6AC492", "#E8B44F", "#F0737C", "#82B6E0")
   }
 };
+function linear(hex) {
+  if (!/^#[\da-f]{6}$/i.test(hex))
+    throw RangeError("Use a six-digit hex color.");
+  return [1, 3, 5].map((i) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+}
+function toOklch(hex) {
+  const [r, g, b] = linear(hex);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  const a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const axis = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  return { L, C: Math.hypot(a, axis), h: Math.atan2(axis, a) };
+}
+var radians = Math.PI / 180;
+var statusHues = Object.values(PALETTES).flatMap((v) => [v.light, v.dark]).flatMap((p) => [p["--tone-neg"], p["--tone-warn"], p["--tone-pos"]].map((hex) => toOklch(hex).h));
 
 // src/studio/tokens/index.ts
 function useMode() {
@@ -4207,6 +4897,331 @@ function words(value, fallback) {
     return fallback;
   const clean = value.replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/gi, (part) => part.replaceAll("_", " "));
   return clean.trim() && !jargon.test(clean) && !auditHumanCopy(clean).length && !/\b[a-f0-9]{64}\b/i.test(clean) ? clean : fallback;
+}
+
+class SignInRequired extends Error {
+}
+
+class StudioError extends Error {
+  error;
+  constructor(error) {
+    super(words(error.message, "Check the latest values and try again."));
+    this.error = error;
+  }
+}
+
+class GatewayError extends StudioError {
+  upstream;
+  constructor(status = 0, upstream) {
+    super({
+      code: "gateway_timeout",
+      message: "The server connection was interrupted.",
+      details: { status, gateway: true }
+    });
+    this.upstream = upstream;
+  }
+}
+async function studioFetch(url, init) {
+  try {
+    const response = await fetch(url, init);
+    if ([502, 504, 524].includes(response.status)) {
+      const body = await readJson(response, init.signal);
+      if (typeof body?.error?.code === "string" && typeof body?.error?.message === "string")
+        throw new StudioError(body.error);
+      throw new GatewayError(response.status);
+    }
+    if (response.headers.get("content-type")?.toLowerCase().startsWith("text/html"))
+      throw new GatewayError(response.status);
+    return response;
+  } catch (error) {
+    if (init.signal?.aborted || error instanceof StudioError)
+      throw error;
+    throw new GatewayError;
+  }
+}
+async function readJson(response, signal) {
+  try {
+    const text = await response.text();
+    const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (type !== "application/json" && !type?.endsWith("+json"))
+      throw new GatewayError(response.status);
+    return JSON.parse(text);
+  } catch (error) {
+    if (signal?.aborted)
+      throw signal.reason;
+    throw new GatewayError(response.status);
+  }
+}
+async function studioJson(response, signal) {
+  if (response.ok)
+    return readJson(response, signal);
+  const body = await readJson(response, signal);
+  if (typeof body?.error?.message === "string")
+    throw new StudioError(body.error);
+  throw Error("Unexpected response");
+}
+function explain(error) {
+  if (error instanceof SignInRequired)
+    return "Sign in again to continue.";
+  return error instanceof StudioError ? error.message : "Couldn’t confirm the result. Check your connection and refresh before trying again.";
+}
+function studioRequests(baseUrl) {
+  const root = baseUrl.replace(/\/+$/, "") + "/api/v1";
+  let session;
+  async function read(path, init) {
+    const res = await studioFetch(root + path, { credentials: "same-origin", ...init });
+    if (res.status === 401 || res.status === 403) {
+      session = undefined;
+      throw new SignInRequired;
+    }
+    return studioJson(res, init.signal);
+  }
+  async function token() {
+    try {
+      const value = await read("/auth/session", {});
+      if (!value.csrfToken)
+        throw Error("Missing session");
+      return value.csrfToken;
+    } catch (e) {
+      session = undefined;
+      throw e;
+    }
+  }
+  return {
+    get(path, signal) {
+      return read(path, { signal });
+    },
+    async write(path, body, signal, method = "POST") {
+      const csrf = await (session ??= token());
+      if (body instanceof FormData)
+        return read(path, { method, signal, body, headers: { "x-rpe-csrf": csrf } });
+      return read(path, {
+        method,
+        signal,
+        body: JSON.stringify(body),
+        headers: { "content-type": "application/json", "x-rpe-csrf": csrf }
+      });
+    }
+  };
+}
+// node_modules/preact/jsx-runtime/dist/jsxRuntime.mjs
+var o3 = 0;
+function u3(t, e, n2, f, u, i) {
+  e || (e = {});
+  var a, c, l = e;
+  if ("ref" in l && typeof t != "function")
+    for (c in l = {}, e)
+      c == "ref" ? a = e[c] : l[c] = e[c];
+  var p = { type: t, props: l, key: n2, ref: a, __k: null, __: null, __b: 0, __e: null, __c: null, constructor: undefined, __v: --o3, __i: -1, __u: 0 };
+  return (u || i) && (p.__source = u, p.__self = i), n.vnode && n.vnode(p), p;
+}
+
+// src/studio/workshop/state.tsx
+function useRead(load, deps, delay = 0) {
+  const [attempt, retry] = d2(0);
+  const request = b2(() => load, [...deps, attempt]);
+  const [result, set] = d2();
+  A(() => {
+    const controller = new AbortController;
+    const { signal } = controller;
+    const run = async () => {
+      try {
+        const data = await request(signal);
+        if (!signal.aborted)
+          set({ request, data });
+      } catch (error) {
+        if (!signal.aborted)
+          set({ request, error });
+      }
+    };
+    const timer = delay ? setTimeout(() => void run(), delay) : undefined;
+    if (!delay)
+      run();
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [request, delay]);
+  return { ...result?.request === request ? result : {}, refresh: () => retry((n) => n + 1) };
+}
+function useAction() {
+  const running = T2(false);
+  const [busy, setBusy] = d2(false);
+  const [error, setError] = d2();
+  async function run(action) {
+    if (running.current)
+      return;
+    running.current = true;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await action();
+    } catch (e) {
+      setError(e instanceof Error ? e : new Error);
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }
+  return { run, busy, error };
+}
+function ReadStatus({ error, refresh, label }) {
+  if (error)
+    return u3("aside", {
+      class: "callout",
+      "data-tone": "warn",
+      children: [
+        u3("h4", {
+          children: [
+            label,
+            " unavailable"
+          ]
+        }),
+        u3("p", {
+          role: "alert",
+          children: explain(error)
+        }),
+        u3("div", {
+          class: "row",
+          children: u3("button", {
+            onClick: refresh,
+            children: "Retry"
+          })
+        })
+      ]
+    });
+  return u3("div", {
+    class: "stack studio-placeholder",
+    role: "status",
+    "aria-label": "Loading " + label,
+    "aria-busy": "true",
+    children: [
+      u3("div", {}),
+      u3("div", {}),
+      u3("div", {})
+    ]
+  });
+}
+function PageButtons({ previous, next, move }) {
+  return previous || next ? u3("div", {
+    class: "row",
+    children: [
+      previous && u3("button", {
+        type: "button",
+        onClick: () => move(),
+        children: "Previous"
+      }),
+      next && u3("button", {
+        type: "button",
+        onClick: () => move(next),
+        children: "Next"
+      })
+    ]
+  }) : null;
+}
+function usePages() {
+  const [cursors, set] = d2([]);
+  return {
+    cursor: cursors.at(-1),
+    previous: !!cursors.length,
+    reset: () => set([]),
+    move: (cursor) => set(cursor ? [...cursors, cursor] : cursors.slice(0, -1))
+  };
+}
+
+// src/studio/graphs/PinToCaseboard.tsx
+function PinToCaseboard(props) {
+  const { source } = props, { busy, run, error } = useAction();
+  const [saved, remember] = d2("");
+  const key = JSON.stringify([source.sourceKind, source.sourceRef, source.boardId]), done = key === saved;
+  return u3(M, {
+    children: [
+      u3("button", {
+        type: "button",
+        disabled: done || busy,
+        onClick: (e) => {
+          e.stopPropagation();
+          run(async () => {
+            if ("onPinToCaseboard" in props)
+              await props.onPinToCaseboard(source);
+            else
+              await props.client.write("/caseboard/pins", source);
+            remember(key);
+          });
+        },
+        children: done ? "Pinned to Caseboard" : busy ? "Pinning…" : "Pin to Caseboard"
+      }),
+      error && u3("span", {
+        role: "alert",
+        children: explain(error)
+      })
+    ]
+  });
+}
+
+// src/studio/play/client.ts
+var encode = encodeURIComponent;
+function veilHeaders(scope) {
+  if (scope.principalKind === "owner" && scope.veilOpen)
+    return { "X-Rpe-Veil": "open" };
+  return { "X-Rpe-Veil": "down", ...scope.seatId && { "X-Rpe-Step-Into-Seat": scope.seatId } };
+}
+function createHttpPlayClient(scope, baseUrl = "") {
+  const http = studioRequests(baseUrl);
+  const root = baseUrl.replace(/\/+$/, "") + "/api/v1";
+  const branches = "/worlds/" + encode(scope.worldId) + "/branches";
+  const branch = branches + "/" + encode(scope.branchId);
+  const headers = veilHeaders(scope);
+  let session;
+  const identify = () => session ??= http.get("/auth/session").catch((error) => {
+    session = undefined;
+    throw error;
+  });
+  async function request(path, init) {
+    const res = await studioFetch(root + path, {
+      credentials: "same-origin",
+      ...init,
+      headers: { ...headers, ...init.headers },
+      cache: "no-store"
+    });
+    if (res.status === 401) {
+      session = undefined;
+      throw new SignInRequired;
+    }
+    if (!res.ok) {
+      if (res.status === 403)
+        session = undefined;
+      return studioJson(res, init.signal);
+    }
+    return res;
+  }
+  async function write(path, body, signal, method = "POST") {
+    const { csrfToken } = await identify();
+    if (!csrfToken)
+      throw new SignInRequired;
+    const response = await request(path, {
+      method,
+      signal,
+      body: body instanceof FormData ? body : JSON.stringify(body),
+      headers: { ...!(body instanceof FormData) && { "content-type": "application/json" }, "x-rpe-csrf": csrfToken }
+    });
+    return studioJson(response, signal);
+  }
+  return {
+    settings: http,
+    sessionId: async () => (await identify()).sessionId,
+    async get(path, signal) {
+      return studioJson(await request(branch + path, { signal }), signal);
+    },
+    write: (path, body, signal, method) => write(branch + path, body, signal, method),
+    async media(hash, thumb, signal) {
+      return (await request(branch + "/media/" + encode(hash) + (thumb ? "?thumbnail=true" : ""), { signal })).blob();
+    },
+    async exportChapter(query) {
+      return (await request(branch + "/chronicle/export?" + query, {})).blob();
+    },
+    fork: (label, forkTurnSeq) => write(branches, { label, forkTurnSeq, parentBranchId: scope.branchId })
+  };
 }
 
 // src/studio/components/reads.ts
@@ -4261,16 +5276,56 @@ async function readPage(host, path, params, signal) {
     throw Error("The scene changed.");
   return result;
 }
-// node_modules/preact/jsx-runtime/dist/jsxRuntime.mjs
-var o3 = 0;
-function u3(t, e, n2, f, u, i) {
-  e || (e = {});
-  var a, c, l = e;
-  if ("ref" in l && typeof t != "function")
-    for (c in l = {}, e)
-      c == "ref" ? a = e[c] : l[c] = e[c];
-  var p = { type: t, props: l, key: n2, ref: a, __k: null, __: null, __b: 0, __e: null, __c: null, constructor: undefined, __v: --o3, __i: -1, __u: 0 };
-  return (u || i) && (p.__source = u, p.__self = i), n.vnode && n.vnode(p), p;
+var names = {
+  journal: "Payment history",
+  upcoming: "Invoices & Upcoming",
+  property: "Property & Shares",
+  offices: "Offices & Succession",
+  charters: "Group charters",
+  cargo: "Cargo spaces",
+  passengers: "People aboard",
+  clocks: "Personal clocks",
+  openVotes: "Open votes",
+  observedCalendar: "Observed calendar",
+  observedWeather: "Observed weather"
+};
+function workspacePanels(item) {
+  const titles = new Map(item.specs?.map((spec) => [spec.specId, spec.title]));
+  const seen = new Set;
+  return [...new Set([item.specId, ...item.specIds ?? [], ...titles.keys()])].map((specId, index) => {
+    let title = words(titles.get(specId) ?? (specId === item.specId ? item.title : names[specId] ?? specId), "Workspace");
+    if (seen.has(title))
+      title = names[specId] ?? title;
+    if (seen.has(title))
+      title += " (" + (index + 1) + ")";
+    seen.add(title);
+    return { specId, title };
+  });
+}
+async function readWorkspaceManifest(host, signal, cursor) {
+  const groups = new Map, seen = new Set;
+  let next = cursor, at = host.asOfStateSeq;
+  const slot = "world.systems.workspace";
+  do {
+    const params = new URLSearchParams;
+    if (next)
+      params.set("cursor", next);
+    const data = await readPage({ ...host, asOfStateSeq: at }, "/viewspecs/manifest", params, signal);
+    at ??= data.asOfStateSeq;
+    if (data.asOfStateSeq !== at || at == null || !Array.isArray(data.worldSystemsRail))
+      throw Error("Unexpected workspace list");
+    for (const entry of data.worldSystemsRail) {
+      const item = { ...data.hostSlotSpecs?.[slot]?.find((s) => s.blueprintId === entry.blueprintId && s.specId === entry.specId), ...entry };
+      const prior = groups.get(item.blueprintId);
+      groups.set(item.blueprintId, prior ? { ...prior, specs: [...workspacePanels(prior), ...workspacePanels(item)] } : item);
+    }
+    next = data.nextCursor;
+    if (next && seen.has(next))
+      throw Error("Workspace list changed");
+    if (next)
+      seen.add(next);
+  } while (next);
+  return { rail: [...groups.values()], asOfStateSeq: at };
 }
 
 // src/studio/components/interactive-primitives.tsx
@@ -4382,8 +5437,8 @@ function useChange() {
         setReceipt(undefined);
       }
       return true;
-    } catch {
-      setError(action ? "Couldn’t save this change. Review the values and try again." : "Couldn’t undo this change. Check for newer changes first.");
+    } catch (error) {
+      setError(action ? explain(error) : "Couldn’t undo this change. Check for newer changes first.");
       return false;
     } finally {
       running.current = false;
@@ -4427,14 +5482,98 @@ function useChange() {
   }
   return { run, busy, result, receipt, begin, reason };
 }
-function ActionButton({ node }) {
+function Shortcut({ node, primary }) {
+  const { host, readOnly } = useView(), s = node.shortcut;
+  const [error, fail] = d2("");
+  const { branchId, worldId, seatId, veil } = host;
+  if (readOnly)
+    return null;
+  if (s.kind === "pin_to_caseboard" && s.ref && s.sourceKind && worldId && branchId)
+    return u3(PinToCaseboard, {
+      client: createHttpPlayClient({
+        worldId,
+        branchId,
+        seatId,
+        veilOpen: veil === "open",
+        principalKind: veil === "open" ? "owner" : "seat_player"
+      }),
+      source: { sourceRef: s.ref, sourceKind: s.sourceKind, title: s.title ?? node.label }
+    });
+  async function go() {
+    if (s.kind === "open_mind" && s.ref)
+      return host.openEntity(s.ref);
+    const root = location.hash.match(/^#\/w\/[^/]+\/b\/[^/?]+/)?.[0];
+    if (s.kind === "jump_atlas" && s.ref && root) {
+      location.hash = root + "/world/map/" + encodeURIComponent(s.ref);
+      return;
+    }
+    if (s.kind === "navigate") {
+      if (!s.app && !s.spec && s.tab) {
+        window.dispatchEvent(new CustomEvent("workspace-tab", { detail: s.tab }));
+        return;
+      }
+      const { rail } = await readWorkspaceManifest(host, new AbortController().signal);
+      const item = rail.find((i) => (!s.app || i.workspaceAppId === s.app) && (!s.spec || i.specId === s.spec || i.specIds?.includes(s.spec)));
+      if (item && root) {
+        location.hash = root + "/world/systems/" + encodeURIComponent(item.blueprintId) + "/" + encodeURIComponent(s.spec ?? item.specId) + (s.tab ? "?tab=" + encodeURIComponent(s.tab) : "");
+        return;
+      }
+    }
+    throw Error("Open this workspace in Studio to continue.");
+  }
+  return u3(M, {
+    children: [
+      u3("button", {
+        class: primary ? "primary" : undefined,
+        type: "button",
+        onClick: () => void go().catch((e) => fail(explain(e))),
+        children: node.label
+      }),
+      error && u3("p", {
+        role: "alert",
+        children: error
+      })
+    ]
+  });
+}
+function ActionButton({ node, primary }) {
+  const { workspace } = useView();
+  if (node.shortcut)
+    return u3(Shortcut, {
+      node,
+      primary
+    });
+  if (workspace || node.inspection)
+    return u3(ActionDrawer, {
+      primary,
+      node: {
+        type: "VerbForm",
+        inspection: node.inspection,
+        triggerLabel: node.label,
+        title: node.confirm?.title ?? node.label,
+        inputSchemaRef: node.verb,
+        verb: node.verb,
+        audience: node.audience,
+        fields: [],
+        previewMode: "dry_run",
+        submitLabel: node.label,
+        defaults: node.args
+      },
+      description: node.confirm?.body
+    });
+  return u3(DirectButton, {
+    node,
+    primary
+  });
+}
+function DirectButton({ node, primary }) {
   const [open, setOpen] = d2(false);
   const { busy, result, run, reason } = useChange();
   A(() => {
     if (reason)
       setOpen(false);
   }, [reason]);
-  const confirm = node.confirm ?? (node.variant === "danger" ? { title: node.label + "?", body: "Confirm this change before continuing." } : undefined);
+  const confirm2 = node.confirm ?? (node.variant === "danger" ? { title: node.label + "?", body: "Confirm this change before continuing." } : undefined);
   const invoke = async () => {
     await run(node, node.args);
     setOpen(false);
@@ -4451,21 +5590,21 @@ function ActionButton({ node }) {
     class: "action",
     children: [
       u3("button", {
-        class: node.variant,
+        class: primary == null ? node.variant : primary ? "primary" : "secondary",
         type: "button",
         "aria-busy": busy,
         disabled: busy || !!reason,
         title: reason,
-        onClick: () => confirm ? setOpen(true) : invoke(),
+        onClick: () => confirm2 ? setOpen(true) : invoke(),
         children: caption
       }),
-      open && !reason && confirm && u3(Dialog, {
+      open && !reason && confirm2 && u3(Dialog, {
         busy,
-        title: confirm.title,
+        title: confirm2.title,
         close: () => setOpen(false),
         children: [
           u3("p", {
-            children: confirm.body
+            children: confirm2.body
           }),
           u3("div", {
             class: "row",
@@ -4490,7 +5629,7 @@ function ActionButton({ node }) {
   });
 }
 function AmountInput({ field, value, set }) {
-  const estimate = typeof value === "object" && !Array.isArray(value) && value.kind === "vague";
+  const estimate = typeof value === "object" && !Array.isArray(value) && "kind" in value && value.kind === "vague";
   return u3("fieldset", {
     children: [
       u3("legend", {
@@ -4550,7 +5689,7 @@ function AmountInput({ field, value, set }) {
             type: "number",
             inputMode: "decimal",
             required: field.required,
-            value: typeof value === "object" && !Array.isArray(value) && value.kind === "exact" ? value.value : "",
+            value: typeof value === "object" && !Array.isArray(value) && "kind" in value && value.kind === "exact" ? value.value : "",
             min: field.min,
             max: field.max,
             step: field.step ?? "any",
@@ -4572,9 +5711,33 @@ async function pickerPage(host, field, q, cursor, signal) {
   const page = host.pickEntities ? await host.pickEntities(field, q, cursor, signal, host.asOfStateSeq) : await readPage(host, "/entities/picker", params, signal);
   if (host.asOfStateSeq != null && page.asOfStateSeq != null && host.asOfStateSeq !== page.asOfStateSeq)
     throw Error("The scene changed.");
-  if (!Array.isArray(page.items) || page.items.some((r) => !r.displayName || !r.entityId))
+  if (!Array.isArray(page.items) || page.items.some((r) => !r.displayName || !r.entityId && !(field.blueprintTable && r.recordId)))
     throw Error("Invalid search results");
-  return page;
+  if (!field.blueprintTable)
+    return page;
+  const options = new Map;
+  for (const row of page.items) {
+    if (field.key === "modifierId" && field.blueprintTable === "d20:ability_profiles") {
+      if (host.povEntityId && row.entityId !== host.povEntityId)
+        continue;
+      const modifiers = row.data?.modifiers;
+      if (!Array.isArray(modifiers))
+        continue;
+      for (const m of modifiers) {
+        if (!m || typeof m.id !== "string" || !m.id.trim())
+          continue;
+        const displayName = m.label ?? m.source ?? m.id;
+        if (typeof displayName !== "string" || q && ![displayName, m.source].some((s) => typeof s === "string" && s.toLowerCase().includes(q.toLowerCase())))
+          continue;
+        options.set(m.id, { entityId: m.id, displayName, kind: "Modifier", subtitle: row.displayName });
+      }
+    } else {
+      const value = row.data?.[field.key];
+      const entityId = typeof value === "string" ? value : row.recordId ?? row.entityId;
+      options.set(entityId, { ...row, entityId });
+    }
+  }
+  return { ...page, items: [...options.values()] };
 }
 function EntityQueryPicker({ field, value, set, host: provided }) {
   const context = w2(View);
@@ -4776,8 +5939,133 @@ function EntityQueryPicker({ field, value, set, host: provided }) {
     ]
   });
 }
+function HumanAmount({ field, value, set }) {
+  const percent = field.kind === "percent_bps";
+  const code = !percent && (field.currency ?? field.unit);
+  const currency = code && /^[A-Z]{3}$/.test(code) && Intl.supportedValuesOf("currency").includes(code) ? new Intl.NumberFormat("en-US", { style: "currency", currency: code }) : undefined;
+  const places = percent ? 2 : field.minorUnits ?? 2;
+  const unit = percent ? "%" : currency?.formatToParts(0).find((p) => p.type === "currency")?.value ?? (code || "$");
+  const format = (n) => {
+    if (typeof n !== "number")
+      return "";
+    const digits = Math.abs(n).toString().padStart(places + 1, "0");
+    const whole = digits.slice(0, digits.length - places).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    const decimals = places ? "." + digits.slice(-places) : "";
+    return (n < 0 ? "-" : "") + (percent ? "" : unit + (unit.length > 1 ? " " : "")) + whole + decimals + (percent ? "%" : "");
+  };
+  const [raw, edit] = d2(() => format(value));
+  const [bad, invalid] = d2(false);
+  return u3("label", {
+    children: [
+      field.label,
+      " ",
+      !field.label.includes(unit) && "(" + unit + ")",
+      u3("input", {
+        type: "text",
+        inputMode: "decimal",
+        value: raw,
+        required: field.required,
+        "aria-invalid": bad,
+        onBlur: () => {
+          if (!bad)
+            edit(format(value));
+        },
+        onInput: (e) => {
+          const source = e.currentTarget.value.trim();
+          edit(e.currentTarget.value);
+          const signed = source.startsWith("-");
+          let s = signed ? source.slice(1).trim() : source;
+          if (percent && s.endsWith("%"))
+            s = s.slice(0, -1).trim();
+          if (code && s.startsWith(code))
+            s = s.slice(code.length).trim();
+          else if (!percent && s.startsWith(unit))
+            s = s.slice(unit.length).trim();
+          const [whole, frac = ""] = s.split(".");
+          const n = (signed ? -1 : 1) * Number(whole.replaceAll(",", "") + frac.padEnd(places, "0"));
+          const ok = /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?$/.test(s) && frac.length <= places && Number.isSafeInteger(n) && (!percent || n >= 0 && n <= 1e4);
+          invalid(!ok && !!source);
+          e.currentTarget.setCustomValidity(!ok && source ? "Check the amount and decimal places." : "");
+          set(ok ? n : undefined);
+        }
+      }),
+      bad && u3("small", {
+        role: "alert",
+        children: percent ? "Use 0 to 100% with up to two decimals." : "Use up to " + places + " decimal places."
+      })
+    ]
+  });
+}
+function Duration({ field, value, set }) {
+  const units = { seconds: 1000, minutes: 60000, hours: 3600000, days: 86400000 };
+  const [unit, select] = d2(field.unit ?? "minutes");
+  return u3("fieldset", {
+    children: [
+      u3("legend", {
+        children: field.label
+      }),
+      u3("div", {
+        class: "row",
+        children: [
+          u3("input", {
+            type: "number",
+            min: "0",
+            step: "any",
+            "aria-label": field.label,
+            required: field.required,
+            value: typeof value === "number" ? value / units[unit] : "",
+            onInput: (e) => set(e.currentTarget.value ? Math.round(e.currentTarget.valueAsNumber * units[unit]) : undefined)
+          }),
+          u3("select", {
+            "aria-label": "Time unit",
+            value: unit,
+            onChange: (e) => select(e.currentTarget.value),
+            children: Object.keys(units).map((u) => u3("option", {
+              value: u,
+              children: u
+            }))
+          })
+        ]
+      })
+    ]
+  });
+}
 function InputField({ field, value, set }) {
   switch (field.kind) {
+    case "currency":
+    case "percent_bps":
+      return u3(HumanAmount, {
+        field,
+        value,
+        set
+      });
+    case "duration":
+      return u3(Duration, {
+        field,
+        value,
+        set
+      });
+    case "date_story":
+      return field.format === "story" ? u3("label", {
+        children: [
+          field.label,
+          u3("input", {
+            required: field.required,
+            value: String(value ?? ""),
+            onInput: (e) => set(e.currentTarget.value)
+          })
+        ]
+      }) : u3("label", {
+        children: [
+          field.label,
+          u3("input", {
+            required: field.required,
+            type: field.includeTime ? "datetime-local" : "date",
+            value: typeof value === "number" ? new Date(value).toISOString().slice(0, field.includeTime ? 16 : 10) : String(value ?? ""),
+            onInput: (e) => set(!e.currentTarget.value ? undefined : field.format === "clock_ms" ? e.currentTarget.valueAsNumber : e.currentTarget.value)
+          })
+        ]
+      });
     case "entity":
     case "entity_query":
       return u3(EntityQueryPicker, {
@@ -4808,8 +6096,25 @@ function InputField({ field, value, set }) {
           })
         ]
       });
+    case "toggle_pill":
+      if (field.options)
+        return u3("fieldset", {
+          children: [
+            u3("legend", {
+              children: field.label
+            }),
+            field.options.map((o) => u3("button", {
+              class: "pill",
+              type: "button",
+              "aria-pressed": value === o.id,
+              onClick: () => set(o.id),
+              children: o.label
+            }))
+          ]
+        });
     case "toggle":
       return u3("button", {
+        class: "pill",
         type: "button",
         role: "switch",
         "aria-checked": !!value,
@@ -4860,10 +6165,23 @@ function InputField({ field, value, set }) {
           value,
           set
         });
+      if (field.multiline)
+        return u3("label", {
+          children: [
+            field.label,
+            u3("textarea", {
+              placeholder: field.placeholder,
+              required: field.required,
+              value: String(value ?? ""),
+              onInput: (e) => set(e.currentTarget.value)
+            })
+          ]
+        });
       return u3("label", {
         children: [
           field.label,
           u3("input", {
+            placeholder: field.placeholder,
             value: String(value ?? ""),
             required: field.required,
             onInput: (e) => set(e.currentTarget.value)
@@ -4879,11 +6197,18 @@ function ready(fields, args) {
     if (v === undefined)
       return !f.required;
     switch (f.kind) {
+      case "currency":
+      case "duration":
+      case "percent_bps":
       case "amount":
       case "number": {
-        if (f.kind === "amount" && typeof v === "object" && !Array.isArray(v) && v.kind === "vague")
+        if (f.kind === "amount" && typeof v === "object" && !Array.isArray(v) && "kind" in v && v.kind === "vague")
           return !!v.prose.trim() && isPlainViewText(v.prose);
-        const n = f.kind === "amount" && typeof v === "object" && !Array.isArray(v) && v.kind === "exact" && v.unit === f.unit ? v.value : v;
+        const n = f.kind === "amount" && typeof v === "object" && !Array.isArray(v) && "kind" in v && v.kind === "exact" && v.unit === f.unit ? v.value : v;
+        if (f.kind === "percent_bps")
+          return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= 1e4 && n / 100 >= (f.minPct ?? 0) && n / 100 <= (f.maxPct ?? 100) && n >= (f.min ?? 0) && n <= (f.max ?? 1e4) && (f.stepPct == null || (n - Math.round((f.minPct ?? 0) * 100)) % Math.round(f.stepPct * 100) === 0);
+        if (f.kind === "currency" && (typeof n !== "number" || !Number.isSafeInteger(n) || n / 10 ** (f.minorUnits ?? 2) < (f.minMajor ?? -Infinity) || n / 10 ** (f.minorUnits ?? 2) > (f.maxMajor ?? Infinity)))
+          return false;
         return typeof n === "number" && Number.isFinite(n) && n >= (f.min ?? -Infinity) && n <= (f.max ?? Infinity);
       }
       case "enum":
@@ -4892,6 +6217,11 @@ function ready(fields, args) {
         return f.allowMultiple ? Array.isArray(v) && !!v.length : typeof v === "string" && !!v;
       case "entity":
         return f.options.some((o) => o.id === v);
+      case "date_story":
+        return f.format === "clock_ms" ? typeof v === "number" && Number.isFinite(v) : typeof v === "string" && !!v.trim();
+      case "toggle_pill":
+        if (f.options)
+          return f.options.some((o) => o.id === v);
       case "toggle":
         return typeof v === "boolean";
       case "text":
@@ -4899,15 +6229,70 @@ function ready(fields, args) {
     }
   });
 }
-function VerbForm({ node }) {
-  const { host } = useView();
+function ActionDrawer({ node, description, primary = true }) {
+  const { host, workspace } = useView();
+  const token = (field) => field.autoBind ?? (node.audience === "pov_actor" && ["actorEntityId", "actorId", "entityId", "observerEntityId", "senderEntityId", "proposerEntityId"].includes(field.key) ? "$povEntityId" : undefined);
+  const defaults = () => {
+    const values = { ...node.defaults };
+    for (const field of node.fields) {
+      if (field.kind === "toggle_pill" && !field.options && values[field.key] === undefined)
+        values[field.key] = false;
+      const amount = values[field.key];
+      if (field.kind === "currency" && amount && typeof amount === "object" && "currency" in amount)
+        values[field.key] = amount.minorUnits;
+      const t = token(field);
+      if (t) {
+        const id = t === "$povEntityId" ? host.povEntityId : t === "$selectedId" ? host.selectedId : t === "$activeOfficeId" ? host.actingAsOfficeId : host.activePlaceId;
+        if (t === "$selectedId" && values[field.key] && values[field.key] !== t)
+          continue;
+        if (id)
+          values[field.key] = id;
+        else
+          delete values[field.key];
+      }
+    }
+    return values;
+  };
   const [args, setArgs] = d2(node.defaults ?? {});
   const [open, setOpen] = d2(false);
   const [trial, setTrial] = d2();
   const change = useChange();
-  const dry = node.previewMode === "dry_run";
-  const valid = ready(node.fields, args);
-  const current = trial?.inputs === args ? trial : undefined;
+  const dry = node.inspection || workspace || node.previewMode === "dry_run";
+  const accountId = args.sourceAccountId ?? args.accountId ?? args.payerAccountId ?? args.destAccountId ?? host.selectedId;
+  const currentAccount = typeof accountId === "string" ? host.account?.(accountId) : undefined;
+  const lookup = open && node.fields.some((f) => f.kind === "currency") && !currentAccount && typeof accountId === "string" && host.get && host.specId && host.blueprintId && accountId !== host.selectedId ? accountId : undefined;
+  const [account, loaded] = d2();
+  A(() => {
+    if (!lookup)
+      return;
+    const controller = new AbortController;
+    const params = new URLSearchParams({ blueprintId: host.blueprintId, currencyAccountId: lookup });
+    readPage(host, "/viewspecs/" + encodeURIComponent(host.specId), params, controller.signal).then((data) => loaded({ ...data, id: lookup }), (e) => {
+      if (!controller.signal.aborted)
+        loaded({ id: lookup, error: explain(e) });
+    });
+    return () => controller.abort();
+  }, [lookup, host.asOfStateSeq, host.specId, host.blueprintId]);
+  const scale = currentAccount ?? (lookup && lookup === account?.id ? account : undefined);
+  const submitted = { ...args };
+  const fields = node.fields.map((f) => {
+    if (f.kind !== "currency")
+      return f;
+    const code = args[f.currencyKey ?? "currency"];
+    const prior = node.defaults?.[f.key];
+    const denomination = prior && typeof prior === "object" && "currency" in prior ? prior.currency : undefined;
+    const currency = scale?.currency ?? (typeof code === "string" ? code : denomination ?? f.currency ?? f.defaultCurrency ?? f.unit);
+    const minorUnits = scale?.minorUnits ?? (typeof args.minorUnits === "number" ? args.minorUnits : f.minorUnits ?? 2);
+    const minor = args[f.key];
+    if (node.amountObjects?.includes(f.key) && typeof minor === "number" && currency)
+      submitted[f.key] = { minorUnits: minor, currency };
+    return { ...f, currency, minorUnits };
+  });
+  const missingGrant = node.requiredAuthorityGrant && host.actingAsOfficeId && !host.grants?.includes(node.requiredAuthorityGrant);
+  const missingContext = fields.find((f) => token(f) && f.required && !args[f.key]);
+  const valid = !missingContext && (!lookup || !!scale?.currency) && !missingGrant && ready(fields, args) && fields.every((f) => f.kind !== "currency" || args[f.key] === undefined || !node.amountObjects?.includes(f.key) || !!f.currency);
+  const key = JSON.stringify([host.worldId, host.branchId, host.realityId, host.povEntityId, host.actingAsOfficeId, host.asOfStateSeq, node.verb, node.defaults, submitted, valid]);
+  const current = trial?.inputs === args && trial.key === key ? trial : undefined;
   A(() => {
     if (change.reason) {
       setOpen(false);
@@ -4918,26 +6303,31 @@ function VerbForm({ node }) {
       return;
     const controller = new AbortController;
     const { signal } = controller;
-    host.preview(node, args, signal).then((summary) => {
-      if (!signal.aborted)
-        setTrial({ inputs: args, summary });
-    }).catch(() => {
-      if (!signal.aborted)
-        setTrial({ inputs: args });
-    });
-    return () => controller.abort();
-  }, [open, host, args, node, dry, valid, change.receipt, change.reason]);
+    const timer = window.setTimeout(() => {
+      host.preview(node, submitted, signal).then((summary) => {
+        if (!signal.aborted)
+          setTrial({ inputs: args, summary, key });
+      }).catch((e) => {
+        if (!signal.aborted)
+          setTrial({ inputs: args, error: explain(e), key });
+      });
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [open, host, args, node, key, dry, valid, change.receipt, change.reason]);
   const disabled = !!change.reason || change.busy || !valid || dry && !current?.summary;
   return u3("div", {
     class: "action",
     children: [
       u3("button", {
-        class: "primary",
+        class: primary ? "primary" : undefined,
         disabled: !!change.reason || change.busy,
         title: change.reason,
         onClick: () => {
           change.begin();
-          setArgs(node.defaults ?? {});
+          setArgs(defaults());
           setTrial(undefined);
           setOpen(true);
         },
@@ -4960,27 +6350,58 @@ function VerbForm({ node }) {
         }) : u3("form", {
           onSubmit: (e) => {
             e.preventDefault();
+            if (node.inspection) {
+              setOpen(false);
+              return;
+            }
             if (!disabled)
-              change.run(node, args).then((ok) => {
+              change.run(node, submitted).then((ok) => {
                 if (ok && host.showReceipt)
                   setOpen(false);
               });
           },
           children: [
+            (description ?? node.description) && u3("p", {
+              children: description ?? node.description
+            }),
+            lookup && !scale?.currency && u3("p", {
+              role: "status",
+              children: account?.id === lookup ? account.error : "Reading the account currency…"
+            }),
+            missingContext && u3("p", {
+              role: "alert",
+              children: token(missingContext) === "$activeOfficeId" ? "Choose an office first." : token(missingContext) === "$selectedId" ? "Select an entry first." : token(missingContext) === "$activePlaceId" ? "Choose a location first." : "Choose a viewpoint character first."
+            }),
+            missingGrant && u3("p", {
+              role: "alert",
+              children: "This office doesn’t have permission for this action."
+            }),
             u3("fieldset", {
               class: "fields",
               disabled: change.busy,
-              children: node.fields.map((field) => u3(InputField, {
-                field,
-                value: args[field.key],
-                set: (v) => {
-                  const next = { ...args };
-                  if (v === undefined)
-                    delete next[field.key];
-                  else
-                    next[field.key] = v;
-                  setArgs(next);
-                }
+              children: fields.filter((field) => !token(field)).map((field) => u3("div", {
+                children: [
+                  field.helpText && u3("small", {
+                    children: field.helpText
+                  }),
+                  !(field.kind === "currency" && lookup && !scale?.currency) && u3(InputField, {
+                    field,
+                    value: args[field.key],
+                    set: (v) => {
+                      const next = { ...args };
+                      if (v === undefined)
+                        delete next[field.key];
+                      else
+                        next[field.key] = v;
+                      if (["accountId", "sourceAccountId", "currency", "minorUnits"].includes(field.key)) {
+                        for (const f of fields)
+                          if (f.kind === "currency")
+                            delete next[f.key];
+                      }
+                      setArgs(next);
+                    }
+                  }, field.key + (field.kind === "currency" ? String(field.minorUnits) + field.currency + accountId : ""))
+                ]
               }, field.key))
             }),
             u3("footer", {
@@ -4989,10 +6410,10 @@ function VerbForm({ node }) {
                   role: "status",
                   children: [
                     u3("strong", {
-                      children: "Test Preview"
+                      children: node.inspection ? "Result" : "Preview"
                     }),
                     u3("p", {
-                      children: !valid ? "Check the required details to preview." : !current ? "Calculating…" : current.summary ?? "The preview failed. Check the values and try again."
+                      children: !valid ? "Check the required details to preview." : !current ? "Calculating…" : current.summary ?? current.error ?? "The preview failed. Check the values and try again."
                     })
                   ]
                 }),
@@ -5010,7 +6431,7 @@ function VerbForm({ node }) {
                       class: "primary",
                       type: "submit",
                       disabled,
-                      children: change.busy ? "Saving…" : node.submitLabel
+                      children: node.inspection ? "Done" : change.busy ? "Saving…" : node.submitLabel
                     })
                   ]
                 })
@@ -5111,6 +6532,7 @@ function TimelineList({ node }) {
               children: i.body
             }),
             i.badges?.length ? render([{ type: "BadgeStrip", badges: i.badges }]) : null,
+            i.actions && render(i.actions),
             i.sourceReceiptRef && u3("button", {
               class: "ghost",
               onClick: () => host.openReceipt(i.sourceReceiptRef),
@@ -7687,6 +9109,1747 @@ function FolioCard({ node }) {
   });
 }
 
+// src/studio/components/WorkspaceShell.tsx
+function portfolio(page) {
+  return page.spec?.nodes.find((n) => n.type === "PortfolioHeader");
+}
+function ScopeSwitcher({ page, change }) {
+  const { host } = useView();
+  const scope = portfolio(page)?.scopeSwitcher;
+  if (scope?.enabled === false || host.veil !== "open" || !page.povEntityId)
+    return null;
+  const template = scope?.povLabelTemplate ?? "My {title}";
+  const name = page.povName?.trim();
+  const mine = template.replace(/\(\$povName\)|\$povName|\{title\}/g, (token) => token === "{title}" ? page.spec?.title ?? "world" : token.startsWith("(") ? name ? "(" + name + ")" : "" : name ?? "you").trim();
+  return u3("label", {
+    children: [
+      "Scope",
+      u3("select", {
+        disabled: !change,
+        value: page.wholeWorld ? "world" : "mine",
+        onChange: (e) => change?.(e.currentTarget.value === "world"),
+        children: [
+          u3("option", {
+            value: "mine",
+            children: mine
+          }),
+          u3("option", {
+            value: "world",
+            children: scope?.worldLabel ?? "Whole World"
+          })
+        ]
+      })
+    ]
+  });
+}
+function ActingAs({ page, change }) {
+  const acting = portfolio(page)?.actingAs;
+  const grants = new Set(acting?.enabled ? acting.grants : []);
+  for (const ext of Object.values(page.extensions ?? {}))
+    if (ext.status === "ok")
+      for (const kind of ext.grants ?? [])
+        grants.add(kind);
+  const offices = page.offices?.filter((o) => !acting && !grants.size || o.grants?.some((k) => grants.has(k)));
+  if (!offices?.length && !page.actingAsOfficeId)
+    return null;
+  return u3("label", {
+    children: [
+      "Acting as",
+      u3("select", {
+        disabled: !change,
+        value: page.actingAsOfficeId ?? "",
+        onChange: (e) => change?.(false, e.currentTarget.value || undefined),
+        children: [
+          u3("option", {
+            value: "",
+            children: acting?.personalLabel ?? "Myself"
+          }),
+          offices?.map((o) => u3("option", {
+            value: o.id,
+            children: o.label
+          }, o.id))
+        ]
+      })
+    ]
+  });
+}
+function ToolbarActions({ actions }) {
+  const { readOnly } = useView();
+  return !readOnly && actions.length ? u3("div", {
+    class: "ws-toolbar",
+    role: "group",
+    "aria-label": "Actions",
+    children: actions.map((node, index) => node.type === "VerbForm" ? u3(ActionDrawer, {
+      node,
+      primary: index === 0
+    }, node.verb + ":" + node.triggerLabel) : u3(ActionButton, {
+      node,
+      primary: index === 0
+    }, node.verb + ":" + node.label))
+  }) : null;
+}
+function RowActions({ actions }) {
+  const { render, readOnly } = useView();
+  return !readOnly && actions.length ? u3("details", {
+    children: [
+      u3("summary", {
+        children: "Actions"
+      }),
+      u3("div", {
+        class: "row",
+        children: render(actions)
+      })
+    ]
+  }) : null;
+}
+function PortfolioHeader({ node }) {
+  return u3("header", {
+    children: [
+      node.hero && u3(M, {
+        children: [
+          u3("h3", {
+            children: node.hero.label
+          }),
+          u3("strong", {
+            class: "ws-stat",
+            children: node.hero.value.toString()
+          }),
+          node.hero.subtitle && u3("p", {
+            children: node.hero.subtitle
+          })
+        ]
+      }),
+      node.items.length > 0 && u3(MetricRow, {
+        node: { type: "MetricRow", items: node.items }
+      })
+    ]
+  });
+}
+function WorkspaceShell({ page, change, nodes, children }) {
+  const { render, host } = useView();
+  const actions = nodes.filter((n) => n.type === "ActionButton" || n.type === "VerbForm");
+  const rest = nodes.filter((n) => n.type !== "ActionButton" && n.type !== "VerbForm");
+  return u3("section", {
+    class: "ws-shell stack",
+    children: [
+      page && u3("div", {
+        class: "ws-controls row",
+        children: [
+          u3(ScopeSwitcher, {
+            page,
+            change
+          }),
+          u3(ActingAs, {
+            page,
+            change
+          })
+        ]
+      }),
+      children,
+      u3("div", {
+        class: "stack",
+        children: [
+          u3(ToolbarActions, {
+            actions
+          }),
+          render(rest)
+        ]
+      }, JSON.stringify([page?.specId, host.povEntityId, host.actingAsOfficeId, page?.wholeWorld]))
+    ]
+  });
+}
+function tabContents(children) {
+  const result = [];
+  let actions;
+  for (const child of children) {
+    if (child.type === "ActionButton" || child.type === "VerbForm") {
+      if (!actions) {
+        actions = [];
+        result.push({ type: "ToolbarActions", actions });
+      }
+      actions.push(child);
+    } else {
+      actions = undefined;
+      result.push(child);
+    }
+  }
+  return result;
+}
+function TabGroup({ node }) {
+  const { render } = useView();
+  const [id, select] = d2(() => new URLSearchParams(location.hash.split("?")[1]).get("tab") ?? node.defaultTabId ?? "");
+  A(() => {
+    const open = (event) => {
+      const target = event.detail;
+      if (node.tabs.some((t) => t.id === target))
+        select(target);
+    };
+    window.addEventListener("workspace-tab", open);
+    return () => window.removeEventListener("workspace-tab", open);
+  }, [node.tabs]);
+  const tab = node.tabs.find((t) => t.id === id) ?? node.tabs[0];
+  return tab && u3("section", {
+    class: "stack",
+    children: [
+      u3("nav", {
+        class: "ws-tabs",
+        "aria-label": "Workspace sections",
+        children: node.tabs.map((t) => u3("button", {
+          type: "button",
+          "aria-pressed": tab === t,
+          onClick: (e) => {
+            select(t.id);
+            const b = e.currentTarget, bar = b.parentElement;
+            bar.scrollLeft += b.getBoundingClientRect().left - bar.getBoundingClientRect().left - (bar.clientWidth - b.offsetWidth) / 2;
+          },
+          children: t.label
+        }, t.id))
+      }),
+      u3("div", {
+        class: "stack",
+        children: render(tabContents(tab.children))
+      }, tab.id)
+    ]
+  });
+}
+function PageControls({ pagination }) {
+  const { host, composition } = useView();
+  if (!pagination || !pagination.next && !composition?.previous)
+    return null;
+  return u3("nav", {
+    class: "row",
+    "aria-label": "Collection pages",
+    children: [
+      composition?.previous && u3("button", {
+        onClick: composition.previous,
+        children: "Previous"
+      }),
+      pagination.next && u3("button", {
+        onClick: () => host.page(pagination.next, host.asOfStateSeq),
+        children: "Next"
+      })
+    ]
+  });
+}
+function CardDetails({ id }) {
+  const { render, composition, host } = useView();
+  const [nodes, show] = d2(), [failed, fail] = d2(false), [attempt, retry] = d2(0);
+  A(() => {
+    const controller = new AbortController;
+    fail(false);
+    composition?.detail?.(id, controller.signal).then((spec) => {
+      if (controller.signal.aborted)
+        return;
+      const result = validateViewSpec(spec, {
+        runtimeBound: true,
+        povEntityId: host.povEntityId,
+        audiences: host.veil === "down" ? ["pov_actor"] : undefined
+      });
+      if (result.ok)
+        show(result.value.nodes);
+      else
+        fail(true);
+    }).catch(() => {
+      if (!controller.signal.aborted)
+        fail(true);
+    });
+    return () => controller.abort();
+  }, [id, host.asOfStateSeq, attempt]);
+  if (failed)
+    return u3("p", {
+      role: "alert",
+      children: [
+        "Details couldn’t load. ",
+        u3("button", {
+          onClick: () => retry(attempt + 1),
+          children: "Retry"
+        })
+      ]
+    });
+  return nodes ? u3(M, {
+    children: render(nodes)
+  }) : u3("p", {
+    role: "status",
+    children: "Loading details…"
+  });
+}
+function CardGrid({ node }) {
+  const { render, host, composition } = useView();
+  const [id, inspect] = d2();
+  const selected = node.cards.find((c) => id && c.detailId === id);
+  return node.cards.length ? u3(M, {
+    children: [
+      u3("div", {
+        class: "ws-grid",
+        children: node.cards.map((c) => u3("article", {
+          class: "ws-panel stack",
+          children: [
+            c.imageMediaId && host.illustration(c.imageMediaId),
+            u3("h3", {
+              children: c.title
+            }),
+            c.subtitle && u3("small", {
+              children: c.subtitle
+            }),
+            c.detailId && composition?.detail && u3("button", {
+              onClick: () => inspect(c.detailId),
+              children: "View details"
+            }),
+            c.entityId && u3("button", {
+              onClick: () => host.openEntity(c.entityId),
+              children: "View profile"
+            }),
+            c.badge && u3("span", {
+              class: "pill",
+              "data-tone": c.badge.tone,
+              children: c.badge.label
+            }),
+            c.body && u3("p", {
+              children: c.body
+            }),
+            c.gauges?.map((g) => u3(ProgressBar, {
+              node: g
+            })),
+            u3(RowActions, {
+              actions: c.actions ?? []
+            })
+          ]
+        }, c.id))
+      }),
+      u3(PageControls, {
+        pagination: node.pagination
+      }),
+      selected && id && u3(Dialog, {
+        drawer: true,
+        title: selected.title,
+        close: () => inspect(undefined),
+        children: u3(CardDetails, {
+          id
+        }, id)
+      })
+    ]
+  }) : u3(M, {
+    children: render([node.emptyNotice])
+  });
+}
+function withArgs(action, args) {
+  return action.type === "VerbForm" ? { ...action, defaults: { ...action.defaults, ...args } } : { ...action, args: { ...action.args, ...args } };
+}
+function TransferAndSlotBoard({ node }) {
+  const { render, readOnly } = useView();
+  const [moving, move] = d2(), [query, search] = d2("");
+  const chosen = node.items.find((i) => i.id === moving);
+  const containers = new Map(node.containers.map((c) => [c.id, c]));
+  const transfer = node.destinationArg === "toContainerId";
+  function moveArgs(item, destination, slot = false) {
+    const args = { [node.itemArg ?? "itemId"]: item.id };
+    if (transfer && item.containerId)
+      args.fromContainerId = item.containerId;
+    if (destination)
+      args[slot ? node.slotArg ?? "slotId" : node.destinationArg ?? "containerId"] = destination;
+    return args;
+  }
+  const path = (id) => {
+    const names = [], seen = new Set;
+    let entry = containers.get(id);
+    while (entry && !seen.has(entry.id)) {
+      seen.add(entry.id);
+      names.unshift(entry.label);
+      entry = entry.parentId ? containers.get(entry.parentId) : undefined;
+    }
+    return { name: names.join(" › "), seen };
+  };
+  const item = (i) => u3("div", {
+    class: "row ws-item",
+    children: [
+      u3("span", {
+        children: [
+          i.label,
+          i.quantity != null && " × " + i.quantity,
+          i.detail && u3("small", {
+            children: i.detail
+          })
+        ]
+      }),
+      u3(RowActions, {
+        actions: i.actions ?? []
+      }),
+      node.moveAction && !readOnly && u3("button", {
+        onClick: () => {
+          search("");
+          move(i.id);
+        },
+        children: node.moveLabel ?? "Move to…"
+      })
+    ]
+  }, i.id);
+  const loose = node.items.filter((i) => !i.slotId && !containers.has(i.containerId ?? ""));
+  return u3("section", {
+    class: "stack",
+    children: [
+      !!node.slots.length && u3("h3", {
+        children: "Equipped"
+      }),
+      u3("div", {
+        class: "ws-grid",
+        children: node.slots.map((slot) => {
+          const gear = node.items.filter((i) => i.slotId === slot.id);
+          return u3("article", {
+            class: "ws-panel",
+            children: [
+              u3("h4", {
+                children: slot.label
+              }),
+              gear.length ? gear.map(item) : u3("small", {
+                children: "Free"
+              })
+            ]
+          }, slot.id);
+        })
+      }),
+      u3("h3", {
+        children: "Carried and stored"
+      }),
+      u3("div", {
+        class: "ws-grid",
+        children: [
+          loose.length > 0 && u3("article", {
+            class: "ws-panel",
+            children: [
+              u3("h4", {
+                children: "On person"
+              }),
+              loose.map(item)
+            ]
+          }),
+          node.containers.map((c) => {
+            const contents = node.items.filter((i) => !i.slotId && i.containerId === c.id);
+            return u3("article", {
+              class: "ws-panel",
+              children: [
+                u3("h4", {
+                  children: path(c.id).name
+                }),
+                c.presumedLensNote && u3("small", {
+                  children: c.presumedLensNote
+                }),
+                c.capacity != null && c.used != null && u3(ProgressBar, {
+                  node: { type: "ProgressBar", label: "Capacity", current: c.used, max: c.capacity, unit: c.unit }
+                }),
+                contents.length ? contents.map(item) : u3("small", {
+                  children: "Empty"
+                })
+              ]
+            }, c.id);
+          })
+        ]
+      }),
+      chosen && node.moveAction && !readOnly && u3(Dialog, {
+        drawer: true,
+        title: "Move " + chosen.label + " to…",
+        close: () => move(undefined),
+        children: [
+          u3("label", {
+            children: [
+              "Find a destination",
+              u3("input", {
+                type: "search",
+                value: query,
+                onInput: (e) => search(e.currentTarget.value)
+              })
+            ]
+          }),
+          u3("div", {
+            class: "stack",
+            children: [
+              ...node.containers.map((c) => ({ id: c.id, name: path(c.id).name, slot: false })),
+              ...(!node.destinationArg || node.slotArg ? node.slots : []).map((s) => ({ id: s.id, name: s.label, slot: true }))
+            ].filter((d) => d.name.toLowerCase().includes(query.toLowerCase()) && (d.slot ? chosen.slotId !== d.id : d.id !== chosen.containerId && !path(d.id).seen.has(chosen.id))).map((d) => {
+              const action = withArgs(node.moveAction, moveArgs(chosen, d.id, d.slot));
+              return render([action.type === "VerbForm" ? { ...action, triggerLabel: d.name } : { ...action, label: d.name }]);
+            })
+          }),
+          node.moveAction.type === "VerbForm" && node.destinationArg && render([withArgs({
+            ...node.moveAction,
+            triggerLabel: "Choose another destination…"
+          }, moveArgs(chosen))])
+        ]
+      })
+    ]
+  });
+}
+function ClockAndTrackGrid({ node }) {
+  return u3(M, {
+    children: [
+      u3("section", {
+        class: "ws-grid",
+        children: [
+          node.clocks?.map((c) => u3(CycleDial, {
+            node: c
+          })),
+          node.tracks.map((t) => u3("article", {
+            class: "ws-panel stack",
+            "data-tone": t.tone,
+            children: [
+              t.kind === "clock" ? u3(CycleDial, {
+                node: {
+                  type: "CycleDial",
+                  label: t.label,
+                  segments: t.max,
+                  filled: t.current,
+                  currentPhaseLabel: t.detail ?? t.unit ?? t.label,
+                  tone: t.tone
+                }
+              }) : t.kind === "trait" || t.kind === "skill" ? u3(M, {
+                children: [
+                  u3("h4", {
+                    children: t.label
+                  }),
+                  u3("strong", {
+                    class: "ws-stat",
+                    children: [
+                      t.current,
+                      " / ",
+                      t.max,
+                      " ",
+                      t.unit
+                    ]
+                  })
+                ]
+              }) : u3(ProgressBar, {
+                node: { type: "ProgressBar", current: t.current, max: t.max, label: t.label, unit: t.unit }
+              }),
+              t.kind !== "clock" && t.detail && u3("p", {
+                children: t.detail
+              }),
+              u3(ToolbarActions, {
+                actions: t.actions ?? []
+              })
+            ]
+          }, t.id))
+        ]
+      }),
+      u3(PageControls, {
+        pagination: node.pagination
+      })
+    ]
+  });
+}
+function findDeck(nodes, id) {
+  for (const node of nodes) {
+    if (node.type === "ThreadedChannelDeck" && node.channels.some((c) => c.id === id))
+      return node;
+    if (node.type === "WorkspaceShell" || node.type === "TabGroup") {
+      const deck = findDeck(node.type === "WorkspaceShell" ? node.children : node.tabs.flatMap((t) => t.children), id);
+      if (deck)
+        return deck;
+    }
+  }
+}
+function ThreadedChannelDeck({ node }) {
+  const { mobile, render, readOnly, host, composition } = useView();
+  const [device, filter] = d2(""), [id, open] = d2(host.selectedId ?? ""), [term, search] = d2("");
+  const devices = [...new Set(node.channels.flatMap((c) => c.device ? [c.device] : []))];
+  const channels = node.channels.filter((c) => (!device || device === c.device) && c.label.toLowerCase().includes(term.toLowerCase()));
+  const channel = channels.find((c) => c.id === id) ?? (!mobile && channels[0] || undefined);
+  const target = channel && channel.id !== "broadcasts" && channel.id !== host.selectedId && composition?.detail ? channel.id : undefined;
+  const read = useRead(async (signal) => {
+    if (!target)
+      return;
+    const spec = await composition.detail(target, signal);
+    const result = validateViewSpec(spec, {
+      runtimeBound: true,
+      povEntityId: host.povEntityId,
+      audiences: host.veil === "down" ? ["pov_actor"] : undefined
+    });
+    const deck = result.ok && findDeck(result.value.nodes, target);
+    if (!deck)
+      throw Error("Conversation unavailable.");
+    return deck;
+  }, [target, host.asOfStateSeq, host.realityId, host.blueprintId, host.specId, host.povEntityId, host.actingAsOfficeId, host.veil, host.seatId]);
+  const deck = target ? read.data : node;
+  const thread = deck?.messages.filter((m) => m.channelId === channel?.id);
+  return u3("div", {
+    class: "ws-inbox",
+    "data-mobile": mobile,
+    children: [
+      (!mobile || !channel) && u3("nav", {
+        class: "stack",
+        "aria-label": "Inbox",
+        children: [
+          !!devices.length && u3("label", {
+            children: [
+              "Device",
+              u3("select", {
+                value: device,
+                onChange: (e) => {
+                  filter(e.currentTarget.value);
+                  open("");
+                },
+                children: [
+                  u3("option", {
+                    value: "",
+                    children: "All devices"
+                  }),
+                  devices.map((d) => u3("option", {
+                    value: d,
+                    children: d
+                  }))
+                ]
+              })
+            ]
+          }),
+          u3("input", {
+            type: "search",
+            "aria-label": "Search channels",
+            placeholder: "Filter threads…",
+            value: term,
+            onInput: (e) => search(e.currentTarget.value)
+          }),
+          channels.map((c) => u3("button", {
+            "aria-pressed": c === channel,
+            onClick: () => open(c.id),
+            children: [
+              c.label,
+              !!c.unread && u3("span", {
+                class: "pill",
+                children: [
+                  c.unread,
+                  " unread"
+                ]
+              })
+            ]
+          }, c.id)),
+          !channels.length && u3("p", {
+            children: "No matching conversations."
+          })
+        ]
+      }),
+      channel && u3("section", {
+        class: "stack",
+        children: [
+          mobile && u3("button", {
+            onClick: () => open(""),
+            children: node.backLabel ?? "← Back to Inbox"
+          }),
+          u3("h3", {
+            children: channel.label
+          }),
+          u3(ToolbarActions, {
+            actions: channel.actions ?? []
+          }),
+          !thread ? u3(ReadStatus, {
+            ...read,
+            label: "Messages"
+          }) : u3("div", {
+            class: "ws-thread stack",
+            children: [
+              thread.map((m) => u3("article", {
+                class: "ws-panel",
+                "data-outgoing": m.outgoing,
+                children: [
+                  u3("strong", {
+                    children: m.sender
+                  }),
+                  " ",
+                  u3("small", {
+                    children: [
+                      m.time,
+                      " ",
+                      m.queued && "Queued for next turn"
+                    ]
+                  }),
+                  u3("p", {
+                    children: m.body
+                  }),
+                  u3(RowActions, {
+                    actions: m.actions ?? []
+                  })
+                ]
+              }, m.id)),
+              !thread.length && u3("p", {
+                children: "No messages yet."
+              })
+            ]
+          }),
+          deck?.compose && channel.id !== "broadcasts" && !readOnly && render([withArgs(deck.compose, { [deck.channelArg ?? "channelId"]: channel.id })])
+        ]
+      }, channel.id)
+    ]
+  });
+}
+
+// src/studio/maps/MapCanvas.tsx
+var titles = {
+  world_region: "World & region",
+  settlement_compound: "Settlement & grounds",
+  interior_floorplan: "Floor plan",
+  vehicle_vessel_interior: "Vehicle & vessel"
+};
+var clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+var dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+var metric = (m) => m >= 1000 ? +(m / 1000).toPrecision(3) + " km" : +m.toPrecision(3) + " m";
+function crosses(a, b, s) {
+  const dx = b.x - a.x, dy = b.y - a.y, wx = s.x2 - s.x, wy = s.y2 - s.y;
+  const d = dx * wy - dy * wx;
+  if (!d)
+    return;
+  const t = ((s.x - a.x) * wy - (s.y - a.y) * wx) / d, u = ((s.x - a.x) * dy - (s.y - a.y) * dx) / d;
+  if (t >= 0 && t <= 1 && u >= 0 && u <= 1)
+    return t;
+}
+function measure(frame, a, b) {
+  const d = dist(a, b) * frame.metersPerPixel;
+  let loss = 20 * Math.log10(Math.max(1, d)), sight = "Clear", blocked = false;
+  const portals = (frame.portals ?? []).flatMap((s) => {
+    const at = crosses(a, b, s);
+    return at === undefined ? [] : [{ at, s }];
+  });
+  const walls = (frame.walls ?? []).filter((w) => {
+    const at = crosses(a, b, w);
+    return at !== undefined && !portals.some((p) => Math.abs(p.at - at) < 0.000001);
+  });
+  for (const s of [...walls, ...portals.map((p) => p.s)]) {
+    const open = s.traversal === "open";
+    loss += s.attenuationDb ?? (open ? 0 : 18);
+    if (!open)
+      blocked = true;
+    if ((s.visual ?? (open ? "clear" : "opaque")) === "opaque")
+      sight = "Blocked";
+    else if (s.visual && s.visual !== "clear" && sight !== "Blocked")
+      sight = "Obscured";
+  }
+  const seconds = Math.ceil(d / (frame.speedMetersPerSecond ?? 1.4));
+  const eta = seconds < 60 ? seconds + " sec" : Math.ceil(seconds / 60) + " min";
+  return metric(d) + " · " + (blocked ? "Route obstructed" : "ETA " + eta) + " · " + sight + " sightline · " + Math.round((frame.sourceDb ?? 60) - loss) + " dB from " + (frame.sourceDb ?? 60) + " dB";
+}
+function tiles(frame, root, width, height, scale, left, top) {
+  const base = frame.zoom ?? 0, z = clamp(Math.round(base + Math.log2(scale)), 0, 26);
+  const n = 2 ** z, size = 256 * scale * 2 ** (base - z);
+  const lat = clamp(frame.latitude ?? 0, -85.0511, 85.0511) * Math.PI / 180;
+  const u = ((frame.longitude ?? 0) + 180) / 360, v = (1 - Math.asinh(Math.tan(lat)) / Math.PI) / 2;
+  const originX = left + frame.width * scale / 2 - u * n * size, originY = top + frame.height * scale / 2 - v * n * size;
+  const result = [];
+  for (let y = Math.max(0, Math.floor(-originY / size));y < Math.min(n, Math.ceil((height - originY) / size)); y++) {
+    for (let x = Math.max(0, Math.floor(-originX / size));x < Math.min(n, Math.ceil((width - originX) / size)); x++) {
+      const url = root + "/atlas/tiles/" + encodeURIComponent(frame.sourceId ?? "natural-earth") + "/" + [z, x, y].join("/");
+      result.push(u3("img", {
+        src: url,
+        alt: "",
+        draggable: false,
+        style: { left: originX + x * size, top: originY + y * size, width: size + 0.5, height: size + 0.5 }
+      }, url));
+    }
+  }
+  return result;
+}
+function clusters(pins, screen, width, height) {
+  const groups = new Map;
+  for (const p of pins) {
+    let { x, y } = screen(p);
+    if (x < 0 || y < 0 || x > width || y > height)
+      continue;
+    x = clamp(x, 22, width - 22);
+    y = clamp(y, 22, height - 22);
+    const i = Math.floor(x / 45), j = Math.floor(y / 45);
+    let found;
+    for (let a = i - 1;a <= i + 1 && !found; a++)
+      for (let b = j - 1;b <= j + 1; b++) {
+        const group = groups.get(a + ":" + b);
+        if (group && Math.abs(group.x - x) < 45 && Math.abs(group.y - y) < 45) {
+          found = group;
+          break;
+        }
+      }
+    if (found)
+      found.pins.push(p);
+    else
+      groups.set(i + ":" + j, { x, y, pins: [p] });
+  }
+  return [...groups.values()];
+}
+function MapCanvas({ node }) {
+  const [id, select] = d2(), [full, expand] = d2(false);
+  const frame = node.maps.find((m) => m.id === id) ?? node.maps[0];
+  if (!frame)
+    return u3("p", {
+      children: "No maps in this view."
+    });
+  const stage = u3("section", {
+    class: "ws-spatial stack",
+    children: [
+      u3("div", {
+        class: "row",
+        children: [
+          frame.parentId && u3("button", {
+            onClick: () => select(frame.parentId),
+            children: "↑ Up one level"
+          }),
+          u3("label", {
+            children: [
+              "Map",
+              u3("select", {
+                value: frame.id,
+                onChange: (e) => select(e.currentTarget.value),
+                children: node.maps.map((m) => u3("option", {
+                  value: m.id,
+                  children: [
+                    titles[m.scale],
+                    " · ",
+                    m.label
+                  ]
+                }))
+              })
+            ]
+          }),
+          !full && u3("button", {
+            onClick: () => expand(true),
+            children: "Full map"
+          })
+        ]
+      }),
+      u3(MapStage, {
+        frame,
+        node,
+        full,
+        select
+      }, frame.id)
+    ]
+  });
+  return full ? u3(Dialog, {
+    title: frame.label,
+    fullscreen: true,
+    close: () => expand(false),
+    children: stage
+  }) : stage;
+}
+function MapStage({ frame, node, full, select }) {
+  const { host, readOnly, render } = useView(), root = branchBase(host);
+  const stage = T2(null);
+  const [{ width, height }, resize] = d2({ width: 0, height: 0 });
+  const [{ zoom, x, y }, position] = d2({ zoom: 1, x: 0, y: 0 });
+  const [source, browse] = d2("");
+  const pages = usePages();
+  const [hidden, hide] = d2([]), [selected, pick] = d2([]);
+  const [layers, configure] = d2(false), [query, search] = d2("");
+  const [tool, choose] = d2("pan"), [points, mark] = d2([]);
+  const [error, fail] = d2("");
+  const [reload, retry] = d2(0);
+  const pointers = T2(new Map), moved = T2(false), origin = T2({ x: 0, y: 0 });
+  F2(() => {
+    const observer = new ResizeObserver(([e]) => resize({ width: e.contentRect.width, height: e.contentRect.height }));
+    observer.observe(stage.current);
+    return () => observer.disconnect();
+  }, []);
+  const geo = frame.backing === "geographic_tiles", fit = Math.min(width / frame.width, height / frame.height);
+  const scale = (fit || 1) * zoom, left = (width - frame.width * scale) / 2 + x, top = (height - frame.height * scale) / 2 + y;
+  const screen = (p) => ({ x: left + p.x * scale, y: top + p.y * scale });
+  const local = (p) => ({ x: clamp((p.x - left) / scale, 0, frame.width), y: clamp((p.y - top) / scale, 0, frame.height) });
+  const overlay = useRead(async (signal) => {
+    if (!source || !host.specId)
+      return;
+    const params = new URLSearchParams({ overlayLayer: source, q: query });
+    if (host.blueprintId)
+      params.set("blueprintId", host.blueprintId);
+    if (pages.cursor)
+      params.set("overlayCursor", pages.cursor);
+    return readPage(host, "/viewspecs/" + encodeURIComponent(host.specId), params, signal);
+  }, [host.specId, host.blueprintId, host.asOfStateSeq, host.povEntityId, source, pages.cursor, source && query], query && source ? 180 : 0);
+  const projected = overlay.data?.pins.filter((p) => p.placeId ? p.placeId === (frame.placeId ?? frame.id) : frame.scale === "world_region");
+  const pins = [...projected ?? [], ...(frame.pins ?? []).filter((p) => !source || p.layerId !== source), ...frame.tokens ?? []].filter((p) => !p.layerId || !hidden.includes(p.layerId));
+  const groups = clusters(pins, screen, width, height);
+  const inline = node.inline && !full;
+  function pan(dx, dy, factor = 1, at = { x: width / 2, y: height / 2 }) {
+    const next = clamp(zoom * factor, 0.5, Math.max(64, geo ? 2 ** (26 - (frame.zoom ?? 0)) : 64)), k = next / zoom;
+    const a = frame.width * scale * k / 2, b = frame.height * scale * k / 2;
+    position({ zoom: next, x: clamp(x * k + (at.x - width / 2) * (1 - k) + dx, -a, a), y: clamp(y * k + (at.y - height / 2) * (1 - k) + dy, -b, b) });
+  }
+  function tap(p) {
+    if (tool === "pan")
+      return;
+    mark(tool === "ruler" && points.length === 1 ? [points[0], p] : [p]);
+  }
+  function point(e) {
+    const r = stage.current.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+  const tick = 10 ** Math.floor(Math.log10(100 * frame.metersPerPixel / scale));
+  const bar = [5, 2, 1].map((k) => k * tick).find((m) => m * scale / frame.metersPerPixel <= 100) ?? tick;
+  const segment = (s, portal) => u3("line", {
+    x1: s.x,
+    y1: s.y,
+    x2: s.x2,
+    y2: s.y2,
+    stroke: portal ? "var(--accent)" : "var(--fg-primary)",
+    strokeWidth: portal ? 6 : 3,
+    strokeDasharray: s.traversal === "open" ? "5 4" : undefined,
+    vectorEffect: "non-scaling-stroke",
+    children: u3("title", {
+      children: [s.label, s.visual, s.traversal].filter(Boolean).join(" · ")
+    })
+  });
+  const move = node.moveAction && points[0] && withArgs(node.moveAction, { mapId: frame.id, ...points[0], ...node.tokenId && { tokenId: node.tokenId } });
+  return u3(M, {
+    children: [
+      u3("div", {
+        class: "row",
+        children: [
+          u3("button", {
+            "aria-label": "Zoom out",
+            onClick: () => pan(0, 0, 0.5),
+            children: "−"
+          }),
+          u3("button", {
+            onClick: () => position({ zoom: 1, x: 0, y: 0 }),
+            children: "Fit"
+          }),
+          u3("button", {
+            "aria-label": "Zoom in",
+            onClick: () => pan(0, 0, 2),
+            children: "+"
+          }),
+          u3("button", {
+            onClick: () => {
+              configure(true);
+              search("");
+            },
+            children: "Layers & pins"
+          }),
+          u3("button", {
+            "aria-pressed": tool === "ruler",
+            onClick: () => {
+              mark([]);
+              choose(tool === "ruler" ? "pan" : "ruler");
+            },
+            children: "Measure"
+          }),
+          !readOnly && node.moveAction && u3("button", {
+            "aria-pressed": tool === "move",
+            onClick: () => {
+              mark([]);
+              choose(tool === "move" ? "pan" : "move");
+            },
+            children: "Move"
+          })
+        ]
+      }),
+      u3("div", {
+        ref: stage,
+        tabIndex: 0,
+        class: "ws-map",
+        "aria-label": frame.label + ". Use arrows to pan and Enter to select the centre.",
+        style: { touchAction: inline ? "pan-y" : "none" },
+        "data-full": full,
+        onKeyDown: (e) => {
+          if (e.target !== stage.current)
+            return;
+          const step = { ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] };
+          if (step[e.key]) {
+            e.preventDefault();
+            pan(step[e.key][0], step[e.key][1]);
+          }
+          if (e.key === "Enter")
+            tap(local({ x: width / 2, y: height / 2 }));
+          if (e.key === "+" || e.key === "-")
+            pan(0, 0, e.key === "+" ? 2 : 0.5);
+        },
+        onPointerDown: (e) => {
+          if (e.target !== stage.current || e.button !== 0)
+            return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          origin.current = point(e);
+          moved.current = !!pointers.current.size;
+          pointers.current.set(e.pointerId, origin.current);
+        },
+        onPointerMove: (e) => {
+          const before = pointers.current.get(e.pointerId);
+          if (!before)
+            return;
+          const now = point(e);
+          if (!moved.current && dist(origin.current, now) < 5)
+            return;
+          moved.current = true;
+          const other = [...pointers.current.values()].find((p) => p !== before);
+          if (other)
+            pan(0, 0, dist(now, other) / Math.max(1, dist(before, other)), other);
+          else
+            pan(now.x - before.x, now.y - before.y);
+          pointers.current.set(e.pointerId, now);
+        },
+        onPointerCancel: (e) => pointers.current.delete(e.pointerId),
+        onPointerUp: (e) => {
+          if (pointers.current.delete(e.pointerId) && !moved.current)
+            tap(local(point(e)));
+        },
+        children: [
+          !!width && geo && root && tiles(frame, root, width, height, scale, left, top),
+          frame.backing === "illustrated_underlay" && frame.imageMediaId && u3("div", {
+            class: "ws-underlay",
+            style: { left, top, width: frame.width * scale, height: frame.height * scale },
+            children: root ? u3("img", {
+              alt: frame.label,
+              src: root + "/media/" + encodeURIComponent(frame.imageMediaId),
+              onError: () => fail("The map illustration couldn’t load.")
+            }, reload) : host.illustration(frame.imageMediaId)
+          }),
+          u3("svg", {
+            width: "100%",
+            height: "100%",
+            "aria-hidden": "true",
+            children: u3("g", {
+              transform: "translate(" + left + " " + top + ") scale(" + scale + ")",
+              children: [
+                frame.walls?.map((w) => segment(w, false)),
+                frame.portals?.map((p) => segment(p, true)),
+                points.length === 2 && u3("line", {
+                  x1: points[0].x,
+                  x2: points[1].x,
+                  y1: points[0].y,
+                  y2: points[1].y,
+                  stroke: "var(--accent)",
+                  strokeWidth: "3",
+                  vectorEffect: "non-scaling-stroke"
+                }),
+                points.map((p) => u3("circle", {
+                  cx: p.x,
+                  cy: p.y,
+                  r: 6 / scale,
+                  fill: "var(--accent)",
+                  stroke: "var(--bg-surface)",
+                  strokeWidth: 2 / scale
+                }))
+              ]
+            })
+          }),
+          groups.map((g) => u3("button", {
+            class: "ws-pin",
+            style: { left: g.x, top: g.y },
+            "aria-label": g.pins.length === 1 ? g.pins[0].label : g.pins.length + " pins",
+            title: g.pins[0].label,
+            onClick: () => tool === "pan" ? pick(g.pins) : tap(g.pins[0]),
+            children: g.pins.length === 1 ? "◆" : g.pins.length
+          })),
+          u3("small", {
+            class: "ws-scale",
+            children: [
+              u3("i", {
+                style: { width: bar * scale / frame.metersPerPixel }
+              }),
+              metric(bar)
+            ]
+          }),
+          tool !== "pan" && u3("span", {
+            class: "ws-crosshair",
+            children: "+"
+          })
+        ]
+      }),
+      (error || geo && !root) && u3("p", {
+        role: "alert",
+        children: [
+          error || "Open a world to load its geographic tiles.",
+          error && u3("button", {
+            onClick: () => {
+              fail("");
+              retry((n) => n + 1);
+            },
+            children: "Retry"
+          })
+        ]
+      }),
+      geo && u3("small", {
+        children: "Offline overview · Natural Earth"
+      }),
+      tool === "ruler" && u3("output", {
+        children: points.length === 2 ? measure(frame, points[0], points[1]) : points.length ? "Choose the end point." : "Choose a start point."
+      }),
+      tool === "move" && !readOnly && u3("div", {
+        class: "row",
+        children: move ? render([move.type === "VerbForm" ? { ...move, triggerLabel: "Move here", submitLabel: "Move here", previewMode: "dry_run" } : { ...move, label: "Move here", confirm: move.confirm ?? { title: "Move here?", body: "Confirm this destination on " + frame.label + "." } }]) : "Select a destination, then confirm."
+      }),
+      (layers || !!selected.length) && u3(Dialog, {
+        drawer: true,
+        title: layers ? "Layers & pins" : selected.length > 1 ? "Nearby pins" : selected[0].label,
+        close: () => {
+          pick([]);
+          configure(false);
+        },
+        children: u3("div", {
+          class: "ws-half stack",
+          children: [
+            layers && u3(M, {
+              children: [
+                node.layers?.map((l) => u3("label", {
+                  class: "row",
+                  children: [
+                    u3("input", {
+                      type: "checkbox",
+                      checked: !hidden.includes(l.id),
+                      onChange: (e) => hide(e.currentTarget.checked ? hidden.filter((id) => id !== l.id) : [...hidden, l.id])
+                    }),
+                    l.label
+                  ]
+                })),
+                host.specId && node.layers?.some((l) => l.projection) && u3("label", {
+                  children: [
+                    "Browse a layer",
+                    u3("select", {
+                      value: source,
+                      onChange: (e) => {
+                        browse(e.currentTarget.value);
+                        search("");
+                        pages.reset();
+                      },
+                      children: [
+                        u3("option", {
+                          value: "",
+                          children: "All visible pins"
+                        }),
+                        node.layers.filter((l) => l.projection).map((l) => u3("option", {
+                          value: l.id,
+                          children: [
+                            l.label,
+                            l.nextCursor ? " · more pins" : ""
+                          ]
+                        }))
+                      ]
+                    })
+                  ]
+                }),
+                u3("input", {
+                  type: "search",
+                  placeholder: "Find a pin",
+                  "aria-label": "Find a pin",
+                  value: query,
+                  onInput: (e) => {
+                    search(e.currentTarget.value);
+                    pages.reset();
+                  }
+                }),
+                source && !overlay.data && u3(ReadStatus, {
+                  ...overlay,
+                  label: "Map pins"
+                }),
+                source && u3(PageButtons, {
+                  ...pages,
+                  next: overlay.data?.nextCursor ?? null
+                })
+              ]
+            }),
+            (layers ? pins : selected).filter((p) => !layers || (!source || p.layerId === source) && p.label.toLowerCase().includes(query.toLowerCase())).map((p) => u3("article", {
+              class: "ws-panel stack",
+              children: [
+                u3("strong", {
+                  children: p.label
+                }),
+                p.detail && u3("p", {
+                  children: p.detail
+                }),
+                p.lastSeenTurn != null && u3("small", {
+                  children: [
+                    "Last seen Turn #",
+                    p.lastSeenTurn
+                  ]
+                }),
+                u3("button", {
+                  onClick: () => {
+                    const zoom = Math.max(2, 1 / fit);
+                    position({ zoom, x: (frame.width / 2 - p.x) * zoom * fit, y: (frame.height / 2 - p.y) * zoom * fit });
+                    pick([]);
+                    configure(false);
+                  },
+                  children: "Locate"
+                }),
+                p.entityId && u3("button", {
+                  onClick: () => {
+                    pick([]);
+                    configure(false);
+                    host.openEntity(p.entityId);
+                  },
+                  children: "Inspect"
+                }),
+                p.placeId && node.maps.filter((m) => m !== frame && m.placeId === p.placeId).map((m) => u3("button", {
+                  onClick: () => select(m.id),
+                  children: [
+                    "Enter ",
+                    m.label
+                  ]
+                }))
+              ]
+            }, p.id)),
+            !pins.length && u3("p", {
+              children: "No pins on the visible layers."
+            })
+          ]
+        })
+      })
+    ]
+  });
+}
+
+// src/studio/graphs/GraphCanvas.tsx
+var names2 = { chronicle_beat: "Story", diegetic_artifact: "Evidence", entity: "People & places", wiki_article: "Wiki", manual: "Notes" };
+var path = "/caseboard/pins";
+function clueRef() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = bytes[6] & 15 | 64;
+  bytes[8] = bytes[8] & 63 | 128;
+  return [...bytes].map((n, i) => ([4, 6, 8, 10].includes(i) ? "-" : "") + n.toString(16).padStart(2, "0")).join("");
+}
+var byId = (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+var gap = 184;
+var step = 122;
+function neighbours(nodes, links) {
+  const to = new Map(nodes.map((v) => [v.id, []]));
+  const from = new Map(nodes.map((v) => [v.id, []]));
+  for (const link of links)
+    if (to.has(link.to) && from.has(link.from)) {
+      from.get(link.from).push(link.to);
+      to.get(link.to).push(link.from);
+    }
+  return { from, to };
+}
+function hierarchy(nodes, links) {
+  const { from, to } = neighbours(nodes, links);
+  const rank = new Map, rows = [];
+  const pending = new Map(nodes.map((v) => [v.id, to.get(v.id).length]));
+  const queue = nodes.filter((v) => !pending.get(v.id)).map((v) => v.id);
+  let head = 0, next = 0;
+  while (pending.size) {
+    if (head === queue.length) {
+      while (!pending.has(nodes[next].id))
+        next++;
+      queue.push(nodes[next].id);
+    }
+    const id = queue[head++];
+    if (!pending.delete(id))
+      continue;
+    const level = rank.get(id) ?? 0;
+    (rows[level] ??= []).push(id);
+    for (const child of from.get(id))
+      if (pending.has(child)) {
+        rank.set(child, Math.max(level + 1, rank.get(child) ?? 0));
+        pending.set(child, pending.get(child) - 1);
+        if (!pending.get(child))
+          queue.push(child);
+      }
+  }
+  const order = new Map;
+  const index = (row) => row.forEach((id, i) => order.set(id, i));
+  rows.forEach(index);
+  for (let pass = 0;pass < 6; pass++)
+    for (const row of pass % 2 ? [...rows].reverse() : rows) {
+      const average = new Map(row.map((id) => {
+        const near = (pass % 2 ? from : to).get(id);
+        return [id, near.length ? near.reduce((s, k) => s + order.get(k), 0) / near.length : order.get(id)];
+      }));
+      row.sort((a, b) => average.get(a) - average.get(b));
+      index(row);
+    }
+  const positions = new Map;
+  const width = Math.max(1, ...rows.map((row) => row.length));
+  rows.forEach((row, j) => row.forEach((id, i) => positions.set(id, { x: (i + (width - row.length) / 2) * gap, y: j * step })));
+  return positions;
+}
+function drawing(mode, vertices, links, focus) {
+  const nodes = [...vertices].sort(byId);
+  if (mode === "hierarchy")
+    return hierarchy(nodes, links);
+  const points = new Map;
+  if (mode === "caseboard") {
+    const columns = Math.ceil(Math.sqrt(nodes.length));
+    nodes.forEach((v, i) => points.set(v.id, v.posX != null || v.posY != null ? { x: v.posX ?? 0, y: v.posY ?? 0 } : { x: i % columns * gap, y: Math.floor(i / columns) * step }));
+    return points;
+  }
+  const { from, to } = neighbours(nodes, links);
+  const degree = (v) => from.get(v.id).length + to.get(v.id).length;
+  nodes.sort((a, b) => Number(b.id === focus) - Number(a.id === focus) || degree(b) - degree(a));
+  const centre = nodes.shift();
+  if (!centre)
+    return points;
+  const radius = Math.ceil((Math.sqrt(1 + nodes.length * 4 / 3) - 1) / 2) * gap;
+  points.set(centre.id, { x: radius, y: radius });
+  for (let ring = 1, start = 0;start < nodes.length; ring++) {
+    const count = Math.min(nodes.length - start, ring * 6);
+    for (let i = 0;i < count; i++) {
+      const angle = 2 * Math.PI * i / count - Math.PI / 2;
+      points.set(nodes[start++].id, { x: radius + ring * gap * Math.cos(angle), y: radius + ring * gap * Math.sin(angle) });
+    }
+  }
+  return points;
+}
+function linkText(link) {
+  return [link.label ?? link.kind, link.polarity, link.tension != null ? "Tension " + link.tension : undefined].filter(Boolean).join(" · ");
+}
+function GraphCanvas({ node }) {
+  const { host } = useView();
+  return u3(Board, {
+    node
+  }, JSON.stringify([node.boardId, node.mode, host.worldId, host.branchId, host.realityId, host.seatId, host.veil, host.povEntityId]));
+}
+function Board({ node }) {
+  const { host, mobile, readOnly } = useView(), board = node.mode === "caseboard";
+  const [canvas, display] = d2(!mobile), [lens, filter] = d2(""), [query, search] = d2("");
+  const [selected, select] = d2(""), [focus, centre] = d2(""), [scale, zoom] = d2(1);
+  const [editing, edit] = d2(false), [title, name] = d2(""), [note, write] = d2("");
+  const [active, drag] = d2();
+  const [revision, refresh] = d2();
+  const [local, layout] = d2({});
+  const dragStart = T2(undefined);
+  const scroller = T2(null);
+  const buttons = T2(new Map);
+  const pages = usePages(), action = useAction();
+  const { worldId, branchId, seatId, veil, realityId, asOfStateSeq } = host;
+  const client = b2(() => worldId && branchId ? createHttpPlayClient({
+    worldId,
+    branchId,
+    seatId,
+    principalKind: veil === "open" ? "owner" : "seat_player",
+    veilOpen: veil === "open"
+  }) : undefined, [worldId, branchId, seatId, veil]);
+  const writable = board && !readOnly && !!client;
+  const cut = revision == null || readOnly ? asOfStateSeq : Math.max(asOfStateSeq ?? 0, revision);
+  const pins = useRead(async (signal) => {
+    if (!board || !client)
+      return;
+    const q = new URLSearchParams({ boardId: node.boardId ?? "default", q: query });
+    if (pages.cursor)
+      q.set("cursor", pages.cursor);
+    return readPage({ ...host, asOfStateSeq: cut }, path, q, signal);
+  }, [board, client, node.boardId, query, pages.cursor, cut, realityId], query ? 180 : 0);
+  const saved = b2(() => new Map(pins.data?.items.map((p) => [p.pinId, p])), [pins.data]);
+  const all = b2(() => {
+    const merged = new Map(node.nodes.map((v) => [v.id, v]));
+    for (const pin of saved.values())
+      merged.set(pin.pinId, {
+        ...merged.get(pin.pinId),
+        id: pin.pinId,
+        label: pin.title,
+        group: names2[pin.sourceKind],
+        summary: pin.excerptMd,
+        posX: pin.posX,
+        posY: pin.posY,
+        ...pin.sourceKind === "entity" && { entityId: pin.sourceRef }
+      });
+    return [...merged.values()];
+  }, [node.nodes, saved]);
+  const lenses = [...new Set([...all, ...node.edges].flatMap((v) => v.lens ? [v.lens] : []))];
+  const vertices = b2(() => all.filter((n) => (!lens || !n.lens || lens === n.lens) && [n.label, n.summary, n.group].join(" ").toLowerCase().includes(query.toLowerCase())), [all, lens, query]);
+  const byKey = new Map(vertices.map((v) => [v.id, v]));
+  const links = b2(() => {
+    const ids = new Set(vertices.map((v) => v.id));
+    return node.edges.filter((e) => ids.has(e.from) && ids.has(e.to) && (!lens || !e.lens || e.lens === lens));
+  }, [node.edges, vertices, lens]);
+  const auto = b2(() => drawing(node.mode, vertices, links, focus), [node.mode, vertices, links, focus]);
+  F2(() => {
+    const el = scroller.current;
+    if (!canvas || !el || node.mode === "caseboard")
+      return;
+    const root = auto.values().next().value;
+    if (root)
+      el.scrollTo(root.x * scale + gap / 2 - el.clientWidth / 2, root.y * scale + step / 2 - el.clientHeight / 2);
+  }, [canvas, auto, node.mode]);
+  const at = (id) => active?.id === id ? active.point : Object.hasOwn(local, id) ? local[id] : auto.get(id);
+  const coords = vertices.map((v) => at(v.id));
+  const width = Math.max(0, ...coords.map((p) => p.x)) * scale + gap + 36;
+  const height = Math.max(0, ...coords.map((p) => p.y)) * scale + step + 36;
+  const centreOf = (id) => ({ x: at(id).x * scale + gap / 2, y: at(id).y * scale + step / 2 });
+  const current = byKey.get(selected), pin = saved.get(selected);
+  const groups = new Map;
+  for (const v of vertices) {
+    const key = v.group ?? "Connections";
+    if (!groups.has(key))
+      groups.set(key, []);
+    groups.get(key).push(v);
+  }
+  const busy = action.busy;
+  function save(data, remove = false) {
+    if (!writable || !client)
+      return;
+    action.run(async () => {
+      const body = { realityId, expectedHeadSeq: pins.data?.asOfStateSeq ?? cut };
+      const result = await client.write(remove ? path + "/" + encodeURIComponent(data.pinId) : path, remove ? body : { ...body, ...data }, undefined, remove ? "DELETE" : "POST");
+      refresh(result.headSeq);
+      if (remove)
+        select("");
+      if (editing) {
+        name("");
+        write("");
+        edit(false);
+        search("");
+        pages.reset();
+      }
+      await host.refresh?.();
+    });
+  }
+  function move(id, point) {
+    const prior = saved.get(id);
+    if (prior) {
+      const { pinId, sourceKind, sourceRef, title, boardId } = prior;
+      save({ pinId, sourceKind, sourceRef, title, boardId, posX: point.x, posY: point.y });
+    } else
+      layout((old) => ({ ...old, [id]: point }));
+  }
+  function go(id) {
+    select(id);
+    const { x, y } = centreOf(id), el = scroller.current;
+    if (el)
+      el.scrollTo(x - el.clientWidth / 2, y - el.clientHeight / 2);
+  }
+  return u3("section", {
+    class: "ws-spatial stack",
+    children: [
+      u3("div", {
+        class: "row",
+        children: [
+          u3("input", {
+            type: "search",
+            value: query,
+            placeholder: board ? "Find evidence" : "Find a connection",
+            "aria-label": "Search graph",
+            onInput: (e) => {
+              search(e.currentTarget.value);
+              pages.reset();
+            }
+          }),
+          !!lenses.length && u3("label", {
+            children: [
+              "Perspective",
+              u3("select", {
+                value: lens,
+                onChange: (e) => filter(e.currentTarget.value),
+                children: [
+                  u3("option", {
+                    value: "",
+                    children: "All known"
+                  }),
+                  lenses.map((l) => u3("option", {
+                    children: l
+                  }))
+                ]
+              })
+            ]
+          }),
+          u3("button", {
+            "aria-pressed": !canvas,
+            onClick: () => display(false),
+            children: "List / Group"
+          }),
+          u3("button", {
+            "aria-pressed": canvas,
+            onClick: () => display(true),
+            children: "Canvas"
+          }),
+          writable && u3("button", {
+            disabled: busy,
+            onClick: () => edit(true),
+            children: "Add clue"
+          })
+        ]
+      }),
+      u3(ToolbarActions, {
+        actions: node.actions ?? []
+      }),
+      action.error && u3("p", {
+        role: "alert",
+        children: explain(action.error)
+      }),
+      busy && u3("output", {
+        children: "Saving to Caseboard…"
+      }),
+      board && client && !pins.data && u3(ReadStatus, {
+        ...pins,
+        label: "Caseboard pins"
+      }),
+      !vertices.length && (!board || !client || pins.data) && u3("p", {
+        children: query ? "No matches. Try another search." : "No visible connections yet."
+      }),
+      !!vertices.length && (canvas ? u3(M, {
+        children: [
+          u3("div", {
+            class: "row",
+            children: [
+              u3("button", {
+                onClick: () => zoom(Math.max(0.6, scale - 0.2)),
+                "aria-label": "Zoom out",
+                children: "−"
+              }),
+              u3("button", {
+                onClick: () => {
+                  zoom(1);
+                  centre("");
+                  layout({});
+                  scroller.current?.scrollTo(0, 0);
+                },
+                children: "Reset view"
+              }),
+              u3("button", {
+                onClick: () => zoom(Math.min(3, scale + 0.2)),
+                "aria-label": "Zoom in",
+                children: "+"
+              }),
+              u3("label", {
+                children: [
+                  "Find on canvas",
+                  u3("select", {
+                    value: current?.id ?? "",
+                    onChange: (e) => go(e.currentTarget.value),
+                    children: [
+                      u3("option", {
+                        value: "",
+                        disabled: true,
+                        children: "Choose"
+                      }),
+                      vertices.map((v) => u3("option", {
+                        value: v.id,
+                        children: v.label
+                      }))
+                    ]
+                  })
+                ]
+              })
+            ]
+          }),
+          u3("div", {
+            ref: scroller,
+            class: "ws-web",
+            "data-mode": node.mode,
+            children: u3("div", {
+              style: { width, height, position: "relative" },
+              children: [
+                u3("svg", {
+                  width,
+                  height,
+                  "aria-label": "Connections",
+                  children: links.map((e) => {
+                    const a = centreOf(e.from), b = centreOf(e.to), hot = e.from === selected || e.to === selected;
+                    const stroke = e.kind === "contradicts" || e.polarity === "negative" ? "var(--tone-neg)" : e.kind === "supports" || e.polarity === "positive" ? "var(--tone-pos)" : "var(--fg-muted)";
+                    const x = (a.x + b.x) / 2, y = (a.y + b.y) / 2;
+                    return u3("g", {
+                      children: [
+                        u3("title", {
+                          children: linkText(e)
+                        }),
+                        u3("path", {
+                          d: "M" + a.x + " " + a.y + " L" + b.x + " " + b.y,
+                          stroke,
+                          strokeDasharray: e.kind === "suspect" ? "5 4" : e.polarity === "negative" ? "10 4" : undefined,
+                          strokeWidth: (hot ? 3 : 1.5) + Math.min(4, Math.abs(e.tension ?? 0) * 2)
+                        }),
+                        u3("path", {
+                          transform: "translate(" + x + " " + y + ") rotate(" + Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI + ")",
+                          d: "M-7 -6 L6 0 L-7 6Z",
+                          fill: stroke
+                        }),
+                        (hot || board) && u3("text", {
+                          x,
+                          y: y - 9,
+                          textAnchor: "middle",
+                          children: e.label ?? e.kind
+                        })
+                      ]
+                    });
+                  })
+                }),
+                vertices.map((v, index) => {
+                  const pos = centreOf(v.id), free = !busy && (node.mode === "network" || writable && saved.has(v.id));
+                  const selected = current ? current.id === v.id : index === 0;
+                  return u3("button", {
+                    class: "ws-vertex",
+                    "aria-pressed": current?.id === v.id,
+                    "data-drag": free,
+                    ref: (el) => {
+                      if (el)
+                        buttons.current.set(v.id, el);
+                      else
+                        buttons.current.delete(v.id);
+                    },
+                    tabIndex: selected ? 0 : -1,
+                    onKeyDown: (event) => {
+                      const count = vertices.length;
+                      const next = event.key === "Home" ? 0 : event.key === "End" ? count - 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? (index + count - 1) % count : event.key === "ArrowRight" || event.key === "ArrowDown" ? (index + 1) % count : undefined;
+                      if (next === undefined)
+                        return;
+                      event.preventDefault();
+                      const id = vertices[next].id;
+                      go(id);
+                      buttons.current.get(id)?.focus({ preventScroll: true });
+                    },
+                    title: v.label,
+                    style: { left: pos.x, top: pos.y, width: Math.max(92, Math.min(160, scale * 158)) },
+                    onClick: () => select(v.id),
+                    onPointerDown: (e) => {
+                      if (!free || e.button !== 0)
+                        return;
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      dragStart.current = { id: v.id, pointer: e.pointerId, left: e.clientX, top: e.clientY, start: at(v.id) };
+                    },
+                    onPointerMove: (e) => {
+                      const d = dragStart.current;
+                      if (!d || d.pointer !== e.pointerId)
+                        return;
+                      if (Math.hypot(e.clientX - d.left, e.clientY - d.top) < 6)
+                        return;
+                      d.point = { x: Math.max(0, d.start.x + (e.clientX - d.left) / scale), y: Math.max(0, d.start.y + (e.clientY - d.top) / scale) };
+                      drag({ id: d.id, point: d.point });
+                    },
+                    onPointerCancel: () => {
+                      dragStart.current = undefined;
+                      drag(undefined);
+                    },
+                    onPointerUp: (e) => {
+                      const d = dragStart.current;
+                      if (d?.pointer !== e.pointerId)
+                        return;
+                      dragStart.current = undefined;
+                      drag(undefined);
+                      if (d.point)
+                        move(d.id, d.point);
+                    },
+                    children: u3("span", {
+                      children: v.label
+                    })
+                  }, v.id);
+                })
+              ]
+            })
+          })
+        ]
+      }) : u3("div", {
+        class: "ws-grid",
+        children: [...groups].map(([group, rows]) => u3("section", {
+          class: "ws-panel stack",
+          children: [
+            u3("h4", {
+              children: group
+            }),
+            rows.map((v) => u3("button", {
+              "aria-pressed": selected === v.id,
+              onClick: () => select(v.id),
+              children: v.label
+            }, v.id))
+          ]
+        }))
+      })),
+      current && u3("aside", {
+        class: "ws-panel stack",
+        children: [
+          u3("h4", {
+            children: current.label
+          }),
+          current.summary && u3("p", {
+            children: current.summary
+          }),
+          u3("div", {
+            class: "row",
+            children: [
+              node.mode === "network" && u3("button", {
+                onClick: () => {
+                  centre(current.id);
+                  layout({});
+                },
+                children: "Centre network here"
+              }),
+              current.entityId && u3("button", {
+                onClick: () => host.openEntity(current.entityId),
+                children: "Inspect"
+              }),
+              writable && pin && u3(M, {
+                children: [
+                  [[0, -1, "↑"], [-1, 0, "←"], [1, 0, "→"], [0, 1, "↓"]].map(([dx, dy, label]) => u3("button", {
+                    "aria-label": "Move " + label,
+                    disabled: busy,
+                    onClick: () => move(current.id, {
+                      x: Math.max(0, at(current.id).x + dx * gap),
+                      y: Math.max(0, at(current.id).y + dy * step)
+                    }),
+                    children: label
+                  })),
+                  u3("button", {
+                    disabled: busy,
+                    onClick: () => {
+                      if (confirm("Remove this pin from the board?"))
+                        save(pin, true);
+                    },
+                    children: "Remove pin"
+                  })
+                ]
+              })
+            ]
+          }),
+          links.filter((e) => e.from === selected || e.to === selected).map((e) => {
+            const out = e.from === selected, id = out ? e.to : e.from;
+            return u3("button", {
+              onClick: () => go(id),
+              children: [
+                out ? "→" : "←",
+                " ",
+                linkText(e),
+                " · ",
+                byKey.get(id)?.label
+              ]
+            });
+          })
+        ]
+      }),
+      board && u3(PageButtons, {
+        ...pages,
+        next: pins.data?.nextCursor ?? null
+      }),
+      editing && u3(Dialog, {
+        drawer: true,
+        title: "Add clue",
+        busy,
+        close: () => edit(false),
+        children: u3("form", {
+          class: "stack",
+          onSubmit: (e) => {
+            e.preventDefault();
+            save({
+              sourceKind: "manual",
+              sourceRef: clueRef(),
+              boardId: node.boardId,
+              title: title.trim(),
+              excerptMd: note
+            });
+          },
+          children: [
+            u3("label", {
+              children: [
+                "Title",
+                u3("input", {
+                  required: true,
+                  maxLength: 512,
+                  value: title,
+                  onInput: (e) => name(e.currentTarget.value)
+                })
+              ]
+            }),
+            u3("label", {
+              children: [
+                "Details",
+                u3("textarea", {
+                  rows: 5,
+                  value: note,
+                  onInput: (e) => write(e.currentTarget.value)
+                })
+              ]
+            }),
+            action.error && u3("p", {
+              role: "alert",
+              children: explain(action.error)
+            }),
+            u3("button", {
+              disabled: busy || !title.trim(),
+              children: busy ? "Pinning…" : "Pin to Caseboard"
+            })
+          ]
+        })
+      })
+    ]
+  });
+}
+
 // src/studio/components/EntityQuickInspector.tsx
 function label(value) {
   return words(value.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase()), "Details");
@@ -7708,6 +10871,7 @@ function fullRecord(host, entityId, kind) {
   return root + "/world/" + destination + (query.size ? "?" + query : "");
 }
 function EntityQuickInspector({ host, entityId, close, asOfStateSeq = host.asOfStateSeq }) {
+  const scope = w2(View);
   const [attempt, retry] = d2(0), [data, show] = d2(), [error, fail] = d2();
   A(() => {
     const controller = new AbortController;
@@ -7815,6 +10979,16 @@ function EntityQuickInspector({ host, entityId, close, asOfStateSeq = host.asOfS
               })
             ]
           }),
+          scope && !scope.readOnly && host.worldId && host.branchId && u3(PinToCaseboard, {
+            source: { sourceKind: "entity", sourceRef: entityId, title: data.displayName },
+            client: createHttpPlayClient({
+              worldId: host.worldId,
+              branchId: host.branchId,
+              seatId: host.seatId,
+              principalKind: host.veil === "open" ? "owner" : "seat_player",
+              veilOpen: host.veil === "open"
+            })
+          }),
           href ? u3("a", {
             class: "full-record",
             href,
@@ -7849,35 +11023,6 @@ function EntityQuickInspector({ host, entityId, close, asOfStateSeq = host.asOfS
       })
     })
   });
-}
-
-// src/studio/workshop/state.tsx
-function useRead(load, deps, delay = 0) {
-  const [attempt, retry] = d2(0);
-  const request = b2(() => load, [...deps, attempt]);
-  const [result, set] = d2();
-  A(() => {
-    const controller = new AbortController;
-    const { signal } = controller;
-    const run = async () => {
-      try {
-        const data = await request(signal);
-        if (!signal.aborted)
-          set({ request, data });
-      } catch (error) {
-        if (!signal.aborted)
-          set({ request, error });
-      }
-    };
-    const timer = delay ? setTimeout(() => void run(), delay) : undefined;
-    if (!delay)
-      run();
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [request, delay]);
-  return { ...result?.request === request ? result : {}, refresh: () => retry((n) => n + 1) };
 }
 
 // src/studio/components/workspace.tsx
@@ -7933,8 +11078,12 @@ function combine(page) {
     list.sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
   return { columns, badges, sections, actions, tabs, faults };
 }
-function request(host, specId, blueprintId, signal, { q, filters }, cursor, selectedId) {
+function request(host, specId, blueprintId, signal, { q, filters, wholeWorld, actingAsOfficeId }, cursor, selectedId) {
   const params = new URLSearchParams;
+  if (wholeWorld)
+    params.set("scope", "world");
+  if (actingAsOfficeId)
+    params.set("actingAsOfficeId", actingAsOfficeId);
   if (blueprintId)
     params.set("blueprintId", blueprintId);
   if (q)
@@ -7962,11 +11111,27 @@ function ExtensionView({ selection, host, scope }) {
     async function fetchPanel() {
       if (!part.specId)
         throw Error("Choose a view.");
-      const next = await request(host, part.specId, part.blueprintId, signal, empty, undefined, id);
+      const next = await request(host, part.specId, part.blueprintId, signal, { ...empty, actingAsOfficeId: host.actingAsOfficeId }, undefined, id);
       if (!next.spec)
         throw Error("View unavailable.");
       if (part.verb) {
-        const form = next.spec.nodes.find((n) => (n.type === "VerbForm" || n.type === "ActionButton") && (n.verb === part.verb || n.verb.endsWith("." + part.verb)));
+        let action = function(value) {
+          if (!value || typeof value !== "object")
+            return;
+          if ("type" in value && (value.type === "VerbForm" || value.type === "ActionButton")) {
+            const n = value;
+            if (n.verb === part.verb || n.verb.endsWith("." + part.verb))
+              return n;
+            return;
+          }
+          for (const [key, child] of Object.entries(value))
+            if (!["defaults", "args", "cells"].includes(key)) {
+              const result = action(child);
+              if (result)
+                return result;
+            }
+        };
+        const form = action(next.spec.nodes);
         if (!form)
           throw Error("Action unavailable.");
         if (form.type === "VerbForm" && selection.parentTable && id) {
@@ -7984,7 +11149,7 @@ function ExtensionView({ selection, host, scope }) {
         fail(true);
     });
     return () => controller.abort();
-  }, [attempt, part.key, id, host.asOfStateSeq]);
+  }, [attempt, part.key, id, host.asOfStateSeq, host.actingAsOfficeId]);
   if (failed)
     return u3("div", {
       role: "alert",
@@ -8023,7 +11188,7 @@ function project(page) {
   const nodes = spec.nodes.map((node) => {
     if (node.type !== "TimelineList" && node.type !== "LedgerTable" && node.type !== "MatrixGrid")
       return node;
-    const pagination = { ...node.pagination, ...page.nextCursor && { next: page.nextCursor } };
+    const pagination = { ...node.pagination, ...!spec.partialAudienceStrip && page.nextCursor && { next: page.nextCursor } };
     if (node.type === "TimelineList" && Array.isArray(node.items) && node.items.every((i) => i && typeof i === "object"))
       return { ...node, pagination, items: node.items.map((i) => {
         const data = records.get(i.id), turn = field2(data, "turnSeq"), date = field2(data, "storyDate");
@@ -8125,11 +11290,23 @@ function useWorkspace(input, source, scope) {
   const remote = !!specId && connected && !scope?.readOnlyCompanion;
   const host = b2(() => ({
     ...source,
+    specId,
+    blueprintId: page.blueprintId,
+    povEntityId: page.povEntityId ?? source.povEntityId ?? source.seatId,
+    activePlaceId: page.activePlaceId,
+    selectedId: page.selectedId,
+    grants: page.offices?.find((o) => o.id === page.actingAsOfficeId)?.grants,
+    account(id) {
+      const r = [...page.items ?? [], ...Object.values(page.related ?? {}).flatMap((p) => p.items)].find((r) => r.recordId === id && r.tableId === "accounts");
+      const currency = field2(r?.data, "currency"), minorUnits = field2(r?.data, "minorUnits");
+      return typeof currency === "string" && typeof minorUnits === "number" ? { currency, minorUnits } : undefined;
+    },
+    actingAsOfficeId: page.actingAsOfficeId,
     entityId: page.entityId ?? source.entityId,
     asOfStateSeq: page.asOfStateSeq ?? source.asOfStateSeq,
     realityId: page.realityId ?? source.realityId,
     ...connected && !scope?.readOnlyCompanion && { openEntity: inspect }
-  }), [source, page.entityId, page.asOfStateSeq, page.realityId, connected, scope?.readOnlyCompanion]);
+  }), [source, specId, page, page.blueprintId, page.povEntityId, page.actingAsOfficeId, page.entityId, page.asOfStateSeq, page.realityId, connected, scope?.readOnlyCompanion]);
   const parts = b2(() => combine(page), [page]);
   const document2 = b2(() => project(page), [page]);
   async function load(next, search, extension, wake = false) {
@@ -8210,12 +11387,20 @@ function useWorkspace(input, source, scope) {
       globalThis.document.removeEventListener("visibilitychange", wake);
     };
   }, [source, page, remote]);
-  const reader = b2(() => ({ ...host, page: (cursor) => {
-    if (!remote)
-      return source.page(cursor, host.asOfStateSeq);
-    const prev = trail.at(-2) ?? "";
-    load(trail.length && cursor === prev ? trail.slice(0, -1) : [...trail, cursor], filter);
-  } }), [host, current.page, remote, trail]);
+  const reader = b2(() => {
+    const bind = (a, args) => page.actingAsOfficeId && a.audience === "pov_actor" ? { ...args, actingAsOfficeId: page.actingAsOfficeId } : args;
+    return {
+      ...host,
+      preview: (a, args, signal) => host.preview(a, bind(a, args), signal),
+      commit: (a, args) => host.commit(a, bind(a, args)),
+      page: (cursor) => {
+        if (!remote)
+          return source.page(cursor, host.asOfStateSeq);
+        const prev = trail.at(-2) ?? "";
+        load(trail.length && cursor === prev ? trail.slice(0, -1) : [...trail, cursor], filter);
+      }
+    };
+  }, [host, current.page, remote, trail]);
   const composition = {
     ...parts,
     select: (part, id) => {
@@ -8224,13 +11409,13 @@ function useWorkspace(input, source, scope) {
     },
     actions: scope?.readOnly || scope?.readOnlyCompanion || !source.forBlueprint ? [] : parts.actions,
     previous: remote && trail.length ? () => void load(trail.slice(0, -1), filter) : undefined,
-    detail: remote && !embedded && page.spec?.workspace?.detailQuery ? async (id, signal) => {
+    detail: remote && !embedded && (page.spec?.workspace?.detailQuery || page.spec?.partialAudienceStrip) ? async (id, signal) => {
       const result = await request(host, specId, page.blueprintId, signal, filter, trail.at(-1), id);
       if (!result.spec)
         throw Error("Unavailable");
       return { ...result.spec, nodes: result.spec.nodes.filter((n) => n.type !== "LedgerTable") };
     } : undefined,
-    search: remote && !embedded && page.spec?.workspace?.query ? (search) => void load([], search) : undefined
+    search: remote && !embedded && (page.spec?.workspace?.query || page.spec?.partialAudienceStrip) ? (search) => void load([], { ...filter, ...search }) : undefined
   };
   async function retry(id) {
     try {
@@ -8325,6 +11510,11 @@ function useWorkspace(input, source, scope) {
     header,
     entity,
     inspect,
+    page,
+    switchScope: remote && !embedded && !pending ? (wholeWorld, actingAsOfficeId) => {
+      select(undefined);
+      load([], { ...filter, wholeWorld, actingAsOfficeId });
+    } : undefined,
     tab: tab && panel,
     dialog: selection?.id && u3(Dialog, {
       drawer: true,
@@ -8397,11 +11587,115 @@ var workspace_studio_default = `/* UX §4. Fit each reading order inside its hos
   margin:0; padding:var(--space-2) var(--space-3); border-inline-start:3px solid var(--tone-info);
   color:var(--tone-info); background:var(--bg-surface); font:var(--text-sm)/var(--leading-ui) var(--font-ui);
 }
+
+/* UX §13.3. All tracks shrink to their own panel, including in a 356px drawer. */
+.ws-shell,.ws-shell *,.ws-grid > *,.ws-inbox > * { min-inline-size:0; overflow-wrap:anywhere; }
+.ws-shell :is(button,select,summary,input:not([type="checkbox"])) { min-height:44px; min-width:min(44px,100%); max-width:100%; white-space:normal; }
+.ws-controls { justify-content:space-between; }
+.ws-controls label { flex:1 1 12rem; }
+.ws-tabs { display:flex; gap:6px; overflow:auto; scrollbar-width:thin; }
+.ws-tabs button { flex:0 0 auto; }
+.ws-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr)); gap:12px; }
+.ws-panel { padding:14px; background:var(--bg-surface); color:var(--fg-primary); border:1px solid var(--border-subtle); border-radius:var(--radius-md); }
+.ws-panel img { max-width:100%; object-fit:contain; }
+.ws-stat { font-size:1.45rem; font-variant-numeric:tabular-nums; }
+.ws-item { padding-block:8px; border-block-start:1px solid var(--border-subtle); justify-content:space-between; }
+.ws-item small { display:block; }
+.ws-inbox { display:grid; grid-template-columns:minmax(10rem,30%) minmax(0,1fr); align-items:start; gap:16px; }
+.ws-inbox[data-mobile="true"] { grid-template-columns:minmax(0,1fr); }
+.ws-inbox nav button { text-align:start; }
+.ws-thread { overflow:auto; max-height:58dvh; overscroll-behavior:contain; }
+.ws-thread article { width:fit-content; max-width:90%; }
+.ws-thread article[data-outgoing="true"] { margin-inline-start:auto; border-inline-end:3px solid var(--accent); }
+.ws-thread p { white-space:pre-wrap; }
+.ws-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2); }
+.ws-toolbar > .action { max-width:100%; }
+
+.ws-spatial { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.ws-spatial :is(input,select,label,button) { max-width:100%; min-width:0; min-height:44px; white-space:normal; }
+.ws-spatial label { display:grid; gap:3px; }
+.ws-spatial .row { align-items:end; flex-wrap:wrap; gap:6px; }
+.ws-map,.ws-web { position:relative; isolation:isolate; border:1px solid var(--border-control); border-radius:var(--radius-md);
+  height:clamp(18rem,56dvh,52rem); width:100%; box-sizing:border-box; background:var(--bg-surface); }
+.ws-map { overflow:hidden; user-select:none; cursor:grab; }
+.ws-map:active { cursor:grabbing; }
+.ws-map[data-full="true"] { height:65dvh; }
+.ws-map > :is(svg,img,.ws-underlay,.ws-scale,.ws-crosshair) { position:absolute; pointer-events:none; max-width:none; max-height:none; }
+.ws-map > svg { inset:0; }
+.ws-underlay img { width:100%; height:100%; max-width:none; max-height:none; object-fit:fill; }
+.ws-map .ws-pin,.ws-web .ws-vertex { position:absolute; transform:translate(-50%,-50%); font-weight:600; text-align:center;
+  color:var(--fg-primary); background:var(--bg-elevated); border:2px solid var(--accent); box-shadow:var(--shadow-card); }
+.ws-map .ws-pin { width:44px; height:44px; border-radius:50%; padding:0; }
+.ws-scale { bottom:8px; left:8px; display:grid; gap:3px; color:var(--fg-primary); background:var(--bg-surface); padding:6px; }
+.ws-scale i { border:solid currentColor; border-width:0 2px 2px; height:5px; }
+.ws-crosshair { top:50%; left:50%; transform:translate(-50%,-50%); font-size:24px; background:var(--bg-surface); }
+.ws-half { max-height:48dvh; overflow:auto; }
+.ws-half label { min-height:44px; }
+.ws-web { overflow:auto; overscroll-behavior:contain; }
+.ws-web[data-mode="caseboard"] { background-image:radial-gradient(var(--border-control) 1px,transparent 1px); background-size:16px 16px; }
+.ws-web svg { position:absolute; max-width:none; pointer-events:none; }
+.ws-web text { fill:var(--fg-primary); stroke:var(--bg-surface); stroke-width:5px; paint-order:stroke; font-size:.85rem; }
+.ws-web .ws-vertex { min-height:54px; padding:8px; }
+.ws-vertex[aria-pressed="true"] { outline:3px solid var(--fg-primary); outline-offset:1px; }
+.ws-web .ws-vertex[data-drag="true"] { cursor:grab; touch-action:none; user-select:none; }
+.ws-web .ws-vertex[data-drag="true"]:active { cursor:grabbing; z-index:2; }
+.ws-vertex span { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+@media (max-width:767px) {
+  .ws-map,.ws-web { height:52dvh; }
+  .ws-spatial input[type="search"] { width:100%; }
+}
 `;
 
 // src/studio/components/ViewSpecRenderer.tsx
 function primitive(node) {
   switch (node.type) {
+    case "WorkspaceShell":
+      return u3(WorkspaceShell, {
+        nodes: node.children,
+        children: node.title && u3("h3", {
+          children: node.title
+        })
+      });
+    case "PortfolioHeader":
+      return u3(PortfolioHeader, {
+        node
+      });
+    case "ToolbarActions":
+      return u3(ToolbarActions, {
+        actions: node.actions
+      });
+    case "RowActions":
+      return u3(RowActions, {
+        actions: node.actions
+      });
+    case "CardGrid":
+      return u3(CardGrid, {
+        node
+      });
+    case "TabGroup":
+      return u3(TabGroup, {
+        node
+      });
+    case "TransferAndSlotBoard":
+      return u3(TransferAndSlotBoard, {
+        node
+      });
+    case "ClockAndTrackGrid":
+      return u3(ClockAndTrackGrid, {
+        node
+      });
+    case "ThreadedChannelDeck":
+      return u3(ThreadedChannelDeck, {
+        node
+      });
+    case "MapCanvas":
+      return u3(MapCanvas, {
+        node
+      });
+    case "GraphCanvas":
+      return u3(GraphCanvas, {
+        node
+      });
     case "MatrixGrid":
       return u3(MatrixGrid, {
         node
@@ -8443,7 +11737,7 @@ function primitive(node) {
         node
       });
     case "VerbForm":
-      return u3(VerbForm, {
+      return u3(ActionDrawer, {
         node
       });
     case "ComparisonSplit":
@@ -8520,18 +11814,25 @@ function ViewSpecRenderer(props) {
       return document2;
     const { document: spec, host, scope, compact, ...page } = props;
     return { ...page, spec };
-  }, [document2, props.extensions, props.extensionFaults, props.asOfStateSeq, props.nextCursor, props.blueprintId, props.specId, props.entityId, props.items, props.realityId]);
+  }, [document2, props.extensions, props.extensionFaults, props.asOfStateSeq, props.nextCursor, props.related, props.activePlaceId, props.selectedId, props.blueprintId, props.specId, props.entityId, props.items, props.realityId, props.offices, props.povEntityId, props.actingAsOfficeId, props.wholeWorld]);
   const view = useWorkspace(input, host, scope);
-  const result = b2(() => validateViewSpec(view.document, { ...scope, runtimeBound: scope?.runtimeBound ?? true }), [view.document, scope]);
+  const result = b2(() => validateViewSpec(view.document, {
+    ...scope,
+    povEntityId: view.host.povEntityId,
+    audiences: host.veil === "down" ? ["pov_actor"] : scope?.audiences,
+    runtimeBound: scope?.runtimeBound ?? true
+  }), [view.document, scope, host.veil, view.host.povEntityId]);
   if (result.ok && !result.value.nodes.length || input.spec === null)
     return null;
   const workspace = result.ok && (result.value.workspace?.archetype ?? (result.value.nodes.some((n) => n.type === "MatrixGrid" || n.type === "BoardView" || n.type === "Constellation" && n.poolBar) ? "wide" : undefined));
+  const shell = result.ok && result.value.hostSlot === "world.systems.workspace";
   return u3(View.Provider, {
     value: {
       host: view.host,
       render,
       mobile: compact || small,
       desktop: !compact && large,
+      workspace: shell,
       composition: view.composition,
       readOnly: scope?.readOnly || scope?.readOnlyCompanion
     },
@@ -8547,7 +11848,11 @@ function ViewSpecRenderer(props) {
             "data-workspace": workspace,
             "data-compact": compact,
             hidden: !!view.tab,
-            children: render(result.value.nodes)
+            children: shell ? u3(WorkspaceShell, {
+              page: view.page,
+              change: view.switchScope,
+              nodes: result.value.nodes
+            }) : render(result.value.nodes)
           }),
           view.tab,
           view.dialog,

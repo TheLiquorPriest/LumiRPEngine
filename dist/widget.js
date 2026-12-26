@@ -492,8 +492,87 @@ function E2(n, t) {
 function G2(n, t) {
   return typeof t == "function" ? t(n) : t;
 }
+// data-src/themes/cast-inks.json
+var cast_inks_default = {
+  version: 3,
+  swatches: [
+    { light: "#A400DC", dark: "#FF00EC" },
+    { light: "#1F3600", dark: "#65A000" },
+    { light: "#000065", dark: "#36D5FF" },
+    { light: "#467100", dark: "#E7FF00" },
+    { light: "#4100C8", dark: "#8B7DFF" },
+    { light: "#57003A", dark: "#FF9FE0" },
+    { light: "#020400", dark: "#C2C783" },
+    { light: "#883600", dark: "#FF7B00" },
+    { light: "#655F8C", dark: "#948D90" },
+    { light: "#C60068", dark: "#FA4F8B" },
+    { light: "#00426B", dark: "#FFFBFF" },
+    { light: "#002536", dark: "#00C49B" },
+    { light: "#391100", dark: "#B9A200" },
+    { light: "#5E3664", dark: "#D099AA" },
+    { light: "#582D1C", dark: "#F9EA92" },
+    { light: "#007079", dark: "#00FFCA" },
+    { light: "#99485D", dark: "#CB7A5C" },
+    { light: "#000023", dark: "#8FBFBD" },
+    { light: "#75008D", dark: "#DE5CD1" },
+    { light: "#5F40B0", dark: "#CEBDFF" },
+    { light: "#0C1900", dark: "#88BC00" },
+    { light: "#4B5342", dark: "#B9EF81" },
+    { light: "#0043A8", dark: "#00BDD1" },
+    { light: "#00483F", dark: "#8FDE00" },
+    { light: "#8D004C", dark: "#FF85A4" },
+    { light: "#005FD7", dark: "#00F3FB" },
+    { light: "#0025FF", dark: "#438DFF" },
+    { light: "#304F00", dark: "#A1FB00" },
+    { light: "#210029", dark: "#D2BCB1" },
+    { light: "#B23E00", dark: "#E3956B" },
+    { light: "#5C0067", dark: "#C575B6" },
+    { light: "#675A00", dark: "#E1D500" },
+    { light: "#3D3383", dark: "#C8D5E8" },
+    { light: "#3E007A", dark: "#D59DFF" },
+    { light: "#A40075", dark: "#FF70CC" },
+    { light: "#0000D6", dark: "#00A1DD" },
+    { light: "#6B31FF", dark: "#B769FF" },
+    { light: "#414E76", dark: "#00A097" },
+    { light: "#000E3C", dark: "#9BFFFF" },
+    { light: "#453CDB", dark: "#8391CD" },
+    { light: "#5500A1", dark: "#B488EE" },
+    { light: "#B600AF", dark: "#FF35BB" },
+    { light: "#7800D0", dark: "#DD77FF" },
+    { light: "#37274E", dark: "#D7E8C6" },
+    { light: "#766158", dark: "#97933B" },
+    { light: "#8644C2", dark: "#FF89FF" },
+    { light: "#0000A1", dark: "#95C7FF" },
+    { light: "#843670", dark: "#FFB5C6" },
+    { light: "#6C203B", dark: "#FEA98A" },
+    { light: "#9100AF", dark: "#FF5AF1" },
+    { light: "#413E44", dark: "#90A87A" },
+    { light: "#005963", dark: "#00E1B2" },
+    { light: "#001019", dark: "#8FE1C5" },
+    { light: "#764450", dark: "#FFD0B8" },
+    { light: "#0E000D", dark: "#FFFFCB" },
+    { light: "#290053", dark: "#A1A3B7" },
+    { light: "#8F00FE", dark: "#DC4AFF" },
+    { light: "#322C29", dark: "#A3D76A" },
+    { light: "#002775", dark: "#8BE2FF" },
+    { light: "#9A3C99", dark: "#E08DCF" },
+    { light: "#34009F", dark: "#A7AAE9" },
+    { light: "#2A4DFF", dark: "#5AB6FF" },
+    { light: "#1F0500", dark: "#FFFF76" },
+    { light: "#684588", dark: "#EDE3FF" },
+    { light: "#4C00FF", dark: "#839CFF" },
+    { light: "#36122D", dark: "#B99683" },
+    { light: "#790066", dark: "#DD7790" },
+    { light: "#4D5BBA", dark: "#65A3B6" },
+    { light: "#0062A1", dark: "#24D4D2" },
+    { light: "#AB004E", dark: "#F95900" },
+    { light: "#453C00", dark: "#C1BF00" },
+    { light: "#440051", dark: "#FFC8FF" }
+  ]
+};
 
 // src/studio/tokens/palettes.ts
+var darkInks = new Map(cast_inks_default.swatches.map((s) => [s.light, s.dark]));
 var TOKENS = [
   "--bg-canvas",
   "--bg-surface",
@@ -532,6 +611,26 @@ var PALETTES = {
     dark: palette("#121011", "#1B181A", "#252023", "#F0E9E4", "#B4A8A2", "#E07A85", "#121011", "#877A7F", "#342E31", "#6AC492", "#E8B44F", "#F0737C", "#82B6E0")
   }
 };
+function linear(hex) {
+  if (!/^#[\da-f]{6}$/i.test(hex))
+    throw RangeError("Use a six-digit hex color.");
+  return [1, 3, 5].map((i) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+}
+function toOklch(hex) {
+  const [r, g, b] = linear(hex);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  const a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const axis = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  return { L, C: Math.hypot(a, axis), h: Math.atan2(axis, a) };
+}
+var radians = Math.PI / 180;
+var statusHues = Object.values(PALETTES).flatMap((v) => [v.light, v.dark]).flatMap((p) => [p["--tone-neg"], p["--tone-warn"], p["--tone-pos"]].map((hex) => toOklch(hex).h));
 
 // src/studio/tokens/index.ts
 function useMode() {
@@ -1025,7 +1124,7 @@ var hud_default = `/* UX §§2, 3.3 and 11. A one-column reading surface inside 
   border-inline-start: 3px solid currentColor; padding: var(--space-2); background: var(--bg-surface);
 }
 .hud .hud-now p { color: var(--fg-primary); white-space: pre-wrap; margin-block: var(--space-1); }
-.hud .hud-now small { display: block; color: var(--fg-secondary); font-variant-numeric: tabular-nums; }
+.hud .hud-now small { display: block; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 .hud .hud-now .hud-link { max-width: 8rem; font-size: var(--text-sm); text-align: center; }
 .hud .hud-now:has(p) { grid-template-columns: minmax(0,1fr); }
 .hud .hud-now:has(p) .hud-link { max-width: 100%; justify-self: start; }
@@ -3636,6 +3735,57 @@ var VIEW_SPEC_V2_HOST_SLOTS = [...VIEW_SPEC_HOST_SLOTS, "world.systems.workspace
 var audiences = ["pov_actor", "gm_steward", "author_horizon", "workshop_architect"];
 var BlueprintAudienceSchema = oneOf(audiences);
 var text = str({ pattern: "\\S" });
+var WORKSPACE_APP_IDS = [
+  "atlas-maps",
+  "finances-holdings",
+  "fleet-transit",
+  "belongings-wardrobe",
+  "orgs-governance-people",
+  "character-vitality-endeavors",
+  "comms-broadcasts",
+  "caseboard-vows-calendar"
+];
+var SUITE_IDS = ["space-world", "material-economy", "character-vitality", "society-intrigue"];
+var autoBind = oneOf(["$povEntityId", "$selectedId", "$activePlaceId", "$activeOfficeId"]);
+var semantic = oneOf([
+  "--bg-canvas",
+  "--bg-surface",
+  "--bg-elevated",
+  "--fg-primary",
+  "--fg-muted",
+  "--accent",
+  "--fg-on-accent",
+  "--border-control",
+  "--border-subtle",
+  "--tone-pos",
+  "--tone-warn",
+  "--tone-neg",
+  "--tone-info"
+]);
+var OFFICE_AUTHORITY_GRANTS = [
+  "treasury_spend",
+  "fleet_dispatch",
+  "property_access",
+  "roster_assign",
+  "policy_directive",
+  "comms_broadcast"
+];
+var MAP_SCALES = ["world_region", "settlement_compound", "interior_floorplan", "vehicle_vessel_interior"];
+var MAP_BACKINGS = ["vector_geometry", "illustrated_underlay", "geographic_tiles"];
+var MapOverlayProjectionSchema = obj({
+  layerId: text,
+  label: text,
+  tableId: text,
+  geometryField: text,
+  blueprintId: opt(text),
+  iconGlyph: opt(text),
+  semanticToken: opt(semantic),
+  defaultVisible: opt(bool()),
+  scales: opt(arr(oneOf(MAP_SCALES))),
+  placeRefField: opt(text),
+  fogPolicy: oneOf(["witnessed_only", "last_known_turn", "public_territory"])
+});
+var visibility = { audience: opt(BlueprintAudienceSchema), veilOpenOnly: opt(bool()), audiences: opt(arr(BlueprintAudienceSchema, { minItems: 1, uniqueItems: true })) };
 var positive = num({ exclusiveMinimum: 0 });
 var natural = int({ minimum: 0 });
 var tone = oneOf(["info", "pos", "warn", "neg"]);
@@ -3648,10 +3798,19 @@ var ScalarAmountSchema = union([
 ]);
 var value = union([ScalarAmountSchema, text, num()]);
 var arg = union([str(), num(), bool(), ScalarAmountSchema]);
-var field = { key: text, label: text, required: opt(bool()) };
+var formArg = union([arg, obj({ minorUnits: int(), currency: text })]);
+var field = {
+  key: text,
+  label: text,
+  required: opt(bool()),
+  autoBind: opt(autoBind),
+  hiddenInVeilDown: opt(bool()),
+  placeholder: opt(text),
+  helpText: opt(text)
+};
 var bounds = { min: opt(num()), max: opt(num()), step: opt(positive) };
 var FieldSchema = union([
-  obj({ ...field, kind: lit("text") }),
+  obj({ ...field, kind: lit("text"), multiline: opt(bool()) }),
   obj({ ...field, kind: lit("entity"), options: arr(obj(identity), { minItems: 1 }) }),
   obj({
     ...field,
@@ -3664,11 +3823,26 @@ var FieldSchema = union([
   obj({ ...field, kind: lit("number"), ...bounds, slider: opt(bool()) }),
   obj({ ...field, kind: lit("amount"), unit: text, ...bounds }),
   obj({ ...field, kind: lit("enum"), options: arr(text, { minItems: 1, uniqueItems: true }) }),
-  obj({ ...field, kind: lit("toggle") })
+  obj({ ...field, kind: lit("toggle") }),
+  obj({ ...field, kind: lit("currency"), currencyKey: opt(text), defaultCurrency: opt(text), minMajor: opt(num()), maxMajor: opt(num()), ...bounds, currency: opt(text), unit: opt(text), minorUnits: opt(int({ minimum: 0, maximum: 100 })) }),
+  obj({ ...field, kind: lit("percent_bps"), minPct: opt(num()), maxPct: opt(num()), stepPct: opt(positive), ...bounds }),
+  obj({ ...field, kind: lit("date_story"), includeTime: opt(bool()), format: opt(oneOf(["date", "clock_ms", "story"])) }),
+  obj({ ...field, kind: lit("duration"), ...bounds, unit: opt(oneOf(["seconds", "minutes", "hours", "days"])) }),
+  obj({ ...field, kind: lit("toggle_pill"), options: opt(arr(obj(identity), { minItems: 1 })) })
 ]);
 var verb = { verb: text, audience: BlueprintAudienceSchema };
 var ActionButtonSchema = obj({
   type: lit("ActionButton"),
+  inspection: opt(bool()),
+  shortcut: opt(obj({
+    kind: oneOf(["pin_to_caseboard", "open_mind", "jump_atlas", "navigate"]),
+    ref: opt(text),
+    sourceKind: opt(oneOf(["chronicle_beat", "diegetic_artifact", "wiki_article", "entity", "manual"])),
+    title: opt(text),
+    app: opt(oneOf(WORKSPACE_APP_IDS)),
+    spec: opt(text),
+    tab: opt(text)
+  })),
   label: text,
   ...verb,
   args: opt(map(arg)),
@@ -3677,12 +3851,16 @@ var ActionButtonSchema = obj({
 });
 var VerbFormSchema = obj({
   type: lit("VerbForm"),
+  requiredAuthorityGrant: opt(oneOf(OFFICE_AUTHORITY_GRANTS)),
+  description: opt(text),
+  amountObjects: opt(arr(text)),
+  inspection: opt(bool()),
   triggerLabel: text,
   title: text,
   ...verb,
   inputSchemaRef: text,
-  fields: arr(FieldSchema, { minItems: 1 }),
-  defaults: opt(map(arg)),
+  fields: arr(FieldSchema),
+  defaults: opt(map(formArg)),
   previewMode: oneOf(["dry_run", "none"]),
   submitLabel: text
 });
@@ -3695,7 +3873,9 @@ var EmptyNoticeSchema = obj({
 });
 var MetricRowSchema = obj({
   type: lit("MetricRow"),
+  ...visibility,
   items: arr(obj({
+    ...visibility,
     label: text,
     value,
     unit: opt(text),
@@ -3760,6 +3940,7 @@ var TimelineListSchema = obj({
   type: lit("TimelineList"),
   pagination,
   items: arr(obj({
+    actions: opt(arr(action)),
     id: text,
     storyDate: opt(text),
     wallTime: opt(num({ minimum: -8640000000000000, maximum: 8640000000000000 })),
@@ -3876,7 +4057,364 @@ var BoardViewSchema = obj({
   })),
   emptyNotice: EmptyNoticeSchema
 });
+var pin = obj({
+  ...identity,
+  ...position,
+  layerId: opt(text),
+  placeId: opt(text),
+  entityId: opt(text),
+  detail: opt(text),
+  lastSeenTurn: opt(natural),
+  visibleToEntityIds: opt(arr(text)),
+  public: opt(bool())
+});
+var segment = obj({
+  ...position,
+  x2: num(),
+  y2: num(),
+  label: opt(text),
+  attenuationDb: opt(num({ minimum: 0 })),
+  visual: opt(oneOf(["clear", "opaque", "tinted", "obscured"])),
+  traversal: opt(oneOf(["open", "closed", "locked", "barred"]))
+});
+var actionIdentity = { ...identity, icon: opt(text) };
+var variant = oneOf(["primary", "secondary", "ghost"]);
+var grant = oneOf(OFFICE_AUTHORITY_GRANTS);
+var drawer = obj({
+  ...actionIdentity,
+  kind: lit("drawer"),
+  ...verb,
+  title: text,
+  inputSchemaRef: text,
+  fields: arr(FieldSchema),
+  defaults: opt(map(formArg)),
+  previewMode: oneOf(["dry_run", "none"]),
+  submitLabel: text,
+  variant: opt(oneOf(["primary", "secondary", "ghost", "danger"])),
+  confirm: opt(obj({ title: text, body: text })),
+  requiredAuthorityGrant: opt(grant),
+  recordArg: opt(text),
+  when: opt(obj({ field: text, equals: union([text, arr(text)]) })),
+  writesManualWorldEdit: opt(bool())
+});
+var sourceKind = oneOf(["chronicle_beat", "diegetic_artifact", "wiki_article", "entity", "manual"]);
+var navigate = obj({
+  ...actionIdentity,
+  kind: lit("navigate"),
+  targetWorkspaceAppId: opt(oneOf(WORKSPACE_APP_IDS)),
+  targetSpecId: opt(text),
+  targetTabId: opt(text),
+  variant: opt(variant),
+  audience: opt(BlueprintAudienceSchema)
+});
+var toolbar = union([drawer, navigate]);
+var rowAction = union([
+  drawer,
+  obj({ ...identity, kind: lit("pin_to_caseboard"), sourceKind, recordArg: text }),
+  obj({ ...identity, kind: lit("open_mind"), entityField: text }),
+  obj({ ...identity, kind: lit("jump_atlas"), placeField: text })
+]);
+var emptyNotice = obj({ type: lit("EmptyNotice"), title: text, body: text, primaryAction: opt(toolbar) });
+var format = oneOf(["text", "number", "currency", "percent_bps", "duration", "date_story"]);
+var dataField = { field: text, label: text, format: opt(format) };
+var section = obj({ id: text, title: text, query: opt(text), veilOpenOnly: opt(bool()), fields: arr(obj({
+  ...dataField,
+  format: opt(union([format, lit("entity_link")])),
+  veilOpenOnly: opt(bool())
+})) });
+var detailDrawer = obj({ titleField: text, subtitleField: opt(text), sections: arr(section), actions: arr(rowAction) });
+var quickDockTile = obj({
+  tileId: text,
+  label: text,
+  workspaceAppId: oneOf(WORKSPACE_APP_IDS),
+  primaryBind: text,
+  secondaryBind: opt(text),
+  alertAggKey: opt(text),
+  icon: text
+});
+var binding = { label: text, valueBind: opt(text), valueAgg: opt(text) };
+var switcher = obj({ enabled: bool(), povLabelTemplate: text, worldLabel: text, defaultScope: lit("pov") });
+var actingAs = obj({ enabled: bool(), grants: arr(grant, { uniqueItems: true }), personalLabel: text });
+var header = obj({
+  type: lit("PortfolioHeader"),
+  hero: obj({
+    ...binding,
+    format: opt(oneOf(["text", "number", "currency"])),
+    subtitle: opt(text),
+    veilSplit: opt(obj({ povLabel: text, gmLabel: text, gmAggKey: text, deltaSummary: text }))
+  }),
+  kpis: arr(obj({ ...binding, unit: opt(text), format: opt(format), tone: opt(tone), mobilePriority: opt(bool()), veilOpenOnly: opt(bool()) }), { maxItems: 4 }),
+  scopeSwitcher: switcher,
+  actingAs: opt(actingAs),
+  toolbarActions: arr(toolbar)
+});
+var queryCollection = { query: text, emptyNotice };
+var actions = { rowActions: opt(arr(rowAction)) };
+var grid = obj({
+  type: lit("CardGrid"),
+  ...queryCollection,
+  ...actions,
+  columns: opt(obj({ desktop: positive, tablet: positive, mobile: positive })),
+  card: obj({
+    idField: text,
+    titleField: text,
+    subtitleField: opt(text),
+    avatarEntityField: opt(text),
+    badgeField: opt(text),
+    statusToneMap: opt(map(tone)),
+    metrics: opt(arr(obj(dataField))),
+    footerAction: opt(rowAction),
+    gauges: opt(arr(obj({
+      label: text,
+      currentField: text,
+      maxField: opt(text),
+      maxLiteral: opt(positive),
+      unit: opt(text),
+      toneThresholds: opt(arr(obj({ below: num(), tone })))
+    })))
+  })
+});
+var ledger = obj({
+  type: lit("LedgerTable"),
+  ...queryCollection,
+  ...actions,
+  columns: arr(obj({ key: text, label: text, align: opt(oneOf(["left", "center", "right"])), format: opt(format) }), { minItems: 2 }),
+  primaryColumn: text,
+  secondaryColumn: text
+});
+var board = obj({
+  type: lit("TransferAndSlotBoard"),
+  slotDeck: opt(obj({
+    label: text,
+    query: text,
+    slots: arr(text),
+    presetQuery: opt(text),
+    swapPresetAction: opt(drawer)
+  })),
+  containers: arr(obj({
+    ...identity,
+    query: text,
+    capacityUsedField: opt(text),
+    capacityMaxField: opt(text),
+    unit: opt(text),
+    presumedLensNote: opt(text)
+  })),
+  transferAction: drawer,
+  mobileMoveSheetLabel: text,
+  itemActions: opt(arr(rowAction)),
+  emptyNotice
+});
+var tracks = obj({
+  type: lit("ClockAndTrackGrid"),
+  ...queryCollection,
+  layout: oneOf(["clocks", "tracks", "mixed"]),
+  titleField: text,
+  subtitleField: opt(text),
+  currentField: text,
+  maxField: text,
+  stageLabelField: opt(text),
+  sensationSummaryField: opt(text),
+  allocationBadgesField: opt(text),
+  toneMap: opt(map(tone)),
+  stepActions: opt(arr(rowAction))
+});
+var deck = obj({
+  type: lit("ThreadedChannelDeck"),
+  deviceFilterQuery: text,
+  threadsQuery: text,
+  messagesQuery: text,
+  broadcastsQuery: opt(text),
+  composeAction: drawer,
+  broadcastAction: opt(drawer),
+  markReadAction: opt(drawer),
+  pinToCaseboardEnabled: bool(),
+  mobileBackLabel: text,
+  emptyNotice
+});
+var atlas = obj({
+  type: lit("MapCanvas"),
+  defaultScale: oneOf(MAP_SCALES),
+  supportedScales: arr(oneOf(MAP_SCALES)),
+  supportedBackings: arr(oneOf(MAP_BACKINGS)),
+  defaultBacking: oneOf(MAP_BACKINGS),
+  tileSource: obj({
+    originPolicy: lit("self"),
+    routeTemplate: lit("/api/v1/worlds/:w/branches/:b/atlas/tiles/:sourceId/:z/:x/:y"),
+    defaultSourceId: text,
+    fallbackBacking: lit("vector_geometry"),
+    externalProxyOptInOnly: lit(true)
+  }),
+  fogPolicy: obj({ serverFiltered: lit(true), visitedDimLabelTemplate: text, omitUnseenInVeilDown: lit(true) }),
+  mobileContract: obj({
+    activeStageTouchAction: lit("none"),
+    inlinePreviewTouchAction: lit("pan-y"),
+    minPinTapPx: lit(44),
+    clusterOnZoomOut: lit(true),
+    halfSheetPinDetail: lit(true),
+    floatingScaleBreadcrumb: lit(true),
+    explicitMoveConfirm: lit(true)
+  }),
+  overlays: arr(MapOverlayProjectionSchema),
+  pinDetailDrawer: detailDrawer,
+  toolbarActions: arr(toolbar)
+});
+var graph = obj({
+  type: lit("GraphCanvas"),
+  mode: oneOf(["hierarchy", "network", "caseboard"]),
+  layoutAlgorithm: oneOf(["sugiyama", "force", "spatial_corkboard"]),
+  nodeQuery: text,
+  edgeQuery: text,
+  nodeGrammars: arr(obj({ kind: text, label: text, glyph: text, borderToken: semantic, fillToken: semantic, badgeField: opt(text) })),
+  edgeGrammars: arr(obj({
+    kind: text,
+    label: text,
+    strokeStyle: oneOf(["solid", "dashed", "dotted"]),
+    polarity: opt(oneOf(["positive", "negative", "neutral"])),
+    strokeToken: semantic,
+    arrowHead: oneOf(["none", "target", "both"])
+  })),
+  mobileDefaultView: lit("list_grouped"),
+  fullscreenCanvasToggle: lit(true),
+  rovingTabIndex: lit(true),
+  pinToCaseboardSources: opt(arr(sourceKind)),
+  nodeInspectorActions: arr(rowAction),
+  toolbarActions: arr(toolbar),
+  emptyNotice
+});
+var pairs = obj({ type: lit("KeyValueList"), dense: opt(bool()), entries: arr(obj({
+  label: text,
+  valueBind: text,
+  format: opt(format),
+  tone: opt(tone),
+  note: opt(text),
+  veilOpenOnly: opt(bool())
+})) });
+var timeline = obj({ type: lit("TimelineList"), ...queryCollection, ...actions, filters: opt(arr(text)) });
+var callout = obj({ type: lit("Callout"), title: text, body: text, tone, actions: opt(arr(toolbar)) });
+var tabProps = { ...identity, icon: opt(text), badgeAggKey: opt(text), audiences: opt(arr(BlueprintAudienceSchema)), veilOpenOnly: opt(bool()) };
+var shellProps = {
+  type: lit("WorkspaceShell"),
+  workspaceAppId: oneOf(WORKSPACE_APP_IDS),
+  suiteId: oneOf(SUITE_IDS),
+  header,
+  detailDrawer: opt(detailDrawer),
+  quickDockTile: opt(quickDockTile)
+};
+var v3Leaves = [header, grid, ledger, board, tracks, deck, atlas, graph, pairs, timeline, callout, emptyNotice];
+var tabBase = obj(tabProps);
+var shellBase = obj(shellProps);
+var ViewSpecV3NodeSchema = recursive("ViewSpecV3Node", (self) => {
+  const tabs = obj({ type: lit("TabGroup"), defaultTabId: text, localHorizontalScroll: lit(true), tabs: arr(obj({ ...tabProps, nodes: arr(self) }), { minItems: 1 }) });
+  return union([...v3Leaves, tabs, obj({ ...shellProps, tabs: opt(tabs), body: opt(arr(self)) })]);
+});
+var MapCanvasSchema = obj({
+  type: lit("MapCanvas"),
+  maps: arr(obj({
+    ...identity,
+    scale: oneOf(MAP_SCALES),
+    backing: oneOf(MAP_BACKINGS),
+    ...dimensions,
+    metersPerPixel: positive,
+    parentId: opt(text),
+    placeId: opt(text),
+    imageMediaId: opt(text),
+    sourceId: opt(text),
+    zoom: opt(natural),
+    latitude: opt(num()),
+    longitude: opt(num()),
+    walls: opt(arr(segment)),
+    portals: opt(arr(segment)),
+    pins: opt(arr(pin)),
+    tokens: opt(arr(pin)),
+    speedMetersPerSecond: opt(positive),
+    sourceDb: opt(num())
+  })),
+  layers: opt(arr(obj({ ...identity, projection: opt(bool()), nextCursor: opt(text) }))),
+  moveAction: opt(action),
+  tokenId: opt(text),
+  inline: opt(bool())
+});
+var GraphCanvasSchema = obj({
+  type: lit("GraphCanvas"),
+  mode: oneOf(["hierarchy", "network", "caseboard"]),
+  boardId: opt(text),
+  nodes: arr(obj({ ...identity, state: opt(oneOf(["locked", "available", "active"])), entityId: opt(text), summary: opt(text), group: opt(text), lens: opt(text), posX: opt(num()), posY: opt(num()), ...visibility })),
+  edges: arr(obj({
+    from: text,
+    to: text,
+    kind: text,
+    label: opt(text),
+    polarity: opt(oneOf(["positive", "negative", "neutral"])),
+    tension: opt(num()),
+    lens: opt(text),
+    ...visibility
+  })),
+  actions: opt(arr(action))
+});
+var TransferAndSlotBoardSchema = obj({
+  type: lit("TransferAndSlotBoard"),
+  slots: arr(obj(identity)),
+  containers: arr(obj({ ...identity, parentId: opt(text), capacity: opt(positive), used: opt(num()), unit: opt(text), presumedLensNote: opt(text) })),
+  items: arr(obj({ ...identity, slotId: opt(text), actions: opt(arr(action)), containerId: opt(text), detail: opt(text), quantity: opt(num()) })),
+  moveAction: opt(action),
+  moveLabel: opt(text),
+  itemArg: opt(text),
+  destinationArg: opt(text),
+  slotArg: opt(text)
+});
+var ClockAndTrackGridSchema = obj({
+  type: lit("ClockAndTrackGrid"),
+  pagination,
+  clocks: opt(arr(CycleDialSchema)),
+  tracks: arr(obj({
+    ...identity,
+    kind: oneOf(["condition", "recovery", "trait", "skill", "allocation", "clock"]),
+    current: num(),
+    max: positive,
+    unit: opt(text),
+    detail: opt(text),
+    tone: opt(tone),
+    actions: opt(arr(action))
+  }))
+});
+var ThreadedChannelDeckSchema = obj({
+  type: lit("ThreadedChannelDeck"),
+  channels: arr(obj({ ...identity, device: opt(text), actions: opt(arr(action)), unread: opt(natural) })),
+  messages: arr(obj({ id: text, channelId: text, actions: opt(arr(action)), sender: text, body: text, time: opt(text), outgoing: opt(bool()), queued: opt(bool()) })),
+  compose: opt(VerbFormSchema),
+  backLabel: opt(text),
+  channelArg: opt(text)
+});
+var CardGridSchema = obj({ type: lit("CardGrid"), pagination, cards: arr(obj({
+  id: text,
+  detailId: opt(text),
+  title: text,
+  body: opt(text),
+  subtitle: opt(text),
+  entityId: opt(text),
+  badge: opt(badge),
+  gauges: opt(arr(ProgressBarSchema)),
+  imageMediaId: opt(text),
+  actions: opt(arr(action)),
+  ...visibility
+})), emptyNotice: EmptyNoticeSchema });
 var leaves2 = [
+  MapCanvasSchema,
+  GraphCanvasSchema,
+  TransferAndSlotBoardSchema,
+  ClockAndTrackGridSchema,
+  ThreadedChannelDeckSchema,
+  CardGridSchema,
+  obj({ type: lit("PortfolioHeader"), ...visibility, hero: opt(obj({ label: text, value, subtitle: opt(text) })), scopeSwitcher: opt(switcher), actingAs: opt(actingAs), items: arr(obj({
+    ...visibility,
+    label: text,
+    value,
+    unit: opt(text),
+    tone: opt(tone),
+    mobilePriority: opt(bool())
+  }), { maxItems: 4 }) }),
+  obj({ type: lit("ToolbarActions"), actions: arr(action) }),
+  obj({ type: lit("RowActions"), actions: arr(action) }),
   MatrixGridSchema,
   BoardViewSchema,
   MetricRowSchema,
@@ -3909,12 +4447,20 @@ function comparison(child) {
     deltaSummary: opt(text)
   });
 }
-var ViewNodeSchema = recursive("ViewNode", (self) => union([...leaves2, accordion(self), comparison(self)]));
+var ViewNodeSchema = recursive("ViewNode", (self) => union([
+  ...leaves2,
+  accordion(self),
+  comparison(self),
+  obj({ type: lit("WorkspaceShell"), title: opt(text), children: arr(self) }),
+  obj({ type: lit("TabGroup"), defaultTabId: opt(text), tabs: arr(obj({ ...identity, ...visibility, children: arr(self) })) })
+]));
 var AccordionSchema = accordion(ViewNodeSchema);
 var ComparisonSplitSchema = comparison(ViewNodeSchema);
 var WorkspaceArchetypeSchema = oneOf(["ledger", "constellation", "dossier", "spatial_overlay", "timeline", "board"]);
 var NamedQuerySchema = obj({
   tableId: text,
+  blueprintId: opt(text),
+  lens: opt(oneOf(["presumed_self", "legal_omniscient", "witnessed_only"])),
   sortBy: opt(oneOf(["sortNum", "sortText", "recordId"])),
   direction: opt(oneOf(["asc", "desc"])),
   filters: opt(map(union([text, num(), arr(text)]))),
@@ -3926,6 +4472,14 @@ var NamedQuerySchema = obj({
   veilOpenOnly: opt(bool())
 });
 var viewMetadata = {
+  version: opt(oneOf([2, 3])),
+  blueprintId: opt(text),
+  suiteId: opt(oneOf(SUITE_IDS)),
+  workspaceAppId: opt(oneOf(WORKSPACE_APP_IDS)),
+  extendsWorkspace: opt(obj({ target: text, tabId: opt(text), priority: opt(int()) })),
+  partialAudienceStrip: opt(lit(true)),
+  mapOverlayProjections: opt(arr(MapOverlayProjectionSchema)),
+  subtitle: opt(text),
   workspace: opt(obj({
     archetype: WorkspaceArchetypeSchema,
     id: opt(text),
@@ -3941,7 +4495,23 @@ var viewMetadata = {
   readOnlyCopy: opt(text)
 };
 var ViewSpecDocumentSchema = obj({ ...viewMetadata, specId: opt(text), title: opt(text), hostSlot: oneOf(VIEW_SPEC_V2_HOST_SLOTS), nodes: arr(ViewNodeSchema, { minItems: 1 }) });
+var ViewSpecV3DocumentSchema = obj({
+  ...viewMetadata,
+  version: lit(3),
+  specId: text,
+  title: text,
+  blueprintId: text,
+  suiteId: oneOf(SUITE_IDS),
+  workspaceAppId: oneOf(WORKSPACE_APP_IDS),
+  audiences: arr(BlueprintAudienceSchema, { minItems: 1 }),
+  partialAudienceStrip: lit(true),
+  queries: map(NamedQuerySchema),
+  readOnlyMode: oneOf(["strip_with_fallback", "omit_panel"]),
+  hostSlot: oneOf(VIEW_SPEC_V2_HOST_SLOTS),
+  nodes: arr(ViewSpecV3NodeSchema, { minItems: 1 })
+});
 // src/blueprints/viewspec/validator.ts
+var declarations = compile(ViewSpecV3DocumentSchema);
 var documentValidator = compile(ViewSpecDocumentSchema);
 var recordContainers = new Set(["rows", "cells", "cards", "items", "defaults", "args", "tokens", "parcels", "routes"]);
 // node_modules/preact/jsx-runtime/dist/jsxRuntime.mjs
