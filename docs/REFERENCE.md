@@ -20,7 +20,7 @@ A question mark marks an optional field.
 
 | Type | Values or fields |
 | --- | --- |
-| `apiErrorCode` | `auth_required`, `seat_forbidden`, `membrane_forbidden`, `veil_locked`, `owner_consent_required`, `not_found`, `head_seq_conflict`, `blueprint_unique_key_conflict`, `branch_job_active`, `protected_unknown_locked`, `conflicts_unresolved`, `blueprint_budget_fault`, `schema_invalid`, `provider_policy_refusal`, `seat_fault`, `player_agency_violation`, `ref_restrict_conflict`, `swipe_causal_conflict`, `schema_rollback_requires_backup`, `conservation_undo_conflict`, `referential_closure_conflict`, `target_changed`, `already_answered`, `already_delivered`, `turn_lead_stop_confirm_required`, `outline_free_workflow`, `workflow_obligation_pending`, `movement_not_ready`, `missing_reconciliation_unit`, `promise_epoch_conflict`, `promise_state_conflict`, `line_review_required`, `promise_dependency_conflict`, `promise_canon_conflict`, `promise_posting_conflict`, `missing_promise_delivery`, `line_scene_required`, `draft_unapproved`, `invalid_artifact`, `auto_mend_unavailable`, `missing_revision`, `confirmation_required`, `page_too_large`, `invalid_workflow`, `invalid_skip_span`, `invalid_promise`, `missing_outline`, `empty_reply`, `missing_outcomes`, `missing_turn_checkpoint`, `claim_schema_unavailable`, `internal_fault` |
+| `apiErrorCode` | `auth_required`, `effort_locked`, `seat_forbidden`, `membrane_forbidden`, `veil_locked`, `owner_consent_required`, `not_found`, `head_seq_conflict`, `blueprint_unique_key_conflict`, `branch_job_active`, `protected_unknown_locked`, `conflicts_unresolved`, `blueprint_budget_fault`, `schema_invalid`, `provider_policy_refusal`, `seat_fault`, `player_agency_violation`, `ref_restrict_conflict`, `swipe_causal_conflict`, `schema_rollback_requires_backup`, `conservation_undo_conflict`, `referential_closure_conflict`, `target_changed`, `already_answered`, `already_delivered`, `turn_lead_stop_confirm_required`, `outline_free_workflow`, `workflow_obligation_pending`, `movement_not_ready`, `missing_reconciliation_unit`, `promise_epoch_conflict`, `promise_state_conflict`, `line_review_required`, `promise_dependency_conflict`, `promise_canon_conflict`, `promise_posting_conflict`, `missing_promise_delivery`, `line_scene_required`, `draft_unapproved`, `invalid_artifact`, `auto_mend_unavailable`, `missing_revision`, `confirmation_required`, `page_too_large`, `invalid_workflow`, `invalid_skip_span`, `invalid_promise`, `missing_outline`, `empty_reply`, `missing_outcomes`, `missing_turn_checkpoint`, `claim_schema_unavailable`, `internal_fault` |
 | `apiErrorEnvelope` | `error` |
 | `authPrincipal` | `authenticated`, `principalKind`, `worldId?`, `branchId?`, `seatId?`, `allowedPostures`, `veilPolicy` |
 | `authorityGrantKind` | `disburse_up_to`, `hire_or_dismiss`, `enter_restricted_place`, `speak_for`, `inspect_ledgers`, `vote`, `proxy`, `command`, `executor`, `treasury_spend`, `fleet_dispatch`, `property_access`, `roster_assign`, `policy_directive`, `comms_broadcast` |
@@ -36,13 +36,14 @@ A question mark marks an optional field.
 | `canonActivationRule` | `mode`, `boundEntityIds?`, `primaryKeys?`, `secondaryKeys?`, `secondaryLogic?`, `caseSensitive`, `wholeWord`, `scanDepthTurns`, `probability`, `vectorSemanticEnabled`, `persistence`, `inclusionGroup?`, `recursion`, `promptSlot`, `audienceLayers` |
 | `canonicalRelationType` | `string` |
 | `castBeliefRevision` | `worldId`, `branchId`, `actorId`, `stateSeq`, `realityId`, `literaryTurnSeq`, `retconFenceId?`, `retconDisposition?`, `rootClaimId?`, `beliefRevId`, `subjectKind`, `subjectId`, `claimFacet`, `stance`, `claimMd`, `confidenceBps`, `epistemicMode`, `supportingEpisodeIds`, `derivedFromBeliefRevIds`, `warpedFromBeliefRevId?`, `contradictsRefs`, `divergenceNote?`, `deleted` |
-| `castEpisode` | `worldId`, `branchId`, `actorId`, `stateSeq`, `realityId`, `literaryTurnSeq`, `retconFenceId?`, `retconDisposition?`, `rootClaimId?`, `episodeId`, `undated`, `worldClockMs`, `mode`, `rumorHops`, `sourceActorId?`, `sourceEpisodeId?`, `sourceReceiptIds`, `summaryMd`, `agendaLens`, `emotionalCharge`, `sensoryFidelity`, `retention`, `entityRefs`, `placeId?`, `struckAtStateSeq?`, `inferredByUnderstudy?` |
+| `castEpisode` | `enactedBySelf?`, `portrayalMode?`, `sourceArtifactId?`, `worldId`, `branchId`, `actorId`, `stateSeq`, `realityId`, `literaryTurnSeq`, `retconFenceId?`, `retconDisposition?`, `rootClaimId?`, `episodeId`, `undated`, `worldClockMs`, `mode`, `rumorHops`, `sourceActorId?`, `sourceEpisodeId?`, `sourceReceiptIds`, `summaryMd`, `agendaLens`, `emotionalCharge`, `sensoryFidelity`, `retention`, `entityRefs`, `placeId?`, `struckAtStateSeq?`, `inferredByUnderstudy?` |
 | `castObjection` | `objectionId`, `actorId`, `beatId`, `reason`, `disposition` |
-| `castSeatConfig` | `worldId`, `branchId`, `actorId`, `stateSeq`, `seatTier`, `ensembleGroupId?`, `understudyMode`, `castLineTrusted`, `competenceEnvelope`, `playerPersona?`, `geologicalSelf`, `speakerColorOklch?`, `workingSlots`, `crystallizedAtStateSeq?`, `spiritHardHaltTriggers?`, `deleted` |
+| `castSeatConfig` | `worldId`, `branchId`, `actorId`, `stateSeq`, `seatTier`, `ensembleGroupId?`, `understudyMode`, `livedElapsedMs`, `castLineTrusted`, `competenceEnvelope`, `playerPersona?`, `geologicalSelf`, `speakerColorOklch?`, `workingSlots`, `crystallizedAtStateSeq?`, `spiritHardHaltTriggers?`, `deleted` |
 | `clockRegime` | `micro_beat`, `scene`, `downtime`, `macro_epoch` |
 | `cognitiveProvenance` | `sourceReceiptIds`, `syntheticOrigin?`, `agendaLens`, `epistemicChain`, `fidelityState`, `confidence`, `warpedFrom?` |
 | `collectiveKind` | `string` |
 | `collectiveMeta` | `collectiveKind`, `parentCollectiveId?` |
+| `competenceDomain` | `tier`, `basis`, `source`, `blueprintId?` |
 | `competenceEnvelope` | `entityId`, `backgroundLensIds`, `domains`, `hardLimitations`, `conditions?`, `authorityGrants` |
 | `crossRealityPortalKind` | `dimensional`, `temporal`, `dream`, `astral` |
 | `crossRealityPortal` | `portalId`, `fromRealityId`, `fromPlaceId`, `toRealityId`, `toPlaceId`, `kind`, `bidirectional`, `permeability`, `transitRuleBlueprint?` |
@@ -53,6 +54,7 @@ A question mark marks an optional field.
 | `epistemicConfidence` | `verified_canon`, `character_testimony`, `rumor_chain`, `unresolved_contradiction` |
 | `eraAlias` | `alias`, `kind`, `validFromClockMs?`, `validUntilClockMs?`, `knownByScope`, `knownByCollectiveIds?`, `knownBySeatIds?` |
 | `fiveChannelInput` | `thought?`, `speech?`, `action?`, `proseGuidance?`, `ooc?` |
+| `horizonTier` | `turn`, `short`, `medium`, `long` |
 | `kernelEntity` | `entityId`, `kind`, `canonicalName`, `humanHandle?`, `aliases`, `pronouns`, `speakerColor?`, `voiceStyleTag?`, `standing`, `collectiveMeta?`, `isPublicBaseline?`, `createdAtStateSeq?`, `originBlueprintId?`, `aliveOrIntact`, `createdAtTurnSeq` |
 | `kernelRelation` | `relationId`, `type`, `fromEntityId`, `toEntityId`, `attributes`, `validFromClockMs`, `validUntilClockMs?`, `visibility` |
 | `keysetPageAsk` | `cursor?`, `q?`, `asOfStateSeq?`, `limit?`, `asOfTurnSeq?`, `realityId?` |
@@ -64,9 +66,10 @@ A question mark marks an optional field.
 | `memoryConfidence` | `certain`, `suspects`, `rationalizing` |
 | `memoryFidelity` | `vivid`, `settled`, `faded`, `warped` |
 | `memoryRetention` | `ephemeral`, `scar`, `oath`, `secret` |
-| `nativeCanonActivation` | `presencePolicy`, `paused?`, `boundEntityIds`, `customKeywordRule?`, `vectorSemanticEnabled`, `audienceLayers` |
+| `nativeCanonActivation` | `salienceRank?`, `presencePolicy`, `paused?`, `boundEntityIds`, `customKeywordRule?`, `vectorSemanticEnabled`, `audienceLayers` |
 | `nativePresencePolicy` | `always_active`, `when_connected_to_scene`, `reference_only` |
 | `newestInputMode` | `normal`, `directive`, `leave_out` |
+| `offscreenSpec` | `actorIds`, `placeId?`, `stakesSummary`, `maxExchanges?` |
 | `ontologicalLayer` | `1`, `2`, `3`, `4` |
 | `pacingPolicy` | `reply_first_stream_early`, `full_table_before_release` |
 | `pacingPosture` | `adaptive`, `unhurried`, `taut` |
@@ -74,6 +77,7 @@ A question mark marks an optional field.
 | `physicalScalars` | `massKg?`, `volumeL?`, `dimensionsM?`, `quantity`, `stackable` |
 | `playerPersona` | `observableIdentity`, `privateBackstory`, `outlets` |
 | `portalPermeability` | `traversal`, `visual`, `acoustic` |
+| `portrayalMode` | `dedicated_agent`, `ensemble_group`, `direct_authorial`, `post_release_agent` |
 | `pose` | `realityId`, `placeId`, `anchorZone?`, `posM?`, `footprintM?`, `posture?`, `facingDeg?`, `placementSource?` |
 | `postureMode` | `solo_play`, `vtt_table`, `book_showrun`, `world_forge` |
 | `principalKind` | `owner`, `seat_player`, `hud_companion` |
@@ -86,7 +90,7 @@ A question mark marks an optional field.
 | `ruleBindingPolicy` | `log_and_reconcile`, `hard_stop_before_release` |
 | `scalarAmount` | `kind`, `value`, `unit`, `minorUnits?` **or** `kind`, `prose`, `band` |
 | `seatRole` | `Author`, `Co-Writer`, `GM`, `Co-GM`, `Narrator`, `Editor`, `Keeper`, `Clerk`, `Stage Director`, `Referee`, `Principal Character`, `Ensemble`, `Understudy`, `Assistant`, `Workshop Architect`, `Corpus Excavator` |
-| `seatTier` | `principal`, `ensemble_member`, `extra`, `parked` |
+| `seatTier` | `principal`, `supporting`, `extra`, `parked` |
 | `secondaryKeyLogic` | `AND_ANY`, `AND_ALL`, `NOT_ANY`, `NOT_ALL` |
 | `sensoryClarity` | `clear`, `muffled`, `visual_only`, `indistinct`, `inaudible` |
 | `sensoryReceipt` | `sensoryId`, `branchId`, `realityId`, `actorId`, `turnSeq`, `beatIndex`, `sourceReceiptId?`, `clarity`, `perceivedText`, `encodingState`, `trippedStakeTelemetry?` |
@@ -138,6 +142,8 @@ The `rpe_v5` schema includes these core tables.
 - `rpe_chronicle_take`
 - `rpe_chronicle_turn`
 - `rpe_command_idempotency`
+- `rpe_diegetic_artifact`
+- `rpe_diegetic_artifact_head_ptr`
 - `rpe_display_style_rule`
 - `rpe_engine_friction`
 - `rpe_entity_rev`
@@ -195,7 +201,7 @@ Local dates, workdays, festivals and pay periods.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `calendar-culture` `2.1.0` |
+| Identity | `calendar-culture` `2.2.0` |
 | Dependencies | — |
 | Granularity | `narrative` |
 | Binding policy | `log_and_reconcile` |
@@ -212,7 +218,7 @@ Routines, commitments, social and physical needs.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `castlife` `2.1.0` |
+| Identity | `castlife` `2.2.0` |
 | Dependencies | — |
 | Granularity | `narrative` |
 | Binding policy | `log_and_reconcile` |
@@ -229,15 +235,15 @@ Set voting rules, appoint officers and track decisions for a group.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `collectives-governance` `2.1.0` |
+| Identity | `collectives-governance` `2.2.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
 | Components | — |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `publishLaw`, `issue_office_directive`, `propose_or_vote_motion`, `inspect_charter_and_laws`, `adoptCharter`, `assignOffice`, `proposeMotion`, `castVote` |
-| Hooks | `vacateOffices` on `onEntityDeath` |
+| Verbs | `publishLaw`, `issue_office_directive`, `upsertDirective`, `propose_or_vote_motion`, `inspect_charter_and_laws`, `adoptCharter`, `upsert_collective`, `assignOffice`, `proposeMotion`, `castVote` |
+| Hooks | `vacateOffices` on `onEntityDeath`, `directiveWindow` on `onPeriodTick` |
 | Views | Organizations, Governance & People (`world.systems.workspace`), My offices and votes (`play.pov.folio`), Offices & Authority (`world.systems.workspace`), Pending Decisions (`gm.desk.panel`) |
 
 ### Encounters
@@ -246,7 +252,7 @@ Initiative, actions, protection and recovery in Heartbeat time.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `combat` `2.1.0` |
+| Identity | `combat` `2.2.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -263,7 +269,7 @@ Keep contacts, send messages and follow the news on your devices.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `comms-media` `1.0.0` |
+| Identity | `comms-media` `1.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -280,7 +286,7 @@ Abilities, skills, saving throws and the odds of a trial.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `d20` `2.1.0` |
+| Identity | `d20` `2.2.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -297,7 +303,7 @@ Track balances, payments, property and spending rights in each currency.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `economy-core` `2.1.1` |
+| Identity | `economy-core` `2.2.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -314,7 +320,7 @@ Manage cards, authorized users and borrowing alongside the accounts they use.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `economy-modern-banking` `2.1.1` |
+| Identity | `economy-modern-banking` `2.2.0` |
 | Dependencies | `economy-core` |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -331,7 +337,7 @@ Plan work, gather supplies, share tasks and see what remains.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `endeavors-crafting` `1.0.0` |
+| Identity | `endeavors-crafting` `1.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -348,7 +354,7 @@ Follow the signs you notice, the things you feel and the care you receive.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `health-vitality` `1.0.0` |
+| Identity | `health-vitality` `1.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -365,7 +371,7 @@ Pin clues, connect accounts and examine your own theories.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `investigations-mysteries` `1.0.0` |
+| Identity | `investigations-mysteries` `1.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -382,7 +388,7 @@ Remember terms, obligations, favors and progress toward long-held ambitions.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `oaths-quests` `1.0.0` |
+| Identity | `oaths-quests` `1.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -399,7 +405,7 @@ Arrange clothing in layers and save the items to carry together.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `outfits-edc` `2.1.0` |
+| Identity | `outfits-edc` `2.2.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -416,7 +422,7 @@ Manage deeds, leases, access, repairs and storage by room.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `properties-strongholds` `1.0.0` |
+| Identity | `properties-strongholds` `1.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -433,7 +439,7 @@ Skills, traits, personal clocks and calculated fields.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `sheets` `2.1.0` |
+| Identity | `sheets` `2.2.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -450,7 +456,7 @@ Keep personal impressions, trace introductions and follow reports.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `social-reputation` `1.0.0` |
+| Identity | `social-reputation` `1.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -467,7 +473,7 @@ Travel time, visibility and reach on three kinds of map.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `travel-tactics` `2.1.0` |
+| Identity | `travel-tactics` `2.2.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -484,7 +490,7 @@ Manage travel, passengers, cargo, fuel and repairs.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `vehicles` `2.1.0` |
+| Identity | `vehicles` `2.2.0` |
 | Dependencies | — |
 | Granularity | `simulation` |
 | Binding policy | `log_and_reconcile` |
@@ -501,7 +507,7 @@ Local skies, forecasts, outdoor visibility and sound.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `weather` `2.1.0` |
+| Identity | `weather` `2.2.0` |
 | Dependencies | — |
 | Granularity | `narrative` |
 | Binding policy | `log_and_reconcile` |

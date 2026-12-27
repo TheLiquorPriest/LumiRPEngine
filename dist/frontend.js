@@ -4368,7 +4368,7 @@ var viewMetadata = {
   blueprintId: opt(text),
   suiteId: opt(oneOf(SUITE_IDS)),
   workspaceAppId: opt(oneOf(WORKSPACE_APP_IDS)),
-  extendsWorkspace: opt(obj({ target: text, tabId: opt(text), priority: opt(int()) })),
+  extendsWorkspace: opt(obj({ target: text, titleOverride: opt(text), tabId: opt(text), priority: opt(int()) })),
   partialAudienceStrip: opt(lit(true)),
   mapOverlayProjections: opt(arr(MapOverlayProjectionSchema)),
   subtitle: opt(text),
@@ -4404,6 +4404,18 @@ var ViewSpecV3DocumentSchema = obj({
 });
 // src/blueprints/viewspec/human-copy.ts
 var banned = [
+  "Supporting Ensemble Group",
+  "ensemble_member",
+  "Choose the model in Antigravity",
+  "Open Antigravity on this machine",
+  "clockRateRatio",
+  "livedElapsedMs",
+  "castLineTrusted",
+  "portrayalMode",
+  "offscreen_character_beat",
+  "startAtClockMs",
+  "endAtClockMs",
+  "salienceRank",
   "in the smallest currency unit",
   "in parts per ten thousand",
   "minorUnits",
@@ -5304,6 +5316,7 @@ function workspacePanels(item) {
 }
 async function readWorkspaceManifest(host, signal, cursor) {
   const groups = new Map, seen = new Set;
+  const workspaceTitles = Object.create(null);
   let next = cursor, at = host.asOfStateSeq;
   const slot = "world.systems.workspace";
   do {
@@ -5314,6 +5327,7 @@ async function readWorkspaceManifest(host, signal, cursor) {
     at ??= data.asOfStateSeq;
     if (data.asOfStateSeq !== at || at == null || !Array.isArray(data.worldSystemsRail))
       throw Error("Unexpected workspace list");
+    Object.assign(workspaceTitles, data.workspaceTitles);
     for (const entry of data.worldSystemsRail) {
       const item = { ...data.hostSlotSpecs?.[slot]?.find((s) => s.blueprintId === entry.blueprintId && s.specId === entry.specId), ...entry };
       const prior = groups.get(item.blueprintId);
@@ -5325,7 +5339,7 @@ async function readWorkspaceManifest(host, signal, cursor) {
     if (next)
       seen.add(next);
   } while (next);
-  return { rail: [...groups.values()], asOfStateSeq: at };
+  return { rail: [...groups.values()], workspaceTitles, asOfStateSeq: at };
 }
 
 // src/studio/components/interactive-primitives.tsx
@@ -5717,13 +5731,10 @@ async function pickerPage(host, field, q, cursor, signal) {
     return page;
   const options = new Map;
   for (const row of page.items) {
-    if (field.key === "modifierId" && field.blueprintTable === "d20:ability_profiles") {
+    if (field.key === "modifierId" && Array.isArray(row.data?.modifiers)) {
       if (host.povEntityId && row.entityId !== host.povEntityId)
         continue;
-      const modifiers = row.data?.modifiers;
-      if (!Array.isArray(modifiers))
-        continue;
-      for (const m of modifiers) {
+      for (const m of row.data.modifiers) {
         if (!m || typeof m.id !== "string" || !m.id.trim())
           continue;
         const displayName = m.label ?? m.source ?? m.id;
@@ -6030,6 +6041,41 @@ function Duration({ field, value, set }) {
     ]
   });
 }
+function StoryDate({ field, value, set }) {
+  const [raw, edit] = d2(() => {
+    if (typeof value !== "number")
+      return String(value ?? "");
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime()))
+      return "";
+    return date.toISOString().slice(0, field.includeTime ? 23 : 10).replace(/(T\d\d:\d\d):00\.000$/, "$1").replace(/\.000$/, "");
+  });
+  return u3("label", {
+    children: [
+      field.label,
+      u3("input", {
+        type: field.includeTime ? "datetime-local" : "date",
+        required: field.required,
+        step: "any",
+        value: raw,
+        onInput: (e) => {
+          const input = e.currentTarget, source = input.value;
+          edit(source);
+          if (!source) {
+            if (!input.validity.badInput)
+              set(undefined);
+            return;
+          }
+          if (field.format !== "clock_ms")
+            return set(source);
+          const parsed = Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : Date.parse(source + (field.includeTime ? "Z" : "T00:00:00Z"));
+          if (Number.isFinite(parsed))
+            set(parsed);
+        }
+      })
+    ]
+  });
+}
 function InputField({ field, value, set }) {
   switch (field.kind) {
     case "currency":
@@ -6055,16 +6101,10 @@ function InputField({ field, value, set }) {
             onInput: (e) => set(e.currentTarget.value)
           })
         ]
-      }) : u3("label", {
-        children: [
-          field.label,
-          u3("input", {
-            required: field.required,
-            type: field.includeTime ? "datetime-local" : "date",
-            value: typeof value === "number" ? new Date(value).toISOString().slice(0, field.includeTime ? 16 : 10) : String(value ?? ""),
-            onInput: (e) => set(!e.currentTarget.value ? undefined : field.format === "clock_ms" ? e.currentTarget.valueAsNumber : e.currentTarget.value)
-          })
-        ]
+      }) : u3(StoryDate, {
+        field,
+        value,
+        set
       });
     case "entity":
     case "entity_query":
@@ -10868,36 +10908,30 @@ function Board({ node }) {
 function label(value) {
   return words(value.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase()), "Details");
 }
-function fullRecord(host, entityId, kind) {
+function fullRecord(host, entityId, { kind, inspectorTarget: target }) {
   const match = location.hash.match(/^(#\/w\/[^/?#]+\/b\/[^/?#]+)/);
   const root = host.worldId && host.branchId ? "#/w/" + encodeURIComponent(host.worldId) + "/b/" + encodeURIComponent(host.branchId) : match?.[1];
   if (!root)
     return;
   const area = kind === "person" ? "cast" : kind === "place" ? "map" : "belongings";
-  const destination = kind === "collective" ? "systems/collectives-governance/governance" : area + "/" + encodeURIComponent(entityId);
+  const destination = target ? ["systems", target.blueprintId, target.targetSpecId].map(encodeURIComponent).join("/") : area + "/" + encodeURIComponent(entityId);
   const params = new URLSearchParams(location.hash.split("?")[1]);
   const query = new URLSearchParams;
   for (const key of ["asOfTurnSeq", "realityId", "seatId"])
     if (params.has(key))
       query.set(key, params.get(key));
+  if (target) {
+    query.set("entityId", entityId);
+    query.set("workspaceAppId", target.workspaceAppId);
+  }
   if (host.realityId)
     query.set("realityId", host.realityId);
   return root + "/world/" + destination + (query.size ? "?" + query : "");
 }
 function EntityQuickInspector({ host, entityId, close, asOfStateSeq = host.asOfStateSeq }) {
   const scope = w2(View);
-  const [attempt, retry] = d2(0), [data, show] = d2(), [error, fail] = d2();
-  A(() => {
-    const controller = new AbortController;
-    show(undefined);
-    fail(undefined);
-    readPage({ ...host, asOfStateSeq }, "/entities/" + encodeURIComponent(entityId) + "/quick-inspector", new URLSearchParams, controller.signal).then(show, (e) => {
-      if (!controller.signal.aborted)
-        fail(e);
-    });
-    return () => controller.abort();
-  }, [entityId, attempt, asOfStateSeq, host.worldId, host.branchId, host.veil, host.seatId, host.realityId]);
-  const href = data && fullRecord(host, entityId, data.kind);
+  const { data, error, refresh } = useRead((signal) => readPage({ ...host, asOfStateSeq }, "/entities/" + encodeURIComponent(entityId) + "/quick-inspector", new URLSearchParams, signal), [entityId, asOfStateSeq, host.worldId, host.branchId, host.veil, host.seatId, host.realityId]);
+  const href = data && fullRecord(host, entityId, data);
   return u3(Dialog, {
     drawer: true,
     title: words(data?.displayName ?? "", "") || "Details",
@@ -10909,7 +10943,7 @@ function EntityQuickInspector({ host, entityId, close, asOfStateSeq = host.asOfS
         children: [
           error instanceof PermissionRequired ? "You don’t have access to these details." : "Couldn’t load these details.",
           u3("button", {
-            onClick: () => retry(attempt + 1),
+            onClick: refresh,
             children: "Retry"
           })
         ]
@@ -11007,7 +11041,10 @@ function EntityQuickInspector({ host, entityId, close, asOfStateSeq = host.asOfS
             class: "full-record",
             href,
             onClick: close,
-            children: "Open Full Record ↗"
+            children: [
+              words(data.inspectorTarget?.label ?? "", "Open Full Record"),
+              " ↗"
+            ]
           }) : u3("button", {
             onClick: () => {
               close();

@@ -4476,7 +4476,7 @@ var viewMetadata = {
   blueprintId: opt(text),
   suiteId: opt(oneOf(SUITE_IDS)),
   workspaceAppId: opt(oneOf(WORKSPACE_APP_IDS)),
-  extendsWorkspace: opt(obj({ target: text, tabId: opt(text), priority: opt(int()) })),
+  extendsWorkspace: opt(obj({ target: text, titleOverride: opt(text), tabId: opt(text), priority: opt(int()) })),
   partialAudienceStrip: opt(lit(true)),
   mapOverlayProjections: opt(arr(MapOverlayProjectionSchema)),
   subtitle: opt(text),
