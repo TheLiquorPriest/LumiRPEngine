@@ -40837,7 +40837,7 @@ var init_types = __esm(() => {
     "parcel",
     "phenomenon"
   ]);
-  entityStandingSchema = oneOf(["provisional", "established", "canon"]);
+  entityStandingSchema = oneOf(["provisional", "established", "canon", "retired"]);
   sensoryClaritySchema = oneOf(["clear", "muffled", "visual_only", "indistinct", "inaudible"]);
   clockRegimeSchema = oneOf(["micro_beat", "scene", "downtime", "macro_epoch"]);
   blueprintGranularitySchema = oneOf(["off", "narrative", "detailed", "simulation"]);
@@ -200193,70 +200193,117 @@ var init_store4 = __esm(() => {
 });
 
 // src/blueprints/sdk/records.ts
-function indexText(v) {
+function indexText(v, strict) {
+  if (!strict)
+    return nonempty(v) ? v : undefined;
   return v == null ? undefined : text6(v);
 }
-function indexNumber(v) {
+function indexNumber(v, strict) {
   if (v == null)
     return;
-  if (typeof v !== "number" || !Number.isSafeInteger(v))
+  if (typeof v === "number" && Number.isSafeInteger(v))
+    return v;
+  if (strict)
     throw new TypeError("Expected an integer index value");
-  return v;
 }
-function tags(v) {
+function tags(v, strict) {
   if (v == null)
     return [];
+  if (!strict)
+    return Array.isArray(v) ? v.filter(nonempty) : [];
   if (!Array.isArray(v))
     throw new TypeError("Expected a list of tags");
   return v.map(text6);
 }
 function scalar2(v) {
-  if (v != null && !["string", "number", "boolean"].includes(typeof v))
+  if (v == null)
+    return null;
+  if (!["string", "number", "boolean"].includes(typeof v))
     throw new TypeError("Expected a scalar key");
   return v;
 }
-function omnibarFields(table, data) {
+function recordValidator(table) {
+  let check = validators3.get(table.schema);
+  if (!check) {
+    check = compile(table.schema).check;
+    validators3.set(table.schema, check);
+  }
+  return check;
+}
+function omnibarFields(table, data, opts) {
   const index = table.omnibarIndex;
   if (!index)
     return;
+  const strict = opts?.strict !== false, label = lookupPath(data, index.label);
   return {
-    label: text6(lookupPath(data, index.label)),
-    subtitle: index.subtitle && indexText(lookupPath(data, index.subtitle)),
-    tags: tags(index.tags && lookupPath(data, index.tags))
+    label: strict ? text6(label) : indexText(label, false),
+    subtitle: index.subtitle && indexText(lookupPath(data, index.subtitle), strict),
+    tags: tags(index.tags && lookupPath(data, index.tags), strict)
   };
 }
-function recordDelta(c, key, table, data) {
+function recordDelta(c, key, table, data, opts) {
   text6(key.recordId);
-  if (key.tableId !== table.tableId || !compile(table.schema).check(data))
+  const strict = opts?.strict !== false;
+  if (key.tableId !== table.tableId || (strict ? !recordValidator(table)(data) : !data || typeof data !== "object" || Array.isArray(data)))
     throw new TypeError("Invalid table record");
   const m = table.indexMap ?? {};
   const get = (path) => path && lookupPath(data, path);
+  const field = (path) => indexText(get(path), strict);
   const parts = [table.uniqueBy ?? []].flat().map((k) => scalar2(get(k)));
+  const uniqueKey = !parts.length || parts.some((p) => p == null) ? null : parts.length === 1 && typeof parts[0] === "string" ? parts[0] : JSON.stringify(parts);
   const refs = [];
   for (const ref of table.refs ?? []) {
-    const value = get(ref.field);
-    if (value == null)
+    const toId = field(ref.field);
+    if (toId == null)
       continue;
     const toNs = ref.targetKind === "entity" ? "kernel_entity" : (ref.targetBlueprintId ?? key.blueprintId) + ":" + ref.targetTableId;
-    refs.push({ fieldName: ref.field, toNs, toId: text6(value), onDelete: ref.onDelete });
+    refs.push({ fieldName: ref.field, toNs, toId, onDelete: ref.onDelete });
   }
-  const search = omnibarFields(table, data);
+  const search = omnibarFields(table, data, opts);
   const value = {
-    owner_entity_id: indexText(get(m.ownerEntityId)),
-    target_entity_id: indexText(get(m.targetEntityId)),
-    parent_record_id: indexText(get(m.parentRecordId)),
-    place_id: indexText(get(m.placeId)),
-    status_key: indexText(get(m.statusKey)),
-    num_a: indexNumber(get(m.sortNum ?? m.numA)),
-    num_b: indexNumber(get(m.numB)),
-    text_a: indexText(get(m.sortText ?? m.textA)) ?? search?.label,
-    tags: [...new Set([...tags(get(m.tags)), ...search?.tags ?? []])],
-    unique_key: !parts.length || parts.some((p) => p == null) ? undefined : parts.length === 1 && typeof parts[0] === "string" ? parts[0] : JSON.stringify(parts),
+    owner_entity_id: field(m.ownerEntityId),
+    target_entity_id: field(m.targetEntityId),
+    parent_record_id: field(m.parentRecordId),
+    place_id: field(m.placeId),
+    status_key: field(m.statusKey),
+    num_a: indexNumber(get(m.sortNum ?? m.numA), strict),
+    num_b: indexNumber(get(m.numB), strict),
+    text_a: field(m.sortText ?? m.textA) ?? search?.label,
+    tags: [...new Set([...tags(get(m.tags), strict), ...search?.tags ?? []])],
+    ...uniqueKey != null && { unique_key: uniqueKey },
     refs_jsonb: refs,
     deleted: false,
     data_jsonb: data
   };
   return { kind: "record", key: keyAt(c, key), value };
+}
+async function retainLiveRefs(tx, c, rows, staged) {
+  const refs = rows.flatMap((d) => d.value?.refs_jsonb ?? []);
+  const live = new Set;
+  for (const [toNs, edges] of Map.groupBy(refs, (ref) => ref.toNs)) {
+    const entity = toNs === "kernel_entity";
+    const ids = new Set;
+    for (const edge of edges) {
+      const pending = entity ? undefined : staged?.get(editKey(c.realityId, toNs + ":" + edge.toId));
+      if (!pending)
+        ids.add(edge.toId);
+      else if (pending.kind === "record" && pending.value && !pending.value.deleted)
+        live.add(edge);
+    }
+    if (!ids.size)
+      continue;
+    const [blueprintId, componentId] = toNs.split(":");
+    const targets = entity ? await tx`SELECT entity_id AS id FROM (${effective(tx, c)}) e
+          WHERE NOT deleted AND entity_id=ANY(${[...ids]}::text[]) LIMIT ${ids.size}` : await tx`SELECT record_id AS id FROM (${blueprintRows(tx, c, "record", { blueprintId, componentId, entityIds: [...ids] })}) r
+          LIMIT ${ids.size}`;
+    const resolved = new Set(targets.map((r) => r.id));
+    for (const edge of edges)
+      if (resolved.has(edge.toId))
+        live.add(edge);
+  }
+  for (const { value } of rows)
+    if (value?.refs_jsonb?.length)
+      value.refs_jsonb = value.refs_jsonb.filter((ref) => live.has(ref));
 }
 function recordConflict(error) {
   if (error instanceof Error && (/Blueprint unique_key conflict/.test(error.message) || ("code" in error) && error.code === "23505" && /rpe_bp_head_unique_key_idx/.test(error.message)))
@@ -200288,11 +200335,11 @@ class RecordSession {
       throw new RangeError("Unknown or inactive record table");
     return table;
   }
-  stage(key, d) {
+  stage(d) {
     this.charge?.();
     if (++this.writes > 128)
       throw new RangeError("Too many related changes in one operation");
-    this.edits.set(JSON.stringify([this.cut.realityId, identity6(key)]), d);
+    this.edits.set(recordEditKey(d), d);
   }
   async get(key, viewerMembrane) {
     const { blueprintId, tableId, recordId } = key;
@@ -200304,21 +200351,24 @@ class RecordSession {
       viewerMembrane
     }, this.edits.values())).items[0] ?? null;
   }
+  async checkUnique(key, uniqueKey) {
+    const { blueprintId, tableId } = key;
+    const matches = await queryRecordsAt(this.tx, this.cut, { blueprintId, tableId, filters: { uniqueKey }, limit: 2 }, this.edits.values());
+    if (matches.items.some((r) => r.recordId !== key.recordId))
+      throw uniqueConflict();
+  }
   async put(key, data, internal = false) {
     const d = recordDelta(this.cut, key, this.table(key, !internal), data);
-    const { blueprintId, tableId } = key, value = d.value;
-    if (value.unique_key != null) {
-      const matches = await queryRecordsAt(this.tx, this.cut, { blueprintId, tableId, filters: { uniqueKey: value.unique_key }, limit: 2 }, this.edits.values());
-      if (matches.items.some((r) => r.recordId !== key.recordId))
-        throw uniqueConflict();
-    }
+    const value = d.value;
+    if (value.unique_key != null)
+      await this.checkUnique(key, value.unique_key);
     for (const ref of value.refs_jsonb) {
       const [target, table] = ref.toNs.split(":");
       const valid = ref.toNs === "kernel_entity" ? await readState(this.tx, this.cut, ref.toId) : ref.toNs === ns(key) && ref.toId === key.recordId || await this.get({ blueprintId: target, tableId: table, recordId: ref.toId });
       if (!valid)
         throw Object.assign(new Error("Choose an existing record for this link."), { status: 409, code: "ref_target_missing" });
     }
-    this.stage(key, d);
+    this.stage(d);
     return { recordId: key.recordId, stateSeq: this.cut.seq + 1 };
   }
   async incoming(toNs, toId) {
@@ -200337,7 +200387,7 @@ class RecordSession {
     const links = [];
     for (const r of edges) {
       const key = { blueprintId: r.from_bp, tableId: r.from_table, recordId: r.from_id };
-      if (!this.edits.has(JSON.stringify([c.realityId, identity6(key)])))
+      if (!this.edits.has(editKey(c.realityId, identity6(key))))
         links.push({ ...key, fieldName: r.field_name, onDelete: r.on_delete });
     }
     for (const d of this.edits.values())
@@ -200387,22 +200437,23 @@ class RecordSession {
     this.table(key, !internal);
     if (!await this.get(key))
       throw new RangeError("Unknown record");
-    this.stage(key, { kind: "record", key: keyAt(this.cut, key), value: { data_jsonb: null, deleted: true, refs_jsonb: [] } });
+    this.stage({ kind: "record", key: keyAt(this.cut, key), value: { data_jsonb: null, deleted: true, refs_jsonb: [] } });
     await this.unlink(ns(key), key.recordId);
     return { recordId: key.recordId, deleted: true, deletedAtStateSeq: this.cut.seq + 1 };
   }
 }
-var ns = (q) => q.blueprintId + ":" + q.tableId, identity6 = (q) => ns(q) + ":" + q.recordId, keyAt = (c, q) => ({ blueprint_id: q.blueprintId, reality_id: c.realityId, table_id: q.tableId, record_id: q.recordId }), text6 = (v) => {
-  if (typeof v !== "string" || !v.trim())
+var ns = (q) => q.blueprintId + ":" + q.tableId, identity6 = (q) => ns(q) + ":" + q.recordId, keyAt = (c, q) => ({ blueprint_id: q.blueprintId, reality_id: c.realityId, table_id: q.tableId, record_id: q.recordId }), editKey = (realityId, id) => JSON.stringify([realityId, id]), recordEditKey = ({ key: k }) => editKey(k.reality_id, k.blueprint_id + ":" + k.table_id + ":" + k.record_id), nonempty = (v) => typeof v === "string" && !!v.trim(), text6 = (v) => {
+  if (!nonempty(v))
     throw new TypeError("Expected a nonempty record field");
   return v;
-};
+}, validators3;
 var init_records2 = __esm(() => {
   init_dist();
   init_projections();
   init_validate();
   init_store4();
   init_query5();
+  validators3 = new WeakMap;
 });
 
 // src/blueprints/sdk/host.ts
@@ -202534,7 +202585,7 @@ var workspace7, base7, edit8, actor7, account = (key, label) => ({
   kind: "entity_query",
   blueprintTable: "economy-core:accounts",
   required: true
-}), from, amount2, memo, currency, transfer, expense, count2, pay, dispute, contract, holding, mine5, byCurrency2, spendable, held3, legal, due, accounts, economyViewsV3;
+}), from, amount2, memo, currency, transfer, expense, count2, updateAccount, pay, dispute, contract, holding, mine5, byCurrency2, spendable, held3, legal, due, accounts, economyViewsV3;
 var init_views_v37 = __esm(() => {
   init_views_v3_contract();
   workspace7 = { suiteId: "material-economy", workspaceAppId: "finances-holdings" };
@@ -202607,6 +202658,29 @@ var init_views_v37 = __esm(() => {
     when: { field: "amountMode", equals: "vague" },
     fields: [actor7, { kind: "currency", key: "balanceMinor", label: "Counted balance", required: true }, memo],
     submitLabel: "Use counted balance"
+  };
+  updateAccount = {
+    ...edit8,
+    audience: "gm_steward",
+    id: "updateAccount",
+    label: "Edit account",
+    title: "Update account",
+    verb: "update_account",
+    inputSchemaRef: "update_account",
+    recordArg: "accountId",
+    when: { field: "tableId", equals: "accounts" },
+    fields: [
+      { key: "label", label: "Account name", kind: "text", placeholder: "New account name" },
+      { key: "status", label: "Account status", kind: "toggle_pill", options: [
+        { id: "active", label: "Active" },
+        { id: "frozen", label: "Frozen" },
+        { id: "closed", label: "Closed" }
+      ], helpText: "To close the account, first bring its balance and holds to zero." },
+      { key: "collectiveEntityId", label: "Managing organization", kind: "entity_query", entityKinds: ["collective"] },
+      { key: "heldInTrustForEntityId", label: "Held in trust for", kind: "entity_query", entityKinds: ["person", "collective"] },
+      { key: "presumedHolderEntityId", label: "Presumed holder", kind: "entity_query", entityKinds: ["person", "collective"] }
+    ],
+    submitLabel: "Update account"
   };
   pay = {
     ...edit8,
@@ -202705,7 +202779,7 @@ var init_views_v37 = __esm(() => {
     defineViewSpecV3({
       ...base7,
       specId: "money",
-      title: "Finances, Banking & Holdings",
+      title: "Finances & Holdings",
       hostSlot: "world.systems.workspace",
       audiences: ["pov_actor", "gm_steward"],
       queries: {
@@ -202773,7 +202847,7 @@ var init_views_v37 = __esm(() => {
               { key: "balanceLabel", label: "Balance", align: "right" },
               { key: "statusLabel", label: "Status" }
             ],
-            rowActions: [count2],
+            rowActions: [count2, updateAccount],
             emptyNotice: { type: "EmptyNotice", title: "No accounts in view", body: "Cash and accounts appear here as you gain access." }
           }] },
           { id: "holdings", label: "Investments, Trusts & Property", nodes: [{
@@ -202859,7 +202933,7 @@ var init_views_v37 = __esm(() => {
             { label: "Signatures required", field: "signatoryThreshold", format: "number" },
             { label: "Legal owner", field: "ownerEntityId", format: "entity_link", veilOpenOnly: true }
           ] }],
-          actions: [count2]
+          actions: [count2, updateAccount]
         }
       }]
     }),
@@ -202880,7 +202954,7 @@ var init_views_v37 = __esm(() => {
 });
 
 // src/blueprints/packs/economy-modern-banking/views-v3.ts
-var workspace8, base8, edit9, actor8, card, account2, limits3, spend2, freeze4, adjust, authorize, autopay, mine6, cards, active4, frozen, bankingViewsV3;
+var workspace8, base8, edit9, actor8, card, account2, limits3, spend2, freeze4, adjust, authorize, autopay, retirePayroll, mine6, payrollColumns, cards, active4, frozen, bankingViewsV3;
 var init_views_v38 = __esm(() => {
   init_views_v3_contract();
   workspace8 = { suiteId: "material-economy", workspaceAppId: "finances-holdings" };
@@ -203000,7 +203074,35 @@ var init_views_v38 = __esm(() => {
     ],
     submitLabel: "Save preference"
   };
+  retirePayroll = {
+    ...edit9,
+    audience: "gm_steward",
+    id: "retirePayroll",
+    label: "Retire payroll",
+    title: "Retire payroll profile",
+    verb: "retire_payroll_profile",
+    inputSchemaRef: "retire_payroll_profile",
+    recordArg: "profileId",
+    when: { field: "status", equals: "active" },
+    defaults: { retireLinkedRecurringFlow: true },
+    fields: [
+      {
+        key: "retireLinkedRecurringFlow",
+        label: "Also stop the linked scheduled payment",
+        kind: "toggle",
+        helpText: "Turn this off to keep the scheduled payment running."
+      },
+      { key: "note", label: "Retirement note", kind: "text", multiline: true }
+    ],
+    submitLabel: "Retire payroll"
+  };
   mine6 = { ownerEntityId: "$povEntityId" };
+  payrollColumns = [
+    { key: "label", label: "Payroll" },
+    { key: "basisLabel", label: "Pay basis" },
+    { key: "withholdingLabel", label: "Withholding" },
+    { key: "matchLabel", label: "Employer match" }
+  ];
   cards = { tableId: "payment_cards", lens: "presumed_self", filters: mine6, sortBy: "sortText", limit: 25 };
   active4 = { tableId: "payment_cards", lens: "presumed_self", aggregate: "count", filters: { ...mine6, statusKey: "active" } };
   frozen = { tableId: "payment_cards", lens: "presumed_self", aggregate: "count", filters: { ...mine6, statusKey: "frozen" } };
@@ -203020,7 +203122,7 @@ var init_views_v38 = __esm(() => {
         credit: { tableId: "credit_lines", lens: "presumed_self", aggregate: "count", filters: { ...mine6, statusKey: "active" } },
         users: { tableId: "authorized_users", lens: "presumed_self", filters: mine6, sortBy: "sortText", limit: 25 },
         terms: { tableId: "banking_facilities", lens: "presumed_self", filters: mine6, sortBy: "sortText", limit: 25 },
-        payroll: { tableId: "payroll_profiles", lens: "presumed_self", filters: mine6, sortBy: "sortText", limit: 25 }
+        payroll: { tableId: "payroll_profiles", lens: "presumed_self", filters: { ...mine6, statusKey: "active" }, sortBy: "sortText", limit: 25 }
       },
       nodes: [{
         type: "WorkspaceShell",
@@ -203112,16 +203214,38 @@ var init_views_v38 = __esm(() => {
               query: "payroll",
               primaryColumn: "label",
               secondaryColumn: "basisLabel",
-              columns: [
-                { key: "label", label: "Payroll" },
-                { key: "basisLabel", label: "Pay basis" },
-                { key: "withholdingLabel", label: "Withholding" },
-                { key: "matchLabel", label: "Employer match" }
-              ],
+              columns: payrollColumns,
+              rowActions: [retirePayroll],
               emptyNotice: { type: "EmptyNotice", title: "No payroll details", body: "Pay schedules and deductions appear here." }
             }
           ] }
         ] }
+      }]
+    }),
+    defineViewSpecV3({
+      ...base8,
+      specId: "payrollHistory",
+      title: "Retired payroll",
+      hostSlot: "world.systems.workspace",
+      audiences: ["gm_steward"],
+      extendsWorkspace: { target: "finances-holdings:money", tabId: "payrollHistory", priority: 20 },
+      queries: {
+        retiredPayroll: {
+          tableId: "payroll_profiles",
+          lens: "legal_omniscient",
+          veilOpenOnly: true,
+          filters: { ...mine6, statusKey: "retired" },
+          sortBy: "sortText",
+          limit: 25
+        }
+      },
+      nodes: [{
+        type: "LedgerTable",
+        query: "retiredPayroll",
+        primaryColumn: "label",
+        secondaryColumn: "basisLabel",
+        columns: [...payrollColumns, { key: "retiredNote", label: "Retirement note" }],
+        emptyNotice: { type: "EmptyNotice", title: "No retired payroll profiles", body: "Retired profiles and their notes appear here." }
       }]
     }),
     defineViewSpecV3({
@@ -207154,6 +207278,28 @@ async function transfer(source,dest,args,allowOverdraft=false,scheduled=false) {
     wordedSummary:(args.memo ?? "Transferred")+" \xB7 "+money(amountMinor,source)+
       (source.currency!==dest.currency ? " \u2192 "+money(receivedMinor,dest) : "")};
 }
+const generatedInterest = tag => tag.startsWith("trust_beneficiary:") || tag.startsWith("interest:");
+async function accountTags(a) {
+  const tags=new Set((a.tags ?? []).filter(tag=>!generatedInterest(tag)));
+  if (a.collectiveEntityId!=null && (await bp.readEntity(a.collectiveEntityId))?.kind!=="collective")
+    throw Error("Choose a group for this account.");
+  const parties=new Set();
+  if (a.heldInTrustForEntityId!=null) {
+    parties.add(a.heldInTrustForEntityId);
+    tags.add("trust_beneficiary:"+a.heldInTrustForEntityId);
+  }
+  if (a.presumedHolderEntityId!=null) {
+    parties.add(a.presumedHolderEntityId);
+    tags.add("interest:"+a.presumedHolderEntityId);
+  }
+  for (const g of a.accessGrants ?? []) {
+    parties.add(g.actorEntityId);
+    if (g.kind!=="bearer_access" && g.kind!=="view_only") tags.add("interest:"+g.actorEntityId);
+  }
+  for (const id of parties) if (id!==a.collectiveEntityId && !await bp.readEntity(id))
+    throw Error("Choose an existing person or group for this account.");
+  return [...tags];
+}
 async function createAccount(args) {
   args={...args,kind:args.kind.replace(" ","_")};
   const accountId=args.accountId ?? key("account");
@@ -207161,10 +207307,8 @@ async function createAccount(args) {
   if (system(args) || accountId.startsWith("economy.")) throw Error("The ledger manages reserve accounts.");
   const owner=await bp.readEntity(args.ownerEntityId);
   if (!owner || !["person","collective"].includes(owner.kind)) throw Error("Choose an account owner.");
-  if (args.collectiveEntityId && (await bp.readEntity(args.collectiveEntityId))?.kind!=="collective")
-    throw Error("Choose a group for this account.");
   const balance=args.balanceMinor ?? 0;
-  if (args.tags?.some(tag=>tag.startsWith("trust_beneficiary:") || tag.startsWith("interest:") || ["Reserve","Estimate","Trust","Managed","Debt","Asset","Customer account"].includes(tag)))
+  if (args.tags?.some(tag=>generatedInterest(tag) || ["Reserve","Estimate","Trust","Managed","Debt","Asset","Customer account"].includes(tag)))
     throw Error("Choose tags distinct from the account categories.");
   if (args.amountMode==="vague") {
     if (!args.vagueBand || !args.vagueProse || args.balanceMinor!=null || args.holdsMinor)
@@ -207172,16 +207316,24 @@ async function createAccount(args) {
   } else if (args.vagueBand || args.vagueProse) throw Error("Choose an estimated balance to describe an amount.");
   if (args.kind==="payable" && balance<0) throw Error("Enter the outstanding debt as a positive amount.");
   if ((args.holdsMinor ?? 0)>Math.max(0,balance)) throw Error("A hold cannot exceed the balance.");
-  const tags=new Set(args.tags ?? []);
-  if (args.heldInTrustForEntityId) tags.add("trust_beneficiary:"+args.heldInTrustForEntityId);
-  if (args.presumedHolderEntityId) tags.add("interest:"+args.presumedHolderEntityId);
-  for (const g of args.accessGrants ?? []) {
-    if (!(await bp.readEntity(g.actorEntityId))) throw Error("Choose an existing person or group for account access.");
-    if (!["bearer_access","view_only"].includes(g.kind)) tags.add("interest:"+g.actorEntityId);
-  }
-  const account={amountMode:"exact",...args,accountId,status:args.status ?? "active",balanceMinor:0,tags:[...tags],
+  const account={amountMode:"exact",...args,accountId,status:args.status ?? "active",balanceMinor:0,tags:await accountTags(args),
     ...(owner.kind==="collective" && !args.collectiveEntityId && {collectiveEntityId:owner.entityId})};
   return opening(account,balance,"Opening balance \xB7 "+args.label,"Opened ");
+}
+async function update_account({accountId,...changes}) {
+  const a=await find("accounts",accountId);
+  if (system(a) || accountId.startsWith("economy.")) throw Error("The ledger manages reserve accounts.");
+  if (!Object.keys(changes).length) throw Error("Choose at least one account detail to update.");
+  if (system(changes)) throw Error("A customer account cannot become a ledger reserve.");
+  const nextKind=(changes.kind ?? a.kind).replace(" ","_");
+  if ((nextKind==="payable")!==(a.kind==="payable") && a.balanceMinor!==0)
+    throw Error("Bring the account balance to zero before changing an account between a payable debt and an asset account.");
+  if (changes.status==="closed" && (a.balanceMinor!==0 || (a.holdsMinor ?? 0)!==0))
+    throw Error("Bring the account balance and holds to zero before closing this account.");
+  const next={...a,...changes,kind:nextKind};
+  next.tags=await accountTags(next);
+  const output=await write(next);
+  return {output,wordedSummary:"Updated "+output.label+" \xB7 "+output.statusLabel};
 }
 async function calibrateVagueToExact({accountId,balanceMinor,memo}) {
   const a=active(await find("accounts",accountId));
@@ -207260,6 +207412,14 @@ async function amend_prior_ledger(args) {
 async function upsertRecurringFlow({actorEntityId,signatoryEntityIds,...args}) {
   const flowId=args.flowId ?? key("flow");
   const old=(await bp.get("recurring_flows",flowId))?.data;
+  // A dependent pack may stop an existing payroll payment, never rewrite its terms.
+  if (input.callerBlueprintId && input.callerBlueprintId!=="economy-core") {
+    if (input.callerBlueprintId!=="economy-modern-banking" || input.callerVerb!=="retire_payroll_profile" ||
+        !old || args.status!=="closed" || Object.keys(args).some(k=>k!=="status" && args[k]!==old[k]))
+      throw Error("Payroll can only stop its existing scheduled payment.");
+    // A frozen split account or a change of management must not prevent cancellation.
+    return save("recurring_flows",flowId,{...old,status:"closed",statusLabel:"Closed"},"Stopped scheduled payment \xB7 "+old.label);
+  }
   const source=await find("accounts",args.sourceAccountId),dest=await find("accounts",args.destAccountId);
   if (source.accountId===dest.accountId || system(source) || system(dest) ||
     institution(source)!==args.payerEntityId || institution(dest)!==args.payeeEntityId ||
@@ -207794,7 +207954,7 @@ function words(label) {
 });
 
 // src/blueprints/packs/economy-core/index.ts
-var currency3, scale, kind, status3, signatures2, grant2, interest, estimate, accountFields, account3, posting, share, split4, flowFields, flow, holdingFields, holding2, payment, transferFields, transfer3, openAccount, groupResult, result2, buckets, lens, summary3, estateRefs, contractTerms, parties, contract_record, receipt2, receiptArtifact, flowReceipt, economyCoreV53Meta, economyCoreBlueprint;
+var currency3, scale, kind, status3, signatures2, grant2, interest, estimate, accountFields, account3, posting, share, split4, flowFields, flow, holdingFields, holding2, payment, transferFields, transfer3, accountKind, openAccount, updateAccount2, groupResult, result2, buckets, lens, summary3, estateRefs, contractTerms, parties, contract_record, receipt2, receiptArtifact, flowReceipt, economyCoreV53Meta, economyCoreBlueprint;
 var init_economy_core = __esm(() => {
   init_dist();
   init_declarations2();
@@ -207957,14 +208117,26 @@ var init_economy_core = __esm(() => {
     ...signatures2
   };
   transfer3 = obj({ ...transferFields, cardAuthorizationId: opt(text2) });
+  accountKind = union([kind, oneOf(["cash wallet", "trust escrow"])]);
   openAccount = obj({
     ...accountFields,
-    kind: union([kind, oneOf(["cash wallet", "trust escrow"])]),
+    kind: accountKind,
     accountId: opt(text2),
     ownerEntityId: text2,
     balanceMinor: opt(integer2),
     status: opt(status3),
     tags: opt(names2)
+  });
+  updateAccount2 = obj({
+    accountId: text2,
+    status: opt(oneOf(["active", "frozen", "closed"])),
+    label: opt(text2),
+    kind: opt(accountKind),
+    collectiveEntityId: link3,
+    heldInTrustForEntityId: link3,
+    trustRevealed: opt(bool()),
+    presumedHolderEntityId: link3,
+    accessGrants: opt(arr(grant2))
   });
   groupResult = obj({ accounts: arr(account3), centDrift: integer2, driftByCurrency: map(integer2) });
   result2 = obj({
@@ -208077,7 +208249,7 @@ var init_economy_core = __esm(() => {
   };
   economyCoreBlueprint = definePackV53({
     id: "economy-core",
-    semver: "2.1.0",
+    semver: "2.1.1",
     title: "Money & Property",
     dependencies: [],
     description: "Track balances, payments, property and spending rights in each currency.",
@@ -208216,10 +208388,11 @@ var init_economy_core = __esm(() => {
       povVerb("calibrate_vague_note", "Count an estimate", "Replace your estimate with a counted balance.", { accountId: text2, balanceMinor: integer2, memo: opt(text2) }, obj({ accountId: text2, balanceLabel: text2 })),
       povVerb("dispute_obligation", "Dispute a bill", "Suspend collection and late fees while the bill is in dispute.", { flowId: text2 }, flowReceipt),
       verb2("createAccount", "Open an account", "Record an opening balance against the currency reserve.", openAccount, account3, true),
+      verb2("update_account", "Update account", "Change account details, access or status while keeping the payment history.", updateAccount2, account3),
       verb2("calibrateVagueToExact", "Count an estimated balance", "Replace an estimate with a counted balance and a matching entry.", obj({ accountId: text2, balanceMinor: integer2, memo: opt(text2) }), account3),
       verb2("postTransfer", "Transfer money", "Move money between accounts at the agreed exchange rate.", transfer3, result2, true),
       verb2("recordIncomeOrExpense", "Record income or an expense", "Balance an outside payment against the currency reserve.", obj({ ...payment, accountId: text2, direction: oneOf(["income", "expense"]), ...signatures2 }), result2, true),
-      verb2("upsertRecurringFlow", "Schedule a payment", "Set or amend a salary, rent, allowance or other regular payment.", obj({ ...flowFields, flowId: opt(text2), ...signatures2 }), flow),
+      verb2("upsertRecurringFlow", "Schedule a payment", "Set or amend a salary, rent, allowance or other regular payment.", obj({ ...flowFields, flowId: opt(text2), ...signatures2 }), flow, true),
       verb2("upsertHolding", "Record property", "Update a share, lease, trust interest or debt.", obj({
         ...holdingFields,
         holdingKind: union([holdingFields.holdingKind, oneOf(["trust beneficiary", "debt note", "royalty right", "mineral interest"])]),
@@ -208464,10 +208637,16 @@ async function upsertBankingFacility(args) {
   data.autopayLabel=labelFor(data.autopayMode);
   return save("banking_facilities",facilityId,data,"Updated banking terms for "+a.label);
 }
+function evolveBanking(state) {
+  if (input.tableId!=="payroll_profiles") return state;
+  const status=state.status ?? "active";
+  return {...state,status,statusLabel:state.statusLabel ?? labelFor(status)};
+}
 async function upsertPayrollProfile(args) {
   const profileId=args.profileId ?? key("payroll");
   const old=(await bp.get("payroll_profiles",profileId))?.data;
-  const data={...old,...args,profileId};
+  const data={...old,...args,profileId,status:old?.status ?? "active"};
+  data.statusLabel=labelFor(data.status);
   const employer=await bp.readEntity(data.employerEntityId),employee=await bp.readEntity(data.employeeEntityId);
   if (!["person","collective"].includes(employer?.kind) || employee?.kind!=="person" || employer.entityId===employee.entityId)
     throw Error("Choose an employer and an employee.");
@@ -208481,6 +208660,24 @@ async function upsertPayrollProfile(args) {
   data.withholdingLabel=data.withholdingBps==null ? "Unspecified" : data.withholdingBps/100+"%";
   data.matchLabel=data.employerMatchBps==null ? "Unspecified" : data.employerMatchBps/100+"%";
   return save("payroll_profiles",profileId,data,"Updated payroll for "+employee.canonicalName);
+}
+async function retire_payroll_profile({profileId,retireLinkedRecurringFlow,note}) {
+  const profile=await find("payroll_profiles",profileId);
+  if (profile.status==="retired") throw Error("This payroll profile is already retired.");
+  const next={...profile,status:"retired",statusLabel:"Retired",retiredNote:note};
+  // Payday runs from the core schedule. Stop it unless the steward opts out.
+  if (retireLinkedRecurringFlow!==false && profile.flowId) {
+    const flow=(await bp.get("economy-core:recurring_flows",profile.flowId))?.data;
+    if (!flow) next.flowId=null;
+    else if (flow.status!=="closed") {
+      // Send only the required terms. Core keeps the splits, accruals and payment history.
+      const {flowId,payerEntityId,payeeEntityId,sourceAccountId,destAccountId,currency,amountMinor,scheduleId,label}=flow;
+      await bp.callVerb("economy-core","upsertRecurringFlow",{
+        flowId,payerEntityId,payeeEntityId,sourceAccountId,destAccountId,currency,amountMinor,scheduleId,label,status:"closed",
+      });
+    }
+  }
+  return save("payroll_profiles",profileId,next,"Retired payroll \xB7 "+next.label);
 }
 async function openCreditLine(args) {
   const lineId=args.lineId ?? key("line");
@@ -208601,7 +208798,17 @@ var init_economy_modern_banking = __esm(() => {
     employerMatchBps: opt(bps),
     tipsPerHourMinorUnits: opt(natural4)
   };
-  payrollProfile = obj({ ...payrollFields, profileId: text2, label: text2, basisLabel: text2, withholdingLabel: text2, matchLabel: text2 });
+  payrollProfile = obj({
+    ...payrollFields,
+    profileId: text2,
+    label: text2,
+    basisLabel: text2,
+    withholdingLabel: text2,
+    matchLabel: text2,
+    status: opt(oneOf(["active", "retired"])),
+    statusLabel: opt(text2),
+    retiredNote: opt(text2)
+  });
   loanFields = {
     borrowerEntityId: text2,
     lenderEntityId: link3,
@@ -208683,7 +208890,7 @@ var init_economy_modern_banking = __esm(() => {
   };
   economyModernBankingBlueprint = definePackV53({
     id: "economy-modern-banking",
-    semver: "2.1.0",
+    semver: "2.1.1",
     title: "Cards & Credit",
     description: "Manage cards, authorized users and borrowing alongside the accounts they use.",
     dependencies: [{ blueprintId: "economy-core", semverRange: "^2.0.0" }],
@@ -208694,6 +208901,7 @@ var init_economy_modern_banking = __esm(() => {
     archetypes: [],
     guidanceFragments: guidanceFragments("economy-modern-banking"),
     guestSource: guestTools + officeAuthorityGuestHelper + banking,
+    evolveState: "evolveBanking",
     salienceEmitters: [{ emitterId: "card_pressure", maxSlotsPerActor: 2 }],
     tables: [
       defineBlueprintTable({
@@ -208757,7 +208965,7 @@ var init_economy_modern_banking = __esm(() => {
         tableId: "payroll_profiles",
         schema: payrollProfile,
         uniqueBy: "profileId",
-        indexMap: { ownerEntityId: "employeeEntityId", targetEntityId: "employerEntityId", parentRecordId: "flowId", sortText: "label" },
+        indexMap: { ownerEntityId: "employeeEntityId", targetEntityId: "employerEntityId", parentRecordId: "flowId", sortText: "label", statusKey: "status" },
         refs: [entity("employerEntityId"), entity("employeeEntityId"), record3("flowId", "recurring_flows", "set_null", "economy-core")],
         omnibarIndex: { label: "label", subtitle: "basisLabel" }
       })
@@ -208785,7 +208993,8 @@ var init_economy_modern_banking = __esm(() => {
       verb2("drawCreditLine", "Draw on credit", "Transfer borrowed money into the linked account.", credit, line),
       verb2("repayCreditLine", "Repay credit", "Reduce the outstanding debt from the linked account.", credit, line),
       verb2("upsertBankingFacility", "Set banking terms", "Record account rates, payment dates, collateral and overdraft terms.", obj({ ...facilityFields, facilityId: opt(text2) }), bankingFacility),
-      verb2("upsertPayrollProfile", "Set payroll terms", "Link an employee and pay schedule to withholding, tips and employer contributions.", obj({ ...payrollFields, profileId: opt(text2) }), payrollProfile)
+      verb2("upsertPayrollProfile", "Set payroll terms", "Link an employee and pay schedule to withholding, tips and employer contributions.", obj({ ...payrollFields, profileId: opt(text2) }), payrollProfile),
+      verb2("retire_payroll_profile", "Retire payroll profile", "Remove a profile from active payroll and optionally stop its scheduled payment.", obj({ profileId: text2, retireLinkedRecurringFlow: opt(bool()), note: opt(text2) }), payrollProfile)
     ],
     hooks: [{
       hookId: "reviewCards",
@@ -217911,6 +218120,15 @@ var init_effects = __esm(() => {
 });
 
 // src/blueprints/sdk/cascade.ts
+function canonicalJson2(value) {
+  if (value === null || typeof value !== "object")
+    return JSON.stringify(value);
+  if (Array.isArray(value))
+    return "[" + value.map((v) => v === undefined ? "null" : canonicalJson2(v)).join(",") + "]";
+  const rec = value;
+  const keys = Object.keys(rec).filter((k) => rec[k] !== undefined).sort();
+  return "{" + keys.map((k) => JSON.stringify(k) + ":" + canonicalJson2(rec[k])).join(",") + "}";
+}
 function orderHooks(active) {
   const ranks = topologicalRanks(active.map((m) => m.bundle));
   return active.flatMap((m) => m.bundle.hooks.filter((h) => levels2[m.granularity] >= levels2[h.minGranularity] && !m.pausedHooks.includes(h.hookId)).map((h) => ({ m, h, rank: ranks.get(m.blueprintId) }))).sort((a, b) => a.rank - b.rank || a.h.priority - b.h.priority || compare3(a.m.blueprintId, b.m.blueprintId) || compare3(a.h.hookId, b.h.hookId));
@@ -218015,7 +218233,8 @@ async function execute2(tx, c, q, all, active, executor, root, dryRun, journal) 
   function firstParty(bundle) {
     if (!verified.has(bundle)) {
       const shipped = FIRST_PARTY_BLUEPRINT_MAP.get(bundle.id);
-      verified.set(bundle, !!shipped && Bun.deepEquals(bundle, JSON.parse(JSON.stringify(shipped))));
+      const prior = PRIOR_SHIPPED_FIRST_PARTY_DIGESTS.get(bundle.id);
+      verified.set(bundle, !!shipped && Bun.deepEquals(bundle, JSON.parse(JSON.stringify(shipped))) || !!prior && prior.has(new Bun.CryptoHasher("sha256").update(canonicalJson2(JSON.parse(JSON.stringify(bundle)))).digest("hex")));
     }
     return verified.get(bundle);
   }
@@ -218408,7 +218627,7 @@ async function runAdvisoryHook(sql, firingId, executor, onSuccess) {
     })} where firing_id=${firingId}`;
   });
 }
-var advisoryChannel = "rpe_blueprint_advisory", deferred, sandboxTrial, levels2, compare3 = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+var advisoryChannel = "rpe_blueprint_advisory", deferred, sandboxTrial, PRIOR_SHIPPED_FIRST_PARTY_DIGESTS, levels2, compare3 = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 var init_cascade = __esm(() => {
   init_dist();
   init_host4();
@@ -218424,6 +218643,17 @@ var init_cascade = __esm(() => {
   init_store4();
   deferred = Symbol("postCommitHook");
   sandboxTrial = Symbol("sandboxTrial");
+  PRIOR_SHIPPED_FIRST_PARTY_DIGESTS = new Map([
+    ["comms-media", new Set(["0e7a0c357c8fc5cde4c491ffc3475be975c6571df5af5c103c79e541af87e8d9"])],
+    ["economy-core", new Set([
+      "f13d57eef19569ce2748dea1134aaa6456e8f0f6703b511624b633b4305c418c",
+      "4dc986b0ba8dc8d9411db5003da937a8dfbdea099f5e8d0708d8f19eb49f6372"
+    ])],
+    ["economy-modern-banking", new Set([
+      "d68f6076aa9bf24484d9e248db2183ec22375eb7901eefa12ce8e8342916ed1c",
+      "5ba4f073f3e6b5de5808c35272d9fddf7b422e0a7154701e89ff814cbcc27d8a"
+    ])]
+  ]);
   levels2 = { off: 0, narrative: 1, detailed: 2, simulation: 3 };
 });
 
@@ -218701,11 +218931,16 @@ async function plan2(tx, q, executor) {
   if (old.bundle.tables?.some((t) => !tableIds.includes(t.tableId)))
     throw new TypeError("Amendment dropped a record table");
   const mounted = all.map((m) => m === old ? { ...m, bundle: b, semver: vNew } : m);
-  for (const tableId of tableIds)
+  for (const newTable of b.tables ?? []) {
+    const { tableId } = newTable;
+    const oldTable = old.bundle.tables?.find((t) => t.tableId === tableId);
+    const oldSchemaCheck = oldTable && recordValidator(oldTable);
+    const metaUnchanged = !!oldTable && Bun.deepEquals([oldTable.indexMap, oldTable.uniqueBy, oldTable.refs, oldTable.omnibarIndex], [newTable.indexMap, newTable.uniqueBy, newTable.refs, newTable.omnibarIndex]);
     for await (const page of tablePages(tx, c, b.id, tableId)) {
       if (edits.length)
         await flush(edits.splice(0));
       const batch = new Map;
+      const partial = [];
       for (const row of page) {
         q.signal?.throwIfAborted();
         const realityId = String(row.reality_id), recordId = String(row.record_id), prior = row.data_jsonb;
@@ -218733,12 +218968,28 @@ async function plan2(tx, q, executor) {
           if (Object.keys(after).length !== 1)
             throw new TypeError("Invalid table override");
         }
+        if (!key && metaUnchanged && Bun.deepEquals(prior, after[tableId]))
+          continue;
+        const wasStrictValid = !oldSchemaCheck || oldSchemaCheck(prior);
+        const id = { blueprintId: b.id, tableId, recordId };
         const session = new RecordSession(tx, { ...current, realityId }, mounted, batch);
-        await session.put({ blueprintId: b.id, tableId, recordId }, after[tableId], true);
+        if (wasStrictValid || key)
+          await session.put(id, after[tableId], true);
+        else {
+          const d = recordDelta(session.cut, id, newTable, after[tableId], { strict: false });
+          if (d.value?.unique_key != null)
+            await session.checkUnique(id, d.value.unique_key);
+          batch.set(recordEditKey(d), d);
+          if (d.value?.refs_jsonb?.length)
+            partial.push(d);
+        }
         include({ entityId: recordId, entityLabel: blueprintLabel(tableId), tableId, realityId, before, after });
       }
+      for (const [realityId, rows] of Map.groupBy(partial, (d) => d.key.reality_id))
+        await retainLiveRefs(tx, { ...current, realityId }, rows, batch);
       edits.push(...batch.values());
     }
+  }
   if (old.bundle.components.length || old.bundle.relations.length)
     for await (const rows of livingHeads(tx, c, b.id, tableIds)) {
       q.signal?.throwIfAborted();
@@ -219364,7 +219615,7 @@ function resolveKnownName(entity, viewerSeatId, clockMs, viewerCollectiveIds = [
 }
 async function checkIdentity2(sql, c, e) {
   const keys = [e.canonicalName, e.humanHandle, ...e.aliases.map((a) => a.alias)].filter((x) => !!x).map((x) => x.trim().toLowerCase());
-  const [match] = await sql`SELECT entity_id FROM (${effective(sql, c)}) v WHERE NOT deleted
+  const [match] = await sql`SELECT entity_id FROM (${effective(sql, c)}) v WHERE NOT deleted AND standing<>'retired'
     AND entity_id<>${e.entityId} AND (lower(human_handle)=ANY(${keys}::text[]) OR
       (kind=${e.kind} AND (lower(canonical_name)=ANY(${keys}::text[]) OR EXISTS (
         SELECT FROM jsonb_array_elements(state_json->'aliases') a WHERE lower(a->>'alias')=ANY(${keys}::text[])))))
@@ -219546,7 +219797,7 @@ function upsertEntity(sql, q) {
 function triageProvisionalEntity(sql, q) {
   return mutate(sql, q, "entity.triage", async (tx, c) => {
     const e = await readState(tx, c, q.entityId);
-    if (!e || e.standing === "canon")
+    if (!e || e.standing === "retired" || e.standing === "canon")
       throw new Error("Not a provisional or established entity");
     const rev = (s) => revision(c, s);
     const removing = q.action === "merge" || q.action === "retract";
@@ -221430,12 +221681,28 @@ function operation(name, plane, inputSchema, run) {
     }
   });
 }
-function pairedUpgrade(m) {
-  return !!m?.bundle && (m.blueprintId === core2 || m.blueprintId === bank) && m.semver === "2.0.0" && FIRST_PARTY_BLUEPRINT_MAP.get(m.blueprintId)?.semver === "2.1.0";
+function firstPartyUpgradeAvailable(m) {
+  return !!m?.bundle && FIRST_PARTY_BLUEPRINT_MAP.has(m.blueprintId) && Bun.semver.order(FIRST_PARTY_BLUEPRINT_MAP.get(m.blueprintId).semver, m.semver) > 0;
 }
-function vehicleUpgrade(m) {
-  const next = FIRST_PARTY_BLUEPRINT_MAP.get("vehicles");
-  return !!m?.bundle && m.blueprintId === "vehicles" && !m.bundle.tables?.some((t) => t.tableId === "vehicle_sightings") && !!next?.tables?.some((t) => t.tableId === "vehicle_sightings") && Bun.semver.order(next.semver, m.semver) > 0;
+function dependencyIds(bundle) {
+  return (bundle.dependencies ?? []).map((d) => typeof d === "string" ? d : d.blueprintId);
+}
+function firstPartyOrder(ids) {
+  const visiting = new Set, ordered = new Set;
+  function visit(id) {
+    const bundle = FIRST_PARTY_BLUEPRINT_MAP.get(id);
+    if (!bundle || ordered.has(id))
+      return;
+    if (visiting.has(id))
+      throw new Error("Blueprint dependency cycle");
+    visiting.add(id);
+    for (const dep of dependencyIds(bundle))
+      visit(dep);
+    visiting.delete(id);
+    ordered.add(id);
+  }
+  ids.forEach(visit);
+  return [...ordered];
 }
 async function evolveVehicles(tx, q, executor) {
   const cut = await lockedCut(tx, q);
@@ -221445,6 +221712,7 @@ async function evolveVehicles(tx, q, executor) {
   if (!table || !prior?.bundle || prior.bundle.tables?.some((t) => t.tableId === table.tableId))
     return result;
   const blueprintId = "vehicles", tableId = table.tableId;
+  const checkSighting = recordValidator(table);
   let cursor = ["", "", ""], seeded = 0;
   for (;; ) {
     q.signal?.throwIfAborted();
@@ -221460,6 +221728,7 @@ async function evolveVehicles(tx, q, executor) {
       order by f.reality_id,f.record_id,v.viewer_id limit 50`;
     if (!page.length)
       break;
+    const partial = new Set;
     const batch = page.map(({ d, record_id: vehicleRecordId, reality_id, vehicle_id: vehicleEntityId, viewer_id: viewerId }) => {
       const sightingId = JSON.stringify([vehicleRecordId, viewerId]);
       const { position: pos, ...observation } = d, detail = d.observedPlaceLabel;
@@ -221472,15 +221741,12 @@ async function evolveVehicles(tx, q, executor) {
         entityId: vehicleEntityId,
         lastKnownBy: [viewerId]
       };
-      return recordDelta({ ...current, realityId: reality_id }, { blueprintId, tableId, recordId: sightingId }, table, {
-        ...observation,
-        sightingId,
-        vehicleRecordId,
-        vehicleEntityId,
-        ownerEntityId: viewerId,
-        geometry,
-        visibleToEntityIds: [viewerId]
-      });
+      const doc = { ...observation, sightingId, vehicleRecordId, vehicleEntityId, ownerEntityId: viewerId, geometry, visibleToEntityIds: [viewerId] };
+      const strict = checkSighting(doc);
+      const delta = recordDelta({ ...current, realityId: reality_id }, { blueprintId, tableId, recordId: sightingId }, table, doc, { strict });
+      if (!strict)
+        partial.add(delta);
+      return delta;
     });
     const existing = await tx`select reality_id,record_id from (${blueprintRows(tx, current, "record", {
       blueprintId,
@@ -221492,6 +221758,9 @@ async function evolveVehicles(tx, q, executor) {
         ${batch.map((r) => r.key.record_id)}::text[])) limit ${batch.length}`;
     const edits = batch.filter(({ key: k }) => !existing.some((r) => r.reality_id === k.reality_id && r.record_id === k.record_id));
     if (edits.length) {
+      const linked = edits.filter((d) => partial.has(d) && d.value?.refs_jsonb?.length);
+      for (const [realityId, rows] of Map.groupBy(linked, (d) => d.key.reality_id))
+        await retainLiveRefs(tx, { ...current, realityId }, rows);
       Object.assign(result, await persistDeltas(tx, current, q, q.bundle, "blueprint.evolve", edits));
       result.batches++;
       seeded += edits.length;
@@ -221503,34 +221772,49 @@ async function evolveVehicles(tx, q, executor) {
   }
   return { ...result, seededSightings: seeded };
 }
+async function upgradeFirstParty(sql, q, executor) {
+  return atomic(sql, async (tx) => {
+    const cut = await lockedCut(tx, q);
+    let headSeq = cut.seq;
+    const mounts = new Map((await mountsAt(tx, cut)).map((m) => [m.blueprintId, m]));
+    const ids = q.blueprintIds ?? [...mounts.keys()].filter((id) => FIRST_PARTY_BLUEPRINT_MAP.has(id));
+    const conservationGroupId = q.conservationGroupId ?? crypto.randomUUID();
+    const upgraded = [];
+    for (const blueprintId of firstPartyOrder(ids)) {
+      const m = mounts.get(blueprintId);
+      if (!m || !firstPartyUpgradeAvailable(m))
+        continue;
+      const bundle = FIRST_PARTY_BLUEPRINT_MAP.get(blueprintId);
+      const evolve = blueprintId === "vehicles" ? evolveVehicles : commitBlueprintEvolution;
+      const request = { ...q, bundle, expectedHeadSeq: headSeq, oldVersion: m.semver, conservationGroupId };
+      const result = await evolve(tx, request, executor);
+      headSeq = result.headSeq;
+      upgraded.push({ blueprintId, fromSemver: m.semver, toSemver: bundle.semver, headSeq, receiptId: result.receiptId });
+    }
+    return { upgraded, skipped: ids.filter((id) => !upgraded.some((u) => u.blueprintId === id)), headSeq };
+  });
+}
 async function evolvePair(sql, q, executor, preview) {
   return atomic(sql, (tx) => tx.savepoint(async (sub) => {
-    const cut = await lockedCut(sub, q);
-    let expectedHeadSeq = cut.seq;
-    if (q.bundle.id === bank && q.bundle.semver === "2.1.0") {
-      const [provider] = await mountsAt(sub, cut, core2);
-      if (pairedUpgrade(provider)) {
-        const result = await commitBlueprintEvolution(sub, {
-          worldId: q.worldId,
-          branchId: q.branchId,
-          realityId: q.realityId,
-          actorSeat: q.actorSeat,
-          signal: q.signal,
-          expectedHeadSeq,
-          bundle: FIRST_PARTY_BLUEPRINT_MAP.get(core2),
-          oldVersion: provider.semver
-        }, executor);
-        expectedHeadSeq = result.headSeq;
-      }
-    }
-    const request = { ...q, expectedHeadSeq };
+    const cut = await lockedCut(sub, q), conservationGroupId = crypto.randomUUID();
+    const { headSeq: expectedHeadSeq } = await upgradeFirstParty(sub, {
+      worldId: q.worldId,
+      branchId: q.branchId,
+      realityId: q.realityId,
+      actorSeat: q.actorSeat,
+      signal: q.signal,
+      expectedHeadSeq: cut.seq,
+      blueprintIds: dependencyIds(q.bundle),
+      conservationGroupId
+    }, executor);
+    const request = { ...q, expectedHeadSeq, conservationGroupId };
     if (q.bundle.id === "vehicles" && q.bundle.tables?.some((t) => t.tableId === "vehicle_sightings")) {
       const result = await evolveVehicles(sub, request, executor);
       if (!preview)
         return result;
       const { receiptId, headSeq, stateSeq, turnSeq, literaryTurnSeq, realityId, ...summary } = result;
       await sub.rollback();
-      return summary;
+      return { ...summary, expectedHeadSeq: cut.seq };
     }
     const result = preview ? await previewBlueprintEvolution(sub, request, executor) : await commitBlueprintEvolution(sub, request, executor);
     if (preview)
@@ -221538,7 +221822,41 @@ async function evolvePair(sql, q, executor, preview) {
     return { ...result, expectedHeadSeq: cut.seq };
   }));
 }
-var scope4, nonnegative3, write2, selection2, viewerMembrane, options, verb4, approval, evolution, actor16 = "worker-actor", worker2 = "worker-blueprint", limits5, blueprintCreativeExportsOp, validateBlueprintOp, mountBlueprintOp, configureBlueprintOp, invokeBlueprintVerbOp, hooks, blueprintHooksOp, blueprintGuardOp, bank = "economy-modern-banking", core2 = "economy-core", previewBlueprintEvolutionOp, commitBlueprintEvolutionOp, seedBlueprintFromFrictionOp, blueprintSandboxOp, blueprintCodemodeBatchOp, instantiateStarterWorldOp, mountFirstPartyOp, executeBlueprintGuestOp;
+function mountFirstParty(sql, q, executor) {
+  return atomic(sql, async (tx) => {
+    const cut = await lockedCut(tx, q);
+    const group = { ...q, conservationGroupId: crypto.randomUUID() };
+    const prior = new Map((await mountsAt(tx, cut)).filter((m) => m.bundle).map((m) => [m.blueprintId, m]));
+    let expectedHeadSeq = cut.seq;
+    if (!FIRST_PARTY_BLUEPRINT_MAP.has(q.blueprintId))
+      throw new RangeError("Unknown Blueprint");
+    for (const key of firstPartyOrder([q.blueprintId])) {
+      const bundle = FIRST_PARTY_BLUEPRINT_MAP.get(key);
+      const existing = prior.get(key), root = key === q.blueprintId;
+      const enabled = existing?.enabled && existing.granularity !== "off";
+      const settings = root ? q.config : {
+        enabled: true,
+        ...existing?.granularity === "off" && { granularity: existing.bundle.defaultGranularity }
+      };
+      if (existing && firstPartyUpgradeAvailable(existing)) {
+        const evolve = key === "vehicles" ? evolveVehicles : commitBlueprintEvolution;
+        const result = await evolve(tx, { ...group, bundle, expectedHeadSeq, oldVersion: existing.semver }, executor);
+        expectedHeadSeq = result.headSeq;
+        if (root && !Object.keys(settings).length)
+          return result;
+      }
+      if (!root && enabled)
+        continue;
+      const request = { ...group, blueprintId: key, expectedHeadSeq, config: settings };
+      const result = existing ? await configureBlueprint(tx, request) : await mountBlueprint(tx, { ...request, bundle }, executor);
+      expectedHeadSeq = result.headSeq;
+      if (root)
+        return result;
+    }
+    throw new RangeError("Unknown Blueprint");
+  });
+}
+var scope4, nonnegative3, write2, selection2, viewerMembrane, options, verb4, approval, evolution, actor16 = "worker-actor", worker2 = "worker-blueprint", limits5, blueprintCreativeExportsOp, validateBlueprintOp, mountBlueprintOp, configureBlueprintOp, invokeBlueprintVerbOp, hooks, blueprintHooksOp, blueprintGuardOp, previewBlueprintEvolutionOp, commitBlueprintEvolutionOp, seedBlueprintFromFrictionOp, blueprintSandboxOp, blueprintCodemodeBatchOp, instantiateStarterWorldOp, mountFirstPartyOp, executeBlueprintGuestOp;
 var init_blueprints = __esm(() => {
   init_dist();
   init_supervisor();
@@ -221659,39 +221977,7 @@ var init_blueprints = __esm(() => {
     calls: arr(obj({ ...verb4, callSeq: opt(nonnegative3), approvalRequestId: approval.approvalRequestId }))
   }), runBlueprintCodemodeBatch);
   instantiateStarterWorldOp = operation("blueprint.starter", "worker-terminal", obj({ connectionUrl: text2, worldId: text2, starterId: text2, title: opt(text2), surfaceVoice: opt(worldSurfaceVoiceSchema), rphSessionId: text2 }), (sql, q) => instantiateStarterWorld(sql, { ...q, availableBlueprints: ALL_FIRST_PARTY_BLUEPRINTS }));
-  mountFirstPartyOp = operation("blueprint.firstParty", worker2, obj({ ...write2, blueprintId: id2, config: BlueprintConfigSchema }), (sql, q, executor) => atomic(sql, async (tx) => {
-    const cut = await lockedCut(tx, q);
-    const prior = new Map((await mountsAt(tx, cut)).filter((m) => m.bundle).map((m) => [m.blueprintId, m]));
-    const mounted = new Set([...prior.values()].filter((m) => m.enabled && m.granularity !== "off").map((m) => m.blueprintId));
-    let expectedHeadSeq = cut.seq;
-    async function install(key) {
-      const bundle = FIRST_PARTY_BLUEPRINT_MAP.get(key);
-      if (!bundle)
-        throw new RangeError("Unknown Blueprint");
-      for (const dep of bundle.dependencies ?? [])
-        if (!mounted.has(dep) || key === bank && bundle.semver === "2.1.0" && dep === core2 && pairedUpgrade(prior.get(dep)))
-          await install(dep);
-      const existing = prior.get(key);
-      const settings = key === q.blueprintId ? q.config : {
-        enabled: true,
-        ...existing?.granularity === "off" && { granularity: existing.bundle.defaultGranularity }
-      };
-      if (existing && (pairedUpgrade(existing) || vehicleUpgrade(existing))) {
-        const evolve = key === "vehicles" ? evolveVehicles : commitBlueprintEvolution;
-        const result = await evolve(tx, { ...q, bundle, expectedHeadSeq, oldVersion: existing.semver }, executor);
-        expectedHeadSeq = result.headSeq;
-        prior.set(key, { ...existing, bundle, semver: bundle.semver });
-        if (mounted.has(key) && (key !== q.blueprintId || !Object.keys(settings).length))
-          return result;
-      }
-      const request = { ...q, blueprintId: key, expectedHeadSeq, config: settings };
-      const result = existing ? await configureBlueprint(tx, request) : await mountBlueprint(tx, { ...request, bundle }, executor);
-      expectedHeadSeq = result.headSeq;
-      mounted.add(key);
-      return result;
-    }
-    return await install(q.blueprintId);
-  }));
+  mountFirstPartyOp = operation("blueprint.firstParty", worker2, obj({ ...write2, blueprintId: id2, config: BlueprintConfigSchema }), mountFirstParty);
   executeBlueprintGuestOp = defineAsyncOp({
     ...limits5,
     name: "blueprint.guest",
@@ -221868,6 +222154,16 @@ BEGIN
       DROP CONSTRAINT rpe_command_idempotency_op_kind_check,
       ADD CONSTRAINT rpe_command_idempotency_op_kind_check CHECK (op_kind IN
         ('steer','edit_steer','withdraw_steer','wake_steer','hold','stop','hotswap','cas_resolve','hand_back'));
+  END IF;
+END $$;
+
+-- \xA715.6.4. A merge retains its source and every historical revision.
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM pg_constraint WHERE conrelid='rpe_v5.rpe_entity_rev'::regclass
+      AND conname='rpe_entity_rev_standing_check' AND position('retired' IN pg_get_constraintdef(oid))=0) THEN
+    ALTER TABLE rpe_v5.rpe_entity_rev DROP CONSTRAINT rpe_entity_rev_standing_check,
+      ADD CONSTRAINT rpe_entity_rev_standing_check CHECK (standing IN ('provisional','established','canon','retired'));
   END IF;
 END $$;
 
@@ -222238,7 +222534,7 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_entity_rev (
   receipt_id UUID NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('person','place','item','container','vehicle','collective','parcel','phenomenon')),
   canonical_name TEXT NOT NULL, human_handle TEXT,
-  standing TEXT NOT NULL CHECK (standing IN ('provisional','established','canon')),
+  standing TEXT NOT NULL CHECK (standing IN ('provisional','established','canon','retired')),
   speaker_color TEXT, alive_or_intact BOOLEAN NOT NULL DEFAULT TRUE,
   is_public_baseline BOOLEAN NOT NULL DEFAULT FALSE, state_json JSONB NOT NULL,
   physical_parent JSONB, deleted BOOLEAN NOT NULL DEFAULT FALSE,
@@ -223038,6 +223334,10 @@ function json6(value, headers) {
 }
 function failure3(error, log) {
   const fault = error;
+  if (fault?.code === "schema_invalid" && fault.details?.badRequest === true)
+    return Response.json(makeApiError(fault.code, fault.message), { status: 400 });
+  if (fault?.code === "player_agency_violation" && (fault.details?.merge || error.status === 403))
+    return Response.json(makeApiError(fault.code, fault.message), { status: 403 });
   const status = {
     auth_required: 401,
     seat_forbidden: 403,
@@ -223387,6 +223687,12 @@ function projectSystem(viewer, path, data) {
     return clean(result);
   }
   if (path.startsWith("/integrations/pending-requests")) {
+    if (Array.isArray(result.results))
+      return {
+        approvedCount: result.approvedCount,
+        conflictCount: result.conflictCount,
+        results: result.results.map(({ requestId, status, receiptId, headSeq, message }) => ({ requestId, status, receiptId, headSeq, message }))
+      };
     const safe = (q) => ({
       requestId: q.requestId,
       status: q.status,
@@ -226925,7 +227231,11 @@ function labelFor(status) {
     return "Estate frozen";
   return status.charAt(0).toUpperCase() + status.slice(1).replaceAll("_", " ");
 }
-function accountKind(raw) {
+function payrollStatus(f) {
+  const status = f.status === "retired" ? "retired" : "active";
+  return { status, statusLabel: status === "retired" ? "Retired" : "Active" };
+}
+function accountKind2(raw) {
   if (raw === "business_checking")
     return "checking";
   if (raw === "money_market" || raw === "brokerage")
@@ -227094,7 +227404,7 @@ async function component(c, pack, kind, id, data, posted, replay = false) {
       minorUnits,
       amountMode: f.amountMode ?? "exact",
       ownerEntityId: owner ?? null,
-      kind: f.bareBalance && (amount < 0n || !owner) ? "clearing" : accountKind(rawKind),
+      kind: f.bareBalance && (amount < 0n || !owner) ? "clearing" : accountKind2(rawKind),
       ...interests(f, ownersList, data.secret === true || f.secret === true),
       balanceMinor: exact(amount),
       tags: f.tags ?? []
@@ -227239,6 +227549,7 @@ async function component(c, pack, kind, id, data, posted, replay = false) {
     const basis = f.payBasis ?? f.pay_basis ?? f.cadence ?? f.schedule;
     value = {
       ...value,
+      ...payrollStatus(f),
       profileId: id,
       employeeEntityId: text8(f.employeeEntityId ?? f.workerEntityId ?? f.employee ?? f.worker) ?? owner,
       employerEntityId: text8(f.employerEntityId ?? f.employer ?? f.business),
@@ -227335,6 +227646,8 @@ async function projectRecords(tx, sample) {
       break;
     last = r.rev_id;
     const d = r.data_jsonb, spec = catalog.get(r.blueprint_id + ":" + r.table_id);
+    if (!r.deleted && r.blueprint_id === "economy-modern-banking" && r.table_id === "payroll_profiles")
+      Object.assign(d, payrollStatus(d));
     if (!r.deleted && r.blueprint_id === "economy-modern-banking" && r.table_id === "payment_cards" && d.status)
       d.statusLabel ??= labelFor(d.status);
     if (!r.deleted && r.blueprint_id === "economy-core" && ["accounts", "recurring_flows", "holdings", "property_assets", "leases"].includes(r.table_id))
@@ -228058,7 +228371,7 @@ async function oldTurns(dataDir) {
   }
   source[Symbol.dispose]();
 }
-var clean3 = (s) => s.replaceAll("\x00", ""), SourceUnavailable, wikiBooksMarker = "migration.v51.wiki_chat_books_v1", bookOf = (e) => String(e.book_id ?? e.bookId ?? e.world_book_id ?? e.book ?? "lore"), uidOf = (e) => String(e.entry_uid ?? e.entryUid ?? e.uid ?? e.entry_id ?? e.entry ?? e.id), nonempty = (id) => typeof id === "string" && !!id.trim(), ids5 = (value) => Array.isArray(value) ? value.filter(nonempty) : [], LumiverseReader;
+var clean3 = (s) => s.replaceAll("\x00", ""), SourceUnavailable, wikiBooksMarker = "migration.v51.wiki_chat_books_v1", bookOf = (e) => String(e.book_id ?? e.bookId ?? e.world_book_id ?? e.book ?? "lore"), uidOf = (e) => String(e.entry_uid ?? e.entryUid ?? e.uid ?? e.entry_id ?? e.entry ?? e.id), nonempty2 = (id) => typeof id === "string" && !!id.trim(), ids5 = (value) => Array.isArray(value) ? value.filter(nonempty2) : [], LumiverseReader;
 var init_lumiverse_reader = __esm(() => {
   init_staging2();
   SourceUnavailable = class SourceUnavailable extends Error {
@@ -228142,14 +228455,14 @@ var init_lumiverse_reader = __esm(() => {
         for (const row of this.records("personas", { ...where, id }, fields))
           return row;
       };
-      if (nonempty(active)) {
+      if (nonempty2(active)) {
         const persona = find(active);
         if (persona)
           return persona.attached_world_book_id;
       }
       for (const key of ["activePersonaId", "active_persona_id"]) {
         const id = this.setting(key, userId);
-        if (!nonempty(id))
+        if (!nonempty2(id))
           continue;
         const persona = find(id.replace(/^"|"$/g, ""));
         if (persona)
@@ -228180,22 +228493,22 @@ var init_lumiverse_reader = __esm(() => {
           characters = ids5(meta.character_ids).filter((id) => mode === "all" || !muted.has(id));
         }
       }
-      if (!characters.length && nonempty(chat.characterId))
+      if (!characters.length && nonempty2(chat.characterId))
         characters.push(chat.characterId);
       for (const id of new Set(characters))
         for (const row of this.records("characters", { id }, ["extensions"])) {
           const ext = jsonOrText(row.extensions), books = ids5(ext?.world_book_ids);
-          if (!books.length && nonempty(ext?.world_book_id))
+          if (!books.length && nonempty2(ext?.world_book_id))
             books.push(ext.world_book_id);
           for (const book of books)
             attachedBookIds.add(book);
         }
       const persona = this.personaBook(meta.active_persona_id, chat.userId);
-      if (nonempty(persona))
+      if (nonempty2(persona))
         attachedBookIds.add(persona);
       for (const book of ids5(this.setting("globalWorldBooks", chat.userId)))
         attachedBookIds.add(book);
-      if (nonempty(meta.lumibooks_codex_book_id))
+      if (nonempty2(meta.lumibooks_codex_book_id))
         attachedBookIds.add(meta.lumibooks_codex_book_id);
       return {
         attachedBookIds,
@@ -233486,7 +233799,7 @@ function carryProse(before, prior, spans, next) {
   return { ...next, artifacts, speakerSpans: kept.concat(fresh).sort((a, b) => a.start - b.start) };
 }
 async function composeDraft(host, id, beats, opts) {
-  const streaming = !!(host.run?.movements.size && !host.run.retelling && opts.publish);
+  const streaming = !!(host.run?.movements.size && opts.publish && opts.pacing !== "full_table_before_release");
   const prior = opts.recovering && await host.session.snapshot(MuxArtifactDocFamily, id, host.context);
   const result = opts.completed;
   const movementIds = [...host.run?.movements.keys() ?? []];
@@ -236444,7 +236757,8 @@ function opsRoute(method, path, schema, run) {
   const assistant = path === "/assistant/threads" || path === "/assistant/threads/:threadId";
   return route(method, path, assistant ? "play" : "owner", schema, async (c, q) => {
     const bound = assistant && assistantScope(c.viewer, q);
-    await ensureSystemOpsSchema(c.sql, c.connectionUrl);
+    if (!("savepoint" in c.sql))
+      await ensureSystemOpsSchema(c.sql, c.connectionUrl);
     return await run(c, bound ? { ...q, ...bound } : q);
   }, "main");
 }
@@ -237538,7 +237852,25 @@ async function getFile(tx, q, current, context) {
     nextOffset: full || offset + end === row.bytes ? null : offset + end
   };
 }
-async function update2(tx, q, current, action) {
+async function reQuarantine(tx, q) {
+  const { layer, world, branch } = location5(q), stamp = q.undoRestore;
+  if (layer === "shipped" || !q.path.endsWith(".md") || !q.mode || !q.expectedRevision || !q.off || q.content !== undefined)
+    invalid6();
+  const level = layer === "user_global" ? "global" : layer;
+  const rows = await tx`select artifact_id from rpe_v5.rpe_guidance_artifact
+    where (layer,world_id,branch_id,rel_path)=(${level},${world},${branch},${q.path})
+      and not deleted and not off_flag and quarantine_reason is null and quarantined_at is not null
+      ${stamp ? tx`and artifact_id=${stamp.artifactId} and quarantined_at=${stamp.quarantinedAt}
+        and updated_at=${stamp.restoredAt} and mode=${stamp.restoredMode}` : tx``}
+      and md5(content)=${q.expectedRevision} limit 2 for update`;
+  if (rows.length !== 1)
+    conflict2();
+  await tx`update rpe_v5.rpe_guidance_artifact set mode=${q.mode},off_flag=true,
+    quarantine_reason='legacy_v3_tool_override',updated_at=greatest(updated_at+1,${Date.now()})
+    where artifact_id=${rows[0].artifact_id}`;
+  return { artifactId: rows[0].artifact_id, path: q.path, layer, mode: q.mode, off: true, guidanceRevision: await guidanceRevision(tx) };
+}
+async function update2(tx, q, current, action, stateSeq) {
   const { layer, world, branch } = location5(q);
   if (layer === "shipped")
     invalid6("Choose an override layer.");
@@ -237546,6 +237878,11 @@ async function update2(tx, q, current, action) {
     await lockBranch(tx, { worldId: world, branchId: branch });
   else if (world)
     one2(await tx`select world_id from rpe_v5.rpe_world where world_id=${world} limit 1 for key share`);
+  if ("undoRestore" in q && q.undoRestore) {
+    if (action !== "write")
+      invalid6();
+    return reQuarantine(tx, q);
+  }
   const cut = await artifactCut(tx, world, branch);
   const [old] = await tx`select f.*,md5(content) as revision,s.value#>>'{}' as previous_shipped
     from (${overrides(tx, world, cut, q.path)}) f left join rpe_v5.rpe_system_setting s
@@ -237608,7 +237945,7 @@ async function update2(tx, q, current, action) {
       values('global','','',${"guidance-base:" + base},to_jsonb(${current}::text)) on conflict do nothing`;
   }
   if (branch)
-    await writeBranchArtifact(tx, world, branch, q.path, content, off, base, reset, mode);
+    await writeBranchArtifact(tx, world, branch, q.path, content, off, base, reset, mode, stateSeq);
   else {
     const level = layer === "user_global" ? "global" : layer;
     await tx`delete from rpe_v5.rpe_guidance_artifact
@@ -237688,7 +238025,7 @@ async function listFiles(c, q, updates = false) {
 async function readScopedFile(c, q, editor = false) {
   if (!safePath(q.path))
     invalid6();
-  const current = await shipped(await realpath8(c.owner.providers.workspace), q.path);
+  const current = await shipped(await realpath8(c.owner?.providers.workspace ?? c.workspace ?? missing2()), q.path);
   return c.sql.begin(async (tx) => {
     c.signal.throwIfAborted();
     await tx`select pg_advisory_xact_lock_shared(7245013)`;
@@ -237757,7 +238094,29 @@ async function readReference(c) {
   };
   return Response.json(reference);
 }
+async function restoreSupplement(tx, c, method, body, seq, name) {
+  const q = body;
+  if (!compile(method === "DELETE" ? deleteAsk() : write4).check(body) || !safePath(q.path) || q.worldId !== c.w || branchKey(c.w, q.branchId ?? "main") !== c.b)
+    invalid6();
+  await tx`select pg_advisory_xact_lock_shared(7245013)`;
+  await tx`select pg_advisory_xact_lock(11,hashtext(${logicalPath(q.path)}))`;
+  if (name === "guidance.restore_quarantined")
+    return (await reQuarantine(tx, q)).guidanceRevision;
+  const result = await update2(tx, q, await shipped(await realpath8(c.workspace ?? c.owner?.providers.workspace ?? missing2()), q.path), method === "DELETE" ? "delete" : "write", seq);
+  if (!("guidanceRevision" in result))
+    conflict2();
+  return result.guidanceRevision;
+}
 async function run3(c, action, input) {
+  if ("savepoint" in c.sql && (action === "write" || action === "delete"))
+    return c.sql.begin(async (tx) => {
+      const q = input;
+      if (!safePath(q.path))
+        invalid6();
+      await tx`select pg_advisory_xact_lock_shared(7245013)`;
+      await tx`select pg_advisory_xact_lock(11,hashtext(${logicalPath(q.path)}))`;
+      return update2(tx, q, await shipped(await realpath8(c.owner?.providers.workspace ?? c.workspace ?? missing2()), q.path), action);
+    });
   const result = await c.supervisor.dispatch(fileRequestOp, {
     connectionUrl: c.connectionUrl,
     root: c.owner.providers.workspace,
@@ -237839,7 +238198,7 @@ async function workflows(c, q) {
   const { items, nextCursor } = slice2(active, limit, (row) => row.id, cut.seq, cut.realityId);
   return { items, nextCursor: nextCursor ?? (names.length > limit ? names[limit - 1].path.slice(10, -3) : null) };
 }
-var layer2, scope6, file, path7, list5, mode, read3, write4, merge4, lines2 = (text) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [], digest7 = (content) => new Bun.CryptoHasher("sha256").update(content).digest("hex"), indexed2, indexing, referenceFilters, copyTarget, copyRequest, fileRequestOp, references2, archive2, notes, documentRoutes = (base) => [
+var layer2, scope6, file, path7, list5, mode, read3, undoRestore, write4, merge4, lines2 = (text) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [], digest7 = (content) => new Bun.CryptoHasher("sha256").update(content).digest("hex"), indexed2, indexing, referenceFilters, copyTarget, copyRequest, fileRequestOp, references2, archive2, notes, documentRoutes = (base) => [
   opsRoute("GET", base, list5, (c, q) => listFiles(c, q)),
   opsRoute("GET", base + "/content", read3, async (c, q) => {
     const result = await readScopedFile(c, q, true);
@@ -237867,7 +238226,16 @@ var init_files8 = __esm(() => {
   list5 = obj({ ...scope6, layer: opt(layer2), q: opt(str()), cursor: page3.cursor, limit: page3.limit, asOfStateSeq: page3.asOfStateSeq, asOfTurnSeq: page3.asOfTurnSeq });
   mode = oneOf(["replace", "append"]);
   read3 = obj({ ...path7, asOfStateSeq: page3.asOfStateSeq, asOfTurnSeq: page3.asOfTurnSeq, actorRole: opt(str()), offset: opt(union([int({ minimum: 0 }), str({ pattern: "^[0-9]+$" })])), full: opt(union([bool(), oneOf(["true", "false"])])) });
-  write4 = obj({ ...path7, layer: layer2, content: opt(str()), mode: opt(mode), off: opt(bool()), expectedRevision: opt(id10) });
+  undoRestore = obj({ artifactId: id10, quarantinedAt: int(), restoredAt: int(), restoredMode: mode });
+  write4 = obj({
+    ...path7,
+    layer: layer2,
+    content: opt(str()),
+    mode: opt(mode),
+    off: opt(bool()),
+    expectedRevision: opt(id10),
+    undoRestore: opt(undoRestore)
+  });
   merge4 = obj({
     ...path7,
     layer: layer2,
@@ -238844,18 +239212,32 @@ function fieldRows(entityId, label, before, after) {
     field: row.field,
     fieldLabel: blueprintLabel(row.field),
     before: blueprintValue(row.before),
-    after: blueprintValue(row.after)
+    after: blueprintValue(row.after),
+    beforeDigest: new Bun.CryptoHasher("sha256").update(JSON.stringify([row.before === undefined, row.before])).digest("hex")
   }));
 }
 function changes(diff) {
-  const key = (k) => JSON.stringify([k.entity_id, k.blueprint_id, k.component_id]);
-  const prior = new Map((diff.before.blueprints ?? []).flatMap((item) => item.kind === "component" ? [[key(item.key), item.value?.data_jsonb]] : []));
-  return (diff.after.blueprints ?? []).flatMap((item) => {
-    if (item.kind !== "component")
+  const prior = diff.before.blueprints ?? [];
+  const rows = (diff.after.blueprints ?? []).flatMap((item) => {
+    if (item.kind !== "component" && item.kind !== "record")
       return [];
-    const { entity_id: entityId, component_id: component } = item.key;
-    return fieldRows(entityId, diff.entityLabels[entityId], { [component]: prior.get(key(item.key)) }, { [component]: item.value?.data_jsonb });
+    const prev = prior.find((p) => p.kind === item.kind && Bun.deepEquals(p.key, item.key));
+    const old = prev && (prev.kind === "component" || prev.kind === "record") ? prev.value?.data_jsonb : undefined;
+    const entityId = item.kind === "record" ? item.key.record_id : item.key.entity_id;
+    const component = item.kind === "record" ? item.key.table_id : item.key.component_id;
+    return fieldRows(entityId, diff.entityLabels[entityId] ?? blueprintLabel(component), { [component]: old }, { [component]: item.value?.data_jsonb });
   });
+  return [...rows, ...["relations", "revisions", "portals", "horizons"].flatMap((k) => diff.after[k]?.length ? [{ field: k, fieldLabel: k === "relations" ? "Relationships" : k === "portals" ? "Passages" : k === "horizons" ? "Story horizons" : "World details", before: diff.before[k], after: diff.after[k] }] : [])];
+}
+function dispatchVerb(c, q) {
+  if ("savepoint" in c.sql)
+    return invokeBlueprintVerb(c.sql, { ...q, signal: c.signal }, { execute: (call, opts) => c.supervisor.dispatch(executeBlueprintGuestOp, call, { ...opts, signal: c.signal }) });
+  const { viewerMembrane: v, ...ask } = q;
+  return c.supervisor.dispatch(invokeBlueprintVerbOp, {
+    ...ask,
+    connectionUrl: c.connectionUrl,
+    viewerMembrane: v && { ...v, audiences: [...v.audiences], visibleEntityIds: v.visibleEntityIds && [...v.visibleEntityIds] }
+  }, { signal: c.signal });
 }
 async function pov3(c, cut) {
   if (c.viewer.seatId)
@@ -238865,7 +239247,7 @@ async function pov3(c, cut) {
   const [branch] = await c.sql`select active_pov_entity_id from rpe_v5.rpe_branch where world_id=${c.w} and branch_id=${c.b}`;
   if (branch?.active_pov_entity_id)
     return String(branch.active_pov_entity_id);
-  const [row] = await c.sql`select entity_id from (${effective(c.sql, cut)}) e where not deleted and kind='person'
+  const [row] = await c.sql`select entity_id from (${effective(c.sql, cut)}) e where not deleted and standing<>'retired' and kind='person'
     and state_json#>>'{attributes,pov}'='true' order by entity_id limit 1`;
   return row?.entity_id;
 }
@@ -239195,24 +239577,35 @@ async function invoke2(c, q, access = {}) {
     if (prior?.status === "denied")
       denied();
   }
-  const result = await c.supervisor.dispatch(invokeBlueprintVerbOp, {
-    ...ref2(c),
-    connectionUrl: c.connectionUrl,
-    blueprintId,
-    verb,
-    args,
-    actorSeat,
-    audience,
-    realityId: r,
-    entityIds,
-    expectedHeadSeq: n,
-    noteForNextTurn: actor ? true : q.noteForNextTurn,
-    viewerMembrane: actor ? { audiences: ["pov_actor"], veilState: "down", povEntityId: actor, visibleEntityIds: [actor] } : undefined,
-    dryRun: !!q.dryRun || inspection,
-    approved: !!access.approved,
-    approvalRequestId,
-    pauseOnFault: true
-  }, { signal: c.signal });
+  let result;
+  try {
+    result = await dispatchVerb(c, {
+      ...ref2(c),
+      blueprintId,
+      verb,
+      args,
+      actorSeat,
+      audience,
+      realityId: r,
+      entityIds,
+      expectedHeadSeq: n,
+      noteForNextTurn: actor ? true : q.noteForNextTurn,
+      viewerMembrane: actor ? { audiences: ["pov_actor"], veilState: "down", povEntityId: actor, visibleEntityIds: [actor] } : undefined,
+      dryRun: !!q.dryRun || inspection,
+      approved: !!access.approved,
+      approvalRequestId,
+      pauseOnFault: true
+    });
+  } catch (error) {
+    if (c.signal?.aborted || !(error instanceof Error) || error instanceof ApiFault || error instanceof RangeError || error instanceof TypeError || error.name !== "Error")
+      throw error;
+    if (!("rollbackConfirmed" in error) || error.rollbackConfirmed !== true || "code" in error && error.code != null)
+      throw error;
+    const message = error.message.trim().replace(/^Error:(?:\s+|$)/, "");
+    if (!message || /^(?:Abort|Range|Type)Error:/.test(message) || /not found$|^Missing |^Branch id already|^Identity already|^Receipt has downstream|^Strike choices no longer match/i.test(message))
+      throw error;
+    throw new ApiFault("schema_invalid", message);
+  }
   if (!result.ok) {
     if (result.fault)
       throw new ApiFault("blueprint_budget_fault", result.fault.plainRemediation, { ...result.fault });
@@ -240290,11 +240683,28 @@ async function checkTitles(tx, s, at, a, parsed) {
 function bareSecret(acl) {
   return acl?.visibility === "secret" && !acl.knownSeatIds?.length && !acl.hiddenFromSeatIds?.length;
 }
+function validateReviewFacet(needsReview, facet) {
+  if (facet !== undefined && !tier2Subfacets.includes(facet))
+    invalid8("Invalid Tier 2 subfacet.");
+  if (needsReview && facet !== undefined && facet !== "unreviewed_import_quarantine")
+    invalid8("Complete public review before choosing a backstage category.");
+}
+function reviewedText(title, text, retire) {
+  const result = retire ? text.replace(/\{\{\s*outlet\s*::[^{}]+\}\}/gi, "").replace(/<wi-exclude\b[^>]*>(?:(?!<\/?wi-exclude\b)[\s\S])*?<\/wi-exclude\s*>/gi, "") : text;
+  if (/\{\{\s*outlet\s*::|<\/?wi-exclude\b/i.test(result))
+    throw Object.assign(new Error("Remove or retire the legacy markup in \u201C" + title + "\u201D before clearing its review."), { code: "schema_invalid", status: 400, details: { badRequest: true } });
+  return result;
+}
 async function writeArticle(tx, s, at, a, deleted = false, createOnly = false, migrationAction) {
   rejectTimers(a);
   const before = await currentArticle(tx, s, a.slug);
   if (createOnly && before)
     throw new WikiError(409, "head_seq_conflict", "Article already exists.");
+  const undo = migrationAction === "undo";
+  if (!undo && !deleted && (migrationAction === "retire" || migrationAction === "bind" && a.legacyTriggerFacet?.retired || before?.needsPublicReview && a.needsPublicReview === false)) {
+    const retire = !!migrationAction && !!a.legacyTriggerFacet?.retired;
+    a = { ...a, markdownTemplate: reviewedText(a.title, a.markdownTemplate, retire) };
+  }
   const tier = a.epistemicTier ?? "objective_truth";
   validateTier(tier, a.tier3Scope);
   if (!a.title.trim() || [a.slug, a.publicSlug, a.humanHandle].some((name) => name != null && (!name.trim() || name.startsWith("receipt:") || /[\n\[\]#|]/.test(name))) || a.publicTitle != null && !a.publicTitle.trim())
@@ -240302,22 +240712,24 @@ async function writeArticle(tx, s, at, a, deleted = false, createOnly = false, m
   if (!migrationAction && a.legacyTriggerFacet && !isDeepStrictEqual2(a.legacyTriggerFacet, before?.legacyTriggerFacet))
     throw new TypeError("Invalid native authoring of legacy triggers.");
   const imported = createOnly && a.layer === 1 && a.activationRule && !a.nativeActivation ? importedTriggers(a.activationRule) : undefined;
-  const legacyTriggerFacet = imported?.legacyTriggerFacet ?? a.legacyTriggerFacet ?? before?.legacyTriggerFacet;
+  const legacyTriggerFacet = undo ? a.legacyTriggerFacet : imported?.legacyTriggerFacet ?? a.legacyTriggerFacet ?? before?.legacyTriggerFacet;
   if (legacyTriggerFacet && !kernelValidators.legacyTriggerFacetReadOnly.check(legacyTriggerFacet))
     throw new TypeError("Invalid migration facet.");
-  if ((!legacyTriggerFacet || legacyTriggerFacet.retired && !imported && before?.markdownTemplate !== a.markdownTemplate) && (hasOutlets(a.markdownTemplate) || /<wi-exclude\b/i.test(a.markdownTemplate)))
+  if (!undo && (!legacyTriggerFacet || legacyTriggerFacet.retired && !imported && before?.markdownTemplate !== a.markdownTemplate) && (hasOutlets(a.markdownTemplate) || /<wi-exclude\b/i.test(a.markdownTemplate)))
     throw new TypeError("Invalid legacy directive in native article.");
   if (a.nativeActivation?.customKeywordRule)
     await prepareRegex();
-  const needsReview = a.needsPublicReview ?? false;
-  if (a.tier2Subfacet !== undefined && !tier2Subfacets.includes(a.tier2Subfacet))
-    invalid8("Invalid Tier 2 subfacet.");
-  const tier2Subfacet = needsReview ? "unreviewed_import_quarantine" : tier === "meta_secret" ? a.tier2Subfacet ?? before?.tier2Subfacet ?? (imported ? "unreviewed_import_quarantine" : "locked_mystery_twist") : undefined;
+  const needsReview = a.needsPublicReview ?? before?.needsPublicReview ?? false;
+  if (!undo)
+    validateReviewFacet(needsReview, a.tier2Subfacet);
+  const tier2Subfacet = undo ? a.tier2Subfacet : needsReview ? "unreviewed_import_quarantine" : tier === "meta_secret" ? a.tier2Subfacet ?? before?.tier2Subfacet ?? (imported ? "unreviewed_import_quarantine" : "locked_mystery_twist") : undefined;
   let nativeActivation = imported?.nativeActivation ?? nativeRule(a);
-  if (nativeActivation.paused == null && before?.nativeActivation.paused)
+  if (!undo && nativeActivation.paused == null && before?.nativeActivation.paused)
     nativeActivation = { ...nativeActivation, paused: true };
   let acl = a.membraneAcl ?? before?.membraneAcl ?? publicAcl;
-  if (tier === "meta_secret" || needsReview) {
+  if (undo && a.nativeActivation) {
+    nativeActivation = a.nativeActivation;
+  } else if (tier === "meta_secret" || needsReview) {
     const layers = nativeActivation.audienceLayers.filter((layer) => layer !== "public_cast");
     nativeActivation = { ...nativeActivation, audienceLayers: layers.includes("gm") && layers.includes("narrator") ? layers : ["company", "gm", "narrator"] };
     acl = { visibility: "secret", knownSeatIds: acl.knownSeatIds ?? [], hiddenFromSeatIds: acl.hiddenFromSeatIds ?? [] };
@@ -240331,7 +240743,7 @@ async function writeArticle(tx, s, at, a, deleted = false, createOnly = false, m
   }
   const old = before?.retconFence;
   const retract = deleted || a.retconFence === null;
-  const retconFence = retract && old ? { ...old, retracted: true, revId: "retracted" } : !a.retconFence ? old : isDeepStrictEqual2(old, a.retconFence) ? old : mintFence(a.retconFence, old);
+  const retconFence = undo ? a.retconFence : retract && old ? { ...old, retracted: true, revId: "retracted" } : !a.retconFence ? old : isDeepStrictEqual2(old, a.retconFence) ? old : mintFence(a.retconFence, old);
   if (retconFence && tier !== "objective_truth")
     invalid8("Only objective truth can carry a continuity change.");
   const markdownTemplate = deleted ? "" : a.markdownTemplate;
@@ -241676,7 +242088,7 @@ function episodes(sql, key, actor, audit = false) {
         coalesce(shadow.retcon_disposition,e.retcon_disposition) as retcon_disposition`},
       coalesce((revision.state->>'struckAtStateSeq')::bigint,
         CASE WHEN revision.state->>'struck'='true' THEN revision.state_seq
-          WHEN e.struck_at_state_seq<=l.cap THEN e.struck_at_state_seq END) AS struck_at_state_seq,
+          WHEN revision.state->>'struck' IS DISTINCT FROM 'false' AND e.struck_at_state_seq<=l.cap THEN e.struck_at_state_seq END) AS struck_at_state_seq,
       coalesce(revision.state->>'retention',e.retention) AS retention,
       coalesce(revision.state->>'subjectiveText',e.summary_md) AS summary_md,
       CASE WHEN revision.state#>>'{provenance,fidelityState}' IN ('settled','faded')
@@ -241705,10 +242117,10 @@ function episodes(sql, key, actor, audit = false) {
         AND h.actor_id=e.actor_id AND h.reality_id=e.reality_id
       ORDER BY x.hop DESC,h.state_seq DESC LIMIT 1
     ) shadow ON true`}
-    WHERE true ${actor == null ? sql`` : sql`AND e.actor_id=${actor}`}
+    WHERE revision.state->>'undoneCopy' IS DISTINCT FROM 'true' ${actor == null ? sql`` : sql`AND e.actor_id=${actor}`}
     ${audit ? sql`` : sql`AND (e.retcon_fence_id IS NULL OR e.retcon_disposition='permitted_character_error')
       AND e.retcon_disposition IS DISTINCT FROM 'excised'
-      AND (e.struck_at_state_seq IS NULL OR e.struck_at_state_seq>l.cap)
+      AND (e.struck_at_state_seq IS NULL OR e.struck_at_state_seq>l.cap OR revision.state->>'struck'='false')
       AND revision.state->>'struck' IS DISTINCT FROM 'true' AND revision.state->>'struckAtStateSeq' IS NULL
       AND (shadow.retcon_fence_id IS NULL OR (shadow.struck IS NOT TRUE AND
         shadow.retcon_disposition IN ('aligned','permitted_character_error')))
@@ -242721,7 +243133,9 @@ async function roster2(sql, ref, places, ids, asOfStateSeq) {
   const cast = [];
   for (;; ) {
     const rows = await sql`WITH ${lineage4(sql, cut)}
-    SELECT e.entity_id,e.canonical_name,e.human_handle,e.place_id,s.speaker_color_oklch,s.seat_tier,s.player_persona,s.spirit_hard_halt_triggers,
+    SELECT e.entity_id,e.canonical_name,e.human_handle,e.place_id,s.speaker_color_oklch,s.seat_tier,s.spirit_hard_halt_triggers,
+      coalesce(s.player_persona,case when nullif(e.state_json#>>'{attributes,observableIdentity}','') is not null then
+        jsonb_build_object('observableIdentity',e.state_json#>>'{attributes,observableIdentity}','privateBackstory','') end) player_persona,
       coalesce(s.cast_line_trusted,false) AS cast_line_trusted,
       coalesce(s.understudy_mode,'off') AS mode,coalesce(e.state_json#>>'{attributes,pov}'='true',false)
       OR e.state_json#>>'{attributes,playing}'='user' OR s.player_persona IS NOT NULL OR s.understudy_mode<>'off'
@@ -242729,7 +243143,7 @@ async function roster2(sql, ref, places, ids, asOfStateSeq) {
         AND g.branch_id=ANY(${[ref.branchId, ref.branchId.slice(ref.branchId.indexOf(":") + 1)]}::text[])
         AND g.seat_id=e.entity_id AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at>${Date.now()})) AS human
     FROM (${effective(sql, cut, { kind: "person" })}) e LEFT JOIN LATERAL (${seatRow(sql, sql`e.entity_id`)}) s ON true
-    WHERE NOT e.deleted AND (e.place_id=ANY(${places}::text[]) OR e.entity_id=ANY(${ids}::text[]))
+    WHERE NOT e.deleted AND e.standing<>'retired' AND (e.place_id=ANY(${places}::text[]) OR e.entity_id=ANY(${ids}::text[]))
       AND e.entity_id>${cast.at(-1)?.entityId ?? ""}
     ORDER BY e.entity_id LIMIT 200`;
     cast.push(...rows.map((r) => ({
@@ -242755,7 +243169,7 @@ async function directiveDefault(sql, ref) {
   const [row] = await sql`WITH ${lineage4(sql, cut)}
     SELECT w.default_posture_mode='book_showrun' OR NOT (EXISTS(
       SELECT 1 FROM (${effective(sql, cut, { kind: "person" })}) e LEFT JOIN LATERAL (${seatRow(sql, sql`e.entity_id`)}) s ON true
-      WHERE NOT e.deleted AND (e.state_json#>>'{attributes,pov}'='true' OR e.state_json#>>'{attributes,playing}'='user'
+      WHERE NOT e.deleted AND e.standing<>'retired' AND (e.state_json#>>'{attributes,pov}'='true' OR e.state_json#>>'{attributes,playing}'='user'
         OR s.player_persona IS NOT NULL OR s.understudy_mode<>'off'))
       OR EXISTS(SELECT 1 FROM rpe_v5.rpe_seat_grant g WHERE g.world_id=w.world_id AND g.revoked_at IS NULL
         AND (g.expires_at IS NULL OR g.expires_at>${Date.now()}) AND g.branch_id=ANY(${[
@@ -244663,7 +245077,7 @@ async function actorMaterial(sql, cut, actorId) {
   if (mounts.length > 200)
     throw new RangeError("Blueprint snapshot exceeds the mount budget");
   const badges = mounts.map((m) => String(m.blueprint_id));
-  const projection = materialProjection(actorId, place, String(location2[0]?.canonical_name ?? ""), person?.alive_or_intact, [...new Set(mounts.map((m) => String(m.workspace)))]);
+  const projection = materialProjection(actorId, place, String(location2[0]?.canonical_name ?? ""), person?.alive_or_intact, [...new Set([...mounts.map((m) => String(m.workspace)), ...badges.filter((b) => b === "economy-modern-banking")])]);
   let after = ["", "", ""];
   const relevant = badges.filter((b) => [
     "economy-core",
@@ -244797,7 +245211,8 @@ async function currentDock(sql, ref) {
         and ${activeMaterial(sql)}
         order by blueprint_id,table_id,record_id limit 129
     )
-    select f.*,array(select distinct workspace from mounts order by workspace) badges,
+    select f.*,array(select workspace from mounts union
+      select blueprint_id from mounts where blueprint_id='economy-modern-banking' order by workspace) badges,
       (select jsonb_agg(c) from contents c) items from focus f limit 1`;
   if (!row || row.items?.length > 128)
     return;
@@ -246223,7 +246638,7 @@ class CompanyRun {
       await this.publishing;
     this.signal?.throwIfAborted();
     if (this.cutoffAfterBeatIndex === undefined) {
-      if (this.closed || this.direct || this.retelling || this.held || this.changing || !this.movements.size)
+      if (this.closed || this.direct || this.retelling && !this.streamingRetell || this.held || this.changing || !this.movements.size)
         throw problem("target_changed", 409);
       this.cutoffAfterBeatIndex = Math.max(1, this.lastReleasedBeatIndex || this.currentDraftingBeatIndex);
       this.changed?.();
@@ -246279,6 +246694,7 @@ class CompanyRun {
   }
   filings = new Map;
   retelling = false;
+  streamingRetell = false;
   objections = [];
   reviewedObjections = [];
   modelOverrides = new Map;
@@ -247361,7 +247777,28 @@ async function retell(sql, host, run, worldId, branchId, ...[ref, change]) {
   const recorded = rows.find((r) => playerId(r.part_name));
   const seatId = prior.provenance.playerSeatId ?? (recorded && playerId(recorded.part_name));
   const lineId = line ? suffix[0].speaker_spans[0]?.speakerEntityId : undefined;
+  const table = prior.provenance.tableSeats ?? [];
   const places = [...new Set(rows.flatMap((row) => row.place_id ? [row.place_id] : []))];
+  if (rows.some((r) => !r.place_id)) {
+    const cut = await readCut(sql, { ...ref, asOfStateSeq: stateSeq, realityId: prior.provenance.realityId });
+    const [row] = await sql`with people as materialized (
+        select entity_id,place_id,state_json#>>'{attributes,pov}'='true' pov,alive_or_intact
+        from (${effective(sql, cut, { kind: "person" })}) p
+        where not deleted and place_id is not null and standing<>'retired')
+      select (select place_id from people where entity_id=${seatId ?? null}) seat,
+        coalesce((select place_id from people where entity_id=b.active_pov_entity_id),
+          (select place_id from people where alive_or_intact and pov order by entity_id limit 1)) pov
+      from rpe_v5.rpe_branch b where world_id=${worldId} and branch_id=${branchId}`;
+    const fallback = [...new Set([...table.flatMap((s) => s.placeId ? [s.placeId] : []), row?.seat, row?.pov].filter((v) => !!v))];
+    for (const id of fallback)
+      if (!places.includes(id))
+        places.push(id);
+    for (const beat of rows)
+      if (!beat.place_id) {
+        const actor = playerId(beat.part_name) ?? beat.scene_focalizer_actor_id;
+        beat.place_id = table.find((s) => s.seatId === actor)?.placeId ?? fallback[0] ?? places[0] ?? null;
+      }
+  }
   const points = prior.beat_actor_entry_points ?? {};
   const last = (p) => Object.values(p ?? {}).at(-1) ?? {};
   const prev = ref.turnSeq > 1 ? last((await takeAt(sql, { ...ref, turnSeq: ref.turnSeq - 1 })).beat_actor_entry_points) : {};
@@ -247376,7 +247813,6 @@ async function retell(sql, host, run, worldId, branchId, ...[ref, change]) {
       conversationId: entries[actor]?.conversationId ?? first?.conversationId
     };
   };
-  const table = prior.provenance.tableSeats ?? [];
   const cast = await roster2(sql, ref, places, [
     ...table.map((p) => p.seatId),
     ...seatId ? [seatId] : [],
@@ -247498,41 +247934,80 @@ async function retell(sql, host, run, worldId, branchId, ...[ref, change]) {
   };
   await run.claims?.acquire(claimKeys({ placeIds: places, actorIds: players.map((p) => p.seatId) }));
   await host.prepareCompany(plan);
-  if (continuing && !line && plan.company?.movements.length !== 1)
+  if (continuing && plan.workflow !== "line" && plan.company?.movements.length !== 1)
     throw problem("invalid_workflow", 409);
   async function* rewrite() {
-    for (const part of parts)
+    for (const part of plan.parts)
       yield part;
     for await (const beat of await host.play(plan))
       yield beat;
   }
+  const completed = [];
+  run.streamingRetell = !!swipe && !table.length && !!run.movements.size;
   const draft = await composeDraft(host, run.replyId, rewrite(), {
     workflow: plan.workflow,
-    completed: [],
+    completed,
     cast,
-    pacing: "full_table_before_release",
-    lineSeat: lineId && "character:" + lineId,
+    publish: run.streamingRetell ? async (beat) => {
+      await run.claims?.acquire(claimKeys({
+        entityIds: beat.entityIds,
+        placeIds: beat.placeId ? [beat.placeId] : [],
+        actorIds: beat.speakerSpans?.map((s) => s.speakerEntityId)
+      }));
+      await sql.begin(async (tx) => {
+        const current = await lockBranch2(tx, ref, swipe.expectedHeadSeq);
+        if (current.lastTurnActiveTake !== prior.take_id)
+          throw problem("target_changed", 409);
+        await run.claims?.assertOwned(tx);
+        host.context.abortSignal?.throwIfAborted();
+      });
+    } : undefined,
+    pacing: table.length ? "full_table_before_release" : "stream_on_beat",
+    lineSeat: plan.lineActorId && "character:" + plan.lineActorId,
     verifyLine: host.verifyLine,
     validSeatIds: new Set(cast.map((p) => p.entityId)),
-    async finalize(beat, _, source) {
+    async finalize(beat, index, source) {
+      beat.placeId ??= run.scenePlaceId ?? places[0];
+      beat.entryPoints ??= { ...plan.entries };
+      beat.sceneFocalizerActorId ??= plan.focalizer;
       if (source.playerSeatId && source.prose !== beat.prose)
         violation();
-      if (lineActor && !beat.speakerSpans?.length)
-        beat.speakerSpans = [{ speakerEntityId: lineActor.entityId, start: 0, end: beat.prose.length }];
+      if (plan.workflow === "line" && plan.lineActorId && !beat.speakerSpans?.length)
+        beat.speakerSpans = [{ speakerEntityId: plan.lineActorId, start: 0, end: beat.prose.length }];
       if (!source.playerSeatId)
         await run.checkMandates(beat, cast);
       agency(beat, cast, players, consulted, source.playerSeatId ? source : undefined, run.approved);
       beat.witnesses = await projectWitnesses(sql, ref, beat, stateSeq);
+      if (!source.playerSeatId)
+        for (const result of plan.castResults) {
+          if (!result.mind || result.placeId !== beat.placeId)
+            continue;
+          const actorId = result.actor.slice(10), marker = "[[thought:" + actorId + "]]";
+          if (beat.prose.includes(marker) || completed.some((b, i) => i !== index && b.prose.includes(marker)))
+            continue;
+          const text = [result.mind.interiorThought, result.mind.sensoryReaction].filter(Boolean).join(`
+`);
+          if (!text)
+            continue;
+          beat.prose += marker + literalBrackets(text) + "[[/thought]]";
+          beat.inferredByUnderstudy = true;
+          beat.playedBy = "understudy";
+        }
     }
   });
   draft.beats[0].trace = trace;
   if (run.reviewedObjections.length)
     draft.beats[0].reviewedObjections = run.reviewedObjections;
+  if (run.workflowId !== "auto")
+    await run.fence();
   for (const filing of run.filings.values()) {
-    const beat = draft.beats[filing.beatIndex];
+    if (run.atCutoff && filing.beatIndex > run.cutoffAfterBeatIndex)
+      continue;
+    const index = filing.beatIndex > 0 ? plan.parts.length + filing.beatIndex - 1 : filing.beatIndex;
+    const beat = draft.beats[index];
     if (!beat)
       throw problem("invalid_promise");
-    (beat.filings ??= []).push({ ...filing, beatIndex: filing.beatIndex + (continuing ? suffix[0].beat_index + 1 : from) });
+    (beat.filings ??= []).push({ ...filing, beatIndex: index + (continuing ? suffix[0].beat_index + 1 : from) });
   }
   return draft.beats;
 }
@@ -249329,7 +249804,7 @@ async function abortTurn(c, turnSeq, expected) {
     if (t && !t.committed && registry.active.get(c.b) !== t)
       conflict2();
     const run = t?.company;
-    if (t && !t.committed && run && !run.retelling && !run.direct && (run.lastReleasedBeatIndex || run.releasing)) {
+    if (t && !t.committed && run && (!run.retelling || run.streamingRetell) && !run.direct && (run.lastReleasedBeatIndex || run.releasing)) {
       if (run.holdingReply)
         await run.disposeAmendment();
       const cutoff = run.closed ? undefined : await run.handBack();
@@ -253955,7 +254430,7 @@ async function castRoster(c, h, world = false) {
         case seat_tier when 'principal' then 0 when 'ensemble_member' then 1 when 'extra' then 2 else 3 end tier_order
       from roster)` };
 }
-async function castPage(c, { trustedOnly, ...q }) {
+async function castPage(c, { trustedOnly, includeRetired, ...q }) {
   const { sql } = c, limit = q.limit ?? 50, h = await head(c, q);
   c = await playContext(c, h);
   const open = c.viewer.veilPolicy === "open", seat = c.viewer.seatId ?? "";
@@ -253970,6 +254445,7 @@ async function castPage(c, { trustedOnly, ...q }) {
           where w->>'kind' in ('active_want','active_plan','acute_fear','material_pressure') and trim(w->>'text')<>''
           order by (w->>'updatedAtTurnSeq')::bigint desc nulls last limit 1) active_stakes_badge` : sql``}
     FROM ranked k WHERE true
+      ${q.standing === "retired" || includeRetired === true || includeRetired === "true" ? sql`` : sql`AND NOT k.retired`}
       ${q.cursor ? sql`AND (not k.in_current_scene,k.tier_order,lower(k.display_name),k.entity_id)>
         (SELECT not r.in_current_scene,r.tier_order,lower(r.display_name),r.entity_id FROM ranked r WHERE r.entity_id=${q.cursor} LIMIT 1)` : sql``}
       ${trustedOnly === true || trustedOnly === "true" ? sql`AND k.cast_line_trusted` : sql``}
@@ -254620,6 +255096,7 @@ var init_world_cast_wiki = __esm(() => {
     standing: opt(entityStandingSchema),
     q: opt(label3),
     placeId: opt(id10),
+    includeRetired: opt(union([bool(), oneOf(["true", "false"])])),
     trustedOnly: opt(union([bool(), oneOf(["true", "false"])]))
   });
   settings3 = obj({
@@ -255010,6 +255487,148 @@ function pendingDecisions(sql, cut) {
 var init_decisions2 = __esm(() => {
   init_access();
   init_projections();
+});
+
+// src/minds/undo.ts
+async function undoMind(tx, c, row) {
+  const { before_slice: before, after_slice: after } = row;
+  const actorId = before.actorId ?? before.belief?.actorId;
+  const key = {
+    worldId: c.worldId,
+    branchId: c.branchId,
+    realityId: c.realityId,
+    actorId,
+    callerRole: "Author",
+    literaryTurnSeq: null,
+    turnSeq: c.seq,
+    explicitShowrunnerEdit: true
+  };
+  const { id, previous } = before;
+  switch (row.op_kind) {
+    case "mind.seat": {
+      const historical = { ...key, asOfStateSeq: Number(row.state_seq) - 1 };
+      const [saved] = await tx`with ${lineage4(tx, historical)}, prior as (${seatRow(tx, tx`${actorId}`)})
+        insert into rpe_v5.rpe_cast_seat_config
+        select (jsonb_populate_record(null::rpe_v5.rpe_cast_seat_config,
+          coalesce((select to_jsonb(prior) from prior),to_jsonb(p)) ||
+          jsonb_build_object('branch_id',${c.branchId}::text,'state_seq',${c.seq}::bigint,'deleted',${!previous}::boolean))).*
+        from rpe_v5.rpe_cast_seat_config p where p.world_id=${c.worldId} and p.branch_id=${c.branchId}
+          and p.actor_id=${actorId} and p.state_seq=${row.state_seq} returning actor_id`;
+      if (!saved)
+        throw new HeadSeqConflictError(c.headSeq - 1);
+      await recordChanges(tx, key, "seat", c.seq, [{ actorId, previous: after.next, next: previous }]);
+      break;
+    }
+    case "mind.belief":
+      await commitBelief(tx, key, after.belief, {
+        ...before.belief,
+        branchId: c.branchId,
+        beliefRevId: crypto.randomUUID(),
+        stateSeq: c.seq,
+        literaryTurnSeq: null
+      });
+      break;
+    case "mind.desk": {
+      const docPath = before.docPath;
+      if (previous)
+        await writePrivateDeskDoc(tx, { ...key, docPath, contentMd: previous.contentMd });
+      else if (!await deletePrivateDeskDoc(tx, { ...key, docPath }))
+        throw new HeadSeqConflictError(c.headSeq - 1);
+      break;
+    }
+    case "mind.memory":
+    case "mind.growth":
+    case "mind.objection": {
+      const domain = row.op_kind === "mind.memory" ? "memory" : row.op_kind === "mind.growth" ? "growth" : "objection";
+      let next = previous ?? { struck: true, struckAtStateSeq: c.seq, undoneCopy: true };
+      if (domain === "memory" && previous?.struck === false) {
+        const [old] = await tx`with ${lineage4(tx, { ...key, asOfStateSeq: Number(row.state_seq) - 1 })}
+          select r.after_slice->'next' state from lineage l join rpe_v5.rpe_kernel_receipt r
+          on r.world_id=l.wid and r.branch_id=l.bid and r.state_seq<=l.cap where r.op_kind='mind.memory'
+          and r.after_slice->>'id'=${id} order by l.hop desc,r.state_seq desc,r.created_at desc limit 1`;
+        next = { ...old?.state, ...previous, struck: false };
+        delete next.struckAtStateSeq;
+      }
+      await recordChanges(tx, key, domain, c.seq, [{ id, actorId, previous: after.next, next }]);
+      break;
+    }
+  }
+}
+var init_undo = __esm(() => {
+  init_access();
+  init_beliefs();
+  init_desk();
+  init_write2();
+});
+
+// src/api/routes/editorial-undo.ts
+async function undoEditorial(tx, c, receiptId, undoId) {
+  const [parent] = await tx`select state_seq,op_kind,before_slice,after_slice,reality_id from rpe_v5.rpe_kernel_receipt
+    where world_id=${c.w} and branch_id=${c.b} and receipt_id=${receiptId}
+    and op_kind in ('cast.merge','wiki.batch_triage','mcp.change') limit 1`;
+  if (!parent)
+    return;
+  const h = await head(c, { realityId: parent.reality_id }, tx), cut = await readCut(tx, { ...ref2(c), realityId: h.r });
+  const s = scope7(c, h), at = { seq: h.n, now: Date.now(), take: undoId, clock: h.clock, sovereignty: cut.sovereigntyProfile };
+  const start = parent.before_slice.startSeq ?? parent.state_seq;
+  if (parent.before_slice.activePov) {
+    const changed = await tx`update rpe_v5.rpe_branch set active_pov_entity_id=${parent.before_slice.activePov}
+      where world_id=${c.w} and branch_id=${c.b} and active_pov_entity_id=${parent.after_slice.activePov} returning branch_id`;
+    if (!changed.length)
+      conflict2();
+  }
+  const inverse = parent.before_slice.undo;
+  if (inverse?.path === "/guidance/artifacts/content")
+    return restoreSupplement(tx, c, inverse.method, inverse.body, h.n, parent.before_slice.name);
+  let cursor, canon = false;
+  for (;; ) {
+    const rows = await tx`select r.receipt_id,r.state_seq,r.op_kind,r.before_slice,r.after_slice,
+      exists(select from rpe_v5.rpe_kernel_receipt later where later.world_id=r.world_id and later.branch_id=r.branch_id
+        and later.state_seq>${parent.state_seq} and later.state_seq<${h.n} and later.op_kind=r.op_kind
+        and later.superseded_by_receipt_id is null
+        and case r.op_kind when 'wiki.article' then later.after_slice->>'slug'=r.after_slice->>'slug'
+          when 'wiki.collection' then later.after_slice#>>'{record,collection_id}'=r.after_slice#>>'{record,collection_id}'
+          else later.target_entity_ids && r.target_entity_ids end) changed
+      from rpe_v5.rpe_kernel_receipt r where r.world_id=${c.w} and r.branch_id=${c.b}
+      and r.state_seq between ${start} and ${parent.state_seq} and r.reality_id=${h.r}
+      and r.op_kind in ('mind.seat','mind.belief','mind.memory','mind.desk','mind.growth','mind.objection',
+        'wiki.article','wiki.collection') ${cursor ? tx`and r.receipt_id>${cursor}` : tx``}
+      order by r.receipt_id limit 32`;
+    for (const row of rows) {
+      if (row.changed)
+        conflict2();
+      cursor = row.receipt_id;
+      if (row.op_kind === "wiki.article") {
+        const doc = row.before_slice ?? row.after_slice;
+        await writeArticle(tx, s, at, doc, !row.before_slice, false, "undo");
+        canon ||= doc.layer === 1;
+      } else if (row.op_kind === "wiki.collection") {
+        const current = row.after_slice.record;
+        const [old] = await tx`with ${lineage5(tx, s, requireOwner(s), Number(row.state_seq) - 1)}
+          select * from (${collectionView(tx, s)}) b where collection_id=${current.collection_id} limit 1`;
+        const value = old ?? current;
+        const [restored] = await tx`insert into rpe_v5.rpe_wiki_collection
+          (world_id,branch_id,state_seq,collection_id,title,enabled,activation_rule,updated_at,deleted)
+          values(${c.w},${c.b},${h.n},${value.collection_id},${value.title},${value.enabled},
+            ${JSON.stringify(value.activation_rule)}::text::jsonb,${at.now},${!old}) returning *`;
+        await receipt6(tx, s, at, "wiki.collection", { record: current }, { record: restored });
+      } else
+        await undoMind(tx, cut, row);
+    }
+    if (rows.length < 32)
+      break;
+  }
+  if (canon && c.b === c.w + ":main")
+    await tx`update rpe_v5.rpe_world set canon_rev=canon_rev+1,updated_at=${at.now} where world_id=${c.w}`;
+}
+var init_editorial_undo = __esm(() => {
+  init_undo();
+  init_articles();
+  init_scope();
+  init_modules();
+  init_files8();
+  init_template2();
+  init_wire();
 });
 
 // src/ingestion/stage1/model.ts
@@ -257714,7 +258333,7 @@ async function undoIngestionCommit(sql, worldId, jobId, principal, signal, expec
     return { jobId, status: "review", commitReceiptId, ...undo };
   });
 }
-var init_undo = __esm(() => {
+var init_undo2 = __esm(() => {
   init_write2();
   init_scope();
   init_model();
@@ -257844,7 +258463,7 @@ var init_commit2 = __esm(() => {
   init_model();
   init_mechanics();
   init_crystallize2();
-  init_undo();
+  init_undo2();
   init_store7();
   Publication = class Publication extends Draft {
     async commit(sql, principal, executor, signal, expectedHeadSeq) {
@@ -258345,7 +258964,7 @@ var init_ingestion = __esm(() => {
   init_stage1();
   init_model2();
   init_epoch();
-  init_undo();
+  init_undo2();
   init_commit2();
   init_model();
   decision2 = obj({
@@ -260777,6 +261396,14 @@ async function swipeTurn(sql, ask) {
       await syncLived(tx, target, previous, 0);
     await activate(tx, target, "swipe", head.lastTurnSeq, carry ? 0 : undefined);
     await commitRetellFilings(tx, target, rewrite.beats);
+    if (scope.run?.unplayedNote) {
+      const path = "layer-4/unplayed-horizon-" + turnSeq + ".md", body = scope.run.unplayedNote;
+      await tx`INSERT INTO rpe_v5.rpe_workspace_artifact(world_id,branch_id,scope_kind,rel_path,state_seq,owner_seat_id,
+        visibility,content_inline,byte_size,content_sha256,metadata_jsonb,updated_at)
+        VALUES(${worldId},${branchId},'window_desk',${path},${head.stateSeq},'lead','company',${body},
+          ${Buffer.byteLength(body)},${new Bun.CryptoHasher("sha256").update(body).digest("hex")},
+          ${json7(tx, { windowName: "author-notebook", partName: path, turnSeq, takeId: target.takeId })},${Date.now()})`;
+    }
     ask.signal?.throwIfAborted();
     return { ...target, prngSeed: seed, mode: carry ? "play_carry" : "afresh", outcomes, feedback };
   });
@@ -261649,6 +262276,462 @@ var init_situations = __esm(() => {
   stageTarget = compile(obj({ worldId: str(), branchId: str(), turnSeq: int(), takeId: str(), pathEpoch: opt(int()) }));
 });
 
+// src/minds/merge-memory.ts
+async function isHumanActor(tx, c, actorId) {
+  const seat = await storedSeat(tx, { ...c, actorId });
+  const persona = seat?.playerPersona;
+  if (String(seat?.understudyMode) === "human_only" || persona && (persona.observableIdentity.trim() || persona.privateBackstory.trim() || persona.outlets.length))
+    return true;
+  const [active] = await tx`select 1 from rpe_v5.rpe_seat_grant where world_id=${c.worldId}
+    and branch_id=any(${[c.branchId, c.branchId.slice(c.branchId.indexOf(":") + 1)]}::text[])
+    and regexp_replace(seat_id,'^(character|ensemble|understudy|player):','')=${actorId}
+    and revoked_at is null and (expires_at is null or expires_at>${Date.now()}) limit 1`;
+  return !!active;
+}
+function author2(c, actorId) {
+  return {
+    worldId: c.worldId,
+    branchId: c.branchId,
+    realityId: c.realityId,
+    actorId,
+    callerRole: "Author",
+    literaryTurnSeq: null,
+    explicitShowrunnerEdit: true
+  };
+}
+async function memories2(tx, c, source, target, track) {
+  const index = new Map, mapped = new Map;
+  let copied = 0;
+  for (const actor of [target, source]) {
+    let cursor = null;
+    for (;; ) {
+      const page = await tx`with ${lineage4(tx, c)}
+        select e.*,md5(lower(trim(original.summary_md))) original_key,md5(lower(trim(e.summary_md))) text_key
+        from (${episodes(tx, c, actor, actor === target)}) e join rpe_v5.rpe_cast_episode original using(episode_id)
+        where e.reality_id=${c.realityId} ${cursor ? tx`and e.episode_id>${cursor}` : tx``}
+        order by e.episode_id limit 100`;
+      for (const e of page) {
+        cursor = e.episode_id;
+        const keys = [e.episode_id, e.source_episode_id, e.root_claim_id, e.original_key, e.text_key].filter(Boolean);
+        track([actor, keys, e.retention, e.struck_at_state_seq, e.retcon_disposition]);
+        if (actor === target) {
+          const veto = e.struck_at_state_seq != null || e.retcon_disposition === "excised";
+          for (const key of keys)
+            if (index.get(key) !== null)
+              index.set(key, veto ? null : e.episode_id);
+          continue;
+        }
+        const hits = keys.filter((k) => index.has(k)).map((k) => index.get(k));
+        if (hits.length) {
+          if (!hits.includes(null) && hits[0])
+            mapped.set(e.episode_id, hits[0]);
+          continue;
+        }
+        const id = crypto.randomUUID();
+        mapped.set(e.episode_id, id);
+        for (const key of keys)
+          index.set(key, id);
+        const refs = [...new Set(e.entity_refs.map((id) => id === source ? target : id))];
+        await tx`insert into rpe_v5.rpe_cast_episode(episode_id,world_id,branch_id,reality_id,actor_id,state_seq,
+          literary_turn_seq,undated,world_clock_ms,mode,rumor_hops,source_actor_id,source_episode_id,source_receipt_ids,
+          summary_md,agenda_lens,emotional_charge,sensory_fidelity,retention,entity_refs,place_id,root_claim_id,
+          inferred_by_understudy,source_artifact_id,retcon_fence_id,retcon_disposition)
+          values(${id},${c.worldId},${c.branchId},${c.realityId},${target},${c.seq},${e.literary_turn_seq},${e.undated},
+          ${e.world_clock_ms},${e.mode},${e.rumor_hops},${e.source_actor_id === source ? target : e.source_actor_id},
+          ${e.source_episode_id ?? e.episode_id},
+          ${e.source_receipt_ids}::uuid[],${e.summary_md},${e.agenda_lens},${e.emotional_charge},${e.sensory_fidelity},
+          ${e.retention},${refs}::text[],${e.place_id},${e.root_claim_id},${e.inferred_by_understudy},${e.source_artifact_id},
+          ${e.retcon_fence_id},${e.retcon_disposition})`;
+        await recordChanges(tx, author2(c, target), "memory", c.seq, [{
+          actorId: target,
+          id,
+          previous: null,
+          next: { episodeId: id, provenance: e.original_provenance }
+        }]);
+        copied++;
+      }
+      if (page.length < 100)
+        break;
+    }
+  }
+  return { mapped, copied };
+}
+async function pending4(tx, c, source, target, mapped, track) {
+  let growthCount = 0, objectionCount = 0;
+  for (;; ) {
+    const growth = await tx`with ${lineage4(tx, c)} select p.* from lineage l join rpe_v5.rpe_growth_proposal p
+      on p.world_id=l.wid and p.branch_id=l.bid and p.state_seq<=l.cap
+      ${transition(tx, "growth", tx`p.proposal_id`, tx`p.actor_id`, source)}
+      where p.actor_id=${source} and coalesce(revision.state->>'status',p.status)='pending' order by proposal_id limit 50`;
+    const objections = await tx`with ${lineage4(tx, c)} select p.* from lineage l join rpe_v5.rpe_cast_objection p
+      on p.world_id=l.wid and p.branch_id=l.bid and p.state_seq<=l.cap
+      ${transition(tx, "objection", tx`p.objection_id`, tx`p.actor_id`, source)}
+      where p.actor_id=${source} and coalesce(revision.state->>'disposition',p.disposition)='pending' order by objection_id limit 50`;
+    for (const p of growth) {
+      const id = crypto.randomUUID();
+      track([p.proposal_id, p.justification]);
+      const { supportingMemoryIds, justification, targetEntityId } = proposal3(p);
+      const evidence = JSON.stringify({
+        justification,
+        targetEntityId: targetEntityId === source ? target : targetEntityId,
+        supportingMemoryIds: [...new Set(supportingMemoryIds.flatMap((id) => mapped.has(id) ? [mapped.get(id)] : []))]
+      });
+      await tx`insert into rpe_v5.rpe_growth_proposal(proposal_id,world_id,branch_id,actor_id,state_seq,literary_turn_seq,
+        target_pillar,proposed_text,justification,source_receipt_ids) values(${id},${c.worldId},${c.branchId},${target},
+        ${c.seq},${p.literary_turn_seq},${p.target_pillar},${p.proposed_text},${evidence},${p.source_receipt_ids}::uuid[])`;
+      await recordChanges(tx, author2(c, target), "growth", c.seq, [
+        { actorId: source, id: p.proposal_id, previous: { status: "pending" }, next: { status: "struck" } },
+        { actorId: target, id, previous: { status: "struck" }, next: { status: "pending" } }
+      ]);
+    }
+    for (const o of objections) {
+      const id = crypto.randomUUID();
+      track(o.objection_id);
+      await tx`insert into rpe_v5.rpe_cast_objection(objection_id,world_id,branch_id,actor_id,state_seq,literary_turn_seq,
+        beat_index,reason_text,created_at) values(${id},${c.worldId},${c.branchId},${target},${c.seq},${o.literary_turn_seq},
+        ${o.beat_index},${o.reason_text},${o.created_at})`;
+      await recordChanges(tx, author2(c, target), "objection", c.seq, [
+        { actorId: source, id: o.objection_id, previous: { disposition: "pending" }, next: { disposition: "kept" } },
+        { actorId: target, id, previous: { disposition: "kept" }, next: { disposition: "pending" } }
+      ]);
+    }
+    growthCount += growth.length;
+    objectionCount += objections.length;
+    if (growth.length < 50 && objections.length < 50)
+      break;
+  }
+  return { growth: growthCount, objections: objectionCount };
+}
+function fillSelf(target, prior, other) {
+  const incoming = other?.geologicalSelf;
+  if (!incoming)
+    return;
+  if (!prior)
+    return { ...incoming, actorId: target, pendingGrowthProposals: [] };
+  const self2 = { ...prior.geologicalSelf };
+  let changed = false;
+  for (const field of ["ideal", "voiceFingerprint"]) {
+    const value = incoming[field];
+    if (!self2[field]?.trim() && value?.trim()) {
+      self2[field] = value;
+      changed = true;
+    }
+  }
+  for (const field of ["coreConvictions", "scarsAndTraumas", "instinctiveReflexes", "originLensIds"]) {
+    if (!self2[field].length && incoming[field].length) {
+      self2[field] = incoming[field];
+      changed = true;
+    }
+  }
+  if (!Object.keys(self2.standingGraph).length && Object.keys(incoming.standingGraph).length) {
+    self2.standingGraph = incoming.standingGraph;
+    changed = true;
+  }
+  if (changed)
+    return self2;
+}
+async function mergeMemory(tx, c, source, target, track) {
+  const key = author2(c, target), prior = await storedSeat(tx, key), other = await storedSeat(tx, author2(c, source));
+  track([prior, other]);
+  const slots = positions2(prior?.workingSlots ?? []), start = slots.length;
+  for (const slot of positions2(other?.workingSlots ?? [])) {
+    if (slots.length >= 12)
+      break;
+    if (slot.slotIndex < 1 || slot.slotIndex > 12 || slots.some((s) => s.slotId === slot.slotId || s.slotIndex === slot.slotIndex))
+      continue;
+    slots.push(slot.kind === "active_plan" && !slot.because?.trim() ? { ...slot, because: slot.text } : slot);
+  }
+  const geologicalSelf = fillSelf(target, prior, other);
+  const speakerColorOklch = !prior?.speakerColorOklch?.trim() && other?.speakerColorOklch?.trim() ? other.speakerColorOklch : undefined;
+  if (slots.length !== start || geologicalSelf || speakerColorOklch)
+    await saveSeat(tx, key, c.seq, prior, { workingSlots: slots, geologicalSelf, speakerColorOklch, ...!prior && { seatTier: "extra" } });
+  const { copied, mapped } = await memories2(tx, c, source, target, track);
+  const collisionNotes = [];
+  const priorCut = { ...c, asOfStateSeq: c.seq - 1 };
+  const copiedSelf = new Set;
+  let last = ["", "", ""], beliefs = 0;
+  for (;; ) {
+    const rows = await tx`with ${lineage4(tx, priorCut)} select b.*,t.belief_rev_id as collision
+      from (${beliefRows(tx, tx`${source}`)}) b left join (${beliefRows(tx, tx`${target}`)}) t
+      on b.subject_kind=t.subject_kind and b.claim_facet=t.claim_facet
+        and case when b.subject_id=${source} then ${target} else b.subject_id end=t.subject_id
+      where (b.subject_kind,b.subject_id,b.claim_facet)>(${last[0]},${last[1]},${last[2]})
+      order by b.subject_kind,b.subject_id,b.claim_facet limit 100`;
+    for (const row of rows) {
+      const b = belief(row, c.branchId, true);
+      last = [b.subjectKind, b.subjectId, b.claimFacet];
+      track([b.beliefRevId, row.collision]);
+      const subjectId = b.subjectId === source ? target : b.subjectId;
+      const selfKey = subjectId === target ? b.subjectKind + ":" + b.claimFacet : undefined;
+      if (row.collision || selfKey && copiedSelf.has(selfKey)) {
+        const facet = b.claimFacet.replaceAll("_", " ").replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/ig, "the selected subject");
+        collisionNotes.push("Kept the existing belief about " + facet + " for this " + b.subjectKind.replaceAll("_", " ") + ".");
+        continue;
+      }
+      if (selfKey)
+        copiedSelf.add(selfKey);
+      await commitBelief(tx, key, undefined, {
+        ...b,
+        actorId: target,
+        subjectId,
+        beliefRevId: crypto.randomUUID(),
+        stateSeq: c.seq,
+        literaryTurnSeq: null,
+        supportingEpisodeIds: [...new Set(b.supportingEpisodeIds.flatMap((id) => mapped.has(id) ? [mapped.get(id)] : []))]
+      });
+    }
+    beliefs += rows.length;
+    if (rows.length < 100)
+      break;
+  }
+  let cursor = "", desk = 0;
+  for (;; ) {
+    const docs = await tx`with ${lineage4(tx, c)} select * from (${documents3(tx, author2(c, source), undefined, cursor)}) d
+      order by doc_path limit 32`;
+    for (const doc of docs) {
+      cursor = doc.doc_path;
+      let path = cursor;
+      while ((await tx`with ${lineage4(tx, c)} select 1 from (${documents3(tx, key, path)}) d limit 1`).length)
+        path = "merged/" + source + "/" + path;
+      track([cursor, path, doc.state_seq]);
+      await writePrivateDeskDoc(tx, { ...key, turnSeq: c.seq, docPath: path, contentMd: doc.content_md });
+      desk++;
+    }
+    if (docs.length < 32)
+      break;
+  }
+  return { collisionNotes, counts: {
+    memories: copied,
+    beliefs: beliefs - collisionNotes.length,
+    tier1: slots.length - start,
+    desk,
+    ...await pending4(tx, c, source, target, mapped, track)
+  } };
+}
+var init_merge_memory = __esm(() => {
+  init_access();
+  init_growth();
+  init_episodes();
+  init_beliefs();
+  init_seat();
+  init_desk();
+});
+
+// src/api/mcp/stewardship.ts
+function agency2() {
+  throw new ApiFault("player_agency_violation", "A player must approve changes to their character\u2019s agency or growth.");
+}
+async function person3(c, h, actorId) {
+  const who = await readState(c.sql, h.cut, actorId);
+  if (who?.kind !== "person" || who.standing === "retired")
+    missing2();
+  const seat = await storedSeat(c.sql, { ...h.cut, actorId });
+  const human = who.attributes?.pov === true || who.attributes?.playing === "user" || !!seat && seat.understudyMode !== "off" || await isHumanActor(c.sql, h.cut, actorId);
+  return { who, seat, human };
+}
+function stewardship(routes, desk) {
+  const settings = actor19 + "/settings", merge = actor19 + "/merge-into/:targetActorId";
+  const props = (path, method) => schemaFor(routes, path, method).properties;
+  const slots = actor19 + "/tier1/:slotId", claims = actor19 + "/beliefs", memory = actor19 + "/memories/:memoryId", notes = actor19 + "/desk/*";
+  const optional = (values) => Object.fromEntries(Object.entries(values).map(([k, v]) => [k, opt(v)]));
+  return [{
+    name: "cast_mind.configure_seat",
+    description: "Change a character\u2019s seat settings without changing agent configuration.",
+    schema: fields12(schemaFor(routes, settings, "PATCH"), { actorId: id10 }, ["playerPersona", "portraitMediaSha256", "expressionMedia"]),
+    async prepare(c, { actorId, ...input }, h) {
+      protectEffort(input);
+      const params = { actorId: String(actorId) }, { who, seat, human } = await person3(c, h, params.actorId);
+      if (human && ["understudyMode", "castLineTrusted", "spiritHardHaltTriggers", "ideal", "voiceFingerprint"].some((k) => (k in input)))
+        agency2();
+      const keys = Object.keys(input).filter((k) => !Object.hasOwn(revision3, k));
+      if (!keys.length)
+        invalid6();
+      const prior = { ...seat, ...seat?.geologicalSelf, speakerColor: seat?.speakerColorOklch ?? who.speakerColor };
+      return change4("Update the seat settings for " + who.canonicalName + ".", "Seat settings", Object.fromEntries(keys.map((k) => [k, prior[k]])), input, checked(routes, c, settings, { ...input, ...pin5(h) }, "PATCH", params));
+    }
+  }, {
+    name: "cast_mind.upsert_persona",
+    description: "Edit a character\u2019s identity and voice. Private backstory belongs only to the player.",
+    schema: obj({
+      ...revision3,
+      actorId: id10,
+      observableIdentity: opt(str()),
+      privateBackstory: opt(str()),
+      voiceFingerprint: opt(str()),
+      outlets: opt(arr(obj({ name: label3, audience: oneOf(["public", "company", "self"]), content: str() }))),
+      playerPersona: opt(playerPersonaSchema)
+    }),
+    async prepare(c, { actorId, observableIdentity, privateBackstory, outlets, voiceFingerprint, playerPersona }, h) {
+      const params = { actorId: String(actorId) }, { who, seat, human } = await person3(c, h, params.actorId);
+      if ([observableIdentity, privateBackstory, outlets, voiceFingerprint, playerPersona].every((x) => x == null))
+        invalid6();
+      if (playerPersona && [observableIdentity, privateBackstory, outlets].some((x) => x != null))
+        invalid6();
+      if (!human && (privateBackstory || playerPersona || outlets?.length))
+        denied();
+      if (human && voiceFingerprint != null)
+        agency2();
+      if (human) {
+        const old = seat?.playerPersona;
+        const next = playerPersona ?? {
+          observableIdentity: observableIdentity ?? old?.observableIdentity ?? "",
+          privateBackstory: privateBackstory ?? old?.privateBackstory ?? "",
+          outlets: outlets ?? old?.outlets ?? []
+        };
+        return change4("Update the player persona for " + who.canonicalName + ".", "Player persona", old, next, checked(routes, c, actor19 + "/persona", { ...next, ...pin5(h) }, "PUT", params));
+      }
+      if (observableIdentity == null && voiceFingerprint == null)
+        invalid6();
+      const prior = { observableIdentity: who.attributes?.observableIdentity, voiceFingerprint: seat?.geologicalSelf.voiceFingerprint };
+      const identity = observableIdentity != null && checked(routes, c, entity5, { ...pin5(h), state: { observableIdentity } }, "PATCH", { entityId: params.actorId });
+      return change4("Update the identity of " + who.canonicalName + ".", "Character identity", prior, { observableIdentity, voiceFingerprint }, async () => {
+        const result = identity ? await identity() : undefined;
+        if (voiceFingerprint == null)
+          return result;
+        return checked(routes, c, settings, { ...pin5(h), expectedHeadSeq: result?.headSeq ?? h.n, voiceFingerprint }, "PATCH", params)();
+      });
+    }
+  }, {
+    name: "cast_mind.curate_mind",
+    description: "Edit a working slot, belief, memory or private desk document.",
+    schema: obj({
+      ...optional({ ...props(slots, "PATCH"), ...props(claims, "POST"), ...props(memory, "PATCH") }),
+      ...revision3,
+      actorId: id10,
+      section: oneOf(["tier1", "beliefs", "memories", "desk", "growth", "tier3"]),
+      slotId: opt(id10),
+      slotIndex: opt(int({ minimum: 1, maximum: 12 })),
+      memoryId: opt(id10),
+      docPath: opt(label3),
+      contentMd: opt(str()),
+      proposalId: opt(id10),
+      reason: opt(label3),
+      action: opt(oneOf(["strike", "hide_secret", "edit", "write", "delete", "accept"])),
+      editedText: opt(label3)
+    }),
+    async prepare(c, { actorId, section, slotId, memoryId, docPath, action, proposalId, ...input }, h) {
+      const id = String(actorId), params = { actorId: id }, { who, seat, human } = await person3(c, h, id);
+      const { sql } = c, subject = who.canonicalName, args = { ...input, ...pin5(h) };
+      if (slotId && section !== "tier1" || memoryId && section !== "memories" || docPath && section !== "desk" || proposalId && section !== "growth" && section !== "tier3")
+        invalid6("Choose the matching section for this entry.");
+      if (section === "tier1" && slotId && !action) {
+        const before = seat?.workingSlots.find((s) => s.slotId === slotId || s.slotIndex === input.slotIndex);
+        return change4("Update what " + subject + " is keeping in mind.", "Working memory", before, input, checked(routes, c, slots, args, "PATCH", { ...params, slotId: String(slotId) }));
+      }
+      if (section === "beliefs" && (!action || action === "edit")) {
+        const [old] = await sql`with ${lineage4(sql, h.cut)} select * from (${beliefRows(sql, sql`${id}`)}) b
+          where subject_kind=${String(input.subjectKind)} and subject_id=${String(input.subjectId)}
+          and claim_facet=${String(input.claimFacet ?? "general")} limit 1`;
+        return change4("Update a belief held by " + subject + ".", "Belief", old && belief(old, c.b, true), input, checked(routes, c, claims, args, "POST", params));
+      }
+      if (section === "memories" && memoryId && (!action || ["strike", "hide_secret", "edit"].includes(String(action)))) {
+        const [row] = await sql`with ${memories(sql, h.cut, id)} select ${memoryColumns(sql)} from memories
+          where memory_id=${String(memoryId)} limit 1`;
+        if (!row)
+          missing2();
+        const verb = action === "strike" ? "Strike" : action === "hide_secret" ? "Make private" : "Edit";
+        return change4(verb + " a memory for " + subject + ".", "Memory", livedMemory(row), { action, ...input }, checked(routes, c, memory, { ...args, ...action && action !== "edit" ? { action } : {} }, "PATCH", { ...params, memoryId: String(memoryId) }));
+      }
+      if (section === "desk" && docPath && (action === "write" || action === "delete")) {
+        if (!desk)
+          denied();
+        const path = String(docPath);
+        if (!safePath(path) || path === "migration/v4.json")
+          invalid6();
+        const before = await readPrivateDeskDoc(sql, {
+          ...ref2(c),
+          asOfStateSeq: h.n,
+          docPath: path,
+          actorId: id,
+          callerPrincipal: { ...c.viewer, branchId: c.b },
+          veilState: c.viewer.veilPolicy
+        });
+        if (action === "delete" && !before)
+          missing2();
+        return change4((action === "write" ? "Save a private note for " : "Remove a private note for ") + subject + ".", "Private desk", before?.contentMd, input.contentMd ?? null, checked(routes, c, notes, args, action === "write" ? "PUT" : "DELETE", { ...params, docPath: path }));
+      }
+      if (section === "growth" || section === "tier3") {
+        if (human)
+          agency2();
+        if (!proposalId || !["accept", "edit", "strike"].includes(String(action)))
+          invalid6();
+        const [proposal] = await sql`with ${lineage4(sql, h.cut)} select p.* from lineage l join rpe_v5.rpe_growth_proposal p
+          on p.world_id=l.wid and p.branch_id=l.bid and p.state_seq<=l.cap
+          where p.proposal_id=${String(proposalId)} and p.actor_id=${id} limit 1`;
+        if (!proposal)
+          missing2();
+        return change4("Review a proposed change for " + subject + ".", "Character growth", proposal, { action, ...input }, checked(routes, c, actor19 + "/growth/:proposalId", { ...args, decision: action }, "POST", { ...params, proposalId: String(proposalId) }));
+      }
+      return invalid6("Choose the entry and the action to take.");
+    }
+  }, {
+    name: "cast_mind.merge_duplicate_actor",
+    description: "Preview or merge a duplicate into the chosen character.",
+    schema: obj({ ...revision3, sourceActorId: id10, targetActorId: id10, dryRun: opt(bool()) }),
+    async prepare(c, { sourceActorId, targetActorId }, h) {
+      const params = { actorId: String(sourceActorId), targetActorId: String(targetActorId) };
+      const preview = await checked(routes, c, merge, { ...pin5(h), dryRun: true }, "POST", params)();
+      return {
+        wordedPreview: String(preview.wordedPreview),
+        beforeAfterDiff: preview.beforeAfterDiff,
+        counts: preview.counts,
+        collisionNotes: preview.collisionNotes,
+        binding: { digest: preview.binding },
+        apply: checked(routes, c, merge, { ...pin5(h), dryRun: false }, "POST", params)
+      };
+    }
+  }, {
+    name: "world_graph.update_entity",
+    description: "Edit a world record\u2019s name, aliases, attributes or standing.",
+    schema: obj({
+      ...revision3,
+      entityId: id10,
+      canonicalName: opt(label3),
+      aliases: opt(arr(eraAliasSchema)),
+      attributes: opt(map(unknown())),
+      standing: opt(entityStandingSchema),
+      confirmProtectedUnlock: opt(bool())
+    }),
+    async prepare(c, { entityId, attributes, ...input }, h) {
+      const id = String(entityId), old = await readState(c.sql, h.cut, id) ?? missing2();
+      if (old.standing === "retired")
+        missing2();
+      if (old.kind === "person" && Object.keys(attributes ?? {}).some((k) => ["playing", "pov", "tier3", "privateBackstory", "playerPersona"].includes(k)))
+        agency2();
+      if (input.standing === "retired" || attributes == null && !input.canonicalName && !input.aliases && !input.standing)
+        invalid6();
+      const before = { canonicalName: old.canonicalName, aliases: old.aliases, attributes: old.attributes, standing: old.standing };
+      return change4("Update " + old.canonicalName + ".", "World record", before, { ...input, attributes }, checked(routes, c, entity5, { ...input, ...pin5(h), ...attributes != null && { state: attributes } }, "PATCH", { entityId: id }));
+    }
+  }, {
+    name: "world_graph.transfer_entity",
+    description: "Move a physical entity to a new container, place or portal.",
+    schema: obj({ ...revision3, entityId: id10, physicalParent: opt(physicalParentEdgeSchema), portalId: opt(id10) }),
+    async prepare(c, { entityId, ...input }, h) {
+      const id = String(entityId), old = await readState(c.sql, h.cut, id) ?? missing2();
+      if (old.standing === "retired")
+        missing2();
+      return change4("Move " + old.canonicalName + ".", "Physical location", old.physicalParent, input, checked(routes, c, entity5 + "/transfer", { ...input, ...pin5(h) }, "POST", { entityId: id }));
+    }
+  }];
+}
+var actor19, entity5, pin5 = (h) => ({ expectedHeadSeq: h.n, realityId: h.r });
+var init_stewardship = __esm(() => {
+  init_dist();
+  init_types();
+  init_merge_memory();
+  init_seat();
+  init_beliefs();
+  init_access();
+  init_tiers();
+  init_desk();
+  init_artifacts4();
+  init_wire();
+  init_actions();
+  actor19 = branch3 + "/cast/:actorId";
+  entity5 = branch3 + "/entities/:entityId";
+});
+
 // src/api/mcp/authoring.ts
 async function optional(read) {
   try {
@@ -261662,21 +262745,19 @@ async function optional(read) {
 function guidanceWrites(routes) {
   return [{
     name: "guidance.upsert_supplement",
-    description: "Save a branch Markdown supplement or full override. Agent effort is locked.",
-    schema: obj({ path: label3, content: str(), mode: mode2, expectedRevision: opt(id10) }),
+    description: "Save a Markdown supplement or full override. Agent effort is locked.",
+    schema: obj({ path: label3, content: str(), mode: mode2, layer: opt(guidanceLayer), expectedRevision: opt(id10) }),
     async prepare(c, args) {
       const path = String(args.path);
       if (!safePath(path) || !path.endsWith(".md"))
         invalid6("Choose a Markdown guidance file.");
-      const target = { ...guidanceScope(c), layer: "branch", path };
-      const prior = await optional(readScopedFile(c, target));
-      if (prior?.nextOffset != null)
-        invalid6("Open this long override in the Workshop to review its full contents.");
+      const target = { ...guidanceScope(c), layer: layerFor(args.layer), path };
+      const prior = await optional(readScopedFile(c, { ...target, full: true }));
       if (args.expectedRevision && prior?.revision !== args.expectedRevision)
         conflict2();
       const input = { ...target, content: args.content, mode: args.mode, off: false, ...prior && { expectedRevision: prior.revision } };
       const before = prior && { content: prior.content, mode: prior.mode, off: prior.off, revision: prior.revision, byteSize: prior.byteSize };
-      return change4((args.mode === "append" ? "Save a supplement to " : "Replace the effective text of ") + path + ".", path, before ?? "No branch override", args, checked(routes, c, content2, input, "PUT"), (result) => ({
+      return change4((args.mode === "append" ? "Save a supplement to " : "Replace the effective text of ") + path + ".", path, before ?? "No override", args, checked(routes, c, content2, input, "PUT"), (result) => ({
         path: content2,
         method: prior ? "PUT" : "DELETE",
         body: { ...target, expectedRevision: result.revision, ...prior && { mode: prior.mode, off: prior.off, content: prior.content } }
@@ -261684,12 +262765,13 @@ function guidanceWrites(routes) {
     }
   }, {
     name: "guidance.restore_quarantined",
-    description: "Restore archived guidance in its original branch with an explicit composition mode.",
+    description: "Restore archived guidance at its original layer with an explicit composition mode.",
     schema: fields12(schemaFor(routes, branch3 + quarantine, "POST", obj({ mode: mode2 })), { artifactId: id10, mode: mode2 }),
     async prepare(c, { artifactId, ...input }) {
-      const [row] = await c.sql`select rel_path,content,off_flag,mode,quarantine_reason,md5(content) revision from rpe_v5.rpe_guidance_artifact
-        where artifact_id=${String(artifactId)} and world_id=${c.w} and branch_id=${c.b}
-        and layer='branch' and not deleted limit 1`;
+      const [row] = await c.sql`select artifact_id,layer,rel_path,content,off_flag,mode,quarantine_reason,quarantined_at,
+        md5(content) revision from rpe_v5.rpe_guidance_artifact
+        where artifact_id=${String(artifactId)} and (layer,world_id,branch_id) in
+          (('global','',''),('world',${c.w},''),('branch',${c.w},${c.b})) and not deleted limit 1 for update`;
       if (!row)
         missing2();
       protectEffort([row.rel_path, row.content]);
@@ -261697,17 +262779,20 @@ function guidanceWrites(routes) {
         denied();
       const after = { mode: input.mode, content: row.content };
       const apply = checked(routes, c, branch3 + quarantine, input, "POST", { artifactId: String(artifactId) });
-      return change4("Restore " + row.rel_path + " as " + (input.mode === "append" ? "a supplement." : "a full override."), row.rel_path, "Archived", after, apply, (result) => {
-        const expectedRevision = result.revision ?? row.revision;
-        return { path: content2, method: "PUT", body: {
-          ...guidanceScope(c),
-          layer: "branch",
-          path: row.rel_path,
-          off: true,
-          mode: row.mode,
-          expectedRevision
-        } };
-      });
+      return change4("Restore " + row.rel_path + " as " + (input.mode === "append" ? "a supplement." : "a full override."), row.rel_path, { layer: row.layer, mode: row.mode, revision: row.revision, archived: true }, after, apply, (result) => ({ path: content2, method: "PUT", body: {
+        ...guidanceScope(c),
+        layer: layerFor(row.layer),
+        path: row.rel_path,
+        off: true,
+        mode: row.mode,
+        expectedRevision: row.revision,
+        undoRestore: {
+          artifactId: row.artifact_id,
+          quarantinedAt: Number(row.quarantined_at),
+          restoredAt: result.restoredAt,
+          restoredMode: result.mode
+        }
+      } }));
     }
   }];
 }
@@ -261746,12 +262831,12 @@ function castWrites(routes, color, desk) {
           veilState: c.viewer.veilPolicy
         });
         const suffix = "/cast/" + actorId + "/desk/" + params.docPath.split("/").map(encodeURIComponent).join("/");
-        return change4("Save " + docPath + " on the private desk of " + actorId + ".", "Desk note", old?.contentMd, contentMd, apply, (_, n) => inverse(c, suffix, old ? "PUT" : "DELETE", { expectedHeadSeq: n, realityId: h.r, ...old && { contentMd: old.contentMd } }));
+        return change4("Save " + docPath + " on the character\u2019s private desk.", "Desk note", old?.contentMd, contentMd, apply, (_, n) => inverse(c, suffix, old ? "PUT" : "DELETE", { expectedHeadSeq: n, realityId: h.r, ...old && { contentMd: old.contentMd } }));
       }
     });
   return writes;
 }
-var artifacts3 = "/guidance/artifacts", content2, guidanceScope = (c) => ({ worldId: c.w, branchId: shortId(c.b) }), mode2, quarantine = "/guidance/quarantine/:artifactId/restore", settings4 = "/cast/:actorId/settings";
+var artifacts3 = "/guidance/artifacts", content2, guidanceScope = (c) => ({ worldId: c.w, branchId: shortId(c.b) }), guidanceLayer, layerFor = (layer) => layer === "global" || layer === "user_global" ? "user_global" : layer === "world" ? "world" : "branch", mode2, quarantine = "/guidance/quarantine/:artifactId/restore", settings4 = "/cast/:actorId/settings";
 var init_authoring3 = __esm(() => {
   init_dist();
   init_desk();
@@ -261760,6 +262845,7 @@ var init_authoring3 = __esm(() => {
   init_wire();
   init_actions();
   content2 = artifacts3 + "/content";
+  guidanceLayer = oneOf(["branch", "world", "user_global", "global"]);
   mode2 = oneOf(["append", "replace"]);
 });
 
@@ -261848,39 +262934,114 @@ async function invokeVerb(s, tool, args, cut = {}, approved = false) {
   if (isInspection(v))
     return invoke2(c, { ...ask, dryRun: true }, access);
   checkPolicy(s, args);
-  if (approved) {
+  const direct = writePolicy === "allow_writes" && approvalPolicy !== "owner_confirm";
+  if (approved || direct || !writePolicy && approvalPolicy === "auto") {
     if (approvalPolicy === "owner_confirm")
       denied();
-    return invoke2(c, ask, { ...access, approved: true });
+    const call = (ctx) => invoke2(ctx, ask, { ...access, approved: approved || direct });
+    const result = direct && !approved ? await withWriteGrant(s, call) : await call(c);
+    if (!result.ok)
+      return result;
+    if (!approved && result.receiptId)
+      c.owner?.notifyBranch?.(c.b);
+    const display = presentation2({ wordedPreview: verbWords(v.title, result.wordedPreview, args, result.output), beforeAfterDiff: result.beforeAfterDiff.length ? result.beforeAfterDiff : [{ field: v.title, before: null, after: args }] });
+    return {
+      ...result,
+      ...display,
+      wordedSummary: display.wordedPreview,
+      undo: undoPath(c, result.receiptId, result.headSeq, result.realityId)
+    };
   }
-  if (!writePolicy && approvalPolicy === "auto")
-    return invoke2(c, ask, access);
   const preview = await invoke2(c, { ...ask, dryRun: true }, access);
   if (!preview.ok)
     return preview;
-  const wordedPreview = preview.wordedPreview || v.title;
-  if (writePolicy === "draft_only" || !writePolicy && approvalPolicy !== "owner_confirm")
-    return { ...preview, dryRun: true, wordedPreview };
+  const wordedPreview = verbWords(v.title, preview.wordedPreview, args, preview.output);
   const proposed = { ...ask, expectedHeadSeq: preview.headSeq, realityId: preview.realityId };
+  const review = presentation2({ wordedPreview, beforeAfterDiff: preview.beforeAfterDiff.length ? preview.beforeAfterDiff : [{ field: v.title, before: null, after: args }] });
+  if (writePolicy === "draft_only" || !writePolicy && approvalPolicy !== "owner_confirm")
+    return { ...preview, ...review, dryRun: true };
   const fields = c.viewer.principalKind === "seat_player" ? await actorDiff(c, principal, proposed, v.inputSchema.properties) : preview.beforeAfterDiff;
-  const display = { wordedPreview, beforeAfterDiff: fields.length ? fields : [{ field: v.title, before: "Revision " + preview.headSeq, after: args }] };
+  const display = fields.length ? presentation2({ wordedPreview, beforeAfterDiff: fields }) : review;
+  const pin = { expectedHeadSeq: cut.expectedHeadSeq };
   if (approvalPolicy === "owner_confirm") {
     const response = await invoke2(c, proposed, access);
     if (!("pending" in response))
       return response;
     await c.sql`update rpe_v5.rpe_pending_external_request set presentation=
-      ${c.sql.json({ ...display, ...s.client && { client: s.client } })}
+      ${c.sql.json({ ...display, ...pin, approvalPolicy, ...s.client && { client: s.client } })}
       where request_id=${response.requestId} and status='pending'`;
-    return { ...response, status: "pending", wordedPreview };
+    return { ...response, status: "pending", ...review };
   }
   const row = await park3(s, "bp." + name, {
     args,
+    ...pin,
     headSeq: preview.headSeq,
     semver: m.semver,
     realityId: preview.realityId,
     approvalPolicy
   }, display);
-  return { requestId: row.request_id, status: row.status, ...preview, ...row.result };
+  return { requestId: row.request_id, status: row.status, ...preview, ...review, ...row.result };
+}
+async function catalog6(c) {
+  const mounts = await readBlueprintMounts(c.sql, ref2(c));
+  const all = new Map(mounts.map((m) => [m.blueprintId, m]));
+  const ids = new Set([...ALL_FIRST_PARTY_BLUEPRINTS.map((b) => b.id), ...all.keys()]);
+  return { items: [...ids].map((blueprintId) => {
+    const m = all.get(blueprintId), bundle = FIRST_PARTY_BLUEPRINT_MAP.get(blueprintId);
+    return {
+      blueprintId,
+      title: bundle?.title ?? m?.bundle?.title,
+      mounted: !!m?.bundle,
+      semver: m?.semver ?? null,
+      currentSemver: m?.semver ?? null,
+      latestSemver: bundle?.semver ?? m?.semver,
+      upgradeAvailable: firstPartyUpgradeAvailable(m),
+      enabled: m?.enabled ?? false,
+      granularity: m?.granularity ?? "off"
+    };
+  }) };
+}
+function mountWrites(routes) {
+  const path = branch3 + "/blueprints/:bpId/config", config = schemaFor(routes, path, "PATCH");
+  return [{
+    name: "blueprints.configure_mount",
+    description: "Install a built-in Blueprint or change its settings.",
+    schema: fields12(config, { blueprintId: id10 }, ["bundle", "favoritePinned"]),
+    async prepare(c, { blueprintId, ...args }, h) {
+      const bpId = String(blueprintId);
+      const [m] = await readBlueprintMounts(c.sql, { ...ref2(c), blueprintId: bpId, asOfStateSeq: h.n });
+      const title = m?.bundle?.title ?? FIRST_PARTY_BLUEPRINT_MAP.get(bpId)?.title ?? missing2();
+      const apply = checked(routes, c, path, atRevision(config, { ...!m ? { enabled: true } : {}, ...args }, h), "PATCH", { bpId });
+      const { bundle, ...before } = m ?? {};
+      return change4((m ? "Configure " : "Install ") + title + ".", "Blueprint settings", m ? before : null, args, async () => {
+        const { receiptId, headSeq, semver, enabled, granularity } = await apply();
+        return { blueprintId, receiptId, headSeq, semver, enabled, granularity };
+      });
+    }
+  }, {
+    name: "blueprints.upgrade_first_party_mounts",
+    description: "Upgrade installed built-in Blueprints and their dependencies.",
+    schema: obj({ ...revision3, blueprintIds: opt(arr(id10, { uniqueItems: true })) }),
+    async prepare(c, { blueprintIds }, h) {
+      const mounts = await readBlueprintMounts(c.sql, { ...ref2(c), asOfStateSeq: h.n });
+      const ids = blueprintIds;
+      const before = firstPartyOrder(ids ?? mounts.map((m) => m.blueprintId)).flatMap((id) => {
+        const m = mounts.find((m) => m.blueprintId === id);
+        return m && firstPartyUpgradeAvailable(m) ? [{ blueprintId: id, title: m.bundle.title, version: m.semver }] : [];
+      });
+      return change4(before.length ? "Upgrade " + before.map((m) => m.title).join(", ") + "." : "The selected Blueprints are up to date.", "Blueprint versions", before, before.map((m) => ({ ...m, version: FIRST_PARTY_BLUEPRINT_MAP.get(m.blueprintId).semver })), async () => {
+        const result = await upgradeFirstParty(c.sql, {
+          ...ref2(c),
+          blueprintIds: ids,
+          realityId: h.r,
+          actorSeat: "owner",
+          expectedHeadSeq: h.n,
+          signal: c.signal
+        }, { execute: (call, opts) => c.supervisor.dispatch(executeBlueprintGuestOp, call, { ...opts, signal: c.signal }) });
+        return { ...result, receiptId: result.upgraded.at(-1)?.receiptId };
+      });
+    }
+  }];
 }
 var active7 = (c) => readBlueprintMounts(c.sql, ref2(c)).then((ms) => ms.filter((m) => m.enabled && m.bundle && m.granularity !== "off")), invokeAsk, queryAsk;
 var init_blueprints3 = __esm(() => {
@@ -261913,11 +263074,11 @@ async function liveTurn(routes, c, q) {
   const { seats, runEnvelope } = board.view;
   const stream = await usingRoute(routes, c, "/live/events", { afterEventSeq: q.afterEventSeq ?? 0, ...q.limit && { limit: q.limit } });
   const events = stream.events;
-  const active = seats.filter((s) => !author2(s) && !["idle", "done"].includes(s.status));
+  const active = seats.filter((s) => !author3(s) && !["idle", "done"].includes(s.status));
   return {
     runEnvelope,
     turnSeq: runEnvelope?.turnSeq,
-    author: seats.find(author2),
+    author: seats.find(author3),
     activeSeats: active,
     ...stream,
     nextAfterEventSeq: events.at(-1)?.eventSeq ?? stream.headEventSeq
@@ -261991,7 +263152,7 @@ function turnWrites(routes) {
     });
   return writes;
 }
-var author2 = (seat) => seat.seatId === "lead" || seat.seatId === "author" || seat.role === "Author", liveAsk, forensicAsk;
+var author3 = (seat) => seat.seatId === "lead" || seat.seatId === "author" || seat.role === "Author", liveAsk, forensicAsk;
 var init_turns4 = __esm(() => {
   init_dist();
   init_store6();
@@ -262028,14 +263189,14 @@ function entities3(sql, s, id) {
       ${id ? sql`and r.entity_id=${id}` : sql``}
     order by entity_id,hop desc,r.state_seq desc`;
 }
-async function entity5(sql, s, id) {
+async function entity6(sql, s, id) {
   const [row] = await sql`with ${lineage5(sql, s, requireOwner(s, true))}, e as (${entities3(sql, s, id)})
     select entity_id,kind,canonical_name,human_handle,speaker_color,standing,state_json,physical_parent
     from e where not deleted limit 1`;
   return row;
 }
 async function promoteEntity(tx, s, at, e) {
-  const before = await entity5(tx, s, e.entity_id);
+  const before = await entity6(tx, s, e.entity_id);
   const state = { ...e.state_json, standing: "canon" };
   const id = await receipt6(tx, s, at, "wiki.canon.entity", before ?? null, { ...e, standing: "canon", state_json: state }, [e.entity_id]);
   const edge = e.physical_parent;
@@ -262069,8 +263230,8 @@ async function createCanonProposal(sql, s, input) {
       before.article = await currentArticle(tx, main, input.slug);
     }
     if (input.entityId) {
-      after.entity = await entity5(tx, s, input.entityId) ?? missing3();
-      before.entity = await entity5(tx, main, input.entityId);
+      after.entity = await entity6(tx, s, input.entityId) ?? missing3();
+      before.entity = await entity6(tx, main, input.entityId);
     }
     if (!after.article && !after.entity)
       invalid8("Choose a source for this proposal.");
@@ -262177,7 +263338,7 @@ function applyWorldUpgrade(sql, s, input) {
         const article = await currentArticle(tx, main, item.id) ?? missing3();
         await writeArticle(tx, s, at, { ...article, layer: 1 }, false, false, "promote");
       } else
-        await promoteEntity(tx, s, at, await entity5(tx, main, item.id) ?? missing3());
+        await promoteEntity(tx, s, at, await entity6(tx, main, item.id) ?? missing3());
     }
     await receipt6(tx, s, at, "wiki.upgrade", { canonRev: rev }, { choices: input.choices });
     return { canonRev: rev, headSeq: at.seq };
@@ -262219,6 +263380,73 @@ async function collections(routes, c, q) {
     };
   }) };
 }
+async function selection5(c, h, slugs, books) {
+  const { sql } = c, s = scope7(c, h);
+  const [row] = await sql`with ${lineage5(sql, s, requireOwner(s), h.at)}, latest as
+    (${revisions3(sql, s, slugs ? sql`a.slug=any(${slugs}::text[])` : sql`true`)})
+    select count(*)::int as entries,md5(string_agg(jsonb_build_array(slug,branch_id,state_seq)::text,',' order by slug)) as revision
+    from latest where not deleted ${books ? sql`and (collection_id=any(${books}::text[])
+      or legacy_trigger_facet->'memberCollectionIds' ?| ${books}::text[])` : sql``}`;
+  if (slugs && row.entries !== slugs.length)
+    missing2();
+  return { entries: row.entries, revision: row.revision };
+}
+function curation2(routes) {
+  const writes = [];
+  const create = schemaFor(routes, branch3 + books3, "POST"), patch = schemaFor(routes, branch3 + book2, "PATCH");
+  for (const remove of [false, true])
+    writes.push({
+      name: remove ? "wiki.delete_collection" : "wiki.upsert_collection",
+      description: remove ? "Remove a World Book collection." : "Create or edit a World Book collection.",
+      schema: remove ? obj({ ...revision3, collectionId: id10 }) : { ...patch, properties: { ...patch.properties, collectionId: id10 } },
+      async prepare(c, { collectionId, ...input }, h) {
+        const s = scope7(c, h), { sql } = c;
+        const [old] = collectionId ? await sql`with ${lineage5(sql, s, requireOwner(s), h.at)}
+        select title,enabled,activation_rule from (${collectionView(sql, s)}) b where collection_id=${String(collectionId)} limit 1` : [];
+        if (!old && remove)
+          missing2();
+        const method = remove ? "DELETE" : old ? "PATCH" : "POST";
+        const args = atRevision(old ? patch : create, { ...input, ...!old && collectionId != null ? { collectionId } : {} }, h);
+        return change4((remove ? "Remove " : old ? "Edit " : "Create ") + (input.title ?? old?.title ?? "a collection") + ".", "World Book collection", old ?? null, remove ? null : input, checked(routes, c, branch3 + (old ? book2 : books3), args, method, old ? { collectionId: String(collectionId) } : {}));
+      }
+    });
+  for (const remove of [false, true])
+    writes.push({
+      name: remove ? "wiki.delete_article" : "wiki.retire_legacy_triggers",
+      description: remove ? "Remove an article." : "Retire an article\u2019s imported triggers.",
+      schema: obj({ ...revision3, slug: id10 }),
+      async prepare(c, { slug }, h) {
+        const old = await currentArticle(c.sql, scope7(c, h), String(slug)) ?? missing2();
+        return change4((remove ? "Remove \u201C" : "Retire imported triggers for \u201C") + old.title + "\u201D.", "Article", old, remove ? null : "Native activation only", checked(routes, c, branch3 + article4 + (remove ? "" : "/retire-legacy-triggers"), { expectedHeadSeq: h.n, realityId: h.r }, remove ? "DELETE" : "POST", { slug: String(slug) }));
+      }
+    });
+  for (const [name, suffix, description] of [
+    ["wiki.triage_books", "/upgrade/triage-books", "Assign knowledge categories to books."],
+    ["wiki.apply_bind_wizard", "/wiki/bind-wizard/apply", "Apply reviewed article bindings."],
+    ["wiki.batch_triage_articles", "/wiki/articles/batch-triage", "Update selected World Book articles together."]
+  ]) {
+    const assign = name === "wiki.triage_books", path = assign ? suffix : branch3 + suffix, schema = schemaFor(routes, path, "POST");
+    writes.push({
+      name,
+      description,
+      schema: assign ? fields12(schema, {}, ["worldId", "branchId"]) : schema,
+      async prepare(c, args, h) {
+        const ids = args.assignments?.map((a) => a.collectionId);
+        const slugs = args.slugs ?? args.bindings?.map((b) => b.slug);
+        const prior = await selection5(c, h, slugs, ids);
+        const s = scope7(c, h), { sql } = c;
+        const books = ids && await sql`with ${lineage5(sql, s, requireOwner(s), h.at)}
+          select collection_id,title,enabled,activation_rule from (${collectionView(sql, s)}) b
+          where collection_id=any(${ids}::text[]) order by collection_id limit ${ids.length}`;
+        if (ids && books?.length !== ids.length)
+          missing2();
+        const input = atRevision(schema, { ...args, ...assign && { worldId: c.w, branchId: shortId(c.b) } }, h);
+        return change4(description, "Selected articles", { ...prior, books }, args, checked(routes, c, path, input, "POST"));
+      }
+    });
+  }
+  return writes;
+}
 function wikiWrites(routes, edit, propose) {
   const writes = [];
   if (propose)
@@ -262244,6 +263472,7 @@ function wikiWrites(routes, edit, propose) {
     });
   if (!edit)
     return writes;
+  writes.push(...curation2(routes));
   const patch = schemaFor(routes, branch3 + article4, "PATCH");
   const bulkSchema = schemaFor(routes, branch3 + bulk, "POST", obj({
     ...revision3,
@@ -262265,7 +263494,7 @@ function wikiWrites(routes, edit, propose) {
         const setting = ["enable_book", "archive_book"].includes(action);
         const title = String(old.title);
         const apply = checked(routes, c, branch3 + (toggle ? book2 : bulk), atRevision(toggle ? schemaFor(routes, branch3 + book2, "PATCH") : bulkSchema, input, h), toggle ? "PATCH" : "POST", params);
-        return change4(action.replaceAll("_", " ") + " \xB7 " + title, title, setting ? old.enabled : "Current entries at revision " + h.n, setting ? action === "enable_book" : input, apply, setting ? (_, n) => inverse(c, books3 + "/" + collectionId, "PATCH", { expectedHeadSeq: n, realityId: h.r, enabled: old.enabled }) : undefined);
+        return change4(action.replaceAll("_", " ") + " \xB7 " + title, title, setting ? old.enabled : await selection5(c, h, undefined, [params.collectionId]), setting ? action === "enable_book" : input, apply, setting ? (_, n) => inverse(c, books3 + "/" + collectionId, "PATCH", { expectedHeadSeq: n, realityId: h.r, enabled: old.enabled }) : undefined);
       }
     });
   writes.push({
@@ -262279,7 +263508,7 @@ function wikiWrites(routes, edit, propose) {
         invalid6();
       const before = old && Object.fromEntries(changes.map((k) => [k, old[k]]));
       const apply = checked(routes, c, branch3 + (old ? article4 : articles), { ...input, ...!old && { slug }, expectedHeadSeq: h.n, realityId: h.r }, old ? "PATCH" : "POST", old ? { slug: name } : {});
-      return change4((old ? "Edit " : "Create ") + (input.title ?? old?.title) + ".", name, before ?? "New article", input, apply, (_, n) => inverse(c, articles + "/" + name, old ? "PATCH" : "DELETE", { ...before, expectedHeadSeq: n, realityId: h.r }));
+      return change4((old ? "Edit " : "Create ") + (input.title ?? old?.title) + ".", "World Book article", before ?? "New article", input, apply, (_, n) => inverse(c, articles + "/" + name, old ? "PATCH" : "DELETE", { ...before, expectedHeadSeq: n, realityId: h.r }));
     }
   }, {
     name: "wiki.toggle_article",
@@ -262314,6 +263543,7 @@ var articles = "/wiki/articles", article4, fence, books3 = "/wiki/collections", 
 var init_wiki = __esm(() => {
   init_dist();
   init_types();
+  init_modules();
   init_write2();
   init_articles();
   init_scope();
@@ -262342,8 +263572,8 @@ function tool(name, input, c, run, writing = false) {
           invalid6("Choose a smaller page.");
         return result;
       } catch (e) {
-        if (e instanceof ApiFault || e instanceof EffortLocked) {
-          const status = e instanceof EffortLocked || e.code === "seat_forbidden" ? 403 : undefined;
+        if (e instanceof ApiFault || e instanceof EffortLocked || e instanceof Error && "code" in e && (e.code === "player_agency_violation" || e.code === "effort_locked" || e.code === "seat_forbidden" || e.code === "schema_invalid")) {
+          const status = e instanceof EffortLocked || e.code === "effort_locked" || e.code === "seat_forbidden" || e.code === "player_agency_violation" ? 403 : undefined;
           return { ...mcpResult({ error: { code: e.code, message: e.message, status } }), isError: true };
         }
         throw e;
@@ -262383,10 +263613,13 @@ function access7({ role }) {
 }
 function writes(s, routes) {
   const { has, seat, story, guidance } = access7(s);
+  const desk = !seat || seat.desk === "all_rw" || seat.desk === "veil_open" && s.context.viewer.veilPolicy === "open";
   return [
+    ...story ? stewardship(routes, desk) : [],
     ...wikiWrites(routes, has("wiki_edit"), has("lore_propose") || s.role === "GM"),
     ...guidance ? guidanceWrites(routes) : [],
-    ...castWrites(routes, story, !seat || seat.desk === "all_rw"),
+    ...castWrites(routes, story, desk),
+    ...has("bp_invoke") && s.context.viewer.veilPolicy === "open" ? mountWrites(routes) : [],
     ...story || has("pose_move") ? spatialWrites(routes, has("pose_move") || s.role === "Assistant") : [],
     ...story ? turnWrites(routes) : []
   ];
@@ -262394,22 +263627,36 @@ function writes(s, routes) {
 async function mutation(s, action, args) {
   const { context: c, writePolicy } = s;
   checkPolicy(s, args);
+  if (writePolicy === "allow_writes" && !action.name.startsWith("turns.") && !("savepoint" in c.sql)) {
+    const result = await withWriteGrant(s, (context) => mutation({ ...s, context }, action, args));
+    if (!result.dryRun) {
+      c.owner?.notifyBranch?.(c.b);
+      if (action.name.startsWith("blueprints."))
+        c.owner?.mcp?.changed(c.b);
+      if (result.guidanceRevision != null)
+        await c.owner?.providers.invalidateGuidance(String(result.guidanceRevision));
+    }
+    return result;
+  }
   const h = await head(c, { realityId: args.realityId });
   if (args.expectedHeadSeq != null && args.expectedHeadSeq !== h.n)
     conflict2();
   const plan = await action.prepare(c, args, h);
-  const preview = { wordedPreview: plan.wordedPreview, beforeAfterDiff: plan.beforeAfterDiff };
+  const preview = { ...presentation2(plan), counts: plan.counts, collisionNotes: plan.collisionNotes };
   if (Buffer.byteLength(JSON.stringify(preview)) > bytes4 / 2 - 1024)
     invalid6("Submit a smaller change.");
-  if (writePolicy === "draft_only")
-    return { dryRun: true, ...preview };
+  if (writePolicy === "draft_only" || args.dryRun === true)
+    return { dryRun: true, headSeq: h.n, realityId: h.r, ...preview };
   c.signal.throwIfAborted();
   if (writePolicy === "confirm_writes") {
     const match = { args, headSeq: h.n, realityId: h.r, ...plan.binding && { binding: plan.binding } };
     const row = await park3(s, action.name, match, preview);
     return { requestId: row.request_id, status: row.status, ...preview, ...row.result };
   }
-  return plan.apply();
+  const result = writePolicy === "allow_writes" ? await applyPlan(c, action.name, plan, h) : await plan.apply();
+  if (writePolicy === "allow_writes" && action.name.startsWith("turns."))
+    c.owner?.notifyBranch?.(c.b);
+  return { ...result, ...preview };
 }
 function registerDomains(registry, s, routes, mounts, tools) {
   const { context: c, role } = s;
@@ -262426,6 +263673,7 @@ function registerDomains(registry, s, routes, mounts, tools) {
   }
   if (has("bp_invoke")) {
     registry.registerDomainActions("blueprints", [
+      tool("list_catalog", empty3, c, (ctx) => catalog6(ctx)),
       read("list_workspaces", "/viewspecs/manifest"),
       read("read_pov_quick_dock", "/pov/quick-dock", "GET", undefined, empty3),
       tool("query_records", queryAsk, c, (ctx, q) => records2(s, ctx, q)),
@@ -262580,6 +263828,7 @@ function registerDomains(registry, s, routes, mounts, tools) {
   if (company || has("wiki_edit"))
     registry.registerDomainActions("wiki", [
       tool("list_collections", schemaFor(routes, branch3 + "/wiki/collections"), c, (ctx, q) => collections(routes, ctx, q)),
+      read("preview_bind_wizard", "/wiki/bind-wizard/preview", "POST"),
       read("list_articles", "/wiki/articles"),
       read("read_article", "/wiki/articles/:slug", "GET", "slug"),
       read("simulate_activation", "/wiki/simulate-activation", "POST")
@@ -262587,9 +263836,21 @@ function registerDomains(registry, s, routes, mounts, tools) {
   if (guidance) {
     const scoped = (path) => fields12(schemaFor(routes, path), {}, ["worldId", "branchId", "layer", "full"]);
     registry.registerDomainActions("guidance", [
-      tool("list_overrides", scoped(artifacts3), c, (ctx, q) => checked(routes, ctx, artifacts3, { ...q, ...guidanceScope(ctx), layer: "branch" })()),
+      tool("list_overrides", obj({
+        cursor: page3.cursor,
+        limit: page3.limit,
+        asOfStateSeq: page3.asOfStateSeq,
+        asOfTurnSeq: page3.asOfTurnSeq,
+        layer: opt(guidanceLayer),
+        q: opt(str())
+      }), c, (ctx, { layer, ...q }) => checked(routes, ctx, artifacts3, { ...q, ...guidanceScope(ctx), layer: layerFor(layer) })()),
       tool("read_effective_guidance", scoped(content2), c, (ctx, q) => checked(routes, ctx, content2, { ...q, ...guidanceScope(ctx) })()),
-      read("list_quarantined", "/guidance/quarantine", "GET", undefined, directory),
+      tool("list_quarantined", obj({
+        limit: page3.limit,
+        cursor: page3.cursor,
+        q: opt(label3),
+        includeContent: opt(union([bool(), oneOf(["true", "false"])]))
+      }), c, (ctx, { includeContent, ...q }) => usingRoute(routes, ctx, "/guidance/quarantine", { ...q, ...includeContent != null && { includeContent: String(includeContent) } })),
       read("list_workflows", "/guidance/workflows")
     ]);
   }
@@ -262624,6 +263885,7 @@ var init_domains = __esm(() => {
   init_wire();
   init_approval();
   init_actions();
+  init_stewardship();
   init_authoring3();
   init_blueprints3();
   init_turns4();
@@ -262634,7 +263896,11 @@ var init_domains = __esm(() => {
 // src/api/mcp/index.ts
 import { AsyncLocalStorage as AsyncLocalStorage4 } from "async_hooks";
 import { createHash as createHash28, randomBytes as randomBytes5 } from "crypto";
-function catalog6(scope, mounts, routes) {
+function validateGrant(role, seat, policy) {
+  if (roles5[role] === "pov_actor" && !seat || policy === "allow_writes" && (!roles5[role] || roles5[role] === "pov_actor"))
+    denied();
+}
+function catalog7(scope, mounts, routes) {
   const { context: c, principal, role, writePolicy } = scope;
   const tools = verbs(scope, mounts);
   const permitted = mounts.filter((m) => tools.some((t) => t.m === m));
@@ -262705,7 +263971,7 @@ async function mcp(daemon, owner, authenticate) {
     const principal = grant?.grant_id ?? viewer.sessionId ?? "owner";
     const c = { sql, connectionUrl, owner, supervisor: owner.kernel, viewer, w, b, params: { worldId: w, branchId: shortId(b) }, signal: request.signal, embedQuery: owner.providers.embedding?.embedQuery };
     await Promise.resolve().then(() => init_operations());
-    const registry = catalog6({ context: c, principal, role, writePolicy: grant?.write_policy, client: grant?.label }, await active7(c), routes2);
+    const registry = catalog7({ context: c, principal, role, writePolicy: grant?.write_policy, client: grant?.label }, await active7(c), routes2);
     handler ??= createMcpHttpHandler(new Discovery(registry));
     const reply = await current2.run(registry, () => handler(request, principal + "@" + b));
     if (registry.forbidden)
@@ -262780,7 +264046,7 @@ data: ` + JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_cha
     }
   };
 }
-var grants = "/integrations/mcp-grants", pending4 = "/integrations/pending-requests", digest10 = (token) => createHash28("sha256").update(token).digest("hex"), policy3, integrations, Registry, current2, Discovery;
+var grants = "/integrations/mcp-grants", pending5 = "/integrations/pending-requests", digest10 = (token) => createHash28("sha256").update(token).digest("hex"), policy3, integrations, Registry, current2, Discovery;
 var init_mcp = __esm(() => {
   init_collections();
   init_driver2();
@@ -262799,7 +264065,7 @@ var init_mcp = __esm(() => {
   init_zones2();
   init_blueprint();
   init_wire();
-  policy3 = oneOf(["read_only", "draft_only", "confirm_writes"]);
+  policy3 = oneOf(["read_only", "draft_only", "confirm_writes", "allow_writes"]);
   integrations = [
     ...outbound,
     route("POST", grants, "owner", obj({
@@ -262811,8 +264077,9 @@ var init_mcp = __esm(() => {
       writePolicy: opt(policy3),
       write_policy: opt(policy3)
     }), async (c, q) => {
-      if (roles5[q.seatRole] === "pov_actor" && !q.seatId || q.writePolicy && q.write_policy && q.writePolicy !== q.write_policy)
+      if (q.writePolicy && q.write_policy && q.writePolicy !== q.write_policy)
         invalid6();
+      validateGrant(q.seatRole, q.seatId, q.writePolicy ?? q.write_policy ?? "read_only");
       const token = randomBytes5(32).toString("base64url"), grantId = key5();
       one2(await c.sql`insert into rpe_v5.rpe_mcp_grant
       (grant_id,token_sha256,world_id,branch_id,seat_role,seat_id,write_policy,label,created_at)
@@ -262830,6 +264097,36 @@ var init_mcp = __esm(() => {
       });
       return { token, grantId };
     }, "main"),
+    route("PATCH", grants + "/:grantId", "owner_any_veil", obj({
+      label: opt(label3),
+      seatRole: opt(seatRoleSchema),
+      writePolicy: opt(policy3),
+      write_policy: opt(policy3)
+    }), async (c, q) => {
+      if (!Object.keys(q).length || q.writePolicy && q.write_policy && q.writePolicy !== q.write_policy)
+        throw new ApiFault("schema_invalid", "Choose a label, a seat or one write policy.", { badRequest: true });
+      const { grantId } = c.params;
+      const updated = await c.sql.begin(async (tx) => {
+        const existing = one2(await tx`select seat_role,seat_id,write_policy,label from rpe_v5.rpe_mcp_grant
+        where grant_id=${grantId} and revoked_at is null for update`);
+        const role = q.seatRole ?? existing.seat_role, next = q.writePolicy ?? q.write_policy ?? existing.write_policy;
+        validateGrant(role, existing.seat_id, next);
+        return one2(await tx`update rpe_v5.rpe_mcp_grant set label=${q.label ?? existing.label},
+        seat_role=${role},write_policy=${next} where grant_id=${grantId} and revoked_at is null
+        returning grant_id,label,world_id,branch_id,seat_role,seat_id,write_policy,created_at`);
+      });
+      (c.owner?.flightLog ?? flightLog).info({
+        area: "http",
+        event: "mcp.grant.updated",
+        worldId: updated.world_id,
+        branchId: updated.branch_id,
+        role: updated.seat_role,
+        message: "Updated a scoped MCP grant.",
+        data: { grantId, writePolicy: updated.write_policy }
+      });
+      c.owner?.mcp?.changed(updated.branch_id);
+      return wire(updated);
+    }, "main"),
     route("GET", grants, "owner", directory, async ({ sql }, q) => {
       const after = q.cursor && position4(q.cursor), limit = q.limit ?? 50;
       const rows = await sql`select grant_id,label,world_id,branch_id,seat_role,seat_id,write_policy,created_at
@@ -262841,7 +264138,7 @@ var init_mcp = __esm(() => {
     }),
     route("DELETE", grants + "/:grantId", "owner", empty3, async (c) => wire(one2(await c.sql`update rpe_v5.rpe_mcp_grant
     set revoked_at=${Date.now()} where grant_id=${c.params.grantId} and revoked_at is null returning grant_id`))),
-    route("GET", pending4, "owner", directory, async ({ sql }, q) => {
+    route("GET", pending5, "owner", directory, async ({ sql }, q) => {
       const after = q.cursor && position4(q.cursor), limit = q.limit ?? 50;
       const rows = await sql`select p.request_id,p.world_id,p.branch_id,b.label as branch_label,
     p.source_protocol,coalesce(p.presentation->>'client',p.source_label) as source_label,p.action_name,
@@ -262854,7 +264151,8 @@ var init_mcp = __esm(() => {
     order by p.created_at,p.request_id limit ${limit + 1}`;
       return directoryPage(rows.map(wire), limit, (r) => r.createdAt + ":" + r.requestId);
     }),
-    ...["approve", "deny"].map((action) => route("POST", pending4 + "/:requestId/" + action, "owner", empty3, (c) => resolveRequest(c, action === "approve"), action === "approve" ? "main" : "actor"))
+    route("POST", pending5 + "/batch-approve", "owner_any_veil", obj({ requestIds: arr(id10, { minItems: 1, maxItems: 50, uniqueItems: true }) }), (c, q) => batchApprove(c, q.requestIds), "actor"),
+    ...["approve", "deny"].map((action) => route("POST", pending5 + "/:requestId/" + action, "owner", empty3, (c) => resolveRequest(c, action === "approve"), action === "approve" ? "main" : "actor"))
   ];
   Registry = class Registry extends McpActionRegistry {
     forbidden = false;
@@ -262891,11 +264189,13 @@ var init_mcp = __esm(() => {
           data: { readOnly: read, writePolicy: this.scope.writePolicy }
         });
       try {
+        if (action === "cast_mind.configure_seat" && Object.keys(args ?? {}).some((k) => /config|effort|thinking/i.test(k)))
+          throw new EffortLocked;
         if (!read)
           checkPolicy(this.scope, args ?? {});
         const result = await super.callTool(...call);
         const error = result.structuredContent?.error;
-        if (result.isError && (error?.code === "effort_locked" || error?.code === "seat_forbidden"))
+        if (result.isError && (error?.code === "effort_locked" || error?.code === "seat_forbidden" || error?.code === "player_agency_violation"))
           this.forbidden = true;
         return result;
       } catch (e) {
@@ -262942,6 +264242,8 @@ function card4(b, m, archetypes = b.archetypes, favoritePinned = false) {
     title: b.title,
     summary: b.description,
     description: b.description,
+    upgradeAvailable: firstPartyUpgradeAvailable(m),
+    latestSemver: FIRST_PARTY_BLUEPRINT_MAP.get(b.id)?.semver ?? b.semver,
     ...workspaceIdentity(b.id, b),
     mapOverlayProjections: b.mapOverlayProjections,
     favoritePinned,
@@ -263633,6 +264935,7 @@ var init_blueprints_upgrade = __esm(() => {
       const { at, r, cut } = await head(c, q);
       const scope = { ...ref2(c), asOfStateSeq: at, realityId: r };
       const [mounted, archetypes] = await Promise.all([readBlueprintMounts(c.sql, scope), readBlueprintArchetypes(c.sql, scope)]);
+      const upgradeAvailableCount = mounted.filter((m) => firstPartyUpgradeAvailable(m)).length;
       const catalog = new Map(ALL_FIRST_PARTY_BLUEPRINTS.map((b) => [b.id, b]));
       for (const m of mounted)
         if (m.bundle)
@@ -263645,10 +264948,28 @@ var init_blueprints_upgrade = __esm(() => {
       });
       return {
         ...slice2(cards, q.limit ?? 50, (x) => (x.mounted ? "0" : "1") + x.blueprintId, at, r),
+        upgradeAvailableCount,
         asOfStateSeq: at,
         asOfTurnSeq: cut.asOfTurnSeq
       };
     }),
+    route("POST", collection2 + "/upgrade-first-party", "owner_any_veil", obj({ ...revision3, blueprintIds: opt(arr(id10, { uniqueItems: true })) }), async (c, q) => {
+      const { expectedHeadSeq, realityId } = await request3(c, q);
+      const blueprintIds = q.blueprintIds && firstPartyOrder(q.blueprintIds);
+      const { upgraded, skipped } = await upgradeFirstParty(c.sql, {
+        ...ref2(c),
+        blueprintIds,
+        realityId,
+        actorSeat: "owner",
+        expectedHeadSeq,
+        signal: c.signal
+      }, { execute: (call, opts) => c.supervisor.dispatch(executeBlueprintGuestOp, call, { ...opts, signal: c.signal }) });
+      if (upgraded.length) {
+        c.owner?.notifyBranch?.(c.b);
+        c.owner?.mcp?.changed(c.b);
+      }
+      return { upgraded, skipped: q.blueprintIds?.filter((id) => !upgraded.some((u) => u.blueprintId === id)) ?? skipped };
+    }, "blueprint"),
     route("PATCH", bp2 + "/config", "owner", config2, async (c, q) => {
       const blueprintId = c.params.bpId, ask = await request3(c, q);
       const [m] = await readBlueprintMounts(c.sql, { ...ref2(c), blueprintId, asOfStateSeq: ask.expectedHeadSeq });
@@ -263657,7 +264978,7 @@ var init_blueprints_upgrade = __esm(() => {
         invalid6();
       const catalog = FIRST_PARTY_BLUEPRINT_MAP.get(blueprintId);
       const firstParty = !!install && !!catalog && Bun.deepEquals(install, JSON.parse(JSON.stringify(catalog)));
-      const upgrade = (pairedUpgrade(m) || vehicleUpgrade(m)) && (firstParty || !install && (fields.enabled === true || fields.granularity && fields.granularity !== "off"));
+      const upgrade = firstPartyUpgradeAvailable(m) && (firstParty || !install && (fields.enabled === true || fields.granularity && fields.granularity !== "off"));
       if (!upgrade && install && m?.bundle && !Bun.deepEquals(install, m.bundle))
         invalid6("Preview a rule amendment to change an installed rule.");
       const bundle = upgrade ? FIRST_PARTY_BLUEPRINT_MAP.get(blueprintId) : m?.bundle ?? install ?? FIRST_PARTY_BLUEPRINT_MAP.get(blueprintId) ?? missing2();
@@ -263675,7 +264996,8 @@ var init_blueprints_upgrade = __esm(() => {
         config[kind] = [...paused];
       }
       const input = { ...ask, blueprintId, config };
-      const mounted = upgrade || install?.id === "economy-modern-banking" && !m?.bundle && firstParty ? await c.supervisor.dispatch(mountFirstPartyOp, input, options3(c)) : m?.bundle ? undefined : install ? await c.supervisor.dispatch(mountBlueprintOp, { ...ask, bundle, config }, options3(c)) : await c.supervisor.dispatch(mountFirstPartyOp, input, options3(c));
+      const useCatalog = upgrade || !m?.bundle && (firstParty || !install);
+      const mounted = useCatalog ? "savepoint" in c.sql ? await mountFirstParty(c.sql, { ...input, signal: c.signal }, { execute: (call, opts) => c.supervisor.dispatch(executeBlueprintGuestOp, call, { ...opts, signal: c.signal }) }) : await c.supervisor.dispatch(mountFirstPartyOp, input, options3(c)) : m?.bundle ? undefined : await c.supervisor.dispatch(mountBlueprintOp, { ...ask, bundle, config }, options3(c));
       const result = await c.sql.begin(async (tx) => {
         const changed = mounted ?? await configureBlueprint(tx, { ...input, signal: c.signal });
         if (favoritePinned !== undefined) {
@@ -263862,7 +265184,7 @@ import { Database as Database4 } from "bun:sqlite";
 import { join as join39 } from "path";
 import { mkdir as mkdir18, lstat as lstat17, rename as rename13, writeFile as writeFile11 } from "fs/promises";
 import { gunzipSync, brotliDecompressSync } from "zlib";
-async function author3(c, cut) {
+async function author4(c, cut) {
   if (c.viewer.principalKind === "owner" && c.viewer.veilPolicy === "open" && !c.viewer.seatId)
     return "owner";
   return "player:" + (await pov3(c, cut) || denied());
@@ -263877,7 +265199,7 @@ function visible4(sql, cut, viewer, after = "", pin) {
     where not deleted and (${viewer === "owner"} or created_by=${viewer})`;
 }
 async function changePin(c, q, remove = false) {
-  const h = await head(c, q), actorSeat = await author3(c, h.cut);
+  const h = await head(c, q), actorSeat = await author4(c, h.cut);
   if (q.expectedHeadSeq != null && h.n !== q.expectedHeadSeq)
     conflict2();
   const request = { ...ref2(c), actorSeat, expectedHeadSeq: h.n, realityId: h.r, signal: c.signal };
@@ -264287,7 +265609,7 @@ var init_atlas_caseboard = __esm(() => {
     route("GET", branch3 + "/atlas/tiles/:sourceId/:z/:x/:y", "play", empty3, serveTile),
     route("GET", pins2, "play", obj({ ...page3, boardId: opt(id10), q: opt(str()) }), async (c, q) => {
       const h = await head(c, q), sql = c.sql, limit = q.limit ?? 40;
-      const rows = await sql`select * from (${visible4(sql, h.cut, await author3(c, h.cut), q.cursor)}) v
+      const rows = await sql`select * from (${visible4(sql, h.cut, await author4(c, h.cut), q.cursor)}) v
       where board_id=${q.boardId ?? "default"}
         ${q.q ? sql`and strpos(lower(title || ' ' || excerpt_md),lower(${q.q}))>0` : sql``}
       order by pin_id limit ${limit + 1}`;
@@ -264299,6 +265621,391 @@ var init_atlas_caseboard = __esm(() => {
   maxTile = 8 * 1024 * 1024;
   requests = new BoundedLru({ maxEntries: 8, maxBytes: 8 * maxTile, sizeOf: () => maxTile });
   land = "M1370 3639 1367 3673 1364 3705 1340 3695 1314 3700 1300 3676 1300 3673 1294 3653 1319 3656 1344 3662 1352 3635 1358 3612 1370 3639Z" + "M237 3604 215 3613 200 3591 193 3569 193 3566 185 3550 192 3529 213 3538 225 3556 233 3576 237 3604Z" + "M1534 3519 1548 3543 1553 3579 1555 3605 1555 3638 1537 3659 1519 3676 1497 3693 1474 3707 1447 3703 1432 3679 1434 3651 1458 3633 1468 3611 1475 3585 1480 3563 1487 3542 1494 3519 1500 3519 1517 3507 1534 3519Z" + "M669 3307 684 3313 697 3306 691 3320 680 3331 664 3328 653 3313 655 3300 669 3307Z" + "M619 3306 637 3322 630 3320 615 3316 600 3305 608 3297 619 3306Z" + "M922 3247 934 3252 947 3248 953 3269 945 3266 931 3267 917 3266 901 3268 890 3261 884 3245 891 3239 905 3244 922 3247Z" + "M1269 3212 1271 3228 1269 3242 1265 3256 1252 3261 1239 3268 1224 3267 1230 3253 1217 3258 1204 3263 1195 3252 1195 3237 1207 3223 1215 3219 1228 3220 1231 3202 1232 3190 1232 3163 1238 3148 1249 3143 1255 3155 1257 3167 1262 3182 1266 3196 1269 3212Z" + "M1381 3008 1376 3013 1368 3009 1358 3012 1351 3018 1342 3025 1337 3033 1335 3043 1336 3054 1341 3063 1333 3069 1323 3072 1316 3081 1310 3090 1303 3103 1301 3114 1305 3127 1311 3137 1320 3144 1329 3154 1334 3167 1336 3179 1339 3192 1345 3204 1348 3217 1350 3250 1353 3263 1354 3278 1357 3294 1356 3315 1350 3332 1343 3346 1328 3351 1323 3367 1316 3381 1299 3398 1283 3406 1269 3416 1254 3426 1245 3446 1226 3448 1206 3446 1188 3450 1169 3450 1173 3469 1190 3478 1203 3493 1210 3512 1197 3529 1178 3523 1161 3538 1161 3561 1160 3585 1174 3605 1176 3629 1191 3653 1215 3664 1235 3683 1251 3705 1272 3729 1300 3741 1328 3762 1348 3786 1369 3814 1380 3855 1386 3890 1399 3857 1418 3831 1438 3804 1462 3783 1482 3760 1510 3759 1538 3770 1561 3789 1568 3754 1584 3732 1613 3730 1635 3714 1657 3698 1680 3689 1706 3676 1723 3659 1715 3635 1710 3613 1710 3589 1688 3592 1665 3601 1642 3601 1639 3579 1641 3535 1646 3523 1662 3511 1681 3498 1695 3482 1709 3467 1719 3448 1735 3439 1750 3432 1758 3429 1776 3427 1792 3420 1807 3411 1820 3400 1833 3389 1849 3375 1859 3361 1869 3348 1873 3332 1861 3322 1865 3305 1872 3293 1884 3285 1897 3276 1908 3264 1917 3250 1923 3233 1931 3223 1944 3225 1950 3237 1964 3238 1964 3225 1970 3211 1982 3214 1985 3228 1999 3230 2013 3223 2028 3219 2040 3221 2045 3236 2058 3224 2069 3218 2082 3213 2095 3208 2107 3200 2119 3195 2129 3188 2136 3176 2145 3184 2156 3180 2165 3196 2171 3208 2184 3201 2189 3188 2201 3178 2216 3180 2220 3193 2229 3180 2242 3176 2255 3175 2267 3176 2280 3180 2292 3182 2297 3193 2305 3203 2317 3197 2331 3196 2344 3196 2356 3195 2368 3190 2380 3186 2390 3177 2400 3171 2412 3168 2421 3159 2427 3142 2433 3131 2445 3136 2450 3147 2459 3155 2471 3152 2479 3164 2488 3172 2499 3164 2503 3150 2514 3145 2525 3134 2537 3130 2550 3124 2559 3117 2568 3110 2577 3104 2588 3107 2598 3097 2605 3089 2616 3089 2625 3082 2628 3072 2637 3064 2647 3059 2658 3055 2668 3052 2678 3054 2689 3057 2698 3064 2699 3077 2709 3086 2716 3094 2730 3098 2738 3106 2747 3114 2758 3116 2767 3110 2777 3098 2787 3104 2799 3108 2809 3111 2820 3114 2832 3114 2841 3146 2841 3154 2839 3169 2828 3177 2820 3190 2821 3203 2834 3202 2832 3216 2826 3229 2821 3244 2830 3255 2843 3259 2856 3253 2862 3238 2866 3225 2872 3214 2880 3204 2882 3192 2888 3175 2896 3172 2908 3171 2920 3167 2931 3162 2937 3149 2940 3137 2948 3126 2959 3118 2969 3112 2975 3102 2982 3097 2990 3092 3001 3095 3011 3092 3023 3089 3035 3090 3043 3082 3049 3063 3053 3071 3059 3085 3068 3090 3079 3093 3090 3089 3102 3092 3112 3092 3120 3089 3129 3091 3138 3097 3148 3093 3160 3093 3171 3089 3183 3093 3190 3084 3196 3074 3204 3066 3218 3045 3225 3049 3234 3057 3242 3067 3256 3084 3267 3085 3278 3085 3290 3081 3302 3077 3312 3069 3319 3061 3332 3060 3341 3054 3349 3060 3355 3068 3363 3077 3376 3076 3384 3084 3397 3091 3411 3094 3423 3092 3432 3082 3440 3073 3450 3071 3460 3075 3472 3078 3483 3073 3493 3073 3503 3076 3513 3079 3524 3074 3536 3069 3548 3068 3561 3068 3571 3066 3581 3063 3584 3050 3585 3038 3592 3046 3594 3058 3598 3070 3602 3080 3612 3085 3625 3083 3640 3082 3650 3081 3665 3081 3676 3080 3691 3081 3703 3084 3711 3093 3709 3104 3717 3113 3729 3120 3741 3128 3756 3133 3772 3138 3783 3143 3796 3143 3803 3133 3813 3142 3822 3152 3832 3159 3846 3162 3859 3166 3865 3179 3878 3187 3886 3199 3899 3204 3912 3204 3924 3206 3938 3205 3952 3208 3964 3212 3976 3221 3988 3228 3996 3238 3995 3253 3989 3266 3983 3283 3979 3297 3974 3313 3959 3320 3952 3334 3938 3343 3933 3360 3925 3376 3917 3390 3912 3409 3909 3427 3908 3449 3908 3467 3915 3488 3917 3507 3922 3527 3944 3534 3948 3559 3928 3568 3910 3581 3889 3583 3879 3619 3877 3649 3872 3675 3866 3701 3881 3726 3887 3757 3897 3787 3911 3815 3926 3843 3944 3872 3970 3902 3975 3952 4008 3975 4010 3983 4019 4017 4050 3988 4076 4024 4096 4053 4096 4096 0 4096 0 4053 1 4054 11 3986 31 4022 33 4017 36 4008 40 3996 43 3986 45 3981 46 3981 47 3983 64 4031 78 3983 81 3977 114 3958 125 3983 131 3997 148 4035 180 4067 206 4096 249 4096 282 4096 331 4096 358 4096 388 4096 420 4095 422 4035 377 4031 341 4003 331 3960 301 3937 303 3892 307 3854 311 3820 309 3786 290 3764 281 3736 264 3713 291 3717 317 3705 334 3730 354 3708 373 3682 382 3659 378 3631 363 3614 347 3595 323 3592 303 3583 281 3578 273 3556 259 3538 250 3518 246 3458 252 3463 262 3479 281 3474 299 3467 308 3490 326 3484 341 3473 356 3459 368 3443 386 3438 385 3420 381 3403 385 3387 399 3379 406 3394 423 3385 436 3374 453 3373 468 3368 483 3358 496 3349 510 3340 518 3342 526 3346 543 3340 558 3347 574 3346 589 3341 604 3345 621 3349 637 3347 654 3348 670 3349 686 3347 698 3335 711 3328 726 3337 739 3330 752 3316 759 3328 763 3343 770 3357 782 3345 796 3361 811 3366 824 3378 840 3375 855 3368 872 3369 887 3375 903 3383 909 3364 902 3350 896 3335 881 3332 875 3316 872 3301 868 3272 877 3278 892 3280 907 3278 920 3284 932 3295 937 3309 952 3312 967 3306 982 3298 996 3294 1008 3303 1023 3300 1033 3270 1042 3287 1055 3294 1069 3291 1079 3306 1094 3308 1107 3312 1121 3321 1130 3306 1134 3292 1146 3308 1161 3304 1173 3312 1181 3326 1196 3322 1208 3313 1219 3303 1233 3297 1249 3293 1264 3287 1275 3279 1281 3267 1284 3251 1283 3236 1279 3222 1275 3208 1272 3195 1269 3183 1268 3170 1269 3157 1275 3145 1279 3132 1281 3120 1279 3107 1277 3096 1283 3082 1289 3074 1296 3063 1304 3055 1313 3046 1318 3035 1324 3027 1331 3020 1342 3019 1349 3011 1357 3006 1367 3002 1375 2996 1381 2988 1390 2985 1397 2991 1393 3000 1381 3008Z" + "M1277 2778 1292 2790 1308 2795 1303 2804 1292 2805 1286 2798 1282 2806 1273 2813 1260 2810 1252 2804 1240 2802 1226 2790 1214 2780 1199 2759 1208 2763 1224 2775 1239 2782 1245 2773 1249 2760 1259 2753 1267 2755 1271 2764 1277 2778Z" + "M1382 2727 1391 2735 1388 2741 1372 2747 1367 2740 1357 2749 1352 2740 1365 2729 1375 2734 1382 2727Z" + "M2848 2702 2830 2703 2830 2694 2832 2686 2832 2683 2840 2688 2850 2690 2851 2694 2848 2702Z" + "M3702 2557 3713 2562 3719 2560 3728 2557 3735 2558 3736 2576 3732 2582 3731 2594 3727 2590 3719 2601 3717 2600 3710 2600 3703 2586 3701 2576 3695 2563 3695 2556 3702 2557Z" + "M4017 2559 4019 2565 4027 2559 4031 2566 4031 2572 4026 2579 4019 2590 4013 2597 4017 2604 4008 2604 3999 2610 3996 2621 3989 2637 3980 2645 3975 2649 3964 2649 3957 2644 3944 2642 3943 2636 3949 2624 3963 2609 3970 2606 3978 2600 3988 2591 3995 2583 4000 2572 4004 2568 4006 2560 4014 2553 4017 2559Z" + "M4035 2490 4043 2505 4043 2495 4048 2499 4050 2510 4059 2514 4067 2515 4073 2510 4079 2512 4076 2525 4073 2533 4064 2533 4061 2537 4062 2544 4061 2546 4056 2554 4051 2565 4042 2571 4040 2567 4035 2565 4042 2552 4038 2544 4026 2538 4026 2533 4034 2528 4036 2516 4036 2507 4031 2498 4031 2495 4026 2489 4017 2477 4012 2467 4016 2466 4023 2474 4031 2477 4035 2490Z" + "M3949 2307 3945 2310 3939 2306 3931 2301 3923 2294 3916 2286 3914 2282 3919 2282 3926 2286 3931 2290 3934 2293 3944 2301 3949 2307Z" + "M4077 2248 4081 2252 4080 2258 4072 2260 4066 2258 4065 2253 4069 2249 4075 2250 4077 2248Z" + "M4089 2242 4081 2244 4080 2240 4086 2238 4089 2237 4096 2233 4096 2239 4089 2242Z" + "M1 2238 0 2239 0 2233 2 2233 1 2238Z" + "M3958 2238 3954 2240 3950 2234 3951 2231 3958 2238Z" + "M3949 2220 3951 2229 3948 2228 3946 2229 3944 2225 3944 2216 3949 2220Z" + "M2618 2204 2619 2218 2622 2223 2621 2229 2619 2232 2615 2226 2613 2229 2615 2238 2614 2243 2611 2246 2610 2256 2606 2270 2600 2286 2593 2310 2589 2327 2584 2341 2575 2344 2565 2349 2558 2346 2549 2342 2546 2335 2545 2324 2541 2314 2540 2305 2542 2297 2547 2294 2547 2290 2553 2281 2554 2273 2551 2268 2549 2260 2548 2249 2552 2243 2554 2235 2559 2235 2566 2232 2570 2230 2575 2230 2581 2223 2591 2216 2594 2210 2593 2205 2597 2206 2604 2198 2604 2191 2608 2186 2612 2191 2615 2196 2618 2204Z" + "M3681 2206 3686 2215 3693 2211 3697 2216 3702 2220 3701 2226 3703 2236 3705 2242 3708 2243 3711 2253 3710 2260 3714 2268 3726 2274 3734 2280 3742 2285 3740 2288 3747 2296 3751 2309 3756 2306 3760 2312 3763 2310 3765 2323 3773 2330 3778 2335 3787 2345 3790 2355 3791 2363 3790 2371 3795 2381 3795 2393 3793 2399 3790 2411 3790 2418 3788 2428 3783 2440 3774 2447 3770 2457 3766 2464 3763 2476 3758 2483 3756 2493 3754 2503 3755 2508 3748 2513 3735 2513 3725 2519 3720 2525 3713 2531 3703 2525 3696 2522 3698 2515 3692 2517 3682 2528 3672 2524 3666 2522 3659 2521 3648 2516 3641 2507 3639 2497 3636 2490 3630 2484 3620 2482 3623 2475 3620 2465 3615 2475 3605 2477 3611 2470 3612 2462 3617 2455 3616 2445 3607 2456 3600 2461 3595 2472 3586 2466 3587 2459 3580 2449 3574 2444 3576 2441 3561 2433 3553 2432 3542 2426 3522 2427 3507 2432 3494 2436 3483 2436 3471 2442 3461 2446 3459 2453 3455 2458 3445 2459 3438 2460 3428 2457 3420 2459 3412 2459 3405 2467 3402 2466 3396 2470 3391 2474 3383 2474 3375 2474 3363 2465 3357 2462 3357 2455 3363 2453 3365 2450 3364 2445 3366 2435 3364 2427 3358 2414 3356 2406 3357 2399 3352 2391 3352 2387 3347 2382 3346 2372 3339 2361 3338 2356 3343 2361 3339 2350 3344 2353 3348 2358 3348 2352 3342 2342 3341 2338 3338 2334 3339 2327 3342 2324 3343 2318 3342 2311 3347 2302 3348 2311 3352 2303 3362 2299 3367 2293 3376 2289 3381 2288 3384 2289 3393 2285 3400 2284 3402 2281 3405 2280 3411 2280 3423 2276 3429 2271 3432 2265 3439 2259 3439 2254 3440 2247 3448 2237 3452 2248 3457 2245 3453 2240 3457 2234 3462 2236 3463 2227 3469 2222 3472 2217 3478 2215 3478 2212 3483 2213 3483 2210 3488 2208 3494 2207 3502 2212 3508 2219 3516 2219 3523 2220 3520 2214 3526 2204 3531 2201 3529 2198 3534 2192 3541 2188 3547 2189 3556 2187 3556 2181 3548 2177 3554 2175 3561 2178 3568 2183 3577 2186 3580 2185 3587 2188 3594 2185 3598 2186 3601 2184 3606 2190 3603 2196 3599 2201 3595 2201 3596 2206 3593 2212 3589 2217 3590 2221 3599 2227 3607 2231 3613 2235 3622 2242 3625 2242 3631 2245 3632 2249 3643 2253 3651 2249 3653 2242 3655 2237 3657 2231 3660 2221 3659 2215 3659 2212 3658 2205 3660 2197 3662 2194 3660 2190 3663 2184 3665 2178 3665 2174 3670 2170 3673 2176 3674 2183 3676 2184 3677 2189 3681 2195 3682 2202 3681 2206Z" + "M3893 2168 3896 2172 3888 2172 3883 2165 3890 2168 3893 2168Z" + "M3421 2165 3417 2165 3402 2157 3412 2155 3418 2159 3422 2162 3421 2165Z" + "M3878 2161 3874 2161 3867 2160 3864 2158 3865 2154 3873 2155 3876 2158 3878 2161Z" + "M3888 2158 3886 2160 3877 2150 3875 2143 3879 2143 3883 2152 3888 2158Z" + "M3464 2164 3454 2167 3453 2165 3454 2161 3459 2154 3470 2150 3471 2147 3481 2144 3489 2144 3492 2142 3497 2144 3493 2147 3481 2152 3471 2155 3464 2164Z" + "M3389 2140 3394 2143 3401 2143 3403 2147 3390 2150 3382 2151 3376 2151 3380 2145 3386 2144 3389 2140Z" + "M3446 2140 3445 2147 3428 2150 3412 2149 3412 2144 3421 2142 3429 2145 3436 2145 3446 2140Z" + "M3867 2143 3868 2146 3859 2141 3852 2137 3848 2133 3850 2132 3855 2134 3864 2140 3867 2143Z" + "M3840 2132 3838 2132 3833 2130 3829 2125 3829 2123 3836 2128 3840 2132Z" + "M3284 2125 3306 2126 3308 2122 3329 2127 3333 2135 3351 2137 3364 2144 3351 2148 3339 2143 3329 2144 3317 2143 3306 2141 3293 2136 3285 2135 3280 2137 3259 2132 3257 2127 3247 2126 3255 2115 3268 2116 3278 2120 3282 2121 3284 2125Z" + "M3581 2119 3575 2127 3574 2118 3576 2114 3578 2110 3581 2113 3581 2119Z" + "M3822 2126 3818 2127 3813 2123 3808 2115 3806 2107 3808 2105 3809 2109 3812 2111 3818 2119 3823 2123 3822 2126Z" + "M3777 2110 3771 2111 3769 2115 3763 2117 3757 2120 3751 2120 3742 2117 3736 2113 3736 2110 3747 2112 3753 2111 3755 2105 3756 2105 3757 2111 3764 2110 3767 2106 3773 2102 3772 2095 3779 2095 3781 2097 3781 2103 3777 2110Z" + "M3496 2087 3492 2091 3484 2089 3481 2084 3493 2084 3496 2087Z" + "M3532 2083 3537 2092 3527 2087 3517 2086 3511 2087 3503 2087 3506 2080 3520 2080 3532 2083Z" + "M3790 2099 3787 2102 3785 2096 3782 2091 3777 2087 3770 2083 3762 2079 3765 2076 3772 2080 3775 2082 3780 2085 3785 2090 3789 2093 3790 2099Z" + "M3574 2061 3577 2080 3589 2086 3599 2074 3612 2067 3622 2067 3632 2071 3640 2075 3652 2078 3672 2085 3693 2092 3701 2098 3707 2104 3709 2110 3728 2117 3731 2123 3720 2125 3723 2132 3733 2140 3740 2152 3747 2152 3746 2157 3755 2159 3752 2161 3764 2166 3763 2169 3755 2170 3752 2167 3742 2166 3731 2164 3722 2157 3716 2150 3710 2140 3695 2135 3685 2138 3678 2142 3680 2151 3671 2155 3664 2153 3653 2152 3643 2143 3631 2140 3628 2144 3614 2144 3619 2135 3626 2132 3623 2119 3617 2109 3595 2100 3586 2099 3569 2088 3565 2094 3561 2095 3558 2091 3558 2086 3550 2080 3562 2076 3570 2076 3569 2073 3553 2073 3548 2066 3538 2064 3533 2059 3548 2056 3554 2052 3572 2057 3574 2061Z" + "M3473 2032 3464 2043 3455 2045 3444 2043 3425 2044 3415 2045 3414 2054 3424 2064 3430 2059 3451 2055 3450 2060 3445 2059 3441 2065 3430 2070 3441 2084 3439 2088 3449 2101 3449 2109 3443 2112 3439 2108 3444 2099 3433 2103 3430 2100 3432 2096 3424 2089 3424 2078 3417 2081 3418 2095 3418 2111 3411 2113 3406 2109 3409 2099 3408 2088 3403 2088 3399 2080 3404 2072 3406 2063 3411 2046 3414 2042 3423 2033 3432 2036 3447 2038 3460 2038 3471 2029 3473 2032Z" + "M3512 2035 3512 2045 3506 2044 3504 2051 3509 2057 3505 2058 3501 2051 3498 2036 3500 2027 3504 2023 3504 2029 3511 2030 3512 2035Z" + "M3252 2115 3239 2115 3230 2105 3215 2096 3210 2089 3202 2080 3196 2071 3187 2055 3177 2046 3174 2036 3170 2027 3160 2020 3154 2010 3145 2004 3133 1991 3132 1986 3140 1986 3157 1988 3167 1999 3176 2007 3182 2012 3193 2024 3205 2024 3214 2032 3221 2042 3229 2047 3225 2056 3231 2060 3235 2060 3237 2068 3241 2075 3250 2076 3255 2083 3252 2097 3252 2115Z" + "M3389 2027 3402 2038 3388 2039 3385 2047 3385 2057 3374 2065 3374 2076 3370 2094 3368 2090 3355 2095 3350 2088 3342 2087 3337 2084 3323 2088 3319 2082 3311 2083 3302 2081 3300 2066 3295 2063 3289 2053 3288 2043 3289 2033 3296 2025 3304 2029 3313 2027 3315 2017 3320 2015 3334 2013 3342 2004 3347 1996 3352 1992 3362 1986 3370 1978 3376 1969 3381 1969 3387 1975 3387 1980 3395 1983 3404 1986 3403 1991 3396 1991 3398 1997 3389 2001 3383 2011 3391 2022 3389 2027Z" + "M3486 1952 3487 1960 3488 1966 3484 1976 3480 1965 3474 1971 3478 1979 3475 1984 3461 1978 3458 1969 3462 1964 3454 1959 3451 1963 3445 1963 3437 1969 3435 1966 3440 1956 3447 1953 3453 1949 3457 1954 3466 1951 3468 1946 3476 1945 3475 1936 3484 1942 3485 1948 3486 1952Z" + "M2972 1977 2962 1980 2957 1971 2955 1954 2960 1936 2968 1942 2973 1950 2979 1962 2977 1974 2972 1977Z" + "M1355 1932 1345 1934 1343 1933 1346 1929 1346 1925 1353 1923 1355 1924 1355 1932Z" + "M3459 1930 3455 1934 3451 1942 3447 1945 3440 1937 3443 1934 3446 1931 3447 1923 3453 1923 3451 1931 3460 1919 3459 1930Z" + "M3396 1942 3381 1952 3387 1944 3395 1937 3402 1929 3408 1918 3410 1927 3402 1934 3396 1942Z" + "M3435 1912 3442 1915 3449 1915 3449 1920 3443 1925 3436 1929 3436 1923 3437 1917 3435 1912Z" + "M3476 1909 3479 1922 3470 1918 3471 1922 3473 1929 3468 1932 3467 1924 3464 1923 3462 1916 3469 1917 3469 1913 3462 1904 3473 1904 3476 1909Z" + "M3431 1898 3428 1908 3423 1902 3417 1893 3427 1894 3431 1898Z" + "M3428 1834 3435 1837 3439 1834 3440 1837 3438 1842 3442 1851 3439 1860 3432 1864 3430 1874 3433 1883 3439 1885 3444 1883 3458 1890 3457 1896 3461 1899 3460 1904 3451 1898 3447 1892 3444 1897 3436 1890 3426 1891 3420 1889 3421 1884 3425 1881 3421 1878 3420 1882 3414 1876 3412 1871 3412 1859 3417 1863 3418 1845 3421 1834 3428 1834Z" + "M1302 1837 1299 1840 1290 1840 1284 1840 1283 1835 1285 1834 1294 1834 1300 1835 1302 1837Z" + "M1173 1841 1170 1843 1163 1841 1157 1837 1158 1834 1163 1833 1165 1834 1173 1835 1179 1838 1181 1841 1173 1841Z" + "M1222 1817 1232 1819 1233 1817 1242 1817 1249 1820 1252 1820 1254 1824 1260 1824 1260 1828 1265 1828 1271 1832 1266 1837 1261 1835 1256 1835 1252 1835 1250 1837 1246 1838 1244 1835 1240 1836 1236 1845 1233 1843 1232 1839 1225 1837 1219 1838 1212 1837 1207 1839 1201 1836 1202 1832 1212 1833 1221 1834 1225 1832 1220 1827 1220 1822 1213 1820 1215 1817 1222 1817Z" + "M3303 1832 3294 1837 3284 1834 3284 1823 3290 1818 3302 1814 3309 1815 3311 1819 3306 1825 3303 1832Z" + "M278 1827 277 1829 274 1827 274 1824 272 1819 273 1818 275 1816 274 1814 275 1812 276 1813 280 1815 282 1816 284 1817 287 1822 286 1822 282 1825 278 1827Z" + "M272 1808 268 1809 266 1806 265 1805 265 1804 266 1803 270 1805 273 1806 272 1808Z" + "M264 1801 264 1803 258 1802 259 1801 264 1801Z" + "M254 1800 253 1800 249 1800 247 1797 247 1796 250 1795 251 1796 254 1800Z" + "M235 1792 234 1793 230 1790 232 1788 235 1789 235 1792Z" + "M1141 1782 1146 1786 1157 1785 1161 1788 1170 1795 1177 1801 1181 1801 1188 1803 1187 1807 1195 1807 1204 1812 1203 1815 1195 1817 1187 1817 1180 1816 1163 1817 1171 1811 1166 1808 1159 1807 1155 1803 1152 1796 1146 1797 1135 1793 1132 1791 1117 1789 1113 1787 1117 1783 1106 1783 1098 1789 1093 1789 1092 1792 1086 1794 1081 1793 1087 1789 1090 1784 1095 1782 1101 1779 1109 1778 1112 1777 1122 1778 1131 1778 1141 1782Z" + "M1166 1770 1163 1770 1160 1763 1156 1759 1158 1751 1162 1752 1166 1762 1166 1770Z" + "M3427 1782 3422 1792 3416 1781 3415 1772 3421 1760 3430 1750 3436 1754 3434 1762 3427 1782Z" + "M1163 1734 1150 1736 1149 1731 1155 1730 1162 1731 1163 1734Z" + "M1172 1734 1170 1743 1168 1741 1168 1735 1163 1730 1163 1728 1172 1734Z" + "M3580 1634 3581 1639 3575 1647 3570 1643 3564 1646 3561 1654 3554 1650 3554 1644 3560 1635 3567 1637 3572 1631 3580 1634Z" + "M2441 1613 2434 1619 2435 1622 2435 1623 2423 1628 2418 1627 2415 1621 2420 1620 2421 1620 2423 1617 2431 1617 2441 1613Z" + "M2318 1613 2324 1617 2333 1616 2341 1617 2341 1620 2347 1618 2346 1622 2329 1624 2329 1621 2316 1619 2318 1613Z" + "M2225 1577 2220 1588 2222 1592 2220 1600 2211 1594 2205 1593 2189 1586 2191 1578 2204 1579 2216 1578 2225 1577Z" + "M2153 1533 2160 1543 2158 1563 2153 1562 2148 1567 2144 1563 2143 1545 2141 1536 2147 1537 2153 1533Z" + "M3652 1592 3648 1604 3650 1611 3644 1620 3629 1627 3609 1628 3593 1644 3585 1638 3585 1628 3565 1631 3552 1638 3538 1638 3550 1648 3542 1671 3535 1676 3529 1671 3532 1659 3525 1655 3520 1646 3531 1642 3537 1633 3549 1626 3557 1616 3580 1612 3592 1615 3604 1590 3611 1597 3628 1582 3634 1577 3642 1559 3640 1542 3644 1533 3656 1530 3663 1551 3662 1563 3652 1577 3652 1592Z" + "M2157 1518 2153 1530 2148 1527 2145 1517 2148 1511 2155 1505 2157 1518Z" + "M3685 1487 3693 1490 3701 1483 3704 1501 3687 1505 3677 1521 3659 1510 3653 1527 3640 1527 3639 1512 3644 1500 3657 1499 3660 1477 3663 1465 3677 1481 3685 1487Z" + "M1324 1448 1332 1450 1342 1450 1337 1457 1333 1458 1318 1451 1315 1445 1320 1440 1324 1448Z" + "M1345 1405 1339 1405 1324 1400 1314 1391 1318 1390 1333 1394 1344 1402 1345 1405Z" + "M643 1415 637 1418 618 1410 615 1404 605 1397 603 1392 591 1389 587 1380 588 1375 600 1379 606 1382 617 1384 621 1390 627 1398 638 1406 643 1415Z" + "M1409 1377 1402 1392 1409 1386 1417 1390 1413 1396 1423 1401 1428 1397 1440 1402 1436 1415 1444 1412 1445 1421 1449 1432 1444 1446 1439 1447 1432 1444 1434 1430 1431 1428 1418 1443 1411 1442 1419 1434 1408 1430 1396 1431 1374 1431 1372 1426 1379 1420 1374 1415 1384 1404 1395 1376 1402 1366 1412 1360 1418 1361 1415 1365 1409 1377Z" + "M538 1314 549 1313 546 1335 555 1350 551 1350 544 1341 540 1332 534 1326 532 1318 533 1312 538 1314Z" + "M3682 1376 3694 1407 3677 1401 3670 1426 3681 1443 3681 1455 3672 1445 3665 1458 3663 1444 3664 1428 3663 1409 3665 1396 3666 1372 3659 1354 3660 1329 3671 1320 3666 1311 3671 1308 3674 1321 3678 1339 3678 1357 3682 1376Z" + "M1971 1348 1951 1359 1934 1356 1944 1337 1938 1317 1953 1302 1962 1293 1971 1292 1984 1304 1977 1318 1979 1331 1971 1348Z" + "M2192 1283 2186 1300 2174 1288 2172 1280 2189 1273 2192 1283Z" + "M307 1252 296 1260 290 1255 288 1245 299 1238 305 1234 312 1236 317 1242 307 1252Z" + "M2014 1220 2002 1243 2013 1240 2026 1240 2023 1258 2013 1276 2024 1277 2035 1303 2043 1306 2050 1328 2053 1336 2067 1339 2066 1351 2060 1357 2064 1366 2054 1375 2039 1375 2020 1380 2014 1377 2007 1385 1996 1383 1988 1390 1982 1386 1999 1367 2009 1364 1991 1360 1988 1353 2000 1347 1994 1337 1996 1325 2013 1327 2014 1315 2007 1303 1993 1300 1990 1294 1994 1285 1991 1280 1984 1289 1984 1270 1978 1259 1982 1238 1991 1220 2000 1222 2014 1220Z" + "M164 1192 157 1195 150 1191 143 1185 154 1181 163 1183 164 1192Z" + "M1146 1139 1142 1151 1137 1149 1134 1142 1134 1140 1139 1133 1143 1134 1146 1139Z" + "M1116 1125 1103 1139 1095 1138 1092 1131 1101 1120 1116 1120 1116 1125Z" + "M94 1098 101 1103 108 1100 117 1107 129 1110 128 1113 119 1118 110 1113 106 1108 96 1110 93 1108 94 1098Z" + "M1079 1048 1081 1060 1087 1056 1094 1063 1106 1072 1119 1080 1120 1093 1128 1091 1137 1099 1127 1107 1109 1101 1102 1090 1091 1103 1075 1117 1071 1102 1056 1104 1065 1091 1067 1071 1071 1046 1079 1048Z" + "M1883 1026 1880 1044 1893 1063 1878 1083 1846 1101 1836 1105 1821 1102 1789 1093 1800 1082 1775 1069 1796 1064 1795 1056 1771 1049 1779 1031 1796 1027 1814 1046 1831 1031 1845 1039 1864 1024 1883 1026Z" + "M1185 1006 1172 1007 1169 993 1174 976 1184 971 1193 980 1193 993 1192 997 1185 1006Z" + "M57 1022 64 1029 62 1008 93 1012 115 1039 104 1051 85 1054 85 1080 80 1086 69 1085 61 1076 46 1068 43 1056 32 1052 19 1055 12 1046 15 1035 1 1042 6 1055 0 1066 0 950 28 974 58 1004 57 1022Z" + "M960 946 953 957 937 947 928 951 913 936 923 926 930 912 943 921 949 927 953 933 960 946Z" + "M4096 888 4084 890 4081 879 4096 864 4096 888Z" + "M15 886 0 888 0 864 1 863 11 863 28 873 27 878 15 886Z" + "M1018 933 1018 966 1033 941 1047 961 1043 984 1054 1004 1066 983 1074 956 1075 921 1091 923 1108 928 1123 944 1124 960 1115 976 1123 992 1122 1007 1100 1027 1084 1031 1072 1023 1069 1037 1058 1060 1054 1072 1041 1090 1025 1092 1016 1102 1015 1119 1002 1122 988 1142 976 1169 971 1187 971 1213 987 1217 993 1237 998 1253 1014 1249 1035 1258 1046 1266 1054 1275 1069 1281 1081 1290 1100 1291 1112 1293 1110 1310 1114 1329 1122 1350 1139 1367 1148 1362 1154 1343 1148 1312 1140 1302 1158 1293 1171 1279 1177 1265 1176 1251 1168 1233 1155 1216 1168 1193 1163 1172 1159 1135 1167 1129 1187 1136 1198 1138 1208 1132 1218 1140 1232 1154 1236 1163 1256 1165 1256 1184 1260 1213 1270 1216 1278 1229 1295 1217 1306 1192 1313 1182 1322 1202 1337 1230 1349 1256 1345 1269 1360 1280 1370 1291 1388 1297 1396 1303 1400 1319 1409 1322 1414 1329 1414 1350 1406 1357 1398 1364 1379 1370 1365 1385 1346 1388 1321 1384 1304 1384 1293 1385 1283 1398 1268 1405 1252 1428 1239 1444 1249 1441 1267 1419 1291 1404 1308 1403 1318 1411 1307 1423 1311 1441 1314 1453 1329 1461 1348 1459 1359 1441 1360 1453 1368 1459 1354 1469 1328 1479 1317 1485 1304 1497 1296 1495 1295 1482 1315 1469 1297 1469 1284 1471 1286 1476 1274 1484 1262 1490 1250 1494 1244 1505 1242 1507 1242 1515 1246 1523 1251 1524 1249 1518 1253 1522 1252 1526 1244 1529 1239 1528 1230 1531 1225 1532 1219 1532 1209 1537 1226 1534 1229 1537 1213 1541 1206 1541 1207 1539 1203 1544 1206 1544 1204 1555 1196 1566 1195 1563 1192 1562 1189 1558 1191 1566 1194 1569 1194 1574 1190 1580 1184 1591 1183 1591 1186 1581 1181 1575 1179 1563 1177 1570 1180 1579 1172 1577 1180 1581 1180 1595 1184 1596 1185 1601 1186 1615 1179 1625 1167 1629 1160 1637 1154 1638 1148 1643 1147 1648 1134 1657 1128 1663 1123 1671 1121 1680 1123 1689 1127 1701 1132 1710 1132 1715 1137 1730 1137 1739 1136 1744 1133 1751 1130 1753 1124 1752 1123 1746 1118 1743 1112 1732 1107 1722 1105 1717 1108 1709 1104 1702 1096 1691 1091 1689 1080 1695 1078 1694 1072 1688 1065 1685 1052 1686 1042 1685 1033 1686 1028 1688 1031 1691 1030 1697 1033 1699 1031 1701 1027 1699 1022 1701 1014 1701 1005 1694 996 1696 987 1693 980 1694 971 1697 960 1706 949 1712 943 1718 940 1724 940 1733 941 1739 943 1743 938 1754 936 1763 936 1780 934 1786 936 1793 940 1799 942 1808 950 1817 952 1824 957 1830 969 1833 974 1838 984 1835 992 1833 1001 1831 1008 1829 1015 1824 1018 1817 1019 1807 1021 1804 1029 1800 1041 1798 1051 1798 1058 1797 1060 1799 1060 1805 1054 1813 1051 1820 1053 1822 1051 1827 1049 1837 1046 1834 1043 1834 1043 1836 1046 1836 1045 1839 1044 1844 1045 1846 1043 1850 1044 1851 1043 1857 1040 1860 1038 1861 1036 1865 1040 1867 1041 1865 1044 1867 1045 1867 1048 1865 1051 1865 1052 1866 1054 1865 1059 1866 1064 1866 1068 1865 1069 1863 1073 1864 1076 1865 1079 1865 1081 1864 1086 1865 1088 1865 1092 1868 1095 1870 1099 1872 1102 1875 1101 1877 1100 1879 1102 1883 1099 1887 1098 1892 1097 1897 1098 1900 1098 1906 1097 1907 1095 1912 1096 1915 1094 1918 1094 1921 1096 1923 1099 1929 1103 1934 1109 1939 1113 1943 1113 1945 1117 1946 1118 1945 1121 1948 1127 1947 1132 1944 1139 1942 1143 1938 1149 1939 1148 1940 1155 1940 1160 1942 1164 1946 1168 1949 1174 1949 1182 1941 1187 1940 1187 1936 1189 1926 1196 1921 1203 1921 1204 1918 1213 1919 1222 1914 1226 1911 1232 1905 1236 1906 1239 1909 1236 1913 1236 1916 1229 1917 1233 1922 1233 1928 1228 1935 1232 1944 1237 1944 1240 1935 1236 1931 1236 1922 1250 1918 1248 1912 1252 1909 1256 1917 1264 1917 1272 1923 1272 1927 1282 1927 1294 1926 1301 1931 1310 1933 1316 1929 1316 1926 1330 1926 1344 1925 1334 1929 1338 1934 1347 1935 1356 1941 1358 1950 1364 1950 1368 1952 1376 1957 1383 1964 1383 1970 1387 1970 1393 1976 1398 1980 1411 1982 1413 1980 1422 1979 1434 1982 1438 1984 1446 1986 1458 1996 1460 2001 1464 2000 1467 2006 1473 2026 1479 2028 1480 2036 1471 2045 1475 2049 1495 2051 1495 2062 1504 2055 1518 2059 1537 2066 1543 2072 1541 2079 1554 2075 1576 2081 1593 2081 1610 2090 1624 2103 1633 2106 1643 2107 1647 2110 1651 2125 1653 2132 1648 2151 1643 2158 1626 2174 1619 2188 1611 2198 1608 2198 1605 2206 1606 2229 1602 2247 1601 2255 1598 2259 1596 2275 1584 2291 1582 2304 1573 2309 1570 2317 1558 2317 1540 2321 1532 2327 1519 2331 1506 2340 1496 2353 1495 2362 1496 2369 1494 2382 1492 2389 1484 2396 1471 2419 1461 2430 1453 2436 1448 2449 1441 2457 1436 2465 1423 2473 1415 2470 1408 2472 1398 2466 1390 2466 1383 2459 1382 2466 1397 2478 1395 2487 1402 2493 1402 2500 1391 2519 1374 2527 1351 2530 1339 2528 1341 2537 1339 2548 1341 2555 1334 2561 1322 2563 1311 2557 1307 2561 1309 2576 1316 2581 1323 2576 1326 2584 1316 2589 1306 2599 1305 2615 1302 2623 1291 2623 1282 2631 1279 2644 1290 2656 1301 2659 1297 2674 1284 2684 1276 2705 1266 2712 1261 2720 1265 2739 1273 2750 1268 2749 1258 2748 1252 2753 1242 2760 1240 2778 1235 2778 1222 2772 1209 2759 1195 2748 1192 2736 1195 2726 1189 2714 1188 2684 1193 2667 1205 2654 1187 2649 1198 2635 1202 2608 1215 2614 1221 2581 1213 2577 1209 2597 1202 2594 1206 2572 1210 2544 1215 2534 1212 2520 1211 2504 1216 2503 1223 2481 1230 2459 1235 2438 1233 2418 1236 2407 1235 2391 1241 2375 1243 2351 1247 2325 1251 2297 1250 2277 1247 2260 1236 2254 1235 2249 1212 2237 1192 2224 1183 2217 1178 2207 1180 2203 1171 2188 1159 2167 1149 2144 1144 2139 1141 2130 1132 2123 1124 2118 1127 2113 1122 2102 1125 2094 1134 2087 1140 2078 1138 2073 1134 2079 1127 2074 1129 2070 1127 2060 1131 2058 1133 2051 1138 2044 1137 2039 1143 2037 1151 2032 1149 2029 1154 2028 1153 2022 1156 2018 1161 2017 1166 2010 1170 2004 1166 2001 1168 1995 1166 1984 1168 1981 1166 1972 1162 1966 1158 1962 1156 1956 1158 1953 1156 1952 1153 1948 1148 1945 1143 1946 1141 1950 1136 1953 1133 1953 1132 1956 1138 1962 1135 1963 1133 1965 1128 1966 1126 1959 1124 1961 1120 1960 1118 1955 1114 1955 1111 1953 1106 1953 1105 1956 1104 1954 1098 1952 1096 1949 1097 1947 1096 1945 1093 1942 1089 1940 1085 1938 1084 1935 1081 1933 1082 1936 1080 1939 1077 1936 1073 1934 1072 1932 1072 1929 1073 1925 1070 1923 1073 1921 1069 1917 1064 1913 1061 1909 1056 1905 1051 1900 1052 1898 1054 1900 1055 1899 1053 1895 1049 1894 1048 1897 1041 1897 1037 1896 1032 1893 1026 1893 1023 1890 1017 1888 1010 1888 1005 1886 999 1881 986 1868 980 1864 971 1861 964 1862 955 1866 949 1868 941 1865 933 1862 922 1857 914 1855 901 1850 891 1844 888 1841 882 1840 870 1836 866 1831 853 1824 848 1816 845 1810 849 1809 848 1806 850 1803 850 1798 846 1793 845 1788 842 1782 832 1769 820 1760 815 1752 805 1747 803 1744 805 1736 799 1733 792 1727 789 1718 783 1717 776 1710 771 1704 771 1700 764 1690 760 1680 761 1674 752 1669 749 1670 742 1666 740 1671 742 1678 743 1688 747 1693 756 1702 757 1705 759 1706 761 1711 763 1710 765 1719 768 1722 771 1727 778 1733 782 1745 785 1750 788 1756 789 1763 794 1763 799 1769 803 1774 803 1777 798 1781 796 1781 793 1774 786 1767 777 1761 772 1757 772 1748 770 1741 765 1737 757 1732 756 1733 753 1730 746 1727 739 1719 740 1719 744 1719 749 1714 749 1709 740 1699 734 1696 729 1688 725 1679 720 1668 715 1656 713 1649 706 1641 701 1640 700 1636 693 1635 689 1631 678 1630 676 1628 674 1620 663 1606 654 1586 654 1583 649 1578 640 1566 639 1554 633 1546 635 1534 635 1521 631 1509 636 1494 638 1465 636 1443 633 1429 629 1421 631 1417 647 1423 653 1439 656 1435 654 1421 650 1407 649 1407 627 1389 619 1382 598 1374 592 1358 593 1347 579 1339 577 1324 563 1310 563 1299 557 1292 547 1286 543 1268 529 1251 522 1231 512 1230 493 1229 480 1223 457 1200 446 1196 426 1188 410 1189 388 1179 374 1169 362 1174 364 1190 358 1191 344 1196 334 1204 322 1208 320 1195 325 1173 337 1166 334 1160 320 1173 312 1188 296 1204 304 1215 293 1231 281 1239 270 1246 267 1255 249 1266 245 1276 232 1284 224 1283 214 1288 202 1295 193 1302 173 1307 171 1304 184 1295 195 1289 207 1278 221 1275 227 1267 243 1255 245 1250 253 1243 255 1227 261 1214 248 1220 244 1217 238 1225 231 1213 228 1221 224 1210 212 1219 205 1219 204 1206 206 1198 199 1190 184 1194 175 1183 167 1178 167 1165 158 1155 162 1141 172 1127 176 1114 185 1112 193 1116 202 1104 210 1106 219 1098 217 1087 210 1082 219 1072 212 1072 200 1078 196 1084 187 1078 171 1081 154 1074 150 1064 135 1048 151 1036 177 1022 186 1022 184 1036 208 1035 199 1018 185 1007 177 992 166 979 151 969 157 953 177 952 192 937 194 921 206 906 217 902 238 886 249 889 266 870 284 877 292 893 297 886 316 889 316 896 333 902 345 899 368 910 390 913 399 917 414 912 432 922 444 926 465 934 483 949 495 952 505 939 519 929 536 933 553 919 571 910 579 924 588 916 590 900 598 904 617 934 632 911 634 936 648 931 652 921 666 923 683 937 710 949 726 954 737 952 752 968 736 983 757 990 787 986 797 981 809 999 822 984 810 971 817 960 831 959 840 955 849 963 861 980 874 977 894 991 911 986 928 987 927 968 937 962 954 973 954 1001 962 977 971 978 976 947 964 927 950 914 951 876 965 850 980 856 991 871 1007 910 997 927 1018 933Z" + "M749 804 743 822 769 811 784 830 797 810 808 823 817 859 823 844 815 805 825 800 836 806 849 822 856 858 859 883 879 900 899 916 898 930 879 933 886 945 883 957 862 952 842 943 829 945 808 956 774 962 759 964 753 949 737 940 727 944 713 918 721 914 738 909 754 910 769 904 747 896 723 899 707 898 701 886 727 872 709 872 689 863 699 835 707 820 737 797 749 804Z" + "M859 792 849 818 831 791 835 785 850 784 859 792Z" + "M1179 805 1180 816 1168 814 1156 814 1144 819 1140 817 1128 796 1128 781 1134 779 1160 783 1179 805Z" + "M1063 803 1072 827 1083 796 1111 779 1131 820 1129 844 1152 834 1163 819 1188 838 1203 855 1205 871 1226 863 1238 885 1265 899 1275 913 1286 943 1265 958 1292 978 1310 985 1326 1012 1344 1014 1341 1034 1321 1066 1307 1054 1289 1028 1274 1031 1273 1047 1285 1063 1300 1075 1305 1082 1312 1108 1308 1126 1294 1119 1265 1099 1281 1121 1293 1136 1295 1144 1264 1134 1240 1120 1226 1108 1230 1101 1213 1087 1197 1075 1197 1082 1164 1086 1154 1077 1162 1058 1183 1057 1207 1054 1203 1044 1207 1030 1221 1002 1218 988 1214 978 1196 963 1173 953 1181 944 1169 924 1159 922 1150 911 1144 921 1123 925 1082 918 1057 908 1039 903 1030 891 1041 875 1025 875 1022 838 1030 804 1042 788 1071 777 1063 803Z" + "M906 775 920 784 940 779 943 790 932 809 950 826 948 859 929 873 918 870 910 856 882 828 882 815 905 820 893 795 906 775Z" + "M3682 801 3665 801 3641 796 3639 794 3650 778 3664 775 3681 790 3682 801Z" + "M988 818 975 846 962 844 955 811 956 792 961 774 973 763 996 765 1018 775 1001 810 988 818Z" + "M677 868 647 886 641 871 615 852 619 840 628 808 638 782 627 757 665 750 681 759 710 761 722 773 734 790 719 800 692 827 677 853 677 868Z" + "M3763 723 3750 740 3732 736 3711 719 3713 704 3734 711 3763 723Z" + "M983 727 977 744 960 741 946 729 952 709 969 697 979 713 983 727Z" + "M3699 701 3690 734 3648 733 3629 743 3606 715 3613 683 3628 674 3658 676 3699 701Z" + "M927 646 936 669 936 693 931 726 912 731 900 724 900 697 882 701 881 665 893 666 910 650 926 652 927 646Z" + "M817 671 821 688 831 680 843 682 845 705 838 726 800 733 771 751 754 752 752 738 776 719 725 724 709 716 724 671 735 658 767 674 787 702 807 705 791 660 801 642 813 648 817 671Z" + "M2703 892 2696 895 2659 891 2656 875 2635 866 2633 846 2645 838 2645 818 2667 784 2657 779 2684 742 2681 723 2706 699 2744 669 2782 660 2801 642 2823 635 2831 655 2824 670 2783 693 2749 715 2713 756 2696 796 2679 833 2681 863 2703 892Z" + "M971 627 983 643 1006 643 1016 659 1013 677 1026 688 1033 699 1049 701 1065 705 1083 695 1106 691 1125 694 1137 711 1140 730 1133 741 1116 750 1101 745 1068 752 1045 752 1027 747 996 733 993 709 991 686 980 666 956 660 943 644 947 624 971 627Z" + "M726 599 724 638 716 655 705 658 684 678 666 685 650 675 669 639 693 606 710 606 726 599Z" + "M3265 633 3268 658 3279 646 3312 647 3337 670 3347 688 3344 712 3331 725 3301 749 3293 761 3307 767 3324 778 3334 770 3340 796 3345 785 3363 779 3399 786 3402 804 3450 810 3450 780 3475 787 3493 787 3511 807 3516 832 3510 847 3524 876 3542 890 3553 853 3571 869 3590 859 3612 870 3621 860 3639 865 3631 831 3646 815 3749 839 3759 861 3788 888 3834 881 3857 887 3867 901 3865 926 3879 935 3894 928 3915 928 3936 934 3958 930 3977 959 3992 949 3982 928 3987 913 4024 923 4047 921 4080 936 4096 950 4096 1066 4096 1067 4081 1078 4067 1076 4077 1090 4084 1112 4089 1118 4090 1129 4087 1135 4066 1130 4034 1148 4024 1151 4007 1168 3990 1182 3986 1192 3970 1176 3940 1194 3935 1186 3924 1196 3909 1192 3905 1207 3891 1228 3892 1237 3905 1242 3903 1272 3893 1273 3888 1290 3893 1298 3873 1308 3869 1330 3852 1335 3848 1354 3832 1371 3828 1358 3823 1331 3816 1288 3822 1260 3832 1247 3832 1237 3850 1232 3870 1205 3890 1182 3910 1163 3919 1129 3906 1131 3899 1151 3870 1177 3861 1148 3831 1156 3803 1195 3812 1209 3787 1214 3769 1217 3770 1201 3752 1197 3738 1208 3703 1204 3666 1211 3629 1253 3585 1301 3603 1303 3609 1316 3620 1320 3627 1310 3640 1311 3656 1333 3657 1349 3648 1367 3647 1388 3642 1416 3624 1441 3621 1452 3605 1471 3590 1490 3583 1499 3567 1508 3560 1508 3553 1501 3538 1512 3536 1517 3532 1516 3527 1521 3523 1527 3524 1537 3518 1541 3516 1543 3512 1548 3504 1550 3499 1554 3499 1561 3497 1562 3502 1565 3508 1571 3518 1588 3521 1597 3521 1614 3517 1621 3506 1624 3497 1630 3487 1631 3486 1623 3488 1613 3483 1598 3491 1596 3484 1584 3478 1581 3477 1584 3473 1585 3473 1582 3470 1581 3467 1578 3470 1572 3473 1570 3472 1568 3475 1560 3474 1557 3467 1556 3462 1552 3446 1556 3438 1563 3425 1567 3431 1560 3429 1554 3438 1544 3432 1537 3422 1542 3409 1552 3402 1562 3391 1562 3385 1569 3391 1579 3401 1581 3401 1588 3410 1592 3423 1582 3433 1587 3440 1588 3442 1595 3426 1599 3421 1607 3410 1614 3404 1624 3416 1631 3420 1645 3427 1657 3435 1667 3435 1677 3428 1681 3430 1688 3437 1692 3435 1703 3432 1713 3426 1714 3418 1728 3409 1745 3398 1760 3382 1771 3367 1782 3354 1783 3347 1789 3343 1785 3336 1791 3321 1797 3308 1799 3305 1812 3298 1812 3295 1803 3298 1799 3283 1795 3277 1797 3262 1807 3253 1819 3250 1827 3259 1840 3270 1855 3280 1863 3287 1872 3292 1894 3290 1914 3281 1922 3268 1929 3259 1939 3244 1950 3240 1942 3244 1935 3235 1928 3226 1926 3221 1920 3215 1908 3205 1903 3195 1903 3197 1894 3187 1894 3186 1907 3180 1924 3176 1934 3177 1942 3184 1943 3189 1953 3191 1963 3197 1970 3204 1971 3210 1977 3213 1978 3219 1985 3224 1993 3225 2000 3224 2006 3225 2009 3226 2016 3230 2019 3234 2029 3234 2033 3226 2034 3215 2026 3202 2017 3200 2011 3194 2003 3192 1994 3188 1987 3189 1979 3187 1974 3182 1970 3180 1964 3174 1958 3169 1952 3167 1959 3165 1953 3166 1945 3169 1934 3168 1926 3172 1917 3168 1910 3169 1897 3164 1891 3160 1877 3158 1862 3154 1853 3146 1858 3133 1867 3127 1866 3120 1863 3124 1848 3121 1837 3112 1823 3114 1819 3107 1817 3099 1808 3096 1801 3095 1795 3093 1789 3088 1782 3078 1781 3079 1786 3075 1793 3070 1791 3069 1793 3065 1792 3061 1791 3059 1795 3052 1795 3038 1797 3038 1807 3032 1814 3016 1822 3003 1836 2995 1844 2983 1851 2983 1857 2977 1860 2967 1864 2962 1865 2959 1874 2961 1889 2961 1899 2957 1910 2957 1930 2951 1930 2946 1939 2949 1943 2939 1946 2935 1954 2930 1957 2919 1946 2914 1930 2910 1918 2906 1913 2900 1902 2897 1887 2895 1880 2885 1864 2880 1841 2877 1825 2877 1811 2874 1799 2858 1806 2850 1805 2835 1790 2840 1786 2837 1781 2824 1770 2815 1767 2812 1758 2803 1749 2782 1751 2764 1751 2748 1753 2726 1749 2714 1746 2701 1745 2696 1729 2691 1727 2682 1729 2671 1735 2657 1731 2645 1721 2634 1718 2627 1705 2618 1688 2612 1690 2605 1686 2601 1691 2594 1690 2596 1696 2595 1699 2599 1709 2603 1720 2609 1723 2611 1727 2619 1733 2619 1738 2618 1742 2620 1746 2623 1750 2624 1754 2626 1757 2625 1748 2628 1741 2632 1740 2635 1744 2635 1751 2633 1759 2635 1764 2637 1763 2637 1766 2646 1764 2656 1765 2662 1765 2670 1757 2679 1749 2686 1741 2689 1736 2691 1738 2690 1743 2688 1745 2690 1755 2695 1764 2701 1768 2709 1770 2716 1772 2721 1779 2724 1783 2728 1785 2728 1787 2724 1795 2723 1798 2718 1802 2713 1810 2708 1810 2706 1813 2704 1819 2706 1827 2704 1828 2699 1828 2692 1833 2691 1839 2688 1841 2681 1841 2677 1844 2677 1849 2671 1852 2665 1851 2658 1855 2652 1856 2644 1859 2642 1864 2642 1868 2630 1873 2612 1879 2602 1887 2597 1888 2593 1887 2587 1892 2580 1894 2570 1895 2567 1895 2565 1898 2562 1899 2560 1902 2554 1902 2551 1904 2543 1903 2540 1896 2540 1890 2538 1886 2536 1878 2533 1873 2535 1872 2534 1867 2535 1865 2535 1859 2533 1854 2530 1851 2529 1846 2523 1842 2517 1832 2514 1822 2506 1814 2501 1812 2493 1800 2492 1791 2492 1784 2486 1770 2481 1766 2474 1763 2471 1756 2471 1753 2468 1746 2465 1744 2460 1734 2454 1724 2448 1715 2442 1715 2444 1708 2444 1704 2446 1698 2445 1696 2442 1702 2440 1711 2437 1718 2434 1720 2430 1716 2425 1711 2417 1692 2416 1693 2420 1707 2427 1720 2436 1740 2440 1747 2444 1754 2454 1767 2452 1770 2452 1778 2465 1789 2467 1791 2471 1803 2469 1806 2470 1818 2474 1832 2479 1835 2485 1840 2492 1854 2495 1864 2501 1870 2517 1881 2523 1888 2529 1895 2533 1899 2538 1902 2541 1906 2541 1911 2534 1914 2539 1917 2543 1919 2545 1924 2550 1928 2556 1929 2566 1926 2579 1924 2589 1921 2594 1920 2598 1918 2605 1917 2609 1917 2614 1915 2620 1914 2625 1910 2630 1910 2630 1913 2629 1920 2629 1926 2626 1930 2623 1943 2618 1956 2611 1970 2601 1987 2591 2000 2578 2015 2566 2025 2549 2036 2539 2045 2526 2058 2524 2064 2521 2067 2513 2072 2510 2076 2506 2077 2504 2085 2501 2090 2499 2098 2494 2101 2489 2115 2489 2122 2497 2126 2497 2129 2494 2136 2495 2139 2494 2145 2498 2152 2503 2163 2507 2166 2509 2171 2508 2183 2509 2193 2510 2211 2512 2217 2509 2225 2504 2234 2497 2241 2486 2246 2474 2251 2461 2264 2456 2266 2448 2275 2444 2278 2443 2286 2448 2296 2450 2303 2451 2306 2453 2306 2452 2318 2450 2324 2453 2326 2451 2331 2447 2335 2437 2340 2424 2346 2419 2351 2420 2356 2423 2357 2422 2364 2419 2373 2417 2384 2414 2390 2407 2396 2404 2398 2400 2405 2396 2412 2390 2421 2377 2435 2369 2443 2360 2449 2349 2455 2343 2455 2341 2459 2334 2457 2329 2460 2316 2457 2310 2459 2305 2458 2293 2463 2283 2466 2276 2471 2271 2471 2266 2466 2263 2466 2258 2460 2257 2462 2256 2458 2256 2450 2252 2441 2256 2438 2255 2428 2248 2416 2242 2404 2234 2388 2226 2378 2221 2368 2219 2356 2216 2347 2212 2328 2212 2313 2210 2306 2206 2301 2200 2291 2194 2276 2191 2269 2182 2257 2182 2248 2180 2240 2182 2230 2186 2219 2187 2214 2190 2204 2193 2199 2199 2191 2203 2186 2204 2177 2204 2171 2200 2167 2197 2160 2194 2153 2195 2150 2199 2146 2195 2135 2193 2127 2187 2120 2188 2118 2187 2114 2184 2105 2174 2093 2163 2082 2155 2072 2148 2061 2148 2057 2151 2053 2154 2045 2156 2037 2154 2035 2158 2022 2159 2013 2155 2005 2150 2004 2147 1998 2145 1997 2145 1994 2133 1998 2129 1997 2124 2000 2115 1999 2109 1992 2105 1984 2097 1977 2089 1977 2079 1977 2069 1978 2060 1980 2042 1987 2036 1991 2026 1994 2016 1991 2010 1991 2002 1989 1995 1989 1982 1991 1974 1994 1962 1999 1960 1998 1957 1998 1946 1993 1935 1984 1926 1978 1918 1971 1915 1970 1907 1965 1901 1959 1899 1955 1897 1946 1892 1939 1888 1935 1885 1933 1882 1931 1881 1926 1879 1923 1876 1922 1870 1917 1865 1916 1862 1913 1862 1911 1859 1908 1858 1906 1856 1897 1858 1892 1853 1883 1847 1879 1852 1876 1858 1868 1861 1862 1860 1856 1863 1850 1864 1838 1863 1827 1862 1821 1863 1815 1860 1809 1854 1804 1854 1798 1855 1793 1859 1789 1863 1783 1862 1779 1866 1770 1872 1762 1876 1760 1879 1753 1880 1746 1884 1738 1891 1734 1898 1721 1904 1715 1915 1714 1924 1705 1930 1702 1939 1691 1936 1674 1941 1663 1942 1656 1949 1647 1961 1640 1969 1635 1977 1620 1981 1612 1989 1612 1996 1618 2007 1617 2018 1620 2023 1620 2034 1612 2047 1610 2054 1604 2065 1600 2084 1597 2103 1596 2109 1598 2119 1593 2131 1593 2136 1596 2144 1595 2156 1589 2164 1591 2164 1598 2173 1593 2174 1596 2169 1603 2169 1609 2172 1613 2171 1625 2163 1632 2166 1639 2172 1639 2174 1646 2179 1648 2192 1653 2197 1652 2206 1654 2221 1660 2227 1672 2237 1674 2253 1680 2265 1686 2271 1683 2276 1677 2274 1667 2277 1660 2285 1654 2293 1652 2309 1655 2312 1661 2317 1661 2320 1663 2332 1665 2334 1669 2349 1669 2360 1672 2372 1676 2377 1678 2386 1674 2390 1670 2400 1669 2409 1671 2412 1678 2414 1673 2423 1676 2432 1677 2438 1674 2441 1669 2440 1669 2443 1662 2446 1652 2447 1649 2448 1649 2452 1638 2457 1628 2458 1627 2457 1617 2459 1611 2455 1605 2459 1599 2452 1600 2443 1597 2435 1605 2418 1607 2409 1599 2396 1599 2394 1605 2386 1606 2375 1599 2362 1599 2356 1585 2347 1577 2353 1566 2346 1559 2358 1544 2376 1544 2381 1532 2402 1534 2416 1525 2429 1520 2448 1520 2468 1531 2484 1536 2498 1534 2507 1535 2521 1528 2522 1521 2520 1511 2513 1505 2507 1503 2503 1498 2488 1485 2475 1479 2465 1469 2474 1467 2483 1453 2477 1447 2493 1440 2493 1436 2483 1439 2474 1440 2466 1446 2456 1447 2446 1453 2446 1463 2452 1467 2464 1466 2461 1472 2449 1474 2434 1484 2427 1480 2430 1473 2417 1468 2419 1465 2430 1460 2427 1456 2409 1452 2408 1446 2398 1448 2394 1457 2385 1469 2385 1473 2380 1476 2376 1475 2373 1494 2367 1500 2363 1512 2367 1520 2368 1526 2378 1531 2376 1535 2362 1536 2357 1540 2348 1548 2344 1541 2344 1538 2338 1538 2332 1536 2318 1540 2326 1549 2320 1551 2314 1551 2308 1544 2305 1547 2308 1556 2314 1563 2309 1566 2316 1573 2321 1577 2322 1585 2311 1581 2314 1588 2307 1590 2311 1602 2304 1603 2295 1596 2290 1585 2288 1575 2284 1569 2278 1560 2277 1556 2275 1555 2275 1552 2269 1547 2268 1540 2269 1530 2270 1525 2268 1522 2266 1521 2263 1516 2258 1513 2247 1507 2241 1502 2230 1497 2221 1486 2223 1484 2218 1478 2218 1472 2210 1470 2207 1477 2203 1471 2204 1466 2204 1465 2207 1464 2198 1462 2188 1467 2189 1475 2188 1480 2191 1488 2202 1496 2208 1509 2220 1521 2229 1521 2232 1524 2229 1528 2239 1533 2247 1538 2257 1545 2258 1548 2256 1553 2250 1547 2240 1544 2235 1554 2243 1559 2242 1567 2237 1568 2231 1580 2226 1581 2226 1577 2229 1569 2231 1566 2227 1557 2223 1550 2219 1548 2215 1542 2208 1539 2203 1533 2195 1532 2186 1525 2175 1515 2168 1506 2164 1491 2158 1489 2149 1484 2144 1486 2137 1493 2133 1494 2122 1503 2100 1499 2083 1504 2082 1513 2083 1522 2072 1532 2057 1535 2056 1541 2049 1549 2045 1561 2049 1569 2043 1576 2040 1585 2032 1588 2024 1599 2009 1599 1998 1599 1991 1604 1987 1609 1981 1608 1977 1603 1974 1595 1963 1593 1959 1597 1953 1595 1947 1596 1948 1585 1947 1576 1942 1575 1940 1569 1941 1560 1945 1554 1946 1548 1948 1539 1948 1533 1946 1527 1945 1522 1946 1511 1941 1505 1957 1493 1971 1496 1986 1496 1999 1499 2008 1498 2026 1498 2032 1489 2034 1457 2023 1440 2014 1431 1997 1425 1996 1412 2011 1408 2030 1413 2026 1393 2037 1401 2063 1387 2067 1372 2077 1369 2086 1365 2092 1360 2102 1333 2117 1325 2127 1325 2129 1321 2138 1320 2140 1324 2148 1315 2146 1307 2145 1296 2140 1285 2140 1264 2142 1259 2145 1253 2155 1251 2159 1245 2168 1239 2168 1250 2165 1257 2166 1263 2172 1266 2169 1274 2166 1272 2158 1286 2161 1296 2161 1304 2173 1308 2172 1315 2184 1311 2190 1306 2203 1314 2209 1320 2216 1314 2234 1305 2249 1298 2260 1302 2261 1307 2272 1307 2274 1298 2290 1292 2288 1275 2288 1259 2294 1246 2304 1239 2313 1255 2322 1254 2325 1238 2326 1225 2322 1228 2315 1220 2314 1208 2328 1202 2342 1198 2355 1202 2366 1201 2379 1189 2367 1178 2347 1180 2327 1188 2308 1193 2302 1181 2291 1173 2293 1150 2288 1128 2293 1113 2303 1097 2329 1069 2337 1063 2336 1051 2320 1038 2300 1046 2289 1065 2291 1082 2273 1102 2251 1124 2243 1158 2251 1175 2262 1188 2251 1213 2239 1218 2235 1254 2229 1273 2215 1271 2208 1287 2195 1288 2192 1269 2182 1246 2173 1215 2166 1201 2143 1227 2128 1232 2112 1221 2108 1197 2105 1143 2115 1127 2145 1106 2168 1080 2189 1042 2216 986 2235 963 2266 923 2291 908 2310 910 2327 882 2348 883 2368 876 2404 901 2389 910 2402 931 2414 920 2432 940 2463 947 2506 982 2515 997 2516 1016 2503 1031 2485 1039 2434 1017 2426 1021 2444 1041 2446 1082 2460 1090 2469 1096 2471 1084 2463 1072 2471 1062 2498 1079 2508 1072 2500 1052 2527 1025 2537 1027 2548 1037 2555 1017 2545 1000 2551 982 2542 963 2574 973 2581 990 2566 993 2566 1010 2575 1020 2593 1013 2596 995 2619 980 2659 954 2668 955 2657 974 2671 977 2679 967 2700 966 2717 953 2730 972 2743 951 2731 932 2737 922 2771 932 2786 942 2828 977 2835 961 2824 945 2823 938 2810 935 2813 919 2807 893 2807 882 2828 849 2835 815 2844 807 2874 818 2876 839 2865 868 2873 879 2876 904 2874 949 2886 968 2881 988 2859 1029 2872 1034 2877 1023 2889 1016 2892 1002 2902 987 2895 970 2901 950 2888 947 2885 929 2895 895 2880 867 2900 842 2897 815 2903 814 2909 836 2905 871 2917 877 2912 851 2931 837 2954 835 2975 856 2965 825 2964 783 2984 775 3011 777 3036 771 3027 750 3040 721 3053 720 3075 697 3105 691 3109 679 3139 674 3148 685 3174 659 3194 660 3198 639 3208 617 3235 596 3255 613 3239 626 3265 633Z" + "M2607 1531 2613 1542 2618 1543 2621 1547 2612 1548 2610 1560 2608 1565 2604 1568 2604 1575 2608 1586 2619 1589 2626 1596 2643 1599 2660 1595 2662 1591 2659 1581 2661 1566 2652 1561 2655 1551 2648 1550 2650 1538 2661 1541 2671 1536 2662 1527 2659 1519 2650 1523 2649 1534 2645 1524 2645 1520 2648 1514 2645 1508 2632 1503 2627 1489 2621 1485 2620 1480 2631 1481 2632 1469 2642 1467 2651 1469 2654 1453 2652 1443 2640 1444 2630 1440 2617 1447 2607 1451 2601 1460 2590 1463 2579 1480 2589 1495 2588 1505 2601 1523 2607 1531Z" + "M980 605 975 607 954 603 951 588 974 589 982 599 980 605Z" + "M794 596 773 611 756 594 765 577 782 571 798 580 794 596Z" + "M2329 587 2304 609 2284 597 2292 583 2285 565 2308 554 2313 575 2329 587Z" + "M800 546 786 557 768 557 768 549 779 531 785 534 800 546Z" + "M958 576 941 588 932 575 927 554 926 530 941 532 947 536 961 556 958 576Z" + "M910 561 914 584 895 578 877 560 851 558 862 541 849 527 848 504 870 512 901 534 910 561Z" + "M3244 562 3179 584 3200 508 3210 501 3218 505 3247 539 3244 562Z" + "M2256 479 2293 525 2264 548 2258 589 2248 599 2243 642 2229 644 2205 612 2215 594 2198 578 2176 530 2167 482 2198 459 2204 482 2220 481 2225 459 2241 456 2256 479Z" + "M2338 433 2360 456 2343 491 2310 498 2276 488 2274 470 2258 469 2246 439 2281 419 2297 436 2309 415 2338 433Z" + "M2630 423 2615 432 2604 437 2603 448 2589 459 2577 443 2584 422 2558 420 2580 407 2598 406 2600 425 2607 408 2617 397 2634 412 2630 423Z" + "M3185 529 3160 537 3129 520 3110 496 3101 450 3085 437 3115 389 3140 372 3162 409 3188 474 3185 529Z" + "M1058 482 1072 502 1056 520 1035 563 1015 568 991 560 979 537 979 515 988 499 967 500 955 479 948 449 956 419 963 398 975 392 970 376 997 372 1011 411 1030 426 1049 439 1058 482Z" + "M1269 216 1299 224 1323 236 1344 260 1344 283 1316 320 1288 336 1278 353 1303 353 1276 398 1258 418 1238 473 1215 483 1207 496 1173 503 1189 510 1181 521 1190 550 1179 569 1162 585 1156 606 1141 621 1142 633 1162 631 1162 643 1131 672 1102 659 1068 667 1051 661 1030 658 1028 634 1049 623 1044 585 1051 581 1081 604 1066 569 1047 559 1056 537 1077 522 1080 501 1064 477 1059 443 1090 446 1099 453 1117 429 1091 421 1051 425 1031 401 1022 372 1008 349 1006 322 1023 307 1036 304 1058 290 1075 258 1089 263 1102 287 1110 239 1125 225 1146 214 1180 210 1186 220 1219 204 1244 210 1269 216Z" + "M1740 176 1811 251 1790 285 1746 289 1685 297 1691 312 1731 303 1765 331 1787 306 1797 335 1784 380 1813 352 1869 321 1903 336 1909 369 1863 421 1856 436 1820 448 1846 451 1833 498 1824 537 1824 599 1838 633 1820 635 1801 651 1822 676 1825 715 1813 719 1828 756 1802 760 1816 776 1812 791 1796 797 1780 797 1794 823 1794 840 1772 824 1766 834 1781 844 1796 866 1800 894 1780 901 1771 888 1757 867 1761 891 1748 909 1778 911 1794 912 1763 941 1732 966 1699 976 1686 977 1675 988 1659 1019 1634 1039 1627 1040 1611 1047 1595 1053 1585 1070 1585 1089 1579 1106 1561 1126 1565 1145 1560 1165 1554 1187 1538 1189 1522 1170 1499 1170 1488 1157 1480 1133 1461 1102 1455 1085 1453 1061 1437 1036 1442 1015 1434 1004 1445 969 1462 958 1467 944 1469 919 1456 931 1450 936 1440 940 1426 930 1425 907 1430 889 1440 888 1463 897 1444 875 1434 863 1422 868 1413 859 1425 825 1419 810 1409 783 1396 739 1381 722 1381 703 1351 676 1327 672 1296 674 1269 678 1255 663 1236 632 1265 615 1288 613 1240 599 1214 577 1216 555 1259 527 1300 498 1305 475 1274 452 1284 425 1323 375 1340 367 1335 332 1362 311 1397 298 1432 297 1444 323 1475 277 1502 308 1518 315 1541 341 1514 297 1516 260 1554 205 1594 209 1609 173 1649 163 1740 176Z";
+});
+
+// src/minds/merge.ts
+function redirect(id, source, target) {
+  return id === source ? target : id;
+}
+function replaceIds(ids, source, target) {
+  return [...new Set(ids.map((id) => redirect(id, source, target)))];
+}
+async function records3(tx, c, source, target, track) {
+  const mounts = await readBlueprintMounts(tx, { worldId: c.worldId, branchId: c.branchId, asOfStateSeq: c.seq });
+  const tags = new Map(["trust_beneficiary:", "interest:"].map((prefix) => [prefix + source, prefix + target]));
+  function redirectList(record, field) {
+    const ids = record[field];
+    if (Array.isArray(ids) && ids.includes(source))
+      record[field] = replaceIds(ids, source, target);
+  }
+  const bindings = mounts.flatMap((m) => (m.bundle?.tables ?? []).map((table) => {
+    const fields = [
+      table.indexMap?.ownerEntityId,
+      table.indexMap?.targetEntityId,
+      ...(table.refs ?? []).filter((r) => r.targetKind === "entity").map((r) => r.field)
+    ];
+    const paths = [...new Set(fields.filter((field) => !!field))];
+    return { blueprintId: m.blueprintId, table, paths, tableValidator: recordValidator(table) };
+  }));
+  const tables = new Map(bindings.map((b) => [JSON.stringify([b.blueprintId, b.table.tableId]), b]));
+  const declarations = bindings.map(({ blueprintId, table, paths }) => ({ bp: blueprintId, tbl: table.tableId, paths }));
+  const redirects = [];
+  let last = ["", "", ""];
+  for (;; ) {
+    const rows = await tx`select blueprint_id,table_id,record_id,data_jsonb from (${blueprintRows(tx, c, "record")}) r
+      join jsonb_to_recordset(${tx.json(declarations)}) t(bp text,tbl text,paths text[])
+        on t.bp=r.blueprint_id and t.tbl=r.table_id
+      where (r.owner_entity_id=${source} or r.target_entity_id=${source}
+        or exists(select from unnest(t.paths) f(path) where data_jsonb #>> string_to_array(f.path,'.')=${source})
+        or exists(select from unnest(${singular}::text[]) k where data_jsonb->>k=${source})
+        or exists(select from unnest(${plural}::text[]) k where (data_jsonb->k) ? ${source})
+        or data_jsonb->'tags' ?| ${[...tags.keys()]}::text[]
+        or data_jsonb#>>'{geometry,entityId}'=${source}
+        or data_jsonb#>'{geometry,visibleToEntityIds}' ? ${source}
+        or data_jsonb#>'{geometry,lastKnownBy}' ? ${source}
+        or data_jsonb#>'{initialSighting,visibleToEntityIds}' ? ${source}
+        or data_jsonb->'authorityGrants' @> ${tx.json([{ scopeEntityIds: [source] }])}
+        or data_jsonb->'accessGrants' @> jsonb_build_array(jsonb_build_object('entityId',${source}::text))
+        or data_jsonb->'accessGrants' @> jsonb_build_array(jsonb_build_object('actorEntityId',${source}::text)))
+      and (blueprint_id,table_id,record_id)>(${last[0]},${last[1]},${last[2]})
+      order by blueprint_id,table_id,record_id limit 100`;
+    const partial = [];
+    for (const row of rows) {
+      const { blueprint_id: blueprintId, table_id: tableId, record_id: recordId } = row;
+      last = [blueprintId, tableId, recordId];
+      const { table, paths, tableValidator } = tables.get(JSON.stringify([blueprintId, tableId]));
+      track(row);
+      const strict = tableValidator(row.data_jsonb);
+      const data = structuredClone(row.data_jsonb);
+      for (const field of [...singular, ...paths]) {
+        const keys = field.split("."), key = keys.pop();
+        const parent = lookupPath(data, keys.join("."));
+        if (parent && typeof parent === "object" && Object.hasOwn(parent, key) && Reflect.get(parent, key) === source)
+          Reflect.set(parent, key, target);
+      }
+      for (const field of plural)
+        redirectList(data, field);
+      if (Array.isArray(data.tags) && data.tags.some((tag) => tags.has(tag)))
+        data.tags = [...new Set(data.tags.map((tag) => tags.get(tag) ?? tag))];
+      const geometry = data.geometry;
+      if (geometry) {
+        if (geometry.entityId === source)
+          geometry.entityId = target;
+        redirectList(geometry, "visibleToEntityIds");
+        redirectList(geometry, "lastKnownBy");
+        const known = geometry.lastKnownBy;
+        if (known && typeof known === "object" && !Array.isArray(known) && Object.hasOwn(known, source)) {
+          if (!Object.hasOwn(known, target))
+            geometry.lastKnownBy = { ...known, [target]: known[source] };
+          delete geometry.lastKnownBy[source];
+        }
+      }
+      if (data.initialSighting)
+        redirectList(data.initialSighting, "visibleToEntityIds");
+      if (Array.isArray(data.authorityGrants)) {
+        for (const grant of data.authorityGrants)
+          if (grant && typeof grant === "object")
+            redirectList(grant, "scopeEntityIds");
+      }
+      if (Array.isArray(data.accessGrants)) {
+        const grants = data.accessGrants.map((g) => ({
+          ...g,
+          ...g.entityId === source && { entityId: target },
+          ...g.actorEntityId === source && { actorEntityId: target }
+        }));
+        data.accessGrants = [...new Map(grants.map((g) => [JSON.stringify(g), g])).values()];
+      }
+      const d = recordDelta(c, { blueprintId, tableId, recordId }, table, data, { strict });
+      if (!strict && d.value?.refs_jsonb?.length)
+        partial.push(d);
+      redirects.push(d);
+    }
+    if (partial.length)
+      await retainLiveRefs(tx, c, partial);
+    if (rows.length < 100)
+      break;
+  }
+  let changes = redirects;
+  const staged = redirects.map(({ key, value }, i) => ({ ...key, i, unique_key: value?.deleted ? null : value?.unique_key ?? null }));
+  if (staged.some((r) => r.unique_key != null)) {
+    const live = c.parentBranchId ? blueprintRows(tx, c, "record") : tx`select * from rpe_v5.rpe_blueprint_head_ptr
+      where world_id=${c.worldId} and branch_id=${c.branchId} and reality_id=${c.realityId} and not deleted`;
+    const collisions = await tx`with live as (${live}), proposed as (
+        select * from jsonb_to_recordset(${tx.json(staged)})
+          s(i int,reality_id text,blueprint_id text,table_id text,record_id text,unique_key text)
+      ), ranked as (
+        select *,row_number() over (partition by reality_id,blueprint_id,table_id,unique_key order by i) n
+        from proposed where unique_key is not null
+      ), untouched as (
+        select * from live v where unique_key is not null and not exists (select from proposed p where
+          (p.reality_id,p.blueprint_id,p.table_id,p.record_id)=(v.reality_id,v.blueprint_id,v.table_id,v.record_id))
+      ), links as (
+        select to_ns,to_id,on_delete from rpe_v5.rpe_blueprint_ref_edge where world_id=${c.worldId}
+          and branch_id=${c.branchId} and reality_id=${c.realityId} and not deleted
+        ${c.parentBranchId ? tx`union all select coalesce(f->>'toNs',f->>'to_ns'),coalesce(f->>'toId',f->>'to_id'),
+          coalesce(f->>'onDelete',f->>'on_delete') from live r cross join lateral jsonb_array_elements(r.refs_jsonb) f
+          where r.branch_id<>${c.branchId}` : tx``}
+      ) select d.i,v.rev_id,bool_or(e.on_delete='restrict') restricted
+        from ranked d left join untouched v using(reality_id,blueprint_id,table_id,unique_key)
+        left join links e on e.to_ns=d.blueprint_id||':'||d.table_id and e.to_id=d.record_id
+        where v.rev_id is not null or d.n>1 group by d.i,v.rev_id
+        order by d.i limit ${staged.length}`;
+    if (collisions.length && !collisions.some((row) => row.restricted)) {
+      track(collisions);
+      const session = new RecordSession(tx, c, mounts);
+      for (const d of redirects)
+        session.edits.set(recordEditKey(d), d);
+      for (const { i, restricted } of collisions) {
+        const d = redirects[i], k = d.key;
+        if (restricted === false)
+          await session.unlink(k.blueprint_id + ":" + k.table_id, k.record_id);
+        session.edits.set(recordEditKey(d), { ...d, value: { deleted: true, data_jsonb: null, refs_jsonb: [] } });
+      }
+      changes = [...session.edits.values()];
+    }
+  }
+  await checkBlueprintUniqueKeys(tx, c, changes);
+  const captured = await captureBlueprintDeltas(tx, c, changes);
+  if (changes.length > redirects.length)
+    track(captured.local.slice(redirects.length));
+  return captured;
+}
+async function articles2(tx, s, at, source, target, track) {
+  let cursor = "", count = 0, canon = false;
+  const keys = [source, ...["character", "player", "ensemble", "understudy"].map((prefix) => prefix + ":" + source)];
+  const seats = (ids) => ids && [...new Set(ids.map((id) => keys.includes(id) ? id.slice(0, id.length - source.length) + target : id))];
+  for (;; ) {
+    const rows = await tx`with ${lineage5(tx, s, requireOwner(s), at.seq)}
+      select doc from (${revisions3(tx, s, tx`a.slug>${cursor}`)}) a where not deleted and (
+        entity_id=${source} or native_activation->'boundEntityIds' ? ${source}
+        or doc#>'{membraneAcl,knownSeatIds}' ?| ${keys}::text[] or doc#>'{membraneAcl,hiddenFromSeatIds}' ?| ${keys}::text[])
+      order by slug limit 32`;
+    for (const { doc } of rows) {
+      track(doc);
+      cursor = doc.slug;
+      const acl = doc.membraneAcl;
+      await writeArticle(tx, s, at, {
+        ...doc,
+        entityId: doc.entityId === source ? target : doc.entityId,
+        nativeActivation: { ...doc.nativeActivation, boundEntityIds: replaceIds(doc.nativeActivation.boundEntityIds, source, target) },
+        membraneAcl: acl && { ...acl, knownSeatIds: seats(acl.knownSeatIds), hiddenFromSeatIds: seats(acl.hiddenFromSeatIds) }
+      });
+      count++;
+      canon ||= doc.layer === 1;
+    }
+    if (rows.length < 32)
+      break;
+  }
+  if (canon && s.branchId === s.worldId + ":main")
+    await tx`update rpe_v5.rpe_world set canon_rev=canon_rev+1,updated_at=${at.now} where world_id=${s.worldId}`;
+  return count;
+}
+async function edges(tx, c, source, target, track) {
+  const touched = [], seen = new Set;
+  const key = ({ relationId, validFromClockMs, ...edge }) => JSON.stringify(edge, (_, value) => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.keys(value).sort().map((k) => [k, value[k]])) : value);
+  let cursor = "";
+  for (;; ) {
+    const page = await relationsAt(tx, c, { rootEntityIds: [source, target], cursor, limit: 200 }, true);
+    for (const e of page) {
+      track(e);
+      cursor = e.relationId;
+      if (e.fromEntityId === source || e.toEntityId === source)
+        touched.push(e);
+      else
+        seen.add(key(e));
+    }
+    if (page.length < 200)
+      break;
+  }
+  const before = [], after = [];
+  for (const e of touched) {
+    before.push(e);
+    after.push({ ...e, deleted: true });
+    const next = {
+      ...e,
+      relationId: crypto.randomUUID(),
+      fromEntityId: redirect(e.fromEntityId, source, target),
+      toEntityId: redirect(e.toEntityId, source, target)
+    };
+    if (next.fromEntityId === next.toEntityId || seen.has(key(next)))
+      continue;
+    seen.add(key(next));
+    before.push({ ...next, deleted: true });
+    after.push(next);
+  }
+  return { before, after, count: touched.length };
+}
+function aliases4(from, to) {
+  const values = [...to.aliases];
+  const seen = new Set([to.canonicalName, ...values.map((a) => a.alias)].map((s) => s.trim().toLowerCase()));
+  function include(a) {
+    const key = a.alias.trim().toLowerCase();
+    if (key && !seen.has(key)) {
+      values.push(a);
+      seen.add(key);
+    }
+  }
+  from.aliases.forEach(include);
+  for (const alias of [
+    from.canonicalName,
+    from.attributes?.knownName,
+    from.attributes?.known_name,
+    to.attributes?.knownName,
+    to.attributes?.known_name
+  ]) {
+    if (typeof alias === "string")
+      include({ alias, kind: "chosen_name", knownByScope: "public" });
+  }
+  return values;
+}
+async function mergeActor(sql, q, s) {
+  const { source, target } = q;
+  if (source === target)
+    throw Object.assign(new Error("Choose two different characters."), { code: "schema_invalid", details: { badRequest: true } });
+  const digest = new Bun.CryptoHasher("sha256");
+  const track = (v) => {
+    digest.update(JSON.stringify(v));
+  };
+  let summary;
+  return atomic(sql, async (tx) => {
+    const result = await mutate(tx, q, "cast.merge", async (db, c, receiptId) => {
+      const from = await readState(db, c, source), to = await readState(db, c, target);
+      if (from?.kind !== "person" || to?.kind !== "person" || from.standing === "retired" || to.standing === "retired")
+        throw Object.assign(new Error("Choose two active characters."), { code: "not_found" });
+      const human = (person) => person.attributes?.playing === "user" || person.attributes?.pov === true || isHumanActor(db, c, person.entityId);
+      if (await human(from) && !await human(to))
+        throw Object.assign(new Error("A player character cannot be merged into a non-player character."), { code: "player_agency_violation", status: 403, details: { merge: true } });
+      track([from, to]);
+      let cursor = "", items = 0;
+      const revisions = [
+        revision(c, { ...to, aliases: aliases4(from, to) }),
+        revision(c, {
+          ...from,
+          standing: "retired",
+          presence: "away",
+          physicalParent: undefined,
+          mergedIntoEntityId: target,
+          attributes: { ...from.attributes, mergedIntoEntityId: target, mergedIntoActorId: target }
+        })
+      ];
+      for (;; ) {
+        const children = await db`select state_json from (${effective(db, c)}) e
+          where parent_entity_id=${source} and not deleted and entity_id>${cursor} order by entity_id limit 100`;
+        track(children);
+        items += children.length;
+        for (const { state_json: child } of children) {
+          cursor = child.entityId;
+          const edge = child.physicalParent;
+          if (!edge || edge.mode === "at_place" || child.entityId === target)
+            throw Object.assign(new Error("Move the destination character out of the duplicate\u2019s belongings first."), { code: "head_seq_conflict" });
+          revisions.push(revision(c, { ...child, physicalParent: edge.mode === "inside" ? { ...edge, parentEntityId: target } : edge.mode === "upon" ? { ...edge, surfaceEntityId: target } : { ...edge, hostEntityId: target } }));
+        }
+        if (children.length < 100)
+          break;
+      }
+      const relations = await edges(db, c, source, target, track);
+      const memory = await mergeMemory(db, c, source, target, track);
+      const wiki = await articles2(db, s, {
+        seq: c.seq,
+        now: Date.now(),
+        take: receiptId,
+        sovereignty: c.sovereigntyProfile,
+        clock: (await realityAt(db, c)).clockEpochMs
+      }, source, target, track);
+      const bp = await records3(db, c, source, target, track);
+      const pov = await db`update rpe_v5.rpe_branch set active_pov_entity_id=${target} where world_id=${c.worldId}
+        and branch_id=${c.branchId} and active_pov_entity_id=${source} returning branch_id`;
+      track(pov.length);
+      const counts = {
+        ...memory.counts,
+        items,
+        relations: relations.count,
+        articles: wiki,
+        blueprintRecords: bp.after.length,
+        activePov: pov.length
+      };
+      const labels = {
+        memories: "Memories",
+        beliefs: "Beliefs",
+        tier1: "Working memory slots",
+        desk: "Private desk notes",
+        growth: "Growth proposals",
+        objections: "Objections",
+        items: "Carried items",
+        relations: "Relationships",
+        articles: "World Book entries",
+        blueprintRecords: "Blueprint records",
+        activePov: "Active point of view"
+      };
+      const wordedPreview = "Merge " + from.canonicalName + " into " + to.canonicalName + " and retire the duplicate.";
+      summary = {
+        counts,
+        wordedPreview,
+        collisionNotes: memory.collisionNotes,
+        binding: digest.digest("hex"),
+        beforeAfterDiff: [
+          { fieldLabel: "Cast", before: [from.canonicalName, to.canonicalName], after: to.canonicalName },
+          ...Object.keys(counts).map((key) => ({
+            fieldLabel: labels[key],
+            before: counts[key],
+            after: counts[key] ? "Linked to " + to.canonicalName : "Unchanged"
+          }))
+        ]
+      };
+      const before = { relations: relations.before, blueprints: bp.local, ...pov.length && { activePov: source } };
+      const after = { revisions, relations: relations.after, blueprints: bp.after, counts: summary.counts, collisionNotes: summary.collisionNotes, ...pov.length && { activePov: target } };
+      return { before, after, wordedSummary: wordedPreview };
+    });
+    if (q.dryRun) {
+      await tx.rollback();
+      return { ...summary, dryRun: true, headSeq: result.headSeq - 1, realityId: result.realityId };
+    }
+    return { ...summary, ...result, dryRun: false, wordedSummary: summary.wordedPreview };
+  }).catch((error) => {
+    throw recordConflict(error);
+  });
+}
+var singular, plural;
+var init_merge = __esm(() => {
+  init_write2();
+  init_projections();
+  init_relations();
+  init_blueprints();
+  init_validate();
+  init_records2();
+  init_scope();
+  init_articles();
+  init_merge_memory();
+  singular = [
+    "entityId",
+    "ownerEntityId",
+    "holderEntityId",
+    "presumedHolderEntityId",
+    "heldInTrustForEntityId",
+    "collectiveEntityId",
+    "actorEntityId",
+    "subjectEntityId",
+    "targetEntityId",
+    "fromEntityId",
+    "senderEntityId"
+  ];
+  plural = [
+    "recipientEntityIds",
+    "visibleToEntityIds",
+    "signatoryEntityIds",
+    "memberEntityIds",
+    "partyEntityIds",
+    "signedPartyEntityIds",
+    "collaboratorEntityIds",
+    "heardByEntityIds",
+    "knownByEntityIds",
+    "witnessedByEntityIds",
+    "observerEntityIds",
+    "participantEntityIds",
+    "subjectEntityIds",
+    "scopeEntityIds",
+    "paydayEntityIds"
+  ];
 });
 
 // src/wiki/compiler/triage.ts
@@ -264383,6 +266090,100 @@ function bulkTriage(sql, s, q) {
     };
   });
 }
+function validateSelection(q) {
+  const { slugs, tier3Scope } = q;
+  if (!Array.isArray(slugs) || slugs.length < 1 || slugs.length > 100 || new Set(slugs).size !== slugs.length || slugs.some((slug) => typeof slug !== "string" || !slug.trim()))
+    invalid8("Select between 1 and 100 different articles.");
+  if (tier3Scope === undefined)
+    return;
+  if (!tier3Scope || typeof tier3Scope !== "object")
+    invalid8("Choose who holds this belief.");
+  const { holderActorIds: holders, mode } = tier3Scope;
+  if (mode === "everyone") {
+    if (holders !== undefined || q.epistemicTier === "character_perspective")
+      invalid8("Choose either everyone or specific characters for this belief.");
+    return;
+  }
+  if (mode !== undefined && mode !== "actors" && mode !== "restricted")
+    invalid8("Choose everyone or specific characters for this belief.");
+  if (!Array.isArray(holders) || !holders.length || new Set(holders).size !== holders.length || holders.some((id) => typeof id !== "string" || !id.trim()))
+    invalid8("Choose one or more different characters to hold this belief.");
+}
+function edited(doc, q) {
+  const tier = q.epistemicTier;
+  const epistemicTier = tier === "behind_the_curtain" ? "meta_secret" : tier === "character_perspective" ? "shared_belief" : tier === "retcon_fence" ? "objective_truth" : tier ?? doc.epistemicTier;
+  const needsPublicReview = q.needsPublicReview ?? doc.needsPublicReview ?? false;
+  if (tier === "retcon_fence" && !doc.retconFence)
+    invalid8("Add a continuity fence to \u201C" + doc.title + "\u201D first.");
+  if (q.tier2Subfacet && epistemicTier !== "meta_secret")
+    invalid8("Choose a backstage entry for the backstage category.");
+  validateReviewFacet(needsPublicReview, q.tier2Subfacet);
+  if (q.tier3Scope && epistemicTier !== "shared_belief")
+    invalid8("Choose a belief to set its audience.");
+  const holders = q.tier3Scope?.holderActorIds;
+  const mode = q.tier3Scope?.mode;
+  const known = holders ?? doc.membraneAcl?.knownSeatIds;
+  if (tier === "character_perspective" && !known?.length)
+    invalid8("Choose who holds the belief in \u201C" + doc.title + "\u201D.");
+  const origin = mode === "everyone" ? { scopeKind: "everyone" } : doc.tier3Scope;
+  const restrict = holders !== undefined || tier === "character_perspective";
+  const resetAudience = mode === "everyone" || epistemicTier === "objective_truth" && !needsPublicReview && (doc.epistemicTier === "meta_secret" || doc.epistemicTier === "shared_belief");
+  const policy = q.presencePolicy;
+  const presencePolicy = policy === "always" ? "always_active" : policy === "manual" ? "reference_only" : policy === "on_stage" || policy === "keyword" ? "when_connected_to_scene" : policy ?? doc.nativeActivation.presencePolicy;
+  const stripped = q.retireLegacyTriggers || q.needsPublicReview === false ? reviewedText(doc.title, doc.markdownTemplate, !!q.retireLegacyTriggers) : doc.markdownTemplate;
+  const facet = doc.legacyTriggerFacet;
+  const keywords = doc.nativeActivation.customKeywordRule ?? (policy === "keyword" && facet?.primaryKeys.length ? { matchMode: "any", terms: facet.primaryKeys, caseSensitive: false, wholeWord: false } : undefined);
+  if (policy === "keyword" && !keywords)
+    invalid8("Add keywords to \u201C" + doc.title + "\u201D first.");
+  return {
+    ...doc,
+    epistemicTier,
+    needsPublicReview,
+    markdownTemplate: stripped,
+    collectionId: q.collectionId === undefined ? doc.collectionId : q.collectionId ?? undefined,
+    tier2Subfacet: epistemicTier === "meta_secret" && !needsPublicReview ? q.tier2Subfacet ?? (doc.tier2Subfacet === "unreviewed_import_quarantine" ? "locked_mystery_twist" : doc.tier2Subfacet) : undefined,
+    tier3Scope: epistemicTier === "shared_belief" ? origin ?? { scopeKind: "everyone" } : undefined,
+    membraneAcl: resetAudience ? { visibility: "public", knownSeatIds: [], hiddenFromSeatIds: [] } : restrict ? { ...doc.membraneAcl, visibility: "restricted", knownSeatIds: known } : doc.membraneAcl,
+    nativeActivation: {
+      ...doc.nativeActivation,
+      presencePolicy,
+      customKeywordRule: keywords,
+      boundEntityIds: q.boundEntityIds ? [...new Set(q.boundEntityIds)] : doc.nativeActivation.boundEntityIds
+    },
+    legacyTriggerFacet: facet && q.retireLegacyTriggers ? { ...facet, retired: true } : facet
+  };
+}
+function batchTriage(sql, s, q) {
+  validateSelection(q);
+  return atomic3(sql, async (tx) => {
+    const at = await advance7(tx, s, q), reader = requireOwner(s);
+    const holders = q.tier3Scope?.holderActorIds;
+    if (holders) {
+      const cut = await readCut(tx, s);
+      const actors = await tx`select entity_id from (${effective(tx, cut, { kind: "person" })}) p
+        where not deleted and standing<>'retired' and entity_id=any(${holders}::text[]) limit ${holders.length}`;
+      if (actors.length !== holders.length)
+        invalid8("Choose characters in this reality who have not been retired.");
+    }
+    if (q.collectionId && !(await tx`with ${lineage5(tx, s, reader, at.seq)}
+      select 1 from (${collectionView(tx, s)}) b where collection_id=${q.collectionId} limit 1`).length)
+      missing3();
+    const rows = await tx`with ${lineage5(tx, s, reader, at.seq)}
+      select doc from (${revisions3(tx, s, tx`a.slug=any(${q.slugs}::text[])`)}) a
+      where not deleted and epistemic_tier<>'character_perspective' order by slug limit ${q.slugs.length}`;
+    if (rows.length !== q.slugs.length)
+      missing3();
+    const articles = rows.map(({ doc }) => edited(doc, q));
+    for (const doc of articles)
+      await writeArticle(tx, s, at, doc, false, false, q.retireLegacyTriggers ? "retire" : undefined);
+    if (s.branchId === s.worldId + ":main" || s.branchId === "main")
+      await tx`update rpe_v5.rpe_world set canon_rev=canon_rev+1,updated_at=${at.now} where world_id=${s.worldId}`;
+    const wordedSummary = "Updated " + rows.length + " World Book " + (rows.length === 1 ? "entry." : "entries.");
+    const receiptId = await receipt6(tx, s, at, "wiki.batch_triage", { slugs: q.slugs }, { slugs: q.slugs, wordedSummary });
+    await tx`update rpe_v5.rpe_kernel_receipt set worded_summary=${wordedSummary} where receipt_id=${receiptId}`;
+    return { receiptId, headSeq: at.seq, stateSeq: at.seq, realityId: s.realityId, wordedSummary, updatedCount: articles.length, slugs: q.slugs };
+  });
+}
 var init_triage = __esm(() => {
   init_activation();
   init_modules();
@@ -264422,7 +266223,7 @@ async function patchPov(c, q) {
   return change3(c, q, async (tx) => {
     if (actor) {
       const { cut } = await head(c, {}, tx);
-      one2(await tx`select 1 from (${effective(tx, cut, { kind: "person" }, actor)}) p where not deleted limit 1`);
+      one2(await tx`select 1 from (${effective(tx, cut, { kind: "person" }, actor)}) p where not deleted and standing<>'retired' limit 1`);
     }
     const result = one2(await tx`update rpe_v5.rpe_branch set active_pov_entity_id=coalesce(${actor ?? null},active_pov_entity_id),
       pacing_posture=coalesce(${pacingPosture ?? null},pacing_posture) where world_id=${c.w} and branch_id=${c.b}
@@ -264577,7 +266378,7 @@ async function whoKnows(c, q) {
   const evidence = q.receiptId ? sql`${q.receiptId}::uuid=any(e.source_receipt_ids)` : q.artifactId ? sql`e.source_artifact_id=${q.artifactId}` : q.claimId ? sql`e.root_claim_id=${q.claimId}` : sql`${"wiki:" + q.wikiSlug}=any(e.entity_refs)`;
   const direct = q.wikiSlug ? sql`b.subject_kind='wiki' and b.subject_id in (${q.wikiSlug},${"wiki:" + q.wikiSlug})` : q.claimId ? sql`b.root_claim_id=${q.claimId} or b.belief_rev_id::text=${q.claimId}` : sql`false`;
   const rows = await sql`with ${lineage4(sql, key)}, people as materialized (
-      select entity_id,canonical_name from (${effective(sql, h.cut, { kind: "person" })}) p where not deleted
+      select entity_id,canonical_name from (${effective(sql, h.cut, { kind: "person" })}) p where not deleted and standing <> 'retired'
         and entity_id>${q.cursor ?? ""} order by entity_id limit ${limit + 1}
     ), matching as materialized (
       select e.actor_id,e.mode,e.episode_id from (${episodes(sql, key)}) e join people p on p.entity_id=e.actor_id where ${evidence}
@@ -264688,9 +266489,16 @@ async function restore(c, q) {
       denied();
     if (row.quarantine_reason !== "legacy_v3_tool_override")
       missing2();
-    one2(await tx`update rpe_v5.rpe_guidance_artifact set mode=${q.mode},off_flag=false,quarantine_reason=null,
-      updated_at=${Date.now()} where artifact_id=${artifactId} and off_flag returning artifact_id`);
-    return { artifactId, relPath: row.rel_path, mode: q.mode, restored: true };
+    const restored = one2(await tx`update rpe_v5.rpe_guidance_artifact set mode=${q.mode},off_flag=false,quarantine_reason=null,
+      updated_at=greatest(updated_at+1,${Date.now()}) where artifact_id=${artifactId} and off_flag returning updated_at`);
+    return {
+      artifactId,
+      relPath: row.rel_path,
+      mode: q.mode,
+      restored: true,
+      restoredAt: Number(restored.updated_at),
+      guidanceRevision: await guidanceRevision(tx)
+    };
   });
 }
 var cast5, quarantine2, peek, paging, uuid7, hamfastRoutes;
@@ -264702,6 +266510,7 @@ var init_v53_hamfast = __esm(() => {
   init_types();
   init_membrane();
   init_tiers();
+  init_merge();
   init_seat();
   init_access();
   init_blueprints2();
@@ -264720,6 +266529,30 @@ var init_v53_hamfast = __esm(() => {
   paging = { cursor: page3.cursor, limit: page3.limit };
   uuid7 = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
   hamfastRoutes = [
+    route("POST", cast5 + "/merge-into/:targetActorId", "owner_any_veil", obj({
+      dryRun: opt(bool()),
+      expectedHeadSeq: opt(seq2),
+      realityId: opt(id10)
+    }), async (c, q) => {
+      const request = await write3(c, q);
+      return mergeActor(c.sql, { ...request, source: c.params.actorId, target: c.params.targetActorId, dryRun: q.dryRun }, { ...ref2(c), realityId: request.realityId, principal: inspection(c), veilState: "open" });
+    }, "actor"),
+    route("POST", branch3 + "/wiki/articles/batch-triage", "owner_any_veil", obj({
+      slugs: arr(id10, { minItems: 1, maxItems: 100, uniqueItems: true }),
+      collectionId: opt(nullable(id10)),
+      epistemicTier: opt(oneOf(["objective_truth", "behind_the_curtain", "character_perspective", "retcon_fence", "meta_secret", "shared_belief"])),
+      tier2Subfacet: opt(oneOf(["atmosphere_voice", "locked_mystery_twist"])),
+      tier3Scope: opt(obj({ holderActorIds: opt(arr(id10)), mode: opt(str()) })),
+      presencePolicy: opt(oneOf(["always", "on_stage", "keyword", "manual", "always_active", "when_connected_to_scene", "reference_only"])),
+      boundEntityIds: opt(arr(id10)),
+      needsPublicReview: opt(bool()),
+      retireLegacyTriggers: opt(bool()),
+      expectedHeadSeq: opt(seq2),
+      realityId: opt(id10)
+    }), async (c, q) => {
+      const h = await head(c, q);
+      return batchTriage(c.sql, { ...ref2(c), realityId: h.r, principal: inspection(c), veilState: "open" }, { ...q, expectedHeadSeq: q.expectedHeadSeq ?? h.n, worldClockMs: h.clock });
+    }, "actor"),
     route("GET", branch3 + "/pov", "play", empty3, branchPov),
     route("PATCH", branch3 + "/pov", "play", obj({ activePovEntityId: opt(id10), pacingPosture: opt(pacingPostureSchema), expectedHeadSeq: opt(seq2) }), patchPov),
     route("GET", branch3 + "/pov/quick-dock", "play", empty3, quickDock),
@@ -264940,7 +266773,7 @@ function windowRows(sql, cut, selection, revision) {
       and d.retired_at is null and r.actor->>'standing'='true'
       ${selection ? sql`and d.owner_id=${doc} and 'seat.'||d.owner_id=${selection}` : sql``}`;
 }
-async function catalog7(c, q) {
+async function catalog8(c, q) {
   const { sql } = c, { cut } = await head(c, q), limit = q.limit ?? 50;
   const rows = await sql`select * from (${windowRows(sql, cut)}) w where cursor>${q.cursor ?? ""}
     ${q.q ? sql`and (strpos(lower(title),lower(${q.q}))>0 or strpos(lower(path),lower(${q.q}))>0)` : sql``} order by cursor limit ${limit + 1}`;
@@ -265421,7 +267254,7 @@ var init_windows_workspace = __esm(() => {
   actorKey = compile(id10);
   tree2 = obj({ ownerSeatId: opt(id10), q: opt(query7), limit: page3.limit, cursor: page3.cursor, asOfStateSeq: page3.asOfStateSeq });
   windowsWorkspaceRoutes = [
-    route("GET", windows, "owner", directory2, catalog7),
+    route("GET", windows, "owner", directory2, catalog8),
     route("GET", windows + "/:windowId", "owner", range3, (c, q) => openWindow(c, q, true)),
     route("GET", windows + "/:windowId/slice", "owner", range3, (c, q) => openWindow(c, q, false)),
     route("POST", windows + "/:windowId/curate", "owner", curate, curateWindow, "main"),
@@ -267225,7 +269058,7 @@ async function findOmnibar(c, q) {
   }
   return { ...result, asOfStateSeq: h.at, membraneExcludedSlugs: null };
 }
-var articles2, locks2, macros2, lens2, flag3, read7, fence2, fields14, create4, patch5, search3, simulate2, context8, audience3, evaluate3, macroSnapshot, macroOps, wizard, sweep, inspect10, binding5, sweepFields, choices, collections2, modules2, templates2, list9, collection3, buckets2, suggestions = 10, omnibar, library;
+var articles3, locks2, macros2, lens2, flag3, read7, fence2, fields14, create4, patch5, search3, simulate2, context8, audience3, evaluate3, macroSnapshot, macroOps, wizard, sweep, inspect10, binding5, sweepFields, choices, collections2, modules2, templates2, list9, collection3, buckets2, suggestions = 10, omnibar, library;
 var init_library = __esm(() => {
   init_dist();
   init_types();
@@ -267257,7 +269090,7 @@ var init_library = __esm(() => {
   init_wire();
   init_collections();
   init_template2();
-  articles2 = branch3 + "/wiki/articles";
+  articles3 = branch3 + "/wiki/articles";
   locks2 = branch3 + "/protected-unknowns";
   macros2 = world + "/macros";
   lens2 = { lens: opt(oneOf(["omniscient", "spoiler_safe", "character"])), characterSeatId: opt(id10) };
@@ -267363,10 +269196,10 @@ var init_library = __esm(() => {
   library = [
     route("POST", branch3 + "/omnibar", "play", omnibar, findOmnibar, "main"),
     route("POST", branch3 + "/search", "play", search3, find, "main"),
-    route("GET", articles2, "play", read7, wiki2),
-    route("GET", articles2 + "/:slug", "play", read7, wiki2),
-    route("POST", articles2, "owner", create4, change5),
-    route("PATCH", articles2 + "/:slug", "owner", patch5, change5),
+    route("GET", articles3, "play", read7, wiki2),
+    route("GET", articles3 + "/:slug", "play", read7, wiki2),
+    route("POST", articles3, "owner", create4, change5),
+    route("PATCH", articles3 + "/:slug", "owner", patch5, change5),
     route("GET", branch3 + "/wiki/perspectives/:actorId", "play", obj({ ...page3, ...lens2, q: opt(str()), subjectId: opt(id10) }), async (c, q) => {
       const h = await head(c, q), actorId = c.params.actorId;
       return readWikiPerspectives(c.sql, scope7(c, h), actorId, {
@@ -267378,13 +269211,13 @@ var init_library = __esm(() => {
     route("GET", wizard, "owner", inspect10, inspectBindings),
     route("POST", wizard + "/preview", "owner", inspect10, inspectBindings, "main"),
     route("POST", wizard + "/apply", "owner", obj({ ...revision3, bindings: arr(binding5, { minItems: 1, maxItems: 200 }), retire: opt(bool()) }), async (c, q) => applyBindWizard(c.sql, scope7(c, await head(c, q)), q)),
-    route("POST", articles2 + "/:slug/retire-legacy-triggers", "owner", obj(revision3), async (c, q) => retireLegacyTriggers(c.sql, scope7(c, await head(c, q)), { ...q, slug: c.params.slug })),
-    route("POST", articles2 + "/:slug/retcon-fence", "owner", obj({ ...revision3, ...fence2 }), async (c, q) => {
+    route("POST", articles3 + "/:slug/retire-legacy-triggers", "owner", obj(revision3), async (c, q) => retireLegacyTriggers(c.sql, scope7(c, await head(c, q)), { ...q, slug: c.params.slug })),
+    route("POST", articles3 + "/:slug/retcon-fence", "owner", obj({ ...revision3, ...fence2 }), async (c, q) => {
       const { expectedHeadSeq, realityId, ...input } = q;
       return changeRetconFence(c.sql, scope7(c, await head(c, { realityId })), { slug: c.params.slug, fence: input, expectedHeadSeq });
     }),
-    route("DELETE", articles2 + "/:slug/retcon-fence", "owner", obj(revision3), async (c, q) => changeRetconFence(c.sql, scope7(c, await head(c, q)), { ...q, slug: c.params.slug, fence: null })),
-    route("POST", articles2 + "/:slug/retcon-sweep", "owner", obj({ ...sweepFields, choices: opt(choices) }), async (c, q) => retconSweep(c.sql, scope7(c, await head(c, q)), { ...q, slug: c.params.slug })),
+    route("DELETE", articles3 + "/:slug/retcon-fence", "owner", obj(revision3), async (c, q) => changeRetconFence(c.sql, scope7(c, await head(c, q)), { ...q, slug: c.params.slug, fence: null })),
+    route("POST", articles3 + "/:slug/retcon-sweep", "owner", obj({ ...sweepFields, choices: opt(choices) }), async (c, q) => retconSweep(c.sql, scope7(c, await head(c, q)), { ...q, slug: c.params.slug })),
     route("POST", sweep + "/preview", "owner", obj({ ...sweepFields, slug: id10 }), async (c, q) => retconSweep(c.sql, scope7(c, await head(c, q)), q), "main"),
     route("POST", sweep + "/apply", "owner", obj({ ...sweepFields, slug: id10, choices }), async (c, q) => retconSweep(c.sql, scope7(c, await head(c, q)), q)),
     route("GET", locks2, "owner", obj(page3), async (c, q) => {
@@ -267418,7 +269251,7 @@ var init_library = __esm(() => {
       return { ...lock, status: "locked", branchId: q.worldWide ? null : shortId(c.b), ...await createProtectedUnknown(c.sql, { ...await write3(c, q), lock }) };
     }),
     route("PATCH", locks2 + "/:lockId", "owner", obj({ ...revision3, status: oneOf(["released"]), confirmProtectedUnlock: opt(bool()) }), async (c, q) => ({ ...await releaseProtectedUnknown(c.sql, { ...await write3(c, q), lockId: c.params.lockId }), status: q.status, lockId: c.params.lockId })),
-    route("DELETE", articles2 + "/:slug", "owner", obj(revision3), async (c, q) => {
+    route("DELETE", articles3 + "/:slug", "owner", obj(revision3), async (c, q) => {
       const result = await deleteWikiArticle(c.sql, scope7(c, await head(c, q)), { ...q, slug: c.params.slug });
       return { ...result, headSeq: result.turnSeq };
     }),
@@ -267561,13 +269394,13 @@ function declare3(plane) {
     memoryBudgetMiB: 128,
     timeoutMs: 30000,
     maxInputBytes: 256 * 1024,
-    async fn(ctx, { db, path, method, params, viewer, w, b, input, session }) {
+    async fn(ctx, { db, path, method, params, viewer, w, b, input, session, workspace }) {
       const route = routes2.find((r) => r.path === path && r.method === method) ?? missing2();
       const batch = plane === "worker-terminal" && route.path === world + "/macros/evaluate";
       if (!batch && "worker-" + route.plane !== plane)
         invalid6();
       await using sql = createPostgresPool(db, { max: 1 });
-      return await route.run({ sql, connectionUrl: db, supervisor: { dispatch: ctx.dispatch }, params, w, b, signal: ctx.signal, viewer, session }, route.parse(input));
+      return await route.run({ sql, workspace, connectionUrl: db, supervisor: { dispatch: ctx.dispatch }, params, w, b, signal: ctx.signal, viewer, session }, route.parse(input));
     }
   });
 }
@@ -267700,8 +269533,12 @@ async function execute3(daemon, supervisor, providers, dataDir, services, route,
     c.session = await provision(c, daemon, input, path);
   try {
     const handBack = path === branch3 + "/live/hand-back" ? bindHandBack(c) : undefined;
-    const dispatchWorker = (payload) => supervisor.dispatch(plane === "terminal" ? apiTerminal : apiActor, { db: daemon.pg.connectionUrl, method, path, params, input: payload, w, b, viewer: { ...viewer }, session: c.session }, { actorKey: b, signal });
+    const dispatchWorker = (payload) => supervisor.dispatch(plane === "terminal" ? apiTerminal : apiActor, { db: daemon.pg.connectionUrl, method, path, params, input: payload, workspace: providers.workspace, w, b, viewer: { ...viewer }, session: c.session }, { actorKey: b, signal });
     const result = plane === "main" || plane === "blueprint" ? await route.run(c, input) : method === "DELETE" && path === branch3 + "/turns/:turnSeq" ? await withTurnDeletion(c, input, dispatchWorker) : await dispatchWorker(input);
+    if (path === "/integrations/pending-requests/batch-approve")
+      return await finishBatch(c, result);
+    if ((path === branch3 + "/guidance/quarantine/:artifactId/restore" || path === branch3 + "/receipts/:receiptId/undo") && result && typeof result === "object" && "guidanceRevision" in result && result.guidanceRevision != null)
+      await c.owner?.providers.invalidateGuidance(String(result.guidanceRevision));
     if (handBack)
       return await handBack(result);
     if (method === "DELETE" && (path === branch3 || path === world) || params.rehearsalId && method === "POST" && !create) {
@@ -267756,6 +269593,7 @@ var init_operations = __esm(() => {
   init_active_turns();
   init_studio2();
   init_mcp();
+  init_approval();
   init_blueprints_upgrade();
   init_atlas_caseboard();
   init_v53_hamfast();
@@ -267774,6 +269612,7 @@ var init_operations = __esm(() => {
     method: str(),
     params: map(str()),
     input: map(unknown()),
+    workspace: opt(str()),
     viewer: map(unknown()),
     w: str(),
     b: str(),
@@ -267818,6 +269657,8 @@ function checkPolicy(s, args) {
   protectEffort(args);
   if (s.role === undefined && s.writePolicy === undefined)
     return;
+  if (s.writePolicy === "allow_writes" && s.role && roles5[s.role] && roles5[s.role] !== "pov_actor")
+    return;
   if (s.writePolicy !== "draft_only" && s.writePolicy !== "confirm_writes")
     denied();
 }
@@ -267847,6 +269688,14 @@ function checked(routes, c, path, args = {}, method = "GET", params = {}) {
   authorizeRequest(c.viewer, route.access, bound, args, route.path, method);
   route.parse(args);
   return async () => {
+    if ("savepoint" in c.sql && !path.includes("/live/") && !path.includes("/turns/")) {
+      const result = await route.run({ ...c, params: bound }, args);
+      if (!(result instanceof Response))
+        return result;
+      if (!result.ok)
+        invalid6("The change was refused.");
+      return await result.json();
+    }
     const owner = c.owner ?? invalid6("Open Pending External Requests in System to apply this request.");
     await Promise.resolve().then(() => init_operations());
     const result = await execute3(owner.daemon, owner.kernel, owner.providers, owner.dataDir, {}, route, bound, c.viewer, args, c.signal, undefined, owner);
@@ -267869,7 +269718,70 @@ function inverse(c, suffix, method, body) {
   };
 }
 function change4(wordedPreview, field, before, after, apply, undo) {
-  return { wordedPreview, beforeAfterDiff: [{ field, before, after }], apply, undo };
+  return { wordedPreview, beforeAfterDiff: [{ field, fieldLabel: field, before, after }], apply, undo };
+}
+function plain3(value) {
+  return value.replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/ig, "the selected record").replaceAll("_", " ").replace(/(\d+)\s*cents?\b/ig, (_, n) => (Number(n) / 100).toFixed(2)).replace(/\d+\s*minor\s*units?\b/ig, "the specified amount").replace(/\s*\b(?:minor\s*units?|in the smallest currency unit|in parts per ten thousand)\b/ig, "").replace(/\bbps\b/ig, "rate").trim() || "Change";
+}
+function verbWords(title, words, args, output) {
+  const text = plain3(words || title);
+  const amounts = new Set, pending = [args, output];
+  while (pending.length) {
+    const item = pending.pop();
+    if (item && typeof item === "object")
+      for (const [k, v] of Object.entries(item)) {
+        if (v && typeof v === "object")
+          pending.push(v);
+        else if (/(?:minor(?:_?units?)?|cents|bps)$/i.test(k) && /^-?\d+$/.test(String(v)))
+          amounts.add(String(v));
+      }
+  }
+  for (const match of text.matchAll(/(?<![\w.,])-?\d+(?!\w|[.,]\d)/g))
+    if (amounts.has(match[0]))
+      return plain3(title);
+  return text;
+}
+function hunk(text, other, sign) {
+  let first = 0;
+  while (first < text.length && text[first] === other[first])
+    first++;
+  let end = text.length;
+  while (end > first && other.length - text.length + end > first && text[end - 1] === other[other.length - text.length + end - 1])
+    end--;
+  const start = Math.max(text.lastIndexOf(`
+`, first - 1) + 1, first - 160);
+  const line = text.slice(0, start).split(`
+`).length;
+  const snippet = text.slice(start, Math.min(end + 160, start + 1800)).split(`
+`).slice(0, 16);
+  const omitted = Buffer.byteLength(text) - Buffer.byteLength(snippet.join(`
+`));
+  return { hunk: "@@ " + sign + line + "," + snippet.length + ` @@
+` + snippet.map((s, i) => sign + (line + i) + " " + s).join(`
+`) + `
+\u2026 ` + omitted + " bytes omitted.", digest: new Bun.CryptoHasher("sha256").update(text).digest("hex") };
+}
+function bounded2(value, other, sign) {
+  if (typeof value === "string" && Buffer.byteLength(value) > 32768)
+    return hunk(value, typeof other === "string" ? other : "", sign);
+  if (!value || typeof value !== "object")
+    return value;
+  if (Array.isArray(value))
+    return value.map((x, i) => bounded2(x, Array.isArray(other) ? other[i] : undefined, sign));
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, bounded2(v, other?.[k], sign)]));
+}
+function presentation2(plan) {
+  const rows = Array.isArray(plan.beforeAfterDiff) ? plan.beforeAfterDiff : [plan.beforeAfterDiff];
+  return { wordedPreview: plain3(plan.wordedPreview), beforeAfterDiff: rows.map((row) => {
+    const { before, after } = row;
+    const label = String(row.fieldLabel ?? row.field ?? "Change").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replaceAll("_", " ").trim().replace(/\s+minor(?:\s+units?)?$/i, "");
+    return {
+      ...row,
+      fieldLabel: plain3(label.replace(/^./, (s) => s.toUpperCase())),
+      before: bounded2(before, after, "-"),
+      after: bounded2(after, before, "+")
+    };
+  }) };
 }
 var roles5, validSeat, EffortLocked;
 var init_actions = __esm(() => {
@@ -267910,10 +269822,9 @@ async function actorDiff(c, actorSeat, proposal, properties) {
     if (properties && Object.hasOwn(properties, k))
       args[k] ??= actor;
   const entityIds = await selectEntities(c, cut, args, actor);
-  const result = await c.supervisor.dispatch(invokeBlueprintVerbOp, {
+  const result = await dispatchVerb(c, {
     ...proposal,
     ...ref2(c),
-    connectionUrl: c.connectionUrl,
     actorSeat,
     entityIds,
     args,
@@ -267921,7 +269832,7 @@ async function actorDiff(c, actorSeat, proposal, properties) {
     dryRun: true,
     approved: false,
     pauseOnFault: true
-  }, { signal: c.signal });
+  });
   if (!result.ok)
     conflict2();
   return changes(result.beforeAfterDiff);
@@ -267937,7 +269848,7 @@ async function park3(scope, action, match, preview) {
       denied();
     const [found] = await tx`select request_id,status,coalesce(presentation->'result',args_preview->'result') as result from rpe_v5.rpe_pending_external_request
       where world_id=${c.w} and branch_id=${c.b} and source_protocol='mcp' and action_name=${action}
-      and args_preview->>'actorSeat'=${principal} and args_preview-'beforeAfterDiff'-'wordedPreview'-'result'=${tx.json(identity)}
+      and args_preview->>'actorSeat'=${principal} and args_preview-'beforeAfterDiff'-'wordedPreview'-'counts'-'collisionNotes'-'result'=${tx.json(identity)}
       order by created_at desc limit 1 for update`;
     if (found)
       return found;
@@ -267950,113 +269861,267 @@ async function park3(scope, action, match, preview) {
 function bind4(c, row) {
   return { ...c, w: row.world_id, b: row.branch_id, params: { worldId: row.world_id, branchId: shortId(row.branch_id) } };
 }
-function receipt7(c, row, result, n, plan) {
-  const realityId = row.args_preview.realityId;
-  const headSeq = Number(result.headSeq ?? result.stateSeq ?? n);
-  const wordedSummary = result.wordedSummary || result.wordedStep || row.presentation?.wordedPreview || row.args_preview.wordedPreview || row.action_name;
-  const changeReceipt = { receiptId: result.receiptId ?? row.request_id, headSeq, realityId, wordedSummary };
-  const kernelUndo = row.action_name.startsWith("bp.") || row.action_name === "blueprints.upsert_map_pin" || row.action_name === "wiki.bulk_triage_collection";
-  const undo = plan?.undo?.(result, headSeq) ?? (kernelUndo && result.receiptId ? inverse(c, "/receipts/" + encodeURIComponent(String(result.receiptId)) + "/undo", "POST", { expectedHeadSeq: headSeq, realityId }) : undefined);
-  const { proposalId, turnSeq, takeId, opId, pinId } = result;
-  return { result: { ...changeReceipt, proposalId, turnSeq, takeId, opId, pinId }, undo };
+function undoPath(c, id, n, r) {
+  return id ? inverse(c, "/receipts/" + encodeURIComponent(String(id)) + "/undo", "POST", { expectedHeadSeq: n, realityId: r }) : undefined;
 }
-async function applyRequest(s, row) {
-  const { context: c } = s, a = row.args_preview;
-  if (!c.owner)
-    invalid6("Open Pending External Requests in System to apply this request.");
-  const h = await head(c, { realityId: a.realityId });
-  if (h.n !== a.headSeq || h.r !== a.realityId)
-    conflict2();
-  if (row.action_name.startsWith("bp.")) {
-    await Promise.resolve().then(() => init_blueprints3());
-    const target = verbs(s, await active7(c)).find((t) => "bp." + t.name === row.action_name) ?? denied();
-    if (target.m.semver !== a.semver || (target.m.verbApprovalPolicies[target.v.name] ?? target.v.approvalPolicy) !== a.approvalPolicy)
-      conflict2();
-    const result = await invokeVerb(s, target, a.args, { expectedHeadSeq: h.n, realityId: h.r }, true);
-    if (!result.ok || result.dryRun)
-      conflict2();
-    return receipt7(c, row, result, h.n);
-  }
-  await Promise.resolve().then(() => init_operations());
-  await Promise.resolve().then(() => init_domains());
-  const action = writes(s, routes2).find((d) => d.name === row.action_name) ?? denied();
-  if (!compile(action.schema).check(a.args) || a.args.expectedHeadSeq != null && a.args.expectedHeadSeq !== h.n)
-    conflict2();
-  const plan = await action.prepare(c, a.args, h);
-  const reviewed = { binding: a.binding, beforeAfterDiff: a.beforeAfterDiff, wordedPreview: a.wordedPreview };
-  const comparable = JSON.parse(JSON.stringify({
-    binding: plan.binding,
-    beforeAfterDiff: plan.beforeAfterDiff,
-    wordedPreview: plan.wordedPreview
-  }));
-  if (!isDeepStrictEqual4(comparable, JSON.parse(JSON.stringify(reviewed))))
-    conflict2();
+function transaction2(c, tx) {
+  return { ...c, sql: tx };
+}
+function withWriteGrant(s, run) {
+  const { context: c } = s;
+  return c.sql.begin(async (tx) => {
+    await lockBranch(tx, ref2(c));
+    const [grant] = await tx`select seat_role from rpe_v5.rpe_mcp_grant where grant_id=${s.principal}
+      and revoked_at is null and write_policy='allow_writes' and world_id=${c.w} and branch_id=${c.b} for share`;
+    if (!grant || grant.seat_role !== s.role)
+      denied();
+    return run(transaction2(c, tx));
+  });
+}
+async function applyPlan(c, name, plan, h) {
   c.signal.throwIfAborted();
   const result = await plan.apply();
   if (result.ok === false || result.dryRun || result.pending)
     conflict2();
-  const n = result.headSeq ?? result.stateSeq ?? (await head(c, {})).n;
-  return receipt7(c, row, result, Number(n), plan);
-}
-async function resolveRequest(c, approve) {
-  const requestId = c.params.requestId, status = approve ? "approved" : "denied";
-  if (approve && !c.params.kind) {
-    const [native] = await c.sql`select request_id,world_id,branch_id,action_name,args_preview,presentation from rpe_v5.rpe_pending_external_request
-      where request_id=${requestId} and source_protocol='blueprint_verb' and status='pending' limit 1`;
-    if (native) {
-      await Promise.resolve().then(() => init_operations());
-      const ctx = bind4(c, native), a = native.args_preview;
-      const applied = await usingRoute(routes2, ctx, "/decisions/:kind/:id/resolve", { decision: "approve", expectedHeadSeq: a.headSeq, realityId: a.realityId }, "POST", { kind: "external_request", id: requestId });
-      if (!applied.ok || !applied.receiptId)
-        conflict2();
-      const saved = receipt7(ctx, native, applied, a.headSeq);
-      await c.sql`update rpe_v5.rpe_pending_external_request set presentation=coalesce(presentation,'{}'::jsonb)
-        || ${c.sql.json(saved)} where request_id=${requestId} and status='approved'`;
-      c.owner?.notifyBranch?.(ctx.b);
-      return { requestId, status, ...saved.result, undo: saved.undo };
-    }
+  const wordedSummary = plain3(String(result.wordedSummary || result.wordedStep || plan.wordedPreview));
+  const realityId = h.r;
+  let headSeq = Number(result.headSeq ?? result.stateSeq ?? (await head(c, {})).n);
+  let receiptId = result.receiptId;
+  let undo = plan.undo?.(result, headSeq);
+  const editorial = name.startsWith("wiki.") && name !== "wiki.batch_triage_articles" || name.startsWith("cast_mind.") && name !== "cast_mind.merge_duplicate_actor";
+  if (!name.startsWith("turns.") && !name.startsWith("blueprints.upgrade_") && (editorial || !receiptId)) {
+    const tx = c.sql;
+    if (headSeq === h.n)
+      headSeq = (await advance(tx, { ...ref2(c), expectedHeadSeq: h.n, realityId, actorSeat: "owner" })).seq;
+    const at = { seq: headSeq, now: Date.now(), take: key5(), clock: h.clock, sovereignty: h.cut.sovereigntyProfile };
+    const [child] = name.startsWith("cast_mind.") ? await tx`select before_slice,after_slice from rpe_v5.rpe_kernel_receipt
+      where world_id=${c.w} and branch_id=${c.b} and state_seq>${h.n} and state_seq<=${headSeq}
+      and op_kind='entity.upsert' order by state_seq limit 1` : [];
+    receiptId = await receipt6(tx, scope7(c, h), at, "mcp.change", { name, startSeq: h.n + 1, ...name.startsWith("guidance.") && { undo }, revisions: child?.before_slice.revisions }, { name, wordedSummary, revisions: child?.after_slice.revisions }, child?.after_slice.revisions?.map((r) => r.entity.entityId));
+    await tx`update rpe_v5.rpe_kernel_receipt set worded_summary=${wordedSummary} where receipt_id=${String(receiptId)}`;
+    if (editorial && name !== "wiki.propose_canon" || name === "guidance.upsert_supplement" && Buffer.byteLength(JSON.stringify(undo)) > 32768)
+      undo = undefined;
   }
-  return c.sql.begin(async (tx) => {
-    const [row] = await tx`
-      select p.request_id,p.action_name,p.status,p.args_preview,b.head_seq,b.disposition,p.source_protocol,p.presentation,p.world_id,p.branch_id
-      from rpe_v5.rpe_pending_external_request p left join rpe_v5.rpe_branch b using(world_id,branch_id)
-      where p.request_id=${requestId} limit 1 for update of p`;
-    if (!row)
-      missing2();
-    const a = row.args_preview;
-    if (row.status === status)
-      return { requestId, status, ...row.presentation?.result ?? a.result, undo: row.presentation?.undo };
-    if (row.status !== "pending")
+  if (name.startsWith("guidance.") && typeof result.content === "string" && Buffer.byteLength(result.content) > 32768)
+    delete result.content;
+  return { ...result, receiptId, headSeq, realityId, wordedSummary, undo: undo ?? undoPath(c, receiptId, headSeq, realityId) };
+}
+function unchanged(review, next, binding, prior) {
+  const cut = (p, binding) => JSON.parse(JSON.stringify({
+    binding,
+    wordedPreview: p.wordedPreview && plain3(p.wordedPreview),
+    before: Array.isArray(p.beforeAfterDiff) ? p.beforeAfterDiff.map(({ field, entityId, componentId, before, beforeDigest }) => ({ field, entityId, componentId, before, beforeDigest })) : p.beforeAfterDiff
+  }));
+  if (!isDeepStrictEqual4(cut(review, prior), cut(next, binding)))
+    conflict2();
+}
+async function applyRequest(s, row, native) {
+  const { context: c } = s, a = row.args_preview;
+  const h = await head(c, { realityId: a.realityId });
+  const pin = a.expectedHeadSeq ?? row.presentation?.expectedHeadSeq ?? a.args.expectedHeadSeq;
+  if (h.n < a.headSeq || h.r !== a.realityId || pin != null && pin !== h.n)
+    conflict2();
+  if (row.action_name.startsWith("bp.")) {
+    await Promise.resolve().then(() => init_blueprints3());
+    const target = verbs(s, await active7(c)).find((t) => "bp." + t.name === row.action_name) ?? conflict2();
+    const { m, v } = target;
+    const policy = m.verbApprovalPolicies[v.name] ?? v.approvalPolicy;
+    if (m.semver !== a.semver || policy !== (native ? "owner_confirm" : a.approvalPolicy))
       conflict2();
-    const headSeq = row.source_protocol === "acp" ? row.presentation?.headSeq : a.headSeq;
-    if (approve && (row.disposition !== "live" && row.disposition !== "rehearsal" || Number(row.head_seq) !== headSeq))
+    const cut = { expectedHeadSeq: h.n, realityId: h.r }, ask = { ...cut, blueprintId: m.blueprintId, verb: v.name, args: a.args };
+    const reviewed = native ? row.presentation : a;
+    if (reviewed?.wordedPreview) {
+      const dry = await invoke2(c, { ...ask, dryRun: true }, { seat: s.principal, expectedPolicy: policy });
+      if (!dry.ok)
+        conflict2();
+      const fields = c.viewer.principalKind === "seat_player" ? await actorDiff(c, s.principal, ask, v.inputSchema.properties) : dry.beforeAfterDiff;
+      unchanged(reviewed, presentation2({
+        wordedPreview: verbWords(v.title, dry.wordedPreview, a.args, dry.output),
+        beforeAfterDiff: fields.length ? fields : [{ field: v.title, before: null, after: a.args }]
+      }));
+    } else if (h.n !== a.headSeq)
       conflict2();
-    let saved;
-    if (approve && row.source_protocol !== "acp") {
-      const grantId = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(a.actorSeat) ? a.actorSeat : null;
-      const [g] = await tx`select grant_id,world_id,branch_id,seat_role,seat_id,write_policy,label,revoked_at
-        from rpe_v5.rpe_mcp_grant where grant_id=${grantId} and world_id=${row.world_id}
-        and branch_id=${row.branch_id} limit 1 for share`;
-      if (g || row.source_protocol === "mcp" || row.presentation?.client) {
-        if (!g || g.revoked_at != null || g.write_policy !== "confirm_writes" || row.disposition !== "live")
-          denied();
-        const viewer = grantViewer({ world_id: g.world_id, branch_id: g.branch_id, seat_id: g.seat_id, seat_role: g.seat_role });
-        const s = { context: { ...bind4(c, row), viewer }, principal: g.grant_id, role: g.seat_role, writePolicy: g.write_policy, client: g.label };
-        checkPolicy(s, a.args);
-        if (row.source_protocol === "mcp")
-          saved = await applyRequest(s, row);
-      }
+    if (native) {
+      await c.sql`update rpe_v5.rpe_pending_external_request set status='approved',
+        args_preview=jsonb_set(args_preview,'{headSeq}',to_jsonb(${h.n}::bigint)) where request_id=${row.request_id}`;
+      const result = await dispatchVerb(c, {
+        ...ref2(c),
+        ...ask,
+        approvalRequestId: row.request_id,
+        audience: v.audience,
+        actorSeat: a.actorSeat,
+        entityIds: a.entityIds,
+        clockMs: a.clockMs,
+        ...a.seed != null && { seed: BigInt(a.seed) },
+        pauseOnFault: true
+      });
+      if (!result.ok || result.dryRun || !result.receiptId)
+        conflict2();
+      return {
+        ...result,
+        wordedSummary: verbWords(v.title, result.wordedPreview, a.args, result.output),
+        realityId: h.r,
+        undo: undoPath(c, result.receiptId, result.headSeq, h.r)
+      };
     }
-    await tx`update rpe_v5.rpe_pending_external_request set status=${status},resolved_at=${Date.now()}
-      ${saved ? tx`,presentation=coalesce(presentation,'{}'::jsonb)||${tx.json(saved)}` : tx``}
-      where request_id=${requestId}`;
-    if (saved)
-      c.owner?.notifyBranch?.(row.branch_id);
-    return { requestId, status, ...saved?.result, undo: saved?.undo };
+    const result = await invokeVerb(s, target, a.args, cut, true);
+    if (!result.ok || result.dryRun || !result.receiptId)
+      conflict2();
+    return result;
+  }
+  await Promise.resolve().then(() => init_operations());
+  await Promise.resolve().then(() => init_domains());
+  const action = writes(s, routes2).find((d) => d.name === row.action_name) ?? denied();
+  if (!compile(action.schema).check(a.args))
+    conflict2();
+  const plan = await action.prepare(c, a.args, h);
+  unchanged(a, presentation2(plan), plan.binding, a.binding);
+  return applyPlan(c, row.action_name, plan, h);
+}
+async function resolveLocked(c, tx, request, approve, batch = false, pin) {
+  const { request_id: requestId } = request;
+  const status = approve ? "approved" : "denied";
+  const [row] = await tx`
+    select p.request_id,p.action_name,p.status,p.args_preview,b.head_seq,b.disposition,p.source_protocol,p.presentation,p.world_id,p.branch_id
+    from rpe_v5.rpe_pending_external_request p join rpe_v5.rpe_branch b using(world_id,branch_id)
+    where p.request_id=${requestId} and p.world_id=${c.w} and p.branch_id=${c.b} for update of p`;
+  if (!row)
+    missing2();
+  if (request.action_name !== row.action_name)
+    conflict2();
+  const a = row.args_preview;
+  if (!batch && row.status === status)
+    return { requestId, status, ...row.presentation?.result ?? a.result, undo: row.presentation?.undo };
+  if (row.status !== "pending" || pin != null && pin !== Number(row.head_seq))
+    conflict2();
+  let saved, guidanceRevision;
+  if (approve && row.source_protocol === "acp") {
+    if (Number(row.head_seq) !== row.presentation?.headSeq || !["live", "rehearsal"].includes(row.disposition))
+      conflict2();
+  } else if (approve) {
+    const native = row.source_protocol === "blueprint_verb";
+    const grantId = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(a.actorSeat) ? a.actorSeat : null;
+    const [g] = await tx`select grant_id,world_id,branch_id,seat_role,seat_id,write_policy,label,revoked_at
+      from rpe_v5.rpe_mcp_grant where grant_id=${grantId} and world_id=${c.w} and branch_id=${c.b} for share`;
+    let s = { context: c, principal: a.actorSeat };
+    if (g || !native || row.presentation?.client) {
+      if (!g || g.revoked_at != null || !(g.write_policy === "confirm_writes" || g.write_policy === "allow_writes") || row.disposition !== "live")
+        denied();
+      const viewer = grantViewer({ world_id: g.world_id, branch_id: g.branch_id, seat_id: g.seat_id, seat_role: g.seat_role });
+      s = { context: { ...c, viewer }, principal: g.grant_id, role: g.seat_role, writePolicy: g.write_policy, client: g.label };
+      checkPolicy(s, a.args);
+    }
+    const applied = await applyRequest(s, row, native).catch((error) => {
+      if (error?.code === "not_found" || error?.code === "schema_invalid")
+        conflict2();
+      throw error;
+    });
+    const { receiptId, headSeq, realityId, wordedSummary, proposalId, turnSeq, takeId, opId, pinId, undo } = applied;
+    guidanceRevision = applied.guidanceRevision;
+    saved = { result: { receiptId, headSeq, realityId, wordedSummary, proposalId, turnSeq, takeId, opId, pinId }, undo };
+  }
+  await tx`update rpe_v5.rpe_pending_external_request set status=${status},resolved_at=${Date.now()}
+    ${saved ? tx`,presentation=coalesce(presentation,'{}'::jsonb)||${tx.json(saved)}` : tx``}
+    where request_id=${requestId}`;
+  return { requestId, status, ...saved?.result, undo: saved?.undo, guidanceRevision };
+}
+async function resolveOne(c, row, approve, batch = false, pin) {
+  const ctx = bind4(c, row);
+  return c.sql.begin(async (tx) => {
+    const live = row.action_name.startsWith("turns.");
+    if (approve && !live)
+      await lockBranch(tx, ref2(ctx));
+    return resolveLocked(live ? ctx : transaction2(ctx, tx), tx, row, approve, batch, pin);
   });
 }
+async function resolveRequest(c, approve, pin) {
+  const row = one2(await c.sql`select request_id,world_id,branch_id,action_name from rpe_v5.rpe_pending_external_request
+    where request_id=${c.params.requestId}`);
+  const result = await resolveOne(c, row, approve, false, pin);
+  if (approve) {
+    c.owner?.notifyBranch?.(row.branch_id);
+    if (row.action_name.startsWith("blueprints."))
+      c.owner?.mcp?.changed(row.branch_id);
+    if (result.guidanceRevision != null)
+      await c.owner?.providers.invalidateGuidance(String(result.guidanceRevision));
+  }
+  return result;
+}
+function batchConflict(c, requestId, error) {
+  c.signal.throwIfAborted();
+  const message = error instanceof Error && "code" in error && [
+    "seat_forbidden",
+    "head_seq_conflict",
+    "effort_locked",
+    "player_agency_violation",
+    "schema_invalid",
+    "not_found"
+  ].includes(String(error.code)) ? plain3(error.message) : "This change could not be applied. Review the request and try it individually.";
+  return { requestId, status: "conflict", message };
+}
+async function batchApprove(c, requestIds) {
+  const rows = await c.sql`select request_id,world_id,branch_id,action_name from rpe_v5.rpe_pending_external_request
+    where request_id=any(${requestIds.filter((id) => /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id))}::uuid[]) limit ${requestIds.length}`;
+  const byId = new Map(rows.map((r) => [r.request_id, r]));
+  const results = requestIds.map((requestId) => ({ requestId, status: "not_found", message: "Request not found." }));
+  const found = requestIds.flatMap((id, i) => byId.has(id) ? [{ i, row: byId.get(id) }] : []);
+  const { live = [], edits = [] } = Object.groupBy(found, ({ row }) => row.action_name.startsWith("turns.") ? "live" : "edits");
+  const groups = Map.groupBy(edits, ({ row }) => JSON.stringify([row.world_id, row.branch_id]));
+  const modified = [];
+  let guidanceRevision;
+  for (const items of groups.values()) {
+    const ctx = bind4(c, items[0].row);
+    await c.sql.begin(async (tx) => {
+      await lockBranch(tx, ref2(ctx));
+      for (const { i, row } of items) {
+        c.signal.throwIfAborted();
+        try {
+          const { guidanceRevision: rev, ...result } = await tx.savepoint((sub) => resolveLocked(transaction2(ctx, sub), sub, row, true, true));
+          results[i] = result;
+          if (rev != null)
+            guidanceRevision = String(rev);
+        } catch (error) {
+          results[i] = batchConflict(c, row.request_id, error);
+        }
+      }
+    });
+    if (items.some(({ i }) => results[i].status === "approved"))
+      modified.push(ctx.b);
+  }
+  return { results, live, modified, guidanceRevision };
+}
+async function finishBatch(c, batch) {
+  const { results, live, guidanceRevision } = batch;
+  const modified = new Set(batch.modified);
+  try {
+    if (guidanceRevision != null)
+      await c.owner?.providers.invalidateGuidance(guidanceRevision);
+    for (const { i, row } of live) {
+      c.signal.throwIfAborted();
+      try {
+        const { guidanceRevision: _, ...result } = await resolveOne(c, row, true, true);
+        results[i] = result;
+        modified.add(row.branch_id);
+      } catch (error) {
+        results[i] = batchConflict(c, row.request_id, error);
+      }
+    }
+  } finally {
+    for (const branch of modified) {
+      c.owner?.notifyBranch?.(branch);
+      c.owner?.mcp?.changed(branch);
+    }
+  }
+  return {
+    approvedCount: results.filter((r) => r.status === "approved").length,
+    conflictCount: results.filter((r) => r.status === "conflict").length,
+    results
+  };
+}
 var init_approval = __esm(() => {
-  init_blueprints();
+  init_write2();
+  init_scope();
+  init_template2();
   init_blueprint();
   init_dist();
   init_wire();
@@ -268212,34 +270277,7 @@ async function decide(c, q) {
       where request_id=${id} and world_id=${c.w} and branch_id=${c.b}
         and coalesce(args_preview->>'realityId',presentation->>'realityId',${wr.realityId})=${wr.realityId} limit 1`);
     const context = { ...c, params: { ...c.params, requestId: id } };
-    if (decision === "deny" || row.source_protocol !== "blueprint_verb" || row.status === "approved")
-      return resolveRequest(context, decision === "approve");
-    const a = row.args_preview, match = /^bp\.(.+)\.([^.]+)$/.exec(row.action_name);
-    if (!match || a.headSeq !== wr.expectedHeadSeq || a.realityId !== wr.realityId)
-      conflict2();
-    const [, blueprintId, verb] = match;
-    const [mount] = await readBlueprintMounts(sql, { ...ref2(c), blueprintId, asOfStateSeq: a.headSeq });
-    const spec = mount?.bundle?.verbs.find((v) => v.name === verb);
-    if (!spec || !mount.enabled || mount.granularity === "off" || mount.semver !== a.semver || (mount.verbApprovalPolicies[verb] ?? spec.approvalPolicy) !== "owner_confirm")
-      conflict2();
-    const approval = await resolveRequest(context, true);
-    const result = await c.supervisor.dispatch(invokeBlueprintVerbOp, {
-      ...ref2(c),
-      connectionUrl: c.connectionUrl,
-      blueprintId,
-      verb,
-      approvalRequestId: id,
-      audience: spec.audience,
-      actorSeat: a.actorSeat,
-      entityIds: a.entityIds,
-      args: a.args,
-      expectedHeadSeq: a.headSeq,
-      realityId: a.realityId,
-      clockMs: a.clockMs,
-      ...a.seed != null && { seed: BigInt(a.seed) },
-      pauseOnFault: true
-    }, { signal: c.signal });
-    return { ...approval, ...result };
+    return resolveRequest(context, decision === "approve", wr.expectedHeadSeq);
   }
   if (kind === "cast_growth" && actorId && (decision === "accept" || decision === "edit" || decision === "strike")) {
     return change3(c, wr, (tx, turnSeq) => resolveGrowthProposal(tx, { ...ref2(c), actorId, turnSeq, proposalId: id, decision, editedText, callerPrincipal: c.viewer, explicitShowrunnerEdit: true }));
@@ -268319,11 +270357,12 @@ async function undoChange(c, q) {
       actorSeat: wr.callerRole === "owner" ? wr.actorSeat : rows[0].actor_seat,
       receiptId: rows[0]?.receipt_id ?? params.receiptId
     });
+    const guidanceRevision = await undoEditorial(tx, c, rows[0]?.receipt_id ?? params.receiptId, undo.receiptId);
     if (undo.conservationGroupId)
       await tx`update rpe_v5.rpe_branch_staged_adjustment set undone=true
       where world_id=${c.w} and branch_id=${c.b} and receipt_id=any(${undo.undoneReceiptIds}::uuid[])
         and consumed_by_turn_seq is null and not undone`;
-    return undo;
+    return guidanceRevision == null ? undo : { ...undo, guidanceRevision };
   });
 }
 var media2, pictures, visibility4, fields15, upload2, draw, viewer2 = (c) => ({ ...ref2(c), viewerSeatId: c.viewer.seatId, veilState: c.viewer.veilPolicy }), checkUpload, mediaList, story2, create5, patch6, storyPage = () => obj(page3), storyRoutes, homes, makeStory, homesRoutes, decisionPage, resolve26, tray, undoAsk, stage2;
@@ -268334,8 +270373,8 @@ var init_stage = __esm(() => {
   init_growth();
   init_access();
   init_decisions2();
+  init_editorial_undo();
   init_approval();
-  init_blueprints();
   init_entities();
   init_proposals();
   init_compiler3();
@@ -268529,7 +270568,7 @@ async function lookup4(c, opId) {
     missing2();
   return row;
 }
-async function receipt8(c, opId) {
+async function receipt7(c, opId) {
   const row = await lookup4(c, opId);
   if (row.op_kind === "steer" && ["waiting_to_send", "held_at_seat"].includes(row.status) && !row.meta.parked) {
     const [sent] = await c.sql`SELECT status FROM rph_submissions WHERE session_id=${row.meta.sessionId}
@@ -268573,7 +270612,7 @@ async function command3(c, opId, kind, target, input, execute, meta = {}) {
         changed();
       return row.response;
     }
-    return receipt8(c, opId);
+    return receipt7(c, opId);
   }
   async function save(status, result) {
     await c.sql`UPDATE rpe_v5.rpe_command_idempotency SET status=${status},response_jsonb=${JSON.stringify(result)}::text::jsonb,
@@ -269431,7 +271470,7 @@ var init_live_control = __esm(() => {
     route("PATCH", live3 + "/steers/:opId", "owner", obj({ text: requiredText }), (c, q) => updateSteer(c, "edit", q.text), "main"),
     route("DELETE", live3 + "/steers/:opId", "owner", empty3, (c) => updateSteer(c, "withdraw"), "main"),
     route("POST", live3 + "/steers/:opId/wake", "owner", empty3, (c) => updateSteer(c, "wake"), "main"),
-    route("GET", live3 + "/receipts/:opId", "owner_any_veil", empty3, (c) => receipt8(c, c.params.opId)),
+    route("GET", live3 + "/receipts/:opId", "owner_any_veil", empty3, (c) => receipt7(c, c.params.opId)),
     route("POST", live3 + "/holds", "owner", holdAsk, holds2, "main"),
     route("POST", live3 + "/hand-back", "play", obj({ opId: opt(id10), turnSeq: opt(seq2), takeId: opt(id10), peek: peek2 }), async (c, q) => {
       if (q.peek === "true" && (!c.viewer.authenticated || c.viewer.principalKind !== "owner"))
@@ -271195,26 +273234,26 @@ init_search2();
 init_salience();
 init_wire();
 import { resolve as resolve28 } from "path";
-var nonempty2 = str({ pattern: "\\S" });
+var nonempty3 = str({ pattern: "\\S" });
 var regardScore = num({ minimum: -1, maximum: 1 });
 var takeInSchema = obj({ reflections: arr(obj({
-  sensoryId: nonempty2,
-  subjectiveText: nonempty2,
-  agendaLens: nonempty2,
+  sensoryId: nonempty3,
+  subjectiveText: nonempty3,
+  agendaLens: nonempty3,
   confidence: memoryConfidenceSchema,
   retention: memoryRetentionSchema,
   emotionalCharge: num({ minimum: 0, maximum: 1 }),
   claims: arr(obj({
     subjectKind: beliefSubjectKindSchema,
-    subjectId: nonempty2,
-    claimFacet: nonempty2,
-    claimMd: nonempty2,
+    subjectId: nonempty3,
+    claimFacet: nonempty3,
+    claimMd: nonempty3,
     stance: beliefStanceSchema,
     confidenceBps: int({ minimum: 0, maximum: 1e4 }),
     epistemicMode: oneOf(["firsthand", "hearsay", "testimony", "inferred", "rationalized"])
   })),
-  regard: opt(obj({ targetEntityId: nonempty2, trust: regardScore, affection: regardScore, leverage: str(), summary: nonempty2 })),
-  active_plan: opt(obj({ text: nonempty2, because: nonempty2 }))
+  regard: opt(obj({ targetEntityId: nonempty3, trust: regardScore, affection: regardScore, leverage: str(), summary: nonempty3 })),
+  active_plan: opt(obj({ text: nonempty3, because: nonempty3 }))
 }), { minItems: 1, maxItems: 200 }) });
 var takeIn3 = compile(takeInSchema);
 async function advisoryProvider({ sql, lifetime, log }) {
@@ -272129,7 +274168,7 @@ async function hostTools(providers, daemon, kernel, dataDir) {
 
 // src/api/server/index.ts
 init_operations();
-var version4 = "4eeb2cf5";
+var version4 = "cbddb22e";
 var source2 = import.meta.url.endsWith(".ts");
 var turnMessages = {
   outline_free_workflow: "This workflow has no outline to hold.",
@@ -272461,7 +274500,7 @@ async function startRuntime(options) {
     await provisionBranchSessions(daemon);
     await finalizeCampaignSessions(daemon);
     const chord = bridge = await chordBridge(daemon, log, (b) => turnsFor(daemon).activity(b), flightLog2);
-    const events = { lifetimeSignal: lifetime.signal, flightLog: flightLog2, notifyBranch: (b) => chord.changed(b) };
+    const events = { mcp: { changed: (b) => remote?.changed(b) }, lifetimeSignal: lifetime.signal, flightLog: flightLog2, notifyBranch: (b) => chord.changed(b) };
     const auth = authentication(pg.sql, secret, chord.disconnect, dataDir);
     const inbound = remote = await mcp(daemon, { daemon, kernel: supervisor, providers, dataDir, ...events }, auth.authenticate);
     async function fetch2(req, server, meta) {
@@ -272616,7 +274655,7 @@ async function startRuntime(options) {
             const details = e.artifactId ? { ...e.details, artifactId: e.artifactId, turnSeq: e.turnSeq } : e.details;
             return failure3(new ApiFault(code, turnMessages[code], details), log);
           }
-          if (e instanceof LiveFault || e?.code === "player_agency_violation" && e.status === 403 || [
+          if (e instanceof LiveFault || [
             "target_changed",
             "already_answered",
             "already_delivered",
@@ -272713,9 +274752,11 @@ async function keys(dir) {
 }
 async function localPg(dataDir, databaseUrl = "", maxConnections = 2) {
   const platform = (process.arch === "arm64" ? "aarch64" : "x86_64") + (process.platform === "darwin" ? "-apple-darwin" : "-unknown-linux-gnu");
-  const cached = join42(homedir4(), ".local/share/rpe/pg-bin", "17.12.0-" + platform, "bin");
-  const pgBinDir = process.env.RPE_PG_BIN || process.env.RPH_PG_BIN || (await Bun.file(join42(cached, "postgres")).exists() ? cached : undefined);
-  const options = { dataDir, databaseUrl, pgBinDir, pgCacheDir: join42(dataDir, "pg-bin"), maxConnections };
+  const pgBinDir = process.env.RPE_PG_BIN || process.env.RPH_PG_BIN || undefined;
+  const local = join42(dataDir, "pg-bin"), shared = join42(homedir4(), ".local/share/rpe/pg-bin");
+  const binary = join42("17.12.0-" + platform, "bin", "postgres");
+  const pgCacheDir = !pgBinDir && local !== shared && !await Bun.file(join42(local, binary)).exists() && await Bun.file(join42(shared, binary)).exists() ? shared : local;
+  const options = { dataDir, databaseUrl, pgBinDir, pgCacheDir, maxConnections };
   const existing = !databaseUrl && await Bun.file(join42(dataDir, "pg/data/PG_VERSION")).exists();
   const pg = await ensurePostgresConnection({ ...options, databaseName: "rpe" });
   if (!existing)
@@ -273360,7 +275401,7 @@ async function runLumirpengineCli(argv, io = {}) {
   let local;
   try {
     if (argv.length === 1 && ["version", "--version", "help", "--help"].includes(argv[0])) {
-      print(argv[0].endsWith("version") ? "lumirpengine " + "4eeb2cf5" : help);
+      print(argv[0].endsWith("version") ? "lumirpengine " + "cbddb22e" : help);
       return 0;
     }
     const parsed = parse7(argv);

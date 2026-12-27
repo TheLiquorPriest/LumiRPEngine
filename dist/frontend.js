@@ -9173,7 +9173,7 @@ function ActingAs({ page, change }) {
     ]
   });
 }
-function ToolbarActions({ actions }) {
+function ToolbarActions({ actions, primaryFirst = true }) {
   const { readOnly } = useView();
   return !readOnly && actions.length ? u3("div", {
     class: "ws-toolbar",
@@ -9181,10 +9181,10 @@ function ToolbarActions({ actions }) {
     "aria-label": "Actions",
     children: actions.map((node, index) => node.type === "VerbForm" ? u3(ActionDrawer, {
       node,
-      primary: index === 0
+      primary: primaryFirst && index === 0
     }, node.verb + ":" + node.triggerLabel) : u3(ActionButton, {
       node,
-      primary: index === 0
+      primary: primaryFirst && index === 0
     }, node.verb + ":" + node.label))
   }) : null;
 }
@@ -9258,21 +9258,35 @@ function WorkspaceShell({ page, change, nodes, children }) {
     ]
   });
 }
-function tabContents(children) {
+function tabContents(children, render) {
   const result = [];
-  let actions;
+  let actions = [], content = [];
+  function toolbar() {
+    if (!actions.length)
+      return;
+    result.push(u3(ToolbarActions, {
+      actions,
+      primaryFirst: result.length === 0
+    }));
+    actions = [];
+  }
   for (const child of children) {
-    if (child.type === "ActionButton" || child.type === "VerbForm") {
-      if (!actions) {
-        actions = [];
-        result.push({ type: "ToolbarActions", actions });
-      }
-      actions.push(child);
+    if (child.type === "ActionButton" || child.type === "VerbForm" || child.type === "ToolbarActions") {
+      if (content.length)
+        result.push(render(content));
+      content = [];
+      if (child.type === "ToolbarActions")
+        actions.push(...child.actions);
+      else
+        actions.push(child);
     } else {
-      actions = undefined;
-      result.push(child);
+      toolbar();
+      content.push(child);
     }
   }
+  toolbar();
+  if (content.length)
+    result.push(render(content));
   return result;
 }
 function TabGroup({ node }) {
@@ -9307,7 +9321,7 @@ function TabGroup({ node }) {
       }),
       u3("div", {
         class: "stack",
-        children: render(tabContents(tab.children))
+        children: tabContents(tab.children, render)
       }, tab.id)
     ]
   });
