@@ -38566,6 +38566,7 @@ function readActorFrame(frame) {
 class ActorWorkerPool {
   options;
   actors = new Map;
+  idleWaiters = new Set;
   timers = new TrackedTimerRegistry;
   shutdown = new AbortController;
   spawned = 0;
@@ -38664,6 +38665,11 @@ class ActorWorkerPool {
     };
     return actor;
   }
+  notifyIdle() {
+    for (const wake of this.idleWaiters)
+      wake();
+    this.idleWaiters.clear();
+  }
   stop(actor, reason) {
     return actor.stopping ??= (async () => {
       this.transition(actor, "draining");
@@ -38687,13 +38693,17 @@ class ActorWorkerPool {
         await actor.host.close(BACKGROUND_CONTEXT);
       } finally {
         this.actors.delete(actor.key);
+        this.notifyIdle();
         this.terminated++;
         this.transition(actor, "terminated");
       }
     })();
   }
   release(actor) {
-    if (--actor.activeRuns || actor.stopping)
+    if (--actor.activeRuns)
+      return;
+    this.notifyIdle();
+    if (actor.stopping)
       return;
     if (!actor.reference || actor.rssMiB > this.options.maxRssMiB)
       return this.stop(actor);
@@ -38719,9 +38729,17 @@ class ActorWorkerPool {
           current = existing ?? this.spawn(actorKey);
           break;
         }
-        const idle = [...this.actors.values()].filter((a) => a.activeRuns === 0).sort((a, b) => a.lastIdle - b.lastIdle);
-        if (!idle.length)
-          throw new Error("All actors busy");
+        const idle = [...this.actors.values()].filter((a) => !a.stopping && a.activeRuns === 0).sort((a, b) => a.lastIdle - b.lastIdle);
+        if (!idle.length) {
+          const { promise, resolve } = Promise.withResolvers();
+          this.idleWaiters.add(resolve);
+          try {
+            await deadline.wait(promise);
+          } finally {
+            this.idleWaiters.delete(resolve);
+          }
+          continue;
+        }
         await deadline.wait(this.stop(idle[0]));
       }
       const actor = current;
